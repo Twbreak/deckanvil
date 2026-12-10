@@ -1,0 +1,309 @@
+"""mtgsim 命令列：抽牌模擬、牌表轉換、Forge 批次對打。"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+from . import goldfish
+from .cards import SimDeck, forge_name, load_sim_deck
+from .deck import parse_deck, to_dck_text
+from .forge import ForgeEnv, run_gauntlet, write_summary
+from .mana import COLORS
+from .scryfall import CardDB, CardNotFound, norm
+from .stats import wilson
+from .tables import pct, render
+
+DECK_SUFFIXES = {".dck", ".txt", ".dec"}
+
+
+def _deck_files(paths: list[Path]) -> list[Path]:
+    out: list[Path] = []
+    for p in paths:
+        if p.is_dir():
+            out += sorted(f for f in p.iterdir() if f.suffix.lower() in DECK_SUFFIXES)
+        elif p.exists():
+            out.append(p)
+        else:
+            raise FileNotFoundError(f"找不到牌組：{p}")
+    if not out:
+        raise FileNotFoundError("沒有找到任何牌組檔（.dck / .txt / .dec）：" + "、".join(map(str, paths)))
+    return out
+
+
+# ---------------------------------------------------------------- goldfish
+
+
+def _print_deck_summary(sd: SimDeck) -> None:
+    pairs = list(zip(sd.cards, sd.counts))
+    lands = sum(n for c, n in pairs if c.is_land)
+    mdfc = sum(n for c, n in pairs if c.mdfc_land)
+    extra = f"，指揮官 {len(sd.commander)} 張" if sd.commander else ""
+    print(f"牌組：{sd.name}（主牌 {sd.size} 張{extra}）")
+    if sd.size not in (40, 60, 99, 100):
+        print(f"  注意：主牌 {sd.size} 張，請確認牌表格式（沒有段落標題的純文字牌表，空行之後會被當成備牌）")
+    print(f"  地 {lands} 張" + (f"，另有 {mdfc} 張背面是地的雙面牌" if mdfc else ""))
+
+    curve: Counter[int] = Counter()
+    for c, n in pairs:
+        if not c.is_land:
+            curve[min(c.mv, 7)] += n
+    print("  法術力曲線（非地）：")
+    for mv in range(8):
+        label = "7+" if mv == 7 else str(mv)
+        print(f"    {label:>2} | {curve[mv]:>2} {'#' * curve[mv]}".rstrip())
+
+    needs_c = any("C" in pip for c in sd.cards for cost in c.spell_costs for pip in cost.pips)
+    shown = [col for col in COLORS if col in sd.colors] + (["C"] if needs_c else [])
+    sources = [
+        f"{col} {sum(n for c, n in pairs if (c.is_land or c.mdfc_land) and col in c.land_colors)}"
+        for col in shown
+    ]
+    print("  顏色來源（能產該色的地，含雙面地）：" + "  ".join(sources))
+    rocks = [f"{n}x {c.name}" for c, n in pairs if c.mana_source]
+    if rocks:
+        print("  非地法術力來源：" + "、".join(rocks))
+
+
+def _resolve_needs(exprs: list[str], db: CardDB, sd: SimDeck) -> tuple[goldfish.Need, ...]:
+    """把條件裡的卡名對到 Scryfall 正式名稱（雙面牌只打正面名稱也認得）。"""
+    known = {c.key for c in [*sd.cards, *sd.commander]}
+    needs = []
+    for expr in exprs:
+        need = goldfish.Need.parse(expr)
+        groups = []
+        for group in need.groups:
+            resolved = set()
+            for name in group:
+                key = norm(db.get(name)["name"]) if name in db else name
+                if key not in known:
+                    print(f"  注意：條件裡的「{name}」不在主牌裡，這組條件不會成立")
+                resolved.add(key)
+            groups.append(frozenset(resolved))
+        needs.append(goldfish.Need(need.label, tuple(groups)))
+    return tuple(needs)
+
+
+def _print_goldfish(results: list[goldfish.Result], labels: list[str], sd: SimDeck) -> None:
+    T = results[0].turns
+    turn_headers = ["", *[f"T{t}" for t in range(1, T + 1)]]
+
+    print("\n【調度】")
+    rows = [[f"留 {size} 張", *[pct(r.rate(r.hand_sizes[size])) for r in results]] for size in (7, 6, 5)]
+    rows.append(["4 張以下", *[pct(r.rate(sum(v for k, v in r.hand_sizes.items() if k <= 4))) for r in results]])
+    print(render(["", *labels], rows))
+    opening: Counter[int] = Counter()
+    for r in results:
+        opening.update(r.opening_lands)
+    total = sum(opening.values())
+    print("\n起手 7 張的地數分布（調度前）")
+    print(render(["地數", *map(str, range(8))], [["比例", *[pct(opening[k] / total) for k in range(8)]]]))
+
+    print("\n【上地】第 t 回合時場上有 t 張地的機率")
+    print(render(turn_headers, [[lb, *[pct(r.rate(r.land_drop[t])) for t in range(1, T + 1)]]
+                                for r, lb in zip(results, labels)]))
+    rows = []
+    if T >= goldfish.SCREW_TURN:
+        rows.append([f"卡地：第 {goldfish.SCREW_TURN} 回合地只有 2 張以下", *[pct(r.rate(r.screw)) for r in results]])
+    if T >= goldfish.FLOOD_TURN:
+        rows.append([f"爆地：第 {goldfish.FLOOD_TURN} 回合手上多 2 張以上用不到的地", *[pct(r.rate(r.flood)) for r in results]])
+    if rows:
+        print()
+        print(render(["", *labels], rows))
+
+    print("\n【法術力使用】每回合用法術力值高的先放（貪婪法）")
+    for r, lb in zip(results, labels):
+        print(f"（{lb}）")
+        print(render(turn_headers, [
+            ["平均用掉法術力", *[f"{r.mana_spent[t] / r.games:.2f}" for t in range(1, T + 1)]],
+            ["有施放咒語", *[pct(r.rate(r.cast_any[t])) for t in range(1, T + 1)]],
+            ["法術力全用光", *[pct(r.rate(r.used_all[t])) for t in range(1, T + 1)]],
+        ]))
+    upto = min(4, T)
+    print(f"前 {upto} 回合累計用掉的法術力：" + "　".join(
+        f"{lb} {sum(r.mana_spent[1:upto + 1]) / r.games:.2f}" for r, lb in zip(results, labels)))
+
+    print("\n【顏色到位率】地數夠的前提下，第 MV 回合只靠地能不能付出這張牌的顏色（低於 90% 標 !）")
+    cards = {c.name: c for c in [*sd.cards, *sd.commander]}
+    rows, perfect = [], 0
+    for name in sorted(results[0].color_ok, key=lambda n: (cards[n].mv, n)):
+        rates = []
+        for r in results:
+            ok, tries = r.color_ok[name]
+            rates.append(ok / tries if tries else None)
+        known = [x for x in rates if x is not None]
+        if known and min(known) >= 0.9995:
+            perfect += 1
+            continue
+        flag = "!" if known and min(known) < 0.9 else ""
+        c = cards[name]
+        rows.append([flag, name, c.mv, c.cost_text, *["-" if x is None else pct(x) for x in rates]])
+    if rows:
+        print(render(["", "卡名", "MV", "費用", *labels], rows, align="llrl" + "r" * len(labels)))
+    print(f"其餘 {perfect} 張牌顏色 100% 到位" if rows else f"全部 {perfect} 張牌顏色都 100% 到位")
+
+    if results[0].need_seen:
+        print("\n【湊齊條件】到第 t 回合為止（含起手）已經抓到的機率")
+        for need in results[0].need_seen:
+            print(f"條件：{need}")
+            print(render(turn_headers, [[lb, *[pct(r.rate(r.need_seen[need][t])) for t in range(1, T + 1)]]
+                                        for r, lb in zip(results, labels)]))
+
+
+def cmd_goldfish(args: argparse.Namespace) -> int:
+    db = CardDB()
+    sd = load_sim_deck(parse_deck(args.deck), db)
+    _print_deck_summary(sd)
+    needs = _resolve_needs(args.need, db, sd)
+    lo, _, hi = args.keep.partition("-")
+    keep = (int(lo), int(hi or lo))
+    sides = {"play": [True], "draw": [False], "both": [True, False]}[args.on]
+    labels = ["先手" if s else "後手" for s in sides]
+    start = time.perf_counter()
+    results = [
+        goldfish.run(sd, goldfish.Config(games=args.games, turns=args.turns, on_play=s,
+                                         keep7=keep, needs=needs, seed=args.seed))
+        for s in sides
+    ]
+    print(f"\n模擬 {args.games:,} 局 × {len(sides)}（{'／'.join(labels)}），{args.turns} 回合，"
+          f"7 張起手留 {keep[0]}～{keep[1]} 張地，耗時 {time.perf_counter() - start:.1f} 秒")
+    _print_goldfish(results, labels, sd)
+    return 0
+
+
+# ---------------------------------------------------------------- convert / forge
+
+
+def cmd_convert(args: argparse.Namespace) -> int:
+    deck = parse_deck(args.deck)
+    db = CardDB()
+    db.ensure(e.name for e in deck.main + deck.sideboard + deck.commander)
+    out = args.output or args.deck.with_suffix(".dck")
+    if out.resolve() == args.deck.resolve():
+        out = args.deck.with_name(args.deck.stem + "_forge.dck")
+    out.write_text(to_dck_text(deck, rename=lambda n: forge_name(db.get(n))), encoding="utf-8")
+    print(f"已寫入 {out}（主牌 {deck.main_count} 張）")
+    return 0
+
+
+def _env(args: argparse.Namespace) -> ForgeEnv:
+    return ForgeEnv(args.forge_dir, args.user_dir, getattr(args, "java", "java"), getattr(args, "xmx", "3g"))
+
+
+def cmd_forge_setup(args: argparse.Namespace) -> int:
+    env = _env(args)
+    jar = env.jar
+    profile = env.write_profile()
+    print(f"Forge：{jar.name}")
+    print(f"已寫入 {profile}")
+    print(f"Forge 使用者資料：{env.user_dir.resolve()}")
+    try:
+        proc = subprocess.run([env.java, "-version"], capture_output=True, text=True)
+        print("Java：" + (proc.stderr or proc.stdout).splitlines()[0])
+    except OSError:
+        print(f"找不到 Java（{env.java}），Forge 需要 Java 17 以上")
+        return 1
+    return 0
+
+
+def cmd_forge_sim(args: argparse.Namespace) -> int:
+    env = _env(args)
+    _ = env.jar
+    if not (env.forge_dir / "forge.profile.properties").exists():
+        env.write_profile()
+    mine = _deck_files(args.decks)
+    opponents = _deck_files(args.vs or [Path("gauntlet")])
+    out_dir = Path("results") / f"forge-{dt.datetime.now():%Y%m%d-%H%M%S}"
+    start = time.perf_counter()
+    results = run_gauntlet(env, mine, opponents, games=args.games, chunk=args.chunk,
+                           parallel=args.parallel, fmt=args.format, quiet=args.quiet,
+                           timeout=args.timeout, out_dir=out_dir, db=CardDB())
+    write_summary(results, out_dir)
+
+    rows = []
+    for mu in results:
+        t = mu.tally
+        lo, hi = wilson(t.wins, t.decided)
+        rows.append([mu.deck, mu.opponent, t.decided + t.draws, t.wins, t.losses, t.draws,
+                     pct(mu.winrate), f"{pct(lo)}～{pct(hi)}"])
+    print(f"\n完成，耗時 {(time.perf_counter() - start) / 60:.1f} 分鐘")
+    print(render(["牌組", "對手", "局數", "勝", "敗", "平", "勝率", "95% 信賴區間"], rows, align="llrrrrrr"))
+    by_deck: dict[str, list[float]] = {}
+    for mu in results:
+        if mu.tally.decided:
+            by_deck.setdefault(mu.deck, []).append(mu.winrate)
+    for deck, rates in by_deck.items():
+        if len(rates) > 1:
+            print(f"{deck}：對 {len(rates)} 副對手的平均勝率 {pct(sum(rates) / len(rates))}")
+    missing = sum(mu.tally.missing for mu in results)
+    if missing:
+        print(f"注意：有 {missing} 局沒有拿到結果（逾時或 Forge 出錯），請看 logs/")
+    print(f"結果：{out_dir}（summary.csv、summary.json、logs/）")
+    return 0
+
+
+# ---------------------------------------------------------------- main
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="mtgsim", description="MTG 牌組驗證：抽牌模擬 + Forge AI 批次對打")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    g = sub.add_parser("goldfish", help="抽牌模擬：調度、上地、顏色、法術力曲線")
+    g.add_argument("deck", type=Path)
+    g.add_argument("-n", "--games", type=int, default=20000, help="模擬局數（預設 20000）")
+    g.add_argument("--turns", type=int, default=7, help="模擬到第幾回合（預設 7）")
+    g.add_argument("--on", choices=["play", "draw", "both"], default="both", help="先手／後手／兩者")
+    g.add_argument("--keep", default="2-5", help="7 張起手要留的地數範圍（預設 2-5）")
+    g.add_argument("--need", action="append", default=[], metavar="條件",
+                   help="到第幾回合湊齊特定牌，+ 分隔每一組、| 表示任一張，例如 "
+                        "\"Thassa's Oracle+Demonic Consultation|Tainted Pact\"；可重複指定")
+    g.add_argument("--seed", type=int, help="亂數種子（要重現結果時用）")
+    g.set_defaults(func=cmd_goldfish)
+
+    c = sub.add_parser("convert", help="把 Arena／MTGO／純文字牌表轉成 Forge .dck")
+    c.add_argument("deck", type=Path)
+    c.add_argument("-o", "--output", type=Path)
+    c.set_defaults(func=cmd_convert)
+
+    def forge_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--forge-dir", type=Path, default=Path("forge"), help="Forge 安裝資料夾（預設 forge/）")
+        p.add_argument("--user-dir", type=Path, default=Path("forge-user"), help="Forge 使用者資料（預設 forge-user/）")
+        p.add_argument("--java", default="java", help="java 執行檔")
+
+    s = sub.add_parser("forge-setup", help="設定 Forge，把使用者資料放在專案內")
+    forge_args(s)
+    s.set_defaults(func=cmd_forge_setup)
+
+    f = sub.add_parser("forge-sim", help="用 Forge AI 批次對打，統計勝率")
+    f.add_argument("decks", nargs="+", type=Path, help="要測的牌組（檔案或資料夾）")
+    f.add_argument("--vs", nargs="+", type=Path, help="對手牌組（檔案或資料夾，預設 gauntlet/）")
+    f.add_argument("-n", "--games", type=int, default=100, help="每組對局的局數（預設 100）")
+    f.add_argument("--chunk", type=int, default=25, help="每個 Forge 行程跑幾局（預設 25）")
+    f.add_argument("--parallel", type=int, default=3, help="同時跑幾個 Forge（預設 3，每個約吃 1～3 GB 記憶體）")
+    f.add_argument("--format", default="Constructed", help="Forge 賽制：Constructed、Commander…")
+    f.add_argument("--xmx", default="3g", help="每個 Forge 的 Java 記憶體上限（預設 3g）")
+    f.add_argument("--timeout", type=int, default=3600, help="每批的逾時秒數（預設 3600）")
+    f.add_argument("--quiet", action="store_true", help="不保留完整對局紀錄（只留結果）")
+    forge_args(f)
+    f.set_defaults(func=cmd_forge_sim)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except AttributeError:
+            pass
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args) or 0
+    except (CardNotFound, FileNotFoundError, ValueError) as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 1

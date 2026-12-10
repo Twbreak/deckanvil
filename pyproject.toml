@@ -1,0 +1,22 @@
+[project]
+name = "mtgsim"
+version = "0.1.0"
+description = "MTG 牌組驗證：抽牌模擬 + Forge AI 批次對打"
+readme = "README.md"
+authors = [
+    { name = "Andrew Lin", email = "155842037+Twbreak@users.noreply.github.com" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+mtgsim = "mtgsim.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.16,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

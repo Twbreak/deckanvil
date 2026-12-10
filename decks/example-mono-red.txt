@@ -1,0 +1,18 @@
+About
+Name Mono Red Aggro (example)
+
+Deck
+4 Monastery Swiftspear
+4 Kumano Faces Kakkazan
+4 Soul-Scar Mage
+4 Burning-Tree Emissary
+4 Bloodthirsty Adversary
+4 Eidolon of the Great Revel
+4 Play with Fire
+4 Lightning Strike
+4 Skewer the Critics
+4 Light Up the Stage
+20 Mountain
+
+Sideboard
+2 Abrade
