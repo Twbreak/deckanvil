@@ -93,14 +93,14 @@ def test_ai_report_api(tmp_path, monkeypatch):
     client = make_client(tmp_path)
     st = client.get("/api/report/settings").json()
     assert st["default_prompt"] == report.DEFAULT_PROMPT and st["prompt"] is None
-    assert [p["id"] for p in st["profiles"]] == ["loc", "sk"]
+    assert [p["id"] for p in st["profiles"]] == ["loc"]  # 舊的 Claude Code（skill）設定讀取時會被略過
 
     # 還沒有基本數據分析就不能產生
     assert client.post("/api/analysis/forge-test/ai-report", json={"profile": "loc"}).status_code == 400
     data = client.get("/api/analysis/forge-test").json()
     assert data["ai_report"] is None
     assert client.get("/api/analysis/forge-test/ai-report").json() == {"status": "none"}
-    # Claude Code（skill）不能在網頁產生；不存在的設定也不行
+    # 被略過的舊 skill 設定、不存在的設定都不能用
     assert client.post("/api/analysis/forge-test/ai-report", json={"profile": "sk"}).status_code == 400
     assert client.post("/api/analysis/forge-test/ai-report", json={"profile": "nope"}).status_code == 400
 

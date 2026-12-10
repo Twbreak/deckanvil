@@ -77,7 +77,7 @@ def _field(x, key: str):
 def describe_choice(req: dict, d: Decision) -> str:
     """把回答寫成一句人看得懂的話（終端機和網頁共用）。
 
-    回答還沒經過 Java 檢查，型別可能不對（skill 模式手寫的答案），這裡不能因此丟例外。
+    回答還沒經過 Java 檢查，型別可能不對（例如模型沒照格式輸出），這裡不能因此丟例外。
     """
     try:
         return _describe(req, d.answer)

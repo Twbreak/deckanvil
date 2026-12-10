@@ -692,7 +692,7 @@ function aiReport(data) {
   });
 
   aiSettings().then((st) => {
-    const usable = st.profiles.filter((p) => p.backend !== "skill");
+    const usable = st.profiles;
     sel.replaceChildren(...usable.map((p) =>
       el("option", { value: p.id, text: p.name + (p.name.includes(p.model) ? "" : `（${p.model}）`)
         + (p.backend === "claude" ? "・Claude API 會計費" : "") })));

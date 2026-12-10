@@ -298,8 +298,6 @@ uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.
 
 **停點**：拿到優先權時什麼時候要問 LLM。每組 LLM 設定都有一個停點拉桿：精簡（預設，只問主要階段、阻擋之後、對手回合結束、回應對手的咒語）、加強（再加上戰鬥前後和對手的維持步驟）、完整（每次拿到優先權都問）。停點越多，能用到的瞬間時機越多，但決策次數越多、越慢。CLI 用 `--stops minimal|standard|full`。詳細見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 4 節。
 
-**Claude Code 駕駛（skill 模式，選用）**：不用 API key，也不用顯示卡，由開著的 Claude Code 親自答題。網頁的「設定 → LLM 駕駛」新增「Claude Code（skill）」，或 CLI 用 `--pilot skill`，開局後在 Claude Code 說「用 mtg-pilot skill 駕駛」。題目和答案透過 `data/pilot-queue/` 的檔案交換（`mtgsim pilot-wait`／`mtgsim pilot-answer`），沒人答的題目逾時後交給 Forge AI。
-
 Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第一次執行會用 `javac` 編譯 `tools/agent-pilot/`。結果寫到 `results/pilot-*/`：`decisions.jsonl`（每次決策的選擇與理由）、`game-*.log`、`summary.json`。
 
 ## 匯出分析檔（給任何 AI 分析）
@@ -325,7 +323,7 @@ src/mtgsim/
   forge.py      執行 Forge sim 模式並解析結果
   forgelog.py   逐局解析 Forge 完整對局紀錄
   analyze.py    對局分析：統計與報告
-  pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／skill／forge）、網頁設定
+  pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／forge）、網頁設定
   export.py     匯出給 AI 分析的 Markdown
   cli.py        命令列
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
@@ -335,5 +333,5 @@ gauntlet/       對手牌組
 tests/          uv run pytest
 tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
-.claude/skills/ Claude Code skill（deck-analysis：寫分析報告；mtg-pilot：skill 模式駕駛）
+.claude/skills/ Claude Code skill（deck-analysis：寫分析報告）
 ```

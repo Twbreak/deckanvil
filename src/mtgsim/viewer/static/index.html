@@ -202,11 +202,6 @@
                 <span>按用量計費（Sonnet 5.5 一局約 $1）。需要 Anthropic 的 API 憑證。</span>
                 <span class="type-status" data-status="claude">檢查中…</span>
               </button>
-              <button type="button" class="pilot-type" data-backend="skill">
-                <b>Claude Code（skill）</b>
-                <span>用 Claude Code 的額度，不用 API key。對打時要另外在 Claude Code 叫它來打。</span>
-                <span class="type-status ok" data-status="skill">不用設定</span>
-              </button>
             </div>
             <button type="button" id="pilot-picker-cancel" class="link small" hidden>取消</button>
           </div>
@@ -218,19 +213,11 @@
               <span id="pf-dirty" class="pf-dirty" hidden>尚未儲存</span>
             </div>
             <div id="pf-warn" class="pf-warn" hidden></div>
-            <label class="field not-skill">模型
+            <label class="field">模型
               <select id="pf-model"></select>
               <span id="pf-model-hint" class="hint"></span>
             </label>
-            <div class="skill-only skill-help">
-              <b>怎麼用</b>
-              <ol>
-                <li>到「對打」頁，把其中一方的駕駛選成這一個，按「開始對打」。</li>
-                <li>到 Claude Code（開在這個專案資料夾）說「用 mtg-pilot skill 駕駛」。</li>
-                <li>Claude 會一題一題回答；沒人回答的題目，逾時後交給 Forge AI。</li>
-              </ol>
-            </div>
-            <label class="field not-skill">思考強度
+            <label class="field">思考強度
               <select id="pf-effort"></select>
               <span id="pf-effort-hint" class="hint"></span>
             </label>
@@ -263,7 +250,7 @@
             </details>
             <div class="row-buttons">
               <button type="submit" class="primary">儲存</button>
-              <button type="button" id="pf-test" class="not-skill" title="用一個固定盤面問一次，看回答和速度。Claude 會計費（約 $0.01）">試問一題</button>
+              <button type="button" id="pf-test" title="用一個固定盤面問一次，看回答和速度。Claude 會計費（約 $0.01）">試問一題</button>
               <button type="button" id="pf-delete" class="danger">刪除</button>
               <span id="pf-msg" class="muted small"></span>
             </div>

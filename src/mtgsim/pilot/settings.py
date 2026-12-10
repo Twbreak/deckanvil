@@ -20,7 +20,7 @@ from .backends import PRICES, Backend, ClaudeBackend, OllamaBackend
 from .bridge import describe_choice
 from .sample import SAMPLE_HELLO, SAMPLE_REQUEST, SAMPLE_EXPECTED
 
-BACKENDS = ("ollama", "claude", "skill")
+BACKENDS = ("ollama", "claude")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CLAUDE_MODELS = [
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5（預設，速度與品質平衡）"},
@@ -129,12 +129,14 @@ def save_profiles(root: Path, profiles: list[dict]) -> list[dict]:
 def normalize(x: dict) -> dict:
     """檢查並補齊一組設定的欄位。"""
     backend = x.get("backend")
+    if backend == "skill":
+        raise SettingsError("Claude Code（skill）駕駛已經移除，請改用 Ollama 或 Claude API")
     if backend not in BACKENDS:
         raise SettingsError(f"不認得的後端：{backend}（可用 {'、'.join(BACKENDS)}）")
     name = str(x.get("name") or "").strip()
     if not name:
         raise SettingsError("每組設定都要有名稱")
-    model = str(x.get("model") or ("claude-code" if backend == "skill" else "")).strip()
+    model = str(x.get("model") or "").strip()
     if not model:
         raise SettingsError(f"「{name}」沒有選模型")
     effort = x.get("effort") or "medium"
@@ -161,7 +163,7 @@ def normalize(x: dict) -> dict:
         "model": model,
         "effort": effort,
         "num_ctx": num("num_ctx", 16384, 4096, 131072),
-        "timeout": num("timeout", {"ollama": 300, "claude": 120, "skill": 600}[backend], 10, 3600),
+        "timeout": num("timeout", {"ollama": 300, "claude": 120}[backend], 10, 3600),
         "ollama_host": host.rstrip("/"),
         "instructions": str(x.get("instructions") or "")[:4000],
         "stops": stops,
@@ -175,18 +177,13 @@ def find_profile(root: Path, profile_id: str) -> dict:
     raise SettingsError(f"找不到 LLM 設定 {profile_id}，請到「設定」分頁確認")
 
 
-def make_backend(profile: dict, keep_prompts: bool = False, root: Path | None = None) -> Backend:
-    backend = _make_backend(profile, keep_prompts, root)
+def make_backend(profile: dict, keep_prompts: bool = False) -> Backend:
+    backend = _make_backend(profile, keep_prompts)
     backend.stops = stop_points(profile.get("stops") or DEFAULT_STOPS)
     return backend
 
 
-def _make_backend(profile: dict, keep_prompts: bool, root: Path | None) -> Backend:
-    if profile["backend"] == "skill":
-        from .skillqueue import DEFAULT_QUEUE, SkillBackend
-
-        return SkillBackend(queue=(root / DEFAULT_QUEUE) if root else DEFAULT_QUEUE, timeout=float(profile["timeout"]),
-                            instructions=profile["instructions"], keep_prompts=keep_prompts)
+def _make_backend(profile: dict, keep_prompts: bool) -> Backend:
     if profile["backend"] == "claude":
         return ClaudeBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                              timeout=float(profile["timeout"]), keep_prompts=keep_prompts)
@@ -258,8 +255,6 @@ def model_catalog(host: str = DEFAULT_OLLAMA_HOST) -> dict:
 def test_profile(profile: dict) -> dict:
     """用固定的範例盤面問一次，回報回答、理由、耗時、費用。會真的呼叫模型（Claude 會計費）。"""
     profile = normalize(profile)
-    if profile["backend"] == "skill":
-        return {"ok": False, "error": "skill 模式要在 Claude Code 裡答題，不能在這裡測試。開始對打後，在 Claude Code 說「用 mtg-pilot skill 駕駛」。"}
     try:
         backend = make_backend(profile, keep_prompts=True)
     except Exception as e:  # noqa: BLE001 — 回報給網頁

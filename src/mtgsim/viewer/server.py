@@ -573,8 +573,6 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             profile = pilot_settings.find_profile(root, body.profile or "")
         except pilot_settings.SettingsError as e:
             raise HTTPException(400, str(e)) from None
-        if profile["backend"] == "skill":
-            raise HTTPException(400, "Claude Code（skill）不能在網頁產生報告：請在 Claude Code 輸入 /deck-analysis")
         ai_report.save_settings(root, profile["id"], body.prompt)  # 記住這次的選擇
         job = {"status": "running", "text": "", "message": "準備資料…", "profile": profile["name"],
                "model": profile["model"], "started": time.time()}
@@ -658,7 +656,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 if llm_seats:
                     job.message = "載入 LLM 設定…"
                     for s in llm_seats:
-                        agents[s] = pilot_settings.make_backend(pilot_settings.find_profile(root, pilot_ids[s]), root=root)
+                        agents[s] = pilot_settings.make_backend(pilot_settings.find_profile(root, pilot_ids[s]))
                     job.message = "Forge 啟動中（載入卡牌資料約需 10 秒）…"
                 run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=job.seed,
                                             on_game=on_game, on_output=on_output,

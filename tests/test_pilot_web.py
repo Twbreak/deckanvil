@@ -2,7 +2,6 @@
 
 import json
 import socket
-import threading
 
 import pytest
 
@@ -49,11 +48,13 @@ def test_stop_levels():
         settings.stop_points("sometimes")
 
 
-def test_stops_reach_java_args(tmp_path):
+def test_stops_reach_java_args(tmp_path, monkeypatch):
     from mtgsim.pilot.bridge import stop_args
 
-    profile = settings.normalize({"backend": "skill", "name": "x", "stops": "full"})
-    backend = settings.make_backend(profile, root=tmp_path)
+    # 不真的連 Ollama：只測設定的停點有沒有傳到後端和 Java 參數
+    monkeypatch.setattr(settings, "_make_backend", lambda profile, keep_prompts: Backend())
+    profile = settings.normalize({"backend": "ollama", "name": "x", "model": "m", "stops": "full"})
+    backend = settings.make_backend(profile)
     assert backend.stops == ["all"]
     plain = Backend()  # 沒設定停點：不傳，Java 端用預設（精簡）
     assert stop_args({1: backend, 0: plain}) == ["--stops", "1=all"]
@@ -62,6 +63,19 @@ def test_stops_reach_java_args(tmp_path):
         assert bridge.java_args()[-2:] == ["--stops", "1=all"]
     finally:
         bridge.close()
+
+
+def test_skill_backend_removed(tmp_path):
+    # Claude Code 只做分析、不駕駛：舊設定檔裡的 skill 設定讀取時略過，並說明原因
+    with pytest.raises(settings.SettingsError, match="已經移除"):
+        settings.normalize({"backend": "skill", "name": "x"})
+    (tmp_path / "data").mkdir()
+    settings.settings_path(tmp_path).write_text(json.dumps({"profiles": [
+        {"id": "o", "name": "本機", "backend": "ollama", "model": "m"},
+        {"id": "sk", "name": "Claude Code（skill）", "backend": "skill"}]}), encoding="utf-8")
+    problems: list[str] = []
+    assert [p["id"] for p in settings.load_profiles(tmp_path, problems)] == ["o"]
+    assert any("已經移除" in x for x in problems)
 
 
 def test_duplicate_names_rejected(tmp_path):
@@ -185,38 +199,3 @@ def test_export_markdown_with_decisions(tmp_path):
     assert "- ▶ **我方 LLM 決策（動作）**：Mountain｜理由：先上地\n- 我方 played Mountain" in text
     assert "phase" not in text and "(33)" not in text
     assert "我方手牌 1 張：Shock" in text and "戰場：我方 1 地；對手 空" in text
-
-
-def test_skill_queue_roundtrip(tmp_path):
-    import threading
-
-    from mtgsim.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
-    from mtgsim.pilot.skillqueue import SkillBackend, submit_answer, wait_request
-
-    q = tmp_path / "q"
-    be = SkillBackend(queue=q, timeout=10)
-    be.start_game(SAMPLE_HELLO)
-    out = {}
-    t = threading.Thread(target=lambda: out.setdefault("d", be.decide(SAMPLE_REQUEST)))
-    t.start()
-    code, text = wait_request(q, timeout=5)
-    assert code == 0 and "對局說明" in text and "Lightning Strike" in text
-    rid = text.split("pilot-answer ")[-1].split()[0]
-    with pytest.raises(ValueError):
-        submit_answer(rid, '{"reason": "x"}', q)  # 缺 action
-    submit_answer(rid, '{"reason":"打臉","notes":"n","action":"a1","targets":[["p1"]]}', q)
-    t.join(5)
-    d = out["d"]
-    assert d.answer == {"action": "a1", "targets": [["p1"]]} and d.reason == "打臉" and d.error is None
-    be.close()
-    assert wait_request(q, timeout=2)[0] == 3
-
-
-def test_skill_backend_timeout_delegates(tmp_path):
-    from mtgsim.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
-    from mtgsim.pilot.skillqueue import SkillBackend
-
-    be = SkillBackend(queue=tmp_path / "q", timeout=0.5)
-    be.start_game(SAMPLE_HELLO)
-    d = be.decide(SAMPLE_REQUEST)
-    assert d.answer.get("delegate") and d.error

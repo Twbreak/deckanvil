@@ -1600,15 +1600,13 @@ function updatePilotNote() {
   note.hidden = false;
   const profs = llm.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
   const claude = profs.some((p) => p.backend === "claude");
-  const skill = profs.some((p) => p.backend === "skill");
   const ollamaBoth = profs.length === 2 && profs.every((p) => p.backend === "ollama");
   note.textContent =
     "LLM 駕駛一局大約 10～20 分鐘（每次決策幾秒到一分鐘），一次最多 10 局，可以隨時按「停止」。" +
     (claude ? "Claude API 按用量計費，Sonnet 5.5 一局約 $1。" : "") +
     (ollamaBoth ? "兩邊都用同一台電腦的 Ollama，會輪流使用顯示卡，速度再慢一倍。" : "") +
     (profs.some((p) => p.stops === "full") ? "停點設成「完整」，決策次數約為精簡的 2.5～3 倍，時間和費用也一樣。"
-      : profs.some((p) => p.stops === "standard") ? "停點設成「加強」，決策次數約為精簡的 1.5 倍。" : "") +
-    (skill ? "skill 模式：按「開始對打」後，到 Claude Code（這個專案資料夾）說「用 mtg-pilot skill 駕駛」，它才會開始答題；沒人答的題目逾時後交給 Forge AI。" : "");
+      : profs.some((p) => p.stops === "standard") ? "停點設成「加強」，決策次數約為精簡的 1.5 倍。" : "");
 }
 
 ["#battle-mine-pilot", "#battle-opp-pilot"].forEach((id) => $(id).addEventListener("change", updatePilotNote));
@@ -1786,8 +1784,8 @@ let pilotPicking = false; // 正在選「要用哪一種 LLM」
 let pilotCatalog = null;
 let pilotLoaded = false; // 第一次打開分頁才讀檔，之後切回來只更新模型清單，不蓋掉編輯中的內容
 
-const BACKEND_LABELS = { ollama: "本機模型（Ollama）", claude: "Claude API", skill: "Claude Code（skill）" };
-const DEFAULT_TIMEOUT = { ollama: 300, claude: 120, skill: 600 };
+const BACKEND_LABELS = { ollama: "本機模型（Ollama）", claude: "Claude API" };
+const DEFAULT_TIMEOUT = { ollama: 300, claude: 120 };
 const DEFAULT_HOST = "http://127.0.0.1:11434";
 // 伺服器讀不到時的備用（正常會用 /api/pilot/models 回傳的 stop_levels，含說明和停點清單）
 const FALLBACK_STOP_LEVELS = [
@@ -1882,7 +1880,7 @@ function renderPilotList() {
           { type: "button", "aria-current": p.id === pilotCurrent && !pilotPicking ? "true" : "false", onclick: () => selectPilot(p.id) },
           p.name || "（未命名）",
           p._dirty ? el("span", { class: "dirty", text: "●未儲存" }) : null,
-          el("span", { class: "sub", text: (p.backend === "skill" ? BACKEND_LABELS.skill : `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model || "還沒選模型"}`)
+          el("span", { class: "sub", text: `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model || "還沒選模型"}`
             + (p.stops && p.stops !== "minimal" ? `・停點${stopLevels().find((x) => x.id === p.stops)?.label || p.stops}` : "") }),
         ),
       ),
@@ -1905,7 +1903,6 @@ function ollamaModel(id) {
 }
 
 function autoName(p) {
-  if (p.backend === "skill") return BACKEND_LABELS.skill;
   if (p.backend === "claude") return (pilotCatalog?.claude.models.find((m) => m.id === p.model)?.label || p.model).replace(/（.*$/, "");
   return p.model ? `本機 ${p.model}` : "本機模型";
 }
@@ -1943,7 +1940,6 @@ function fillPilotForm() {
   $("#pf-test-result").hidden = true;
   $("#pf-kind").textContent = BACKEND_LABELS[p.backend];
   form.classList.toggle("is-claude", p.backend === "claude");
-  form.classList.toggle("is-skill", p.backend === "skill");
 
   // 這個後端現在能不能用
   const o = pilotCatalog?.ollama;
@@ -2049,7 +2045,7 @@ function addPilot(backend) {
   const p = {
     id: Math.random().toString(36).slice(2, 10),
     backend,
-    model: backend === "claude" ? "claude-sonnet-5-5" : backend === "skill" ? "claude-code" : firstOllama,
+    model: backend === "claude" ? "claude-sonnet-5-5" : firstOllama,
     effort: "medium",
     num_ctx: 16384,
     timeout: DEFAULT_TIMEOUT[backend],
@@ -2093,7 +2089,7 @@ $("#pilot-form").addEventListener("submit", async (e) => {
   readPilotForm();
   const p = currentPilot();
   if (!p) return;
-  if (p.backend !== "skill" && !p.model) {
+  if (!p.model) {
     $("#pf-msg").textContent = "還沒選模型。";
     return;
   }

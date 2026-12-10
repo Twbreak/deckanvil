@@ -1,6 +1,6 @@
 # Agent 駕駛（agent-pilot）設計
 
-> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama` 三個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。`skill`、`human` 後端與第二階段決策還沒做。
+> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama` 三個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。`human` 後端與第二階段決策還沒做。Claude Code 不駕駛對局，只用來分析（見第 15 節）。
 > 依據：Forge 2.0.16 原始碼（tag `forge-2.0.16`）、`results/` 裡現有的 Forge 對局 log、Claude API 現行文件（2026-11 版）。
 
 ## 1. 目標與定位
@@ -19,7 +19,7 @@ LLM 不需要懂所有規則細節：每次決策只能從 Forge 列出的合法
 │ AgentPilotMain（自己的 main，classpath 帶 Forge jar）      │      │ mtgsim pilot（CLI）                          │
 │  ├─ LobbyPlayerAgent  extends LobbyPlayerAi               │      │  ├─ bridge：本機 TCP 伺服器，JSON lines      │
 │  └─ PlayerControllerAgent extends PlayerControllerAi      │ TCP  │  ├─ prompt：盤面 → 文字、卡牌 Oracle 文字    │
-│       ├─ 關鍵決策 → 列合法動作 → 問 bridge ─────────────────┼─────►│  ├─ backends：claude / ollama / skill /      │
+│       ├─ 關鍵決策 → 列合法動作 → 問 bridge ─────────────────┼─────►│  ├─ backends：claude / ollama /              │
 │       │   ← 回答 → 驗證 → 執行（失敗就交給 super）         │◄─────┼──┤            human / forge（不呼叫 LLM）       │
 │       └─ 其餘決策 → 直接用 PlayerControllerAi（Forge AI）  │      │  └─ log：decisions.jsonl、對局摘要          │
 │ 另一方：一般 LobbyPlayerAi（Forge AI）                     │      └─────────────────────────────────────────────┘
@@ -192,7 +192,6 @@ Python → Java：
 ```powershell
 uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot claude --model claude-sonnet-5-5 --effort medium
 uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot ollama --model gemma4:26b
-uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot skill      # 由 Claude Code 駕駛，見 7.3
 uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot forge      # 不呼叫 LLM，所有決策退回 Forge AI，用來測整條流程
 uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機自己選，除錯用
 ```
@@ -220,18 +219,6 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 - OpenAI 相容端點（LM Studio、llama.cpp server）還沒做。
 - 實測（第 13 節）：免費，但每次決策約 30 秒，比 API 慢；打牌品質比 Forge AI 差。適合用來跑流程，或比較「小模型 vs 大模型 vs Forge AI」，不適合大量重複測試。
 
-### 7.3 `skill`：由 Claude Code 駕駛
-
-不呼叫 API，讓一個 Claude Code session 當駕駛，用的是使用者自己的 Claude 訂閱。
-
-- bridge 改成排隊模式：決策進來就放著，等外部來拿。
-- 新增兩個指令：
-  - `uv run mtgsim pilot next`：等下一個決策，印出盤面和合法動作（跟 API 版同一份 prompt）。
-  - `uv run mtgsim pilot answer '{"action":"a2",...}'`：送出回答。印出驗證結果，不合法就說明原因。
-- 寫一個專案 skill `.claude/skills/mtg-pilot/SKILL.md`，教 Claude Code：開局、反覆 `next` → 判斷 → `answer`、對局結束後寫摘要。
-- 優點：不用 API key、不另外計費；可以邊打邊跟使用者討論「為什麼這樣打」。
-- 缺點：每個決策要兩次工具呼叫，加上思考，大約 20～40 秒；一局 40～80 個決策要 20～50 分鐘。整局的盤面都會累積在 session 的對話裡，長局可能觸發自動摘要。適合看幾局、討論打法，不適合跑統計。
-
 ## 8. 無效回應怎麼處理
 
 分三層，任何一層失敗都不會讓對局卡住或打出不合法的牌：
@@ -240,7 +227,7 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
    → 帶著錯誤訊息重問一次（API：在對話後面加一則說明錯誤的訊息，前綴快取不受影響）。
 2. **規則**（Java 端）：格式正確但 Forge 判定不合法，例如攻擊組合違反「必須攻擊」、目標數量不對、施放後 `hasLegalTargeting` 失敗。
    → 把 Forge 的錯誤訊息回傳給 Python，重問一次。
-3. **退回 Forge AI**：重問後還是無效、API 錯誤（SDK 已自動重試 2 次）、逾時（API 預設 90 秒、本機模型 120 秒、skill 模式不限）。
+3. **退回 Forge AI**：重問後還是無效、API 錯誤（SDK 已自動重試 2 次）、逾時（API 預設 90 秒、本機模型 120 秒）。
    → 這個決策交給 `super.xxx()`，也就是 Forge AI。
 
 每次退回都記在 log 的 `fallback` 欄位，對局摘要會統計次數。一局退回超過 5 次（可以設定），這局就標記為「LLM 駕駛不完整」，比較時預設排除。
@@ -288,7 +275,6 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 | `claude-sonnet-5-5` | $0.58 | $0.88 | $1.60 |
 | `claude-haiku-5-5` | — | 約 $0.05 | — |
 | `ollama`（本機） | $0 | $0 | $0 |
-| `skill`（Claude Code） | 算在訂閱的用量裡 | | |
 
 - 每局第一次寫入快取約 $0.03（Opus），可以忽略。
 - 新輸入的 3,000 token 是大宗：Opus medium 每次約 $0.012 輸入、$0.016 輸出。想省錢優先壓縮盤面描述，其次降 effort。
@@ -302,7 +288,6 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 | Sonnet 5.5 medium | 4～10 秒 | 4～10 分鐘 |
 | Haiku 5.5 | 1～3 秒 | 1～3 分鐘 |
 | Ollama gemma4:26b（RTX 5070 Ti，實測） | 平均 31 秒（12～77 秒） | 實測 31 次決策 16 分鐘 |
-| skill 模式 | 20～40 秒 | 20～50 分鐘 |
 
 - Forge AI 那一方的思考時間每局只有幾秒，可以忽略。
 - 可以同時跑多局：每局一個 Java 行程（約 3 GB RAM），這台電腦能開 4～6 個。API 會受速率限制，本機模型同時只能跑一個請求比較實際。
@@ -327,14 +312,14 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 3. **第一階段決策**：調度、主要動作（含目標）、攻擊、阻擋，加上第 8 節的驗證與退回。
 4. **`claude` 後端**：prompt、提示快取、結構化輸出、費用統計。
 5. 跑 1 局完整對局，檢查 log 和費用估算是否準確。
-6. `ollama` 已完成；`skill`、`human` 後端，以及第二階段決策，原型確認可行後再做。
+6. `ollama` 已完成；`human` 後端，以及第二階段決策，原型確認可行後再做。
 
 預估工作量：步驟 1～5 大約 1～2 天。最大的不確定性在步驟 3 的目標選擇：多目標、有子異能的咒語結構比較複雜，原型先支援常見情況，太複雜的目標選擇直接交給 Forge AI。
 
 ## 12. 需要確認的事
 
 1. **比較實驗的預設模型和 effort**：Opus 5.5 medium（品質優先，每局約 $1.75），還是 Sonnet 5.5 medium（每局約 $0.88）？
-2. **原型的後端**：先做 `claude` 加 `forge`（流程測試），`ollama` 和 `skill` 放第二步？還是原型就要包含其中一個？
+2. **原型的後端**：先做 `claude` 加 `forge`（流程測試），`ollama` 放第二步？還是原型就要包含其中一個？
 3. **第一階段決策範圍**（3.2 節）：調度、主要動作（含目標）、攻擊、阻擋，這樣夠嗎？
 4. **對手回合的停點**（第 4 節）：預設只在回應、對手宣告阻擋後、對手結束步驟問，可以嗎？
 5. **API 認證**：要用 `ant auth login` 還是 `ANTHROPIC_API_KEY`？（用 `ant auth login` 的話，如果 Claude Code 提示自己的 `/login` 快到期，要先重新 `/login`，避免 Claude Code 改用這組 Console 憑證而另外計費。）
@@ -362,14 +347,13 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 - **對打頁**：我方、對手各有一個「駕駛」選單，選 Forge AI 或任何一組 LLM 設定；兩邊都選 LLM 就是 LLM 對 LLM。有 LLM 時一次最多 10 局，進度區即時列出每個決策（選擇、理由、秒數、費用、有沒有被引擎拒絕），可以隨時按「停止」，已經打完的局會保留。
 - **設定 → LLM 駕駛**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／Claude API）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 不經過網頁。
 - **錄製**：LLM 對局一樣用 `ReplayRecorder` 錄完整回放。`--bridge`／`--agent N` 讓指定座位改用 `AgentSeats` 建立的 LLM 控制器。決策寫在結果資料夾的 `decisions.jsonl`，`log_index` 對應回放的 `steps[].i`，`/api/replay` 會把那一局的決策放在 `decisions` 欄位（回放畫面還沒顯示）。
-- **CLI**：`mtgsim pilot` 給兩次 `--seat`（`--seat 0 --seat 1`）時雙方都由 LLM 駕駛，但目前兩邊只能用同一個後端設定。
+- **CLI**：`mtgsim pilot` 只駕駛一個座位（`--seat 0` 或 `--seat 1`），LLM 對 LLM 目前要從網頁開。
 
 雙方都是 LLM 時，每個座位各有一個後端實例（各自的筆記和已知牌），bridge 依決策請求裡的 `seat` 轉給對應的後端。
 
-## 15. skill 模式與匯出分析檔
+## 15. 匯出分析檔
 
-- **skill 模式（選用）**：`SkillBackend`（`src/mtgsim/pilot/skillqueue.py`）把每個決策寫成 `data/pilot-queue/pending/<id>.json`，等 `answers/<id>.json`。Claude Code 用 `.claude/skills/mtg-pilot` 的流程反覆執行 `mtgsim pilot-wait`（印出題目，每局第一題附系統說明和牌表）與 `mtgsim pilot-answer <id> '<JSON>'`。`pilot-answer` 會檢查欄位齊全；引擎拒絕時下一題是同一決策的 `-a2`，附拒絕原因。沒人答題時每題逾時（預設 600 秒）交給 Forge AI。對局結束時 `state.json` 變成 `done`，`pilot-wait` 回傳 exit code 3。
-  - 優點：不需要 API key 或顯示卡，用 Claude Code 自己的額度。缺點：一定要開著 Claude Code 答題，一局約 60 題，每題要一次工具往返。
-  - 2026-12-11 實測：調度、放牌庫底、主要動作、故意答非法 id 後收到拒絕並重問，流程都正常。
+Claude Code 只負責分析（`.claude/skills/deck-analysis`），不駕駛對局。2026-12-11 曾經加過讓 Claude Code 透過檔案佇列答題的 skill 模式駕駛，同一天移除：它不是需要的用途，而且雙方都選它時，同一個 session 會同時看到兩邊的手牌。
+
 - **匯出分析檔**：`src/mtgsim/export.py` 用 viewer 的 `load_replay` 讀回放（錄製器或文字 log 都可以），輸出 Markdown：分析指示 → 牌表 → 勝負表 → LLM 統計 → 每局逐回合（回合開始列生命、雙方手牌、戰場；略過 PHASE／MANA；牌的實體編號和觸發的附加資訊去掉；玩家名換成「我方／對手」），LLM 決策依 `log_index` 插在對應的 log 前。網頁 `GET /api/export/{run}?game=…`，CLI `mtgsim export`。一局約 1–2 萬字。
 

@@ -275,7 +275,7 @@ def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_c
              on_progress: Callable[[str, str], None] = lambda text, status: None) -> dict:
     """產生 AI 分析報告，寫到 <結果>/analysis/ai-report.md。回傳 {path, text, seconds, usage, cost, notes}。"""
     if profile["backend"] not in ("ollama", "claude"):
-        raise ReportError("Claude Code（skill）不能在網頁產生報告：請在 Claude Code 說「分析最新的對局結果」或輸入 /deck-analysis")
+        raise ReportError(f"不支援的後端：{profile['backend']}（只能用本機模型或 Claude API）")
     system = (prompt or "").strip() or DEFAULT_PROMPT
     user, notes = build_input(results, budget_for(profile), cards_cache)
     on_progress("", "送出資料，等模型回應…" + ("（第一次要把模型載入顯示卡）" if profile["backend"] == "ollama" else ""))

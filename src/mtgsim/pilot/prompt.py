@@ -114,7 +114,7 @@ def _is_int(x: Any) -> bool:
 def answer_problem(kind: str, data: dict) -> str | None:
     """檢查回答欄位的型別（跟 ANSWER_SCHEMA 一致）；沒問題回傳 None。
 
-    Claude／Ollama 有 JSON schema 擋著，這裡主要給 skill 模式手寫的答案用：型別錯的答案
+    Claude／Ollama 有 JSON schema 擋著，但輸出被截斷或模型不照 schema 時還是可能型別錯：型別錯的答案
     會讓 Java 端解析失敗，或讓 Gson 把 keep: 1 讀成 false。
     """
     if kind == "mulligan":
