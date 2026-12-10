@@ -5,6 +5,8 @@
 1. **抽牌模擬（goldfish）**：不需要對手，幾秒內跑幾萬局。可以看調度率、上地、顏色到位率、法術力曲線，以及組合技湊齊的機率。
 2. **Forge AI 批次對打**：讓開源引擎 [Forge](https://github.com/Card-Forge/forge) 的內建 AI 用你的牌組自己對打幾百局，統計對每副對手的勝率。規則由 Forge 處理，結果一定合法。
 
+**名稱由來**：Anvil 是鐵砧。Forge 是鍛造爐，牌組就是放在鐵砧上的鐵塊：交給 Forge 反覆敲打幾百、幾千局，把弱點敲出來再修改。專案原本叫 mtgsim，因為 GitHub 上已經有好幾個同名專案，2026 年 12 月改成 DeckAnvil。
+
 ## 安裝
 
 需要 [uv](https://docs.astral.sh/uv/)；要跑 Forge 對打的話，另外需要 Java 17 以上。
