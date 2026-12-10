@@ -27,6 +27,7 @@ from ..export import export_markdown
 from ..pilot import settings as pilot_settings
 from . import recorder
 from .runs import list_runs, load_replay
+from .runs import _safe as safe_run_dir
 
 STATIC = Path(__file__).parent / "static"
 DECK_FOLDERS = ("decks", "gauntlet")
@@ -351,6 +352,31 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             return "Forge AI"
         p = pilot_settings.find_profile(root, pilot_id)
         return f"{p['name']}（{p['model']}）"
+    @app.get("/api/analysis/{run}")
+    def analysis(run: str, refresh: bool = False) -> dict:
+        """對局分析（mtgsim analyze）：結果存在 <結果>/analysis/，log 沒變就直接讀快取。"""
+        from ..analyze import cached_analysis
+
+        try:
+            d = safe_run_dir(results, run)
+        except FileNotFoundError:
+            raise HTTPException(404, "找不到這個結果") from None
+        if not (d / "logs").is_dir():
+            raise HTTPException(400, "對局分析目前只支援 forge-sim 的結果（含 logs/ 文字紀錄）")
+        try:
+            data = cached_analysis(d, user_dir=env.user_dir, forge_dir=env.forge_dir,
+                                   cards_cache=root / "data" / "cache" / "cards.json", refresh=refresh)
+        except (FileNotFoundError, ValueError) as e:
+            raise HTTPException(400, str(e)) from None
+        for deck in data["decks"]:  # 對應到回放頁的局 id：<log 檔名去掉 .log>.<從 0 起算的局號>
+            for g in [*deck.get("key_games", []), *deck.get("games", [])]:
+                ref = g.get("game") or g.get("id")
+                log, _, num = ref.rpartition("#")
+                g["replay"] = f"{Path(log).stem}.{int(num) - 1}"
+        report = d / "analysis" / "claude-report.md"
+        data["claude_report"] = report.read_text(encoding="utf-8") if report.exists() else None
+        data["run"] = run
+        return data
 
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:

@@ -229,6 +229,15 @@ uv run mtgsim analyze results/forge-20261210-211013
 - `games.jsonl`：逐局的結構化資料（先後手、調度、每回合上地、施放、傷害、生命變化、勝因）
 - `key-games/`：幾局代表性對局的精簡紀錄（最快／最長的輸局、差一點贏的輸局、卡地、爆地、最快的贏局），去掉了階段、法術力等雜訊行
 
+### 在網頁上看
+
+`uv run mtgsim viewer` 的「分析」頁會顯示同樣的統計，並加上圖表：對局長度、漏地比例、每輪的平均生命曲線，以及每張牌勝率的信賴區間。每張牌的表格可以點欄位標題排序。
+
+- 「關鍵局與對局列表」的每一局都有「回放」按鈕，會切到「回放」頁打開那一局。對局列表可以篩選，例如只看「卡地」的輸局。
+- 分析結果存在該結果資料夾的 `analysis/`；log 沒有變動就直接讀，不會重算。要強制重算就按「重新分析」。
+- 資料夾裡有 `analysis/claude-report.md` 的話，也會顯示在頁面最下方。
+- 目前只支援 `forge-sim` 的結果（`results/forge-*`）。「對打」頁錄製的 `results/replay-*` 還不能分析。
+
 ### 報告內容
 
 - **總覽**：每組對局的勝率、95% 信賴區間、平均輪數。
@@ -248,7 +257,7 @@ uv run mtgsim analyze results/forge-20261210-211013
 
 ### 讓 Claude 寫分析報告
 
-專案附了一個 Claude Code skill（`.claude/skills/deck-analysis/`）。在 Claude Code 裡說「分析最新的對局結果」或輸入 `/deck-analysis`，Claude 會跑 `mtgsim analyze`、讀統計和關鍵局，寫出 `analysis/claude-report.md`，內容包括輸贏原因、每張牌的評價、換牌建議和驗證用的 `forge-sim` 指令。不需要 API key。
+專案附了一個 Claude Code skill（`.claude/skills/deck-analysis/`）。在 Claude Code 裡說「分析最新的對局結果」或輸入 `/deck-analysis`，Claude 會跑 `mtgsim analyze`、讀統計和關鍵局，寫出 `analysis/claude-report.md`，內容包括輸贏原因、每張牌的評價、換牌建議和驗證用的 `forge-sim` 指令。不需要 API key。寫好的報告也會出現在網頁「分析」頁的最下方。
 
 ## LLM 駕駛（原型）
 
