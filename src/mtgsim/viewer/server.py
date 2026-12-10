@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from ..cards import forge_name
 from ..deck import parse_deck, parse_deck_text
-from ..forge import ForgeEnv, check_deck, forge_card_index
+from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
 from ..scryfall import CardDB, CardNotFound, norm
 from . import recorder
 from .runs import list_runs, load_replay
@@ -25,6 +25,7 @@ STATIC = Path(__file__).parent / "static"
 DECK_FOLDERS = ("decks", "gauntlet")
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 MAX_GAMES = 50
+MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前端過濾
 
 
 class DeckText(BaseModel):
@@ -128,7 +129,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 try:
                     deck = parse_deck(f)
                     out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": deck.name,
-                                "main": deck.main_count, "side": sum(e.count for e in deck.sideboard)})
+                                "main": deck.main_count, "side": sum(e.count for e in deck.sideboard),
+                                "problem": deck_size_problem(deck)})
                 except (OSError, UnicodeDecodeError) as e:
                     out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": f.stem, "error": str(e)})
         return out
@@ -162,6 +164,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             "main": deck.main_count,
             "side": sum(e.count for e in deck.sideboard),
             "unknown": unknown,
+            "problem": deck_size_problem(deck),
             "forge_checked": idx is not None,
             "forge_missing": missing,
             "ai_weak": weak,
@@ -201,16 +204,28 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:
         mine, opp = deck_path(body.mine), deck_path(body.opponent)
+        for rel, p in ((body.mine, mine), (body.opponent, opp)):
+            problem = deck_size_problem(parse_deck(p))
+            if problem:
+                raise HTTPException(400, f"{rel}：{problem}，請先到「牌組」頁修正")
         job = Job(uuid.uuid4().hex[:8], body.games)
         with lock:
             jobs[job.id] = job
 
+        def add_output(*lines: str) -> None:
+            job.output = (job.output + list(lines))[-MAX_OUTPUT_LINES:]
+
         def on_game(g: recorder.RecordedGame) -> None:
             job.done += 1
             job.wins[2 if g.winner is None else g.winner] += 1
+            result = "平手" if g.winner is None else ("我方勝" if g.winner == 0 else "對手勝")
+            add_output(f"[mtgsim] 第 {g.index + 1} 局：{result}，{g.turns} 回合，{g.steps} 步，{g.ms / 1000:.1f} 秒")
+            job.message = "對打中…"
 
         def on_output(line: str) -> None:
-            job.output = (job.output + [line])[-30:]
+            if job.done == 0:
+                job.message = "Forge 啟動中（載入卡牌資料約需 10 秒）…"
+            add_output(line)
 
         def work() -> None:
             try:
@@ -225,7 +240,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
                 job.status = "error"
                 job.message = str(e)
-                job.output = (job.output + traceback.format_exc().splitlines())[-30:]
+                add_output(*traceback.format_exc().splitlines())
 
         threading.Thread(target=work, daemon=True).start()
         return asdict(job)

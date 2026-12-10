@@ -99,12 +99,13 @@ def test_api_runs_replay_cards(client: TestClient):
 
 def test_api_decks_check_and_save(client: TestClient, project: Path):
     decks = client.get("/api/decks").json()
-    assert decks == [{"path": "decks/red.txt", "folder": "decks", "name": "Test Red", "main": 28, "side": 2}]
+    assert decks == [{"path": "decks/red.txt", "folder": "decks", "name": "Test Red", "main": 28, "side": 2,
+                      "problem": "主牌只有 28 張（至少要 40 張）"}]
     assert client.get("/api/decks/decks/red.txt").json()["text"] == ARENA
 
     ok = client.post("/api/decks/check", json={"text": ARENA}).json()
-    assert ok == {"name": "Test Red", "main": 28, "side": 2, "unknown": [], "forge_checked": False,
-                  "forge_missing": [], "ai_weak": []}
+    assert ok == {"name": "Test Red", "main": 28, "side": 2, "unknown": [], "problem": "主牌只有 28 張（至少要 40 張）",
+                  "forge_checked": False, "forge_missing": [], "ai_weak": []}
     bad = client.post("/api/decks/check", json={"text": ARENA + "1 Not A Real Card\n"}).json()
     assert bad["unknown"] == ["Not A Real Card"]
     assert client.post("/api/decks/check", json={"text": "hello"}).status_code == 400
@@ -143,3 +144,37 @@ def test_recorder_progress_and_command(tmp_path: Path):
     cmd = recorder_command(env, tmp_path / "classes", ("a.dck", "b.dck"), tmp_path / "out", 3, 7, 60)
     assert cmd[cmd.index("--games") + 1] == "3" and cmd[cmd.index("--seed") + 1] == "7"
     assert "ReplayRecorder" in cmd and cmd[-1].endswith("b.dck")
+
+
+FULL = ARENA.replace("20 Mountain", "52 Mountain")
+
+
+def test_empty_deck_is_flagged_and_rejected(client: TestClient, project: Path):
+    # 實際踩到的狀況：gauntlet 裡有一個 0 位元組的牌組檔，對手開局就因為抽不到牌判負
+    (project / "gauntlet" / "Name Azorius Control-Nov 13, 2026 .txt").write_text("", encoding="utf-8")
+    (project / "decks" / "red.txt").write_text(FULL, encoding="utf-8")
+    decks = {d["path"]: d for d in client.get("/api/decks").json()}
+    assert decks["decks/red.txt"]["problem"] is None
+    empty = decks["gauntlet/Name Azorius Control-Nov 13, 2026 .txt"]
+    assert empty["main"] == 0 and "沒有任何主牌" in empty["problem"]
+
+    r = client.post("/api/battles", json={"mine": "decks/red.txt",
+                                          "opponent": "gauntlet/Name Azorius Control-Nov 13, 2026 .txt", "games": 1})
+    assert r.status_code == 400 and "沒有任何主牌" in r.json()["detail"]
+    assert client.post("/api/decks/check", json={"text": FULL}).json()["problem"] is None
+
+
+def test_save_never_writes_empty_or_odd_filenames(client: TestClient, project: Path):
+    # 使用者的空檔「Name Azorius Control-Nov 13, 2026 .txt」不是 viewer 產生的：
+    # viewer 存檔一定有主牌、檔名會去掉前後空白，而且 Arena 的 Name 行只會變成牌組名稱
+    before = set((project / "gauntlet").iterdir())
+    for text in ["", "About\nName Azorius Control-Nov 13, 2026\n", "Sideboard\n2 Lightning Strike\n"]:
+        assert client.post("/api/decks", json={"text": text, "folder": "gauntlet"}).status_code == 400
+    assert set((project / "gauntlet").iterdir()) == before
+
+    arena = "About\nName Azorius Control-Nov 13, 2026\n\nDeck\n60 Mountain\n"
+    r = client.post("/api/decks", json={"text": arena, "folder": "gauntlet"}).json()
+    assert r == {"path": "gauntlet/Azorius Control-Nov 13, 2026.txt", "name": "Azorius Control-Nov 13, 2026"}
+    assert (project / r["path"]).read_text(encoding="utf-8") == arena
+    r = client.post("/api/decks", json={"text": arena, "folder": "gauntlet", "filename": "  spaced name  "}).json()
+    assert r["path"] == "gauntlet/spaced name.txt"

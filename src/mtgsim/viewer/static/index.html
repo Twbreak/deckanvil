@@ -60,6 +60,10 @@
       <div id="detail" class="detail">
         <p class="muted small">點一張牌看詳細資料。</p>
       </div>
+      <div class="log-tools">
+        <span class="muted small">步驟 log</span>
+        <button id="log-copy" class="small-btn" title="複製這一局的結果名稱、局號和目前顯示的所有步驟">複製</button>
+      </div>
       <ol id="log" class="log"></ol>
     </aside>
   </section>
@@ -79,6 +83,12 @@
       <div id="battle-status" class="job" hidden>
         <div class="progress"><div id="battle-bar"></div></div>
         <p id="battle-msg"></p>
+        <div class="log-tools">
+          <span class="muted small">進度 log</span>
+          <span id="battle-hidden" class="muted small"></span>
+          <label class="small" title="Forge 啟動時會印出大量無害訊息（例如卡牌沒有歸到系列），預設隱藏"><input type="checkbox" id="battle-show-all"> 顯示全部</label>
+          <button id="battle-copy" class="small-btn" title="依目前的顯示狀態複製整段 log">複製</button>
+        </div>
         <pre id="battle-output" class="output"></pre>
         <button id="battle-view" hidden>觀看回放</button>
       </div>

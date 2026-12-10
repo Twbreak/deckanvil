@@ -122,4 +122,23 @@ function translateLog(kind, text, players) {
   return stripIds(t);
 }
 
-window.LogText = { translateLog, PHASE_ZH, KIND_ZH };
+// Forge 啟動時印出的已知無害訊息：對打進度 log 預設隱藏
+const FORGE_NOISE = [
+  /was not assigned to any set/,
+  /res\/editions\/ folder\.?\s*$/,
+  /^\s*folder\.\s*$/,
+  /^Upcoming set .* dated in the future/,
+  /^Read cards:/,
+  /^Language '.*' loaded/,
+  /\(ThreadUtil first call\)/,
+  /^Error handling registered!?$/,
+  /\[INFO \] GuiBase:/,
+  /Did not have activator set in SpellAbility_Condition/,
+  /^\s*$/,
+];
+
+function isForgeNoise(line) {
+  return FORGE_NOISE.some((re) => re.test(line));
+}
+
+window.LogText = { translateLog, isForgeNoise, PHASE_ZH, KIND_ZH };

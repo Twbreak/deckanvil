@@ -29,3 +29,22 @@ def test_card_script_and_deck_check():
     missing, weak = check_deck(["Island", "Fire // Ice", "Some Combo Piece", "Brand New Card"], index)
     assert missing == ["Brand New Card"]
     assert weak == ["Some Combo Piece"]
+
+
+def test_deck_size_problem_and_install_rejects_empty(tmp_path):
+    import pytest
+
+    from mtgsim.deck import parse_deck_text
+    from mtgsim.forge import ForgeEnv, _install_deck, deck_size_problem
+
+    assert "沒有任何主牌" in deck_size_problem(parse_deck_text(""))
+    assert "沒有任何主牌" in deck_size_problem(parse_deck_text("About\nName X\n\nSideboard\n2 Island\n"))
+    assert deck_size_problem(parse_deck_text("Deck\n30 Island\n")) == "主牌只有 30 張（至少要 40 張）"
+    assert deck_size_problem(parse_deck_text("Deck\n40 Island\n")) is None
+    assert deck_size_problem(parse_deck_text("Commander\n1 Atraxa\nDeck\n99 Island\n")) is None
+
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    env = ForgeEnv(tmp_path / "forge", tmp_path / "user")
+    with pytest.raises(ValueError, match="empty.txt：沒有任何主牌"):
+        _install_deck(empty, env, "Constructed", db=None, used=set(), index={})

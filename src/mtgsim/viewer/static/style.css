@@ -164,6 +164,10 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 #battle-bar { height: 100%; background: var(--accent); width: 0; transition: width 0.3s; }
 .output { font-size: 12px; max-height: 200px; overflow: auto; background: var(--bg); padding: 8px; border-radius: var(--radius); white-space: pre-wrap; }
 .output:empty { display: none; }
+.log-tools { display: flex; align-items: center; gap: 10px; padding: 4px 10px; margin-top: 8px; }
+.side .log-tools { margin-top: 0; border-bottom: 1px solid var(--border); }
+.log-tools .small-btn { margin-left: auto; }
+.small-btn { font-size: 12px; padding: 1px 10px; }
 .deck-editor textarea { width: 100%; height: 360px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .result p, .result div { margin: 6px 0; }
