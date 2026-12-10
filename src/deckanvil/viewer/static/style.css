@@ -107,6 +107,48 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .rg-filter { display: inline-flex; gap: 4px; }
 .rg-filter button { border-radius: 999px; font-size: 13px; padding: 2px 12px; color: var(--muted); }
 .rg-filter button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* 工具列的排序（⇅）和更多動作（⋯）下拉選單 */
+.rg-pop { position: relative; display: inline-flex; }
+.rg-more { margin-left: auto; }
+.rg-icon { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; color: var(--muted); }
+.rg-icon svg { display: block; fill: currentColor; }
+.rg-icon:hover, .rg-icon[aria-expanded="true"] { color: var(--text); }
+#rg-sort-label { font-size: 13px; color: var(--accent); font-weight: 600; }
+#rg-sort-label:empty { display: none; }
+.rg-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 170px; display: flex; flex-direction: column; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); }
+.rg-menu[hidden] { display: none; }
+.rg-more .rg-menu { left: auto; right: 0; }
+.rg-menu button { display: flex; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 6px 10px; border-radius: 6px; white-space: nowrap; }
+.rg-menu button:hover, .rg-menu button:focus-visible { background: var(--accent-bg); outline: none; }
+.rg-menu button .muted { margin-left: auto; padding-left: 16px; }
+.rg-check { width: 1em; color: var(--accent); font-weight: 700; }
+.rg-menu .danger-item { color: var(--err); }
+/* 選取模式 */
+.rg-select { position: sticky; top: 0; z-index: 5; max-width: 1240px; margin: 10px auto 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; background: var(--accent-bg); border: 1px solid var(--accent); border-radius: 8px; font-size: 14px; }
+.rg-select[hidden] { display: none; }
+.selecting-delete .rg-select { background: color-mix(in srgb, var(--err) 10%, var(--surface)); border-color: var(--err); }
+.rg-sel-actions { margin-left: auto; display: inline-flex; gap: 8px; }
+button.danger.solid { background: var(--err); border-color: var(--err); color: #fff; }
+.rg-notice { max-width: 1240px; margin: 10px auto 0; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 13px; }
+.rg-notice.warn { border-color: var(--warn); color: var(--warn); }
+.rg-notice[hidden] { display: none; }
+.rg-flat { margin-top: 14px; }
+.rc-check { display: none; }
+.selecting .rc { user-select: none; }
+.selecting .rc-check { display: grid; place-items: center; position: absolute; top: 8px; left: 8px; z-index: 2; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: rgba(0, 0, 0, 0.45); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4); }
+.selecting .rc.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.selecting .rc.picked .rc-check { background: var(--accent); border-color: var(--accent); }
+.selecting .rc.picked .rc-check::after { content: "✓"; color: #fff; font-size: 13px; font-weight: 700; line-height: 1; }
+.selecting-delete .rc.picked { border-color: var(--err); box-shadow: 0 0 0 2px var(--err); }
+.selecting-delete .rc.picked .rc-check { background: var(--err); border-color: var(--err); }
+/* 確認刪除 */
+.rg-confirm { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 18px 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+.rg-confirm::backdrop { background: rgba(0, 0, 0, 0.45); }
+.rg-confirm h2 { margin: 0 0 6px; font-size: 17px; }
+.rgc-list { list-style: none; margin: 12px 0; padding: 0; max-height: 50vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.rgc-list li { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.rgc-name { font-weight: 600; font-size: 14px; }
+.rgc-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .rg-day-title { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px; }
 .rg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
 .rg-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 64px auto; color: var(--muted); }
@@ -414,6 +456,7 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 
 @media (max-width: 1100px) {
   #tab-replay { grid-template-columns: 180px minmax(0, 1fr); height: auto; }
+  .run-gallery { overflow-y: visible; } /* 整頁一起捲；清單自己捲的話選取列的 sticky 會失效 */
   .side { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); max-height: 50vh; }
   .board { min-height: 70vh; }
   #tab-decks.active { grid-template-columns: 1fr; }

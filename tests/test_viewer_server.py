@@ -1,5 +1,10 @@
 import gzip
+import io
 import json
+import shutil
+import threading
+import urllib.parse
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -274,3 +279,78 @@ def test_job_list_and_ollama_host_must_be_http(client: TestClient):
     assert client.get("/api/jobs").json() == []
     r = client.get("/api/pilot/models", params={"host": "file:///C:/Windows/win.ini"}).json()
     assert r["ollama"]["ok"] is False and "http://" in r["ollama"]["error"]
+
+
+REC, LOG_RUN = "replay-20261210-120000", "forge-20261210-110000"
+
+
+def test_download_runs_zips_result_folders(client: TestClient, project: Path):
+    r = client.post("/api/runs/download", json={"ids": [REC]})
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    assert f"filename*=UTF-8''{REC}.zip" in r.headers["content-disposition"]
+    folder = project / "results" / REC
+    expected = sorted(f"{REC}/{f.relative_to(folder).as_posix()}" for f in folder.rglob("*") if f.is_file())
+    names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
+    assert sorted(names) == expected and f"{REC}/games/game-000.json.gz" in names
+    # 好幾批：每批一個資料夾，重複送的只打包一次
+    r = client.post("/api/runs/download", json={"ids": [REC, LOG_RUN, REC]})
+    names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
+    assert {n.split("/")[0] for n in names} == {REC, LOG_RUN} and len(names) == len(set(names))
+    assert urllib.parse.unquote(r.headers["content-disposition"]).endswith("-2批.zip")
+    # 只能打包 results/ 底下的結果資料夾
+    for bad in (["../decks"], [".."], ["nope"], ["results"]):
+        assert client.post("/api/runs/download", json={"ids": bad}).status_code == 404
+    assert client.post("/api/runs/download", json={"ids": []}).status_code == 422
+
+
+def test_delete_runs_moves_folders_to_trash(client: TestClient, project: Path, monkeypatch):
+    from deckanvil.viewer import server
+
+    trashed = []
+
+    def fake_trash(path: Path) -> None:  # 測試不真的丟進資源回收筒
+        if path.name == "replay-locked":
+            raise OSError("檔案正由另一個程序使用")
+        trashed.append(path.name)
+        shutil.rmtree(path)
+
+    monkeypatch.setattr(server, "trash", fake_trash)
+    for bad in (["../decks"], [".."], ["nope", REC]):  # 有一個找不到就整批都不動
+        assert client.post("/api/runs/delete", json={"ids": bad}).status_code == 404
+    assert trashed == [] and (project / "results" / REC).is_dir()
+
+    assert client.post("/api/runs/delete", json={"ids": [REC]}).json() == {"deleted": [REC], "skipped": []}
+    assert trashed == [REC] and not (project / "results" / REC).exists()
+    assert (project / "results" / LOG_RUN).is_dir() and (project / "decks" / "red.txt").is_file()
+    assert [r["id"] for r in client.get("/api/runs").json()] == [LOG_RUN]
+
+    # 移到資源回收筒失敗（例如檔案被佔用）：回報原因，資料夾留著
+    (project / "results" / "replay-locked" / "games").mkdir(parents=True)
+    r = client.post("/api/runs/delete", json={"ids": ["replay-locked"]}).json()
+    assert r == {"deleted": [], "skipped": [{"id": "replay-locked", "reason": "移到資源回收筒失敗：檔案正由另一個程序使用"}]}
+    assert (project / "results" / "replay-locked").is_dir()
+
+
+def test_delete_skips_run_still_recording(client: TestClient, project: Path, monkeypatch):
+    # 對打錄製中的結果資料夾（名稱結尾是工作 id）不能刪
+    from deckanvil.viewer import recorder, server
+
+    (project / "decks" / "red.txt").write_text(ARENA.replace("20 Mountain", "52 Mountain"), encoding="utf-8")
+    release = threading.Event()
+
+    def slow_record(*a, **k):
+        release.wait(5)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(recorder, "record_games", slow_record)
+    monkeypatch.setattr(server, "trash", lambda path: pytest.fail("錄製中的結果不該被刪"))
+    job = client.post("/api/battles", json={"mine": "decks/red.txt", "opponent": "decks/red.txt", "games": 1}).json()
+    busy = project / "results" / f"replay-20261211-000000-{job['id']}"
+    (busy / "games").mkdir(parents=True)
+    try:
+        r = client.post("/api/runs/delete", json={"ids": [busy.name]}).json()
+        assert r == {"deleted": [], "skipped": [{"id": busy.name, "reason": "還在錄製中"}]}
+        assert busy.is_dir()
+    finally:
+        release.set()
+

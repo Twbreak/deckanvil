@@ -25,6 +25,13 @@
     <!-- 結果列表：進回放頁先看到這裡，點一張卡片進入回放 -->
     <div id="run-gallery" class="run-gallery">
       <div class="rg-bar">
+        <div class="rg-pop">
+          <button id="rg-sort" type="button" class="rg-icon" aria-haspopup="menu" aria-expanded="false" aria-controls="rg-sort-menu">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4.5 13V3M2 5.5 4.5 3 7 5.5M11.5 3v10M9 10.5l2.5 2.5 2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="rg-sort-label"></span>
+          </button>
+          <div id="rg-sort-menu" class="rg-menu" role="menu" aria-label="排序方式" hidden></div>
+        </div>
         <input id="rg-search" type="search" placeholder="搜尋牌組名稱" aria-label="搜尋牌組名稱">
         <div class="rg-filter" role="group" aria-label="結果種類">
           <button type="button" data-kind="" aria-pressed="true">全部</button>
@@ -32,7 +39,26 @@
           <button type="button" data-kind="forge-log" aria-pressed="false" title="deckanvil forge-sim 的文字 log，盤面是近似重建">文字 log</button>
         </div>
         <span id="rg-count" class="muted small"></span>
+        <div class="rg-pop rg-more">
+          <button id="rg-more" type="button" class="rg-icon" aria-haspopup="menu" aria-expanded="false" aria-controls="rg-more-menu" aria-label="更多動作：下載、刪除" title="下載、刪除">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>
+          </button>
+          <div id="rg-more-menu" class="rg-menu" role="menu" aria-label="更多動作" hidden>
+            <button type="button" role="menuitem" data-mode="download">下載…<span class="muted small">打包成 zip</span></button>
+            <button type="button" role="menuitem" data-mode="delete" class="danger-item">刪除…<span class="muted small">移到資源回收筒</span></button>
+          </div>
+        </div>
       </div>
+      <!-- 選取模式：⋯ 選單選了下載或刪除之後出現，點卡片勾選要處理的結果 -->
+      <div id="rg-select" class="rg-select" hidden>
+        <span id="rg-sel-text"></span>
+        <button id="rg-sel-all" type="button" class="link"></button>
+        <span class="rg-sel-actions">
+          <button id="rg-sel-cancel" type="button">取消</button>
+          <button id="rg-sel-go" type="button" class="primary"></button>
+        </span>
+      </div>
+      <div id="rg-notice" class="rg-notice" role="status" hidden></div>
       <div id="rg-list" class="rg-list"><p class="empty">讀取中…</p></div>
     </div>
 
@@ -355,6 +381,17 @@ Sideboard
     </div>
   </section>
 </main>
+
+<!-- 回放頁：確認刪除結果 -->
+<dialog id="rg-confirm" class="rg-confirm" aria-labelledby="rgc-title">
+  <h2 id="rgc-title">刪除結果？</h2>
+  <p class="muted small">結果資料夾會移到資源回收筒，刪錯可以從資源回收筒還原。還在錄製中、或正在產生 AI 分析報告的結果會跳過。</p>
+  <ul id="rgc-list" class="rgc-list"></ul>
+  <div class="rgc-actions">
+    <button type="button" id="rgc-cancel">取消</button>
+    <button type="button" id="rgc-ok" class="danger solid">移到資源回收筒</button>
+  </div>
+</dialog>
 
 <!-- 對打頁：選牌組 -->
 <dialog id="deck-picker" class="deck-picker" aria-labelledby="dp-title">

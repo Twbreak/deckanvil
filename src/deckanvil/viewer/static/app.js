@@ -453,6 +453,261 @@ async function loadRuns(selectId) {
 
 const rgFilter = { q: "", kind: "" };
 
+// 排序：照時間排時分「今天／昨天」；其他排法會打散日期，就排成一整片。
+// 清單本來就是新的在前，sort 是穩定排序，同分的維持新的在前
+const RG_SORTS = [
+  { id: "new", label: "最新的在前", days: true },
+  { id: "old", label: "最舊的在前", days: true, cmp: (a, b) => (a.run.created || "").localeCompare(b.run.created || "") },
+  { id: "win-desc", label: "勝率高到低", cmp: (a, b) => byWinRate(a, b, -1) },
+  { id: "win-asc", label: "勝率低到高", cmp: (a, b) => byWinRate(a, b, 1) },
+  { id: "games", label: "局數多到少", cmp: (a, b) => b.p.games - a.p.games },
+  { id: "name", label: "牌組名稱", cmp: (a, b) => byName(a.p.players[0], b.p.players[0]) || byName(a.p.players[1], b.p.players[1]) },
+];
+let rgSort = RG_SORTS.find((s) => s.id === store("deckanvil.rgSort")) || RG_SORTS[0];
+
+// 我方勝率：平手不算；沒有分出勝負的（例如中途停止）不管哪個方向都排最後
+function winRate(p) {
+  const n = p.wins + p.losses;
+  return n ? p.wins / n : null;
+}
+function byWinRate(a, b, dir) {
+  const x = winRate(a.p);
+  const y = winRate(b.p);
+  if (x === null || y === null) return (x === null) - (y === null);
+  return (x - y) * dir;
+}
+const byName = (a, b) => (a || "").localeCompare(b || "", "zh-Hant", { numeric: true, sensitivity: "base" });
+
+function renderSortMenu() {
+  $("#rg-sort-menu").replaceChildren(
+    ...RG_SORTS.map((s) =>
+      el(
+        "button",
+        {
+          type: "button",
+          role: "menuitemradio",
+          "aria-checked": String(s === rgSort),
+          onclick: () => {
+            rgSort = s;
+            store("deckanvil.rgSort", s.id);
+            closeMenus();
+            renderSortMenu();
+            renderGallery();
+          },
+        },
+        el("span", { class: "rg-check", "aria-hidden": "true", text: s === rgSort ? "✓" : "" }),
+        s.label,
+      ),
+    ),
+  );
+  // 不是預設排法時，按鈕旁邊寫出目前的排法，才不會以為清單是照時間排
+  $("#rg-sort-label").textContent = rgSort === RG_SORTS[0] ? "" : rgSort.label;
+  $("#rg-sort").title = `排序：${rgSort.label}`;
+  $("#rg-sort").setAttribute("aria-label", `排序：${rgSort.label}`);
+}
+
+// 工具列的下拉選單（排序、⋯）：點按鈕開關，點外面、按 Esc 或選了項目就關
+function closeMenus() {
+  document.querySelectorAll(".rg-menu").forEach((m) => (m.hidden = true));
+  document.querySelectorAll(".rg-icon[aria-expanded]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+}
+function setupMenu(btn, menu) {
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = menu.hidden;
+    closeMenus();
+    if (!open) return;
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    (menu.querySelector('[aria-checked="true"]') || menu.querySelector("button"))?.focus();
+  });
+  menu.addEventListener("keydown", (e) => {
+    const items = [...menu.querySelectorAll("button")];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+    } else if (e.key === "Escape") {
+      e.stopPropagation();
+      closeMenus();
+      btn.focus();
+    } else if (e.key === "Tab") closeMenus();
+  });
+}
+setupMenu($("#rg-sort"), $("#rg-sort-menu"));
+setupMenu($("#rg-more"), $("#rg-more-menu"));
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".rg-pop")) closeMenus();
+});
+renderSortMenu();
+
+// 選取模式：⋯ 選單選了下載或刪除之後，點卡片改成勾選（不會打開回放）。
+// 下載和刪除都是整個結果資料夾，所以單位是「批」：forge-sim 一批有好幾組對戰時，勾一張會連同這批的其他卡一起勾
+const rgSel = { mode: null, ids: new Set(), anchor: null };
+const RG_MODES = {
+  download: { hint: "點卡片選擇要下載的結果", go: (n) => `下載 ${n} 批`, cls: "primary", run: downloadSelected },
+  delete: { hint: "點卡片選擇要刪除的結果", go: (n) => `刪除 ${n} 批`, cls: "danger solid", run: confirmDelete },
+};
+
+document.querySelectorAll("#rg-more-menu [data-mode]").forEach((b) =>
+  b.addEventListener("click", () => {
+    closeMenus();
+    startSelect(b.dataset.mode);
+  }),
+);
+
+function startSelect(mode) {
+  rgSel.mode = mode;
+  rgSel.ids.clear();
+  rgSel.anchor = null;
+  const g = $("#run-gallery");
+  g.classList.add("selecting");
+  g.classList.toggle("selecting-delete", mode === "delete");
+  $("#rg-select").hidden = false;
+  renderGallery();
+}
+
+function endSelect() {
+  rgSel.mode = null;
+  rgSel.ids.clear();
+  $("#run-gallery").classList.remove("selecting", "selecting-delete");
+  $("#rg-select").hidden = true;
+  renderGallery();
+}
+
+// 目前畫面上的結果（照顯示順序，同一批只算一次）
+const visibleRunIds = () => [...new Set([...document.querySelectorAll("#rg-list .rc")].map((c) => c.dataset.run))];
+
+// range：按住 Shift 點，從上一次點的那張到這張整段一起勾（或一起取消）
+function toggleRun(id, range = false) {
+  const on = !rgSel.ids.has(id);
+  let ids = [id];
+  if (range && rgSel.anchor) {
+    const order = visibleRunIds();
+    const a = order.indexOf(rgSel.anchor);
+    const b = order.indexOf(id);
+    if (a >= 0 && b >= 0) ids = order.slice(Math.min(a, b), Math.max(a, b) + 1);
+  }
+  for (const x of ids) on ? rgSel.ids.add(x) : rgSel.ids.delete(x);
+  rgSel.anchor = id;
+  syncSelection();
+}
+
+function syncSelection() {
+  const m = RG_MODES[rgSel.mode];
+  if (!m) return;
+  for (const id of rgSel.ids) if (!runs.some((r) => r.id === id)) rgSel.ids.delete(id); // 已經不在了（被刪掉）
+  for (const c of document.querySelectorAll("#rg-list .rc")) {
+    const on = rgSel.ids.has(c.dataset.run);
+    c.classList.toggle("picked", on);
+    c.setAttribute("aria-pressed", String(on));
+  }
+  const n = rgSel.ids.size;
+  const visible = visibleRunIds();
+  const pairs = runs.filter((r) => rgSel.ids.has(r.id)).reduce((k, r) => k + r.pairings.length, 0);
+  const hidden = n - visible.filter((id) => rgSel.ids.has(id)).length;
+  const notes = [pairs > n ? `${pairs} 組對戰` : "", hidden ? `${hidden} 批不在目前顯示的結果裡` : ""].filter(Boolean);
+  $("#rg-sel-text").textContent = n ? `已選 ${n} 批${notes.length ? `（${notes.join("，")}）` : ""}` : m.hint;
+  const all = visible.length > 0 && visible.every((id) => rgSel.ids.has(id));
+  const selAll = $("#rg-sel-all");
+  selAll.hidden = !visible.length;
+  selAll.textContent = all ? "取消全選" : "全選目前顯示的";
+  const go = $("#rg-sel-go");
+  go.className = m.cls;
+  go.textContent = m.go(n);
+  go.disabled = !n;
+}
+
+$("#rg-sel-all").addEventListener("click", () => {
+  const visible = visibleRunIds();
+  const all = visible.every((id) => rgSel.ids.has(id));
+  for (const id of visible) all ? rgSel.ids.delete(id) : rgSel.ids.add(id);
+  syncSelection();
+});
+$("#rg-sel-cancel").addEventListener("click", endSelect);
+$("#rg-sel-go").addEventListener("click", () => RG_MODES[rgSel.mode]?.run());
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !rgSel.mode || !browsing() || document.querySelector("dialog[open]")) return;
+  if (!$("#rg-sort-menu").hidden || !$("#rg-more-menu").hidden) return closeMenus();
+  endSelect();
+});
+
+let rgNoticeTimer = null;
+function rgNotice(text, warn = false) {
+  const n = $("#rg-notice");
+  n.textContent = text;
+  n.classList.toggle("warn", warn);
+  n.hidden = false;
+  clearTimeout(rgNoticeTimer);
+  rgNoticeTimer = setTimeout(() => (n.hidden = true), warn ? 15000 : 6000);
+}
+
+async function downloadSelected() {
+  const ids = [...rgSel.ids];
+  const go = $("#rg-sel-go");
+  go.disabled = true;
+  go.textContent = "打包中…";
+  try {
+    const res = await fetch("/api/runs/download", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(typeof d.detail === "string" ? d.detail : `${res.status} ${res.statusText}`);
+    }
+    const blob = await res.blob();
+    const quoted = (res.headers.get("Content-Disposition") || "").match(/filename\*=UTF-8''([^;]+)/)?.[1];
+    const name = quoted ? decodeURIComponent(quoted) : "deckanvil-results.zip";
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    endSelect();
+    rgNotice(`已下載 ${ids.length} 批：${name}`);
+  } catch (e) {
+    rgNotice("下載失敗：" + e.message, true);
+    syncSelection();
+  }
+}
+
+function confirmDelete() {
+  const chosen = runs.filter((r) => rgSel.ids.has(r.id));
+  $("#rgc-title").textContent = `刪除 ${chosen.length} 批結果？`;
+  $("#rgc-list").replaceChildren(
+    ...chosen.map((r) =>
+      el(
+        "li",
+        {},
+        el("span", { class: "rgc-name", text: r.pairings.map(pairingTitle).join("、") || r.id }),
+        el("span", { class: "muted small", text: [`${dayLabel(r.created)} ${timeLabel(r.created)}`.trim(), `${r.games.length} 局`, r.id].join("・") }),
+      ),
+    ),
+  );
+  $("#rg-confirm").showModal();
+  $("#rgc-cancel").focus(); // 預設停在「取消」，不小心按 Enter 不會刪掉
+}
+
+$("#rgc-cancel").addEventListener("click", () => $("#rg-confirm").close());
+$("#rgc-ok").addEventListener("click", async () => {
+  const ok = $("#rgc-ok");
+  ok.disabled = true;
+  ok.textContent = "刪除中…";
+  try {
+    const r = await api("/api/runs/delete", { method: "POST", body: { ids: [...rgSel.ids] } });
+    $("#rg-confirm").close();
+    endSelect();
+    await loadRuns();
+    const msg = [r.deleted.length ? `已把 ${r.deleted.length} 批移到資源回收筒` : "", ...r.skipped.map((s) => `${s.id} 沒有刪：${s.reason}`)];
+    rgNotice(msg.filter(Boolean).join("；"), r.skipped.length > 0);
+  } catch (e) {
+    $("#rg-confirm").close();
+    rgNotice("刪除失敗：" + e.message, true);
+  } finally {
+    ok.disabled = false;
+    ok.textContent = "移到資源回收筒";
+  }
+});
+
 $("#rg-search").addEventListener("input", (e) => {
   rgFilter.q = e.target.value;
   renderGallery();
@@ -559,7 +814,8 @@ function runTags(run) {
 }
 
 function runCard({ run, p, i }) {
-  const open = () => enterRun(run.id, i, true);
+  // 選取模式時點卡片是勾選，按住 Shift 可以一次勾一段
+  const open = (e) => (rgSel.mode ? toggleRun(run.id, e.shiftKey) : enterRun(run.id, i, true));
   return el(
     "div",
     {
@@ -572,11 +828,19 @@ function runCard({ run, p, i }) {
       onkeydown: (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          open();
+          open(e);
         }
       },
     },
-    el("div", { class: "rc-cover" }, coverTile(p.decks[0], 0), coverTile(p.decks[1], 1), el("span", { class: "rc-vs", text: "vs" })),
+    // 結果卡片整張是按鈕，封面不跳卡圖預覽（滑過清單時一直跳出來會干擾）
+    el(
+      "div",
+      { class: "rc-cover" },
+      coverTile(p.decks[0], 0, { preview: false }),
+      coverTile(p.decks[1], 1, { preview: false }),
+      el("span", { class: "rc-vs", text: "vs" }),
+      el("span", { class: "rc-check", "aria-hidden": "true" }),
+    ),
     el(
       "div",
       { class: "rc-body" },
@@ -619,19 +883,26 @@ function renderGallery(scrollToLast = false) {
   $("#rg-count").textContent = items.length === total ? `${total} 組對戰` : `${items.length}／${total} 組對戰`;
   if (!items.length) {
     list.replaceChildren(el("p", { class: "empty", text: "沒有符合的結果。" }));
+    syncSelection();
     return;
   }
-  const days = [];
-  for (const it of items) {
-    const day = dayLabel(it.run.created);
-    if (days.at(-1)?.day !== day) days.push({ day, items: [] });
-    days.at(-1).items.push(it);
+  if (rgSort.cmp) items.sort(rgSort.cmp);
+  if (rgSort.days) {
+    const days = [];
+    for (const it of items) {
+      const day = dayLabel(it.run.created);
+      if (days.at(-1)?.day !== day) days.push({ day, items: [] });
+      days.at(-1).items.push(it);
+    }
+    list.replaceChildren(
+      ...days.map((d) =>
+        el("section", { class: "rg-day" }, el("h3", { class: "rg-day-title", text: d.day }), el("div", { class: "rg-grid" }, ...d.items.map(runCard))),
+      ),
+    );
+  } else {
+    list.replaceChildren(el("div", { class: "rg-grid rg-flat" }, ...items.map(runCard)));
   }
-  list.replaceChildren(
-    ...days.map((d) =>
-      el("section", { class: "rg-day" }, el("h3", { class: "rg-day-title", text: d.day }), el("div", { class: "rg-grid" }, ...d.items.map(runCard))),
-    ),
-  );
+  syncSelection();
   if (scrollToLast) list.querySelector(".rc.last")?.scrollIntoView({ block: "nearest" });
 }
 
@@ -700,7 +971,7 @@ function renderRunHead() {
     return;
   }
   head.replaceChildren(
-    el("div", { class: "rh-cover" }, coverTile(p.decks[0], 0), coverTile(p.decks[1], 1)),
+    el("div", { class: "rh-cover" }, coverTile(p.decks[0], 0, { preview: false }), coverTile(p.decks[1], 1, { preview: false })),
     el("div", { class: "rh-names" }, deckLabel(p, 0), el("span", { class: "rh-vs muted", text: "vs" }), deckLabel(p, 1)),
     wlBar(p),
     el("div", { class: "rh-record", text: recordText(p) }),

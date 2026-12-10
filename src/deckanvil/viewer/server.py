@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import re
 import threading
 import time
@@ -11,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -111,6 +113,17 @@ class SaveDeck(BaseModel):
 class DeckCover(BaseModel):
     deck: str = Field(min_length=1, max_length=200)  # 牌組名稱（牌表的 Name）
     card: str | None = Field(None, max_length=200)  # None＝改回自動挑選
+
+
+class RunIds(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+
+
+def trash(path: Path) -> None:
+    """把結果資料夾移到資源回收筒（刪錯可以還原）；測試會換掉這個函式，不真的丟進回收筒。"""
+    from send2trash import send2trash
+
+    send2trash(str(path))
 
 
 class BattleRequest(BaseModel):
@@ -499,6 +512,58 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         quoted = urllib.parse.quote(name)
         return Response(text, media_type="text/markdown; charset=utf-8",
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
+
+    def run_dirs(ids: list[str]) -> list[Path]:
+        """網頁送來的結果 id → 結果資料夾（只能是 results/ 底下的一層），重複的只算一次。"""
+        out: list[Path] = []
+        for run in dict.fromkeys(ids):
+            try:
+                out.append(safe_run_dir(results, run))
+            except FileNotFoundError:
+                raise HTTPException(404, f"找不到這個結果：{run}") from None
+        return out
+
+    def run_busy(run: str) -> str | None:
+        """還在寫入的結果不能刪：對打錄製中（資料夾名稱結尾是工作 id），或正在產生 AI 分析報告。"""
+        with lock:
+            recording = any(j.status == "running" and run.endswith(f"-{j.id}") for j in jobs.values())
+        if recording:
+            return "還在錄製中"
+        if report_jobs.get(run, {}).get("status") == "running":
+            return "正在產生 AI 分析報告"
+        return None
+
+    @app.post("/api/runs/download")
+    def download_runs(body: RunIds) -> Response:
+        """把選到的結果資料夾打包成一個 zip；解壓後放回別台電腦的 results/ 就能看。
+        用 POST 送 id 清單：結果很多時放在網址裡會太長。"""
+        dirs = run_dirs(body.ids)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for d in dirs:
+                for f in sorted(d.rglob("*")):
+                    if f.is_file():
+                        z.write(f, f"{d.name}/{f.relative_to(d).as_posix()}")
+        name = f"{dirs[0].name}.zip" if len(dirs) == 1 else f"deckanvil-results-{_stamp()}-{len(dirs)}批.zip"
+        quoted = urllib.parse.quote(name)
+        return Response(buf.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
+
+    @app.post("/api/runs/delete")
+    def delete_runs(body: RunIds) -> dict:
+        """把結果資料夾移到資源回收筒。還在寫入的跳過，回報哪些刪了、哪些沒刪和原因。"""
+        deleted, skipped = [], []
+        for d in run_dirs(body.ids):
+            reason = run_busy(d.name)
+            if reason is None:
+                try:
+                    trash(d)
+                    deleted.append(d.name)
+                    continue
+                except OSError as e:
+                    reason = f"移到資源回收筒失敗：{e}"
+            skipped.append({"id": d.name, "reason": reason})
+        return {"deleted": deleted, "skipped": skipped}
 
     @app.get("/api/replay/{run}/{game}")
     def replay(run: str, game: str) -> dict:
