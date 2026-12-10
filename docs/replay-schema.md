@@ -1,9 +1,9 @@
-# 回放 JSON 格式（`mtgsim-replay/1`）
+# 回放 JSON 格式（`deckanvil-replay/1`）
 
 viewer 回放的一局就是一份 JSON。目前有兩個產生來源：
 
 - `tools/forge-events` 錄製器：`results/replay-*/games/game-XXX.json.gz`，盤面完整。
-- `src/mtgsim/viewer/textlog.py`：讀取時才從 forge-sim 的文字 log 轉換，盤面是近似的。
+- `src/deckanvil/viewer/textlog.py`：讀取時才從 forge-sim 的文字 log 轉換，盤面是近似的。
 
 其他工具（例如之後的「Agent 打牌」）只要輸出同樣的格式，就能直接用 viewer 回放。
 
@@ -18,7 +18,7 @@ viewer 回放的一局就是一份 JSON。目前有兩個產生來源：
 
 ```jsonc
 {
-  "schema": "mtgsim-replay/1",
+  "schema": "deckanvil-replay/1",
   "source": "forge-events",      // 產生來源：forge-events／forge-log／其他工具自訂
   "approximate": false,          // true 表示盤面是推測的，viewer 會顯示提示
   "game": 0,                     // 這批對局裡的第幾局（從 0 開始）
@@ -128,4 +128,5 @@ viewer 回放的一局就是一份 JSON。目前有兩個產生來源：
 ## 版本規則
 
 - 新增選填欄位不必升級版本，讀取端要忽略不認得的欄位。
-- 改變既有欄位的意義或刪除欄位時，`schema` 要改成 `mtgsim-replay/2`。
+- 改變既有欄位的意義或刪除欄位時，`schema` 要改成 `deckanvil-replay/2`。
+- 專案改名前（mtgsim）錄的回放寫的是 `mtgsim-replay/1`，內容和 `deckanvil-replay/1` 完全相同，viewer 照樣讀。

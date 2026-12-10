@@ -286,7 +286,7 @@ def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_c
     text = out["text"].strip()
     if not text:
         raise ReportError("模型沒有寫出任何內容（可能是 context 不夠或輸出被截斷），可以換一個模型或調大 Context 長度再試")
-    meta = (f"<!-- mtgsim AI 分析報告｜{profile['name']}（{profile['model']}）｜"
+    meta = (f"<!-- DeckAnvil AI 分析報告｜{profile['name']}（{profile['model']}）｜"
             f"{dt.datetime.now():%Y-%m-%d %H:%M}｜{seconds:.0f} 秒"
             + (f"｜${out['cost']:.3f}" if out["cost"] else "") + " -->")
     path = results / "analysis" / "ai-report.md"

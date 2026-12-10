@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from mtgsim.analyze import (
+from deckanvil.analyze import (
     analyze_results,
     find_game,
     idle_turns,
@@ -12,7 +12,7 @@ from mtgsim.analyze import (
     life_by_round,
     write_outputs,
 )
-from mtgsim.forgelog import condensed_game, parse_log
+from deckanvil.forgelog import condensed_game, parse_log
 
 # 牌組名稱故意帶 $ 和括號；A 的牌編號 1–6，B 的牌 7–12，衍生物從 100 起
 A = "$5 Red (test)"
@@ -95,11 +95,11 @@ def make_log(tmp: Path, games: str = GAME1 + GAME2) -> Path:
     (results / "logs").mkdir(parents=True)
     user = tmp / "forge-user" / "decks" / "constructed"
     user.mkdir(parents=True)
-    (user / "mtgsim_a.dck").write_text(DECK_A, encoding="utf-8")
-    (user / "mtgsim_b.dck").write_text(DECK_B, encoding="utf-8")
-    header = (f"$ java -jar forge.jar sim -d mtgsim_a.dck mtgsim_b.dck -n 2 -f Constructed\n\n"
+    (user / "deckanvil_a.dck").write_text(DECK_A, encoding="utf-8")
+    (user / "deckanvil_b.dck").write_text(DECK_B, encoding="utf-8")
+    header = (f"$ java -jar forge.jar sim -d deckanvil_a.dck deckanvil_b.dck -n 2 -f Constructed\n\n"
               f"Simulation mode\n{P1} vs {P2} - two games of Constructed\n")
-    log = results / "logs" / "mtgsim_a__vs__mtgsim_b__000.log"
+    log = results / "logs" / "deckanvil_a__vs__deckanvil_b__000.log"
     log.write_text(header + games + "\n\n===== stderr（exit code 0）=====\n", encoding="utf-8")
     return log
 
@@ -152,7 +152,7 @@ Game Result: Game 2 ended in 800 ms. {P1} has won!
 
 
 def test_screw_and_flood():
-    from mtgsim.forgelog import Cast, Game
+    from deckanvil.forgelog import Cast, Game
 
     g = Game("x.log", 1, [A, B])
     g.lands = [[1, 1, 0, 1, 1, 1], [1, 1, 1]]
@@ -231,13 +231,13 @@ def test_same_name_decks_from_different_files_stay_separate(tmp_path):
     # 同一副牌的兩個版本都叫 Blue Wall (test)，分別在兩個 log 檔：分析時要分成兩組對手
     log = make_log(tmp_path)
     text = log.read_text(encoding="utf-8")
-    (tmp_path / "forge-user" / "decks" / "constructed" / "mtgsim_b2.dck").write_text(DECK_B, encoding="utf-8")
-    log.with_name("mtgsim_a__vs__mtgsim_b2__001.log").write_text(
-        text.replace("mtgsim_b.dck", "mtgsim_b2.dck"), encoding="utf-8")
+    (tmp_path / "forge-user" / "decks" / "constructed" / "deckanvil_b2.dck").write_text(DECK_B, encoding="utf-8")
+    log.with_name("deckanvil_a__vs__deckanvil_b2__001.log").write_text(
+        text.replace("deckanvil_b.dck", "deckanvil_b2.dck"), encoding="utf-8")
     reports, _ = analyze_results(tmp_path / "forge-test", user_dir=tmp_path / "forge-user")
     assert len(reports) == 1
     opps = {m["opponent"] for m in reports[0].matchups}
-    assert opps == {f"{B}（mtgsim_b）", f"{B}（mtgsim_b2）"}
+    assert opps == {f"{B}（deckanvil_b）", f"{B}（deckanvil_b2）"}
     assert all(m["games"] == 2 for m in reports[0].matchups)
 
 
@@ -246,20 +246,20 @@ def test_results_copy_of_dck_wins_over_forge_user(tmp_path):
     make_log(tmp_path)
     results = tmp_path / "forge-test"
     (results / "decks").mkdir()
-    (results / "decks" / "mtgsim_a.dck").write_text(DECK_A, encoding="utf-8")
-    (tmp_path / "forge-user" / "decks" / "constructed" / "mtgsim_a.dck").write_text(
+    (results / "decks" / "deckanvil_a.dck").write_text(DECK_A, encoding="utf-8")
+    (tmp_path / "forge-user" / "decks" / "constructed" / "deckanvil_a.dck").write_text(
         DECK_A.replace("1 Never Cast", "1 Never Cast\n1 New Card"), encoding="utf-8")
     reports, _ = analyze_results(results, user_dir=tmp_path / "forge-user")
     assert "New Card" not in [e.name for e in reports[0].deck.main]
 
 
 def test_non_ascii_names_get_distinct_file_names():
-    from mtgsim.analyze import _slug
-    from mtgsim.forge import dck_filename
+    from deckanvil.analyze import _slug
+    from deckanvil.forge import dck_filename
 
     used: set[str] = set()
     a, b = dck_filename("單藍城鎮", used), dck_filename("紅單快攻", used)
-    assert a != b and a.startswith("mtgsim_deck_") and a.isascii()
+    assert a != b and a.startswith("deckanvil_deck_") and a.isascii()
     assert dck_filename("單藍城鎮", set()) == a  # 每次對打都是同一個檔名
-    assert dck_filename("example-mono-red", set()) == "mtgsim_example-mono-red.dck"  # 英數字檔名不變
+    assert dck_filename("example-mono-red", set()) == "deckanvil_example-mono-red.dck"  # 英數字檔名不變
     assert _slug("單藍城鎮") != _slug("紅單快攻") and _slug("Mono Red") == "mono-red"

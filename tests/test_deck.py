@@ -1,4 +1,4 @@
-from mtgsim.deck import parse_deck_text, to_dck_text
+from deckanvil.deck import parse_deck_text, to_dck_text
 
 
 def test_arena_export():

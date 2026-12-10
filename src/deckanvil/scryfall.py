@@ -14,7 +14,7 @@ from pathlib import Path
 
 API = "https://api.scryfall.com"
 # Scryfall 要求帶 User-Agent 和 Accept；這裡只放工具名稱，不放個人資訊
-HEADERS = {"User-Agent": "mtgsim/0.1", "Accept": "application/json"}
+HEADERS = {"User-Agent": "deckanvil/0.1", "Accept": "application/json"}
 DEFAULT_CACHE = Path("data/cache/cards.json")
 
 _CARD_FIELDS = (

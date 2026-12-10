@@ -1,4 +1,4 @@
-from mtgsim.mana import parse_cost, pay
+from deckanvil.mana import parse_cost, pay
 
 W, U, R = (frozenset(c) for c in "WUR")
 WU = frozenset("WU")
@@ -37,7 +37,7 @@ def test_colorless_pip_needs_colorless_source():
 
 
 def test_filter_land_only_counts_free_colors():
-    from mtgsim.cards import build_card
+    from deckanvil.cards import build_card
 
     capital = {
         "name": "Capital City",

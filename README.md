@@ -1,4 +1,4 @@
-# mtgsim：MTG 牌組驗證工具
+# DeckAnvil：MTG 牌組驗證工具
 
 用兩種方式驗證自己組的牌組，都不需要 LLM：
 
@@ -43,13 +43,13 @@ Sideboard
 把 Arena 或純文字牌表轉成 Forge 格式：
 
 ```powershell
-uv run mtgsim convert decks/my-deck.txt
+uv run deckanvil convert decks/my-deck.txt
 ```
 
 ## 抽牌模擬
 
 ```powershell
-uv run mtgsim goldfish decks/example-mono-red.txt
+uv run deckanvil goldfish decks/example-mono-red.txt
 ```
 
 | 參數 | 說明 |
@@ -64,7 +64,7 @@ uv run mtgsim goldfish decks/example-mono-red.txt
 範例：檢查組合技第幾回合能湊齊。
 
 ```powershell
-uv run mtgsim goldfish decks/combo.dck --need "Thassa's Oracle+Demonic Consultation|Tainted Pact"
+uv run deckanvil goldfish decks/combo.dck --need "Thassa's Oracle+Demonic Consultation|Tainted Pact"
 ```
 
 ### 輸出怎麼看
@@ -96,13 +96,13 @@ uv run mtgsim goldfish decks/combo.dck --need "Thassa's Oracle+Demonic Consultat
 2. 執行設定。這一步會產生 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在專案內的 `forge-user/`，不會寫到 `%APPDATA%`。
 
 ```powershell
-uv run mtgsim forge-setup
+uv run deckanvil forge-setup
 ```
 
 ### 跑對打
 
 ```powershell
-uv run mtgsim forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
+uv run deckanvil forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
 ```
 
 你只需要提供 Arena 格式的 `.txt`。每次執行時，程式會自動做以下幾件事：
@@ -143,7 +143,7 @@ uv run mtgsim forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
    - 正式版大約每 1～2 個月一版。
    - `daily-snapshots` 是每日建置，新系列的牌會最早出現在這裡，但比較不穩定。
 2. 刪掉舊的 `forge/`，把新版解壓縮到 `forge/`。
-3. 重新執行 `uv run mtgsim forge-setup`。設定檔放在 `forge/` 裡面，換版本時會跟著被刪掉。
+3. 重新執行 `uv run deckanvil forge-setup`。設定檔放在 `forge/` 裡面，換版本時會跟著被刪掉。
 
 升級後不需要其他動作：
 
@@ -164,7 +164,7 @@ uv run mtgsim forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
 本機網頁，可以貼上牌表、讓兩副牌組對打，再逐步回放每一局：
 
 ```powershell
-uv run mtgsim viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
+uv run deckanvil viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
 ```
 
 會自動開啟 <http://127.0.0.1:8765/>。加上 `--no-browser` 就不會自動開瀏覽器，`--port` 可以換連接埠。網頁有三個分頁：
@@ -173,7 +173,7 @@ uv run mtgsim viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-t
   - 檢查後下方用卡圖列出牌組組成：依指揮官、生物、鵬洛客、瞬間・巫術、其他、地、備牌分組，標出張數和有問題的牌，旁邊有法術力曲線。
   - 代表牌（回放頁結果卡片的封面）預設自動挑，也可以在組成圖的牌上按「設為代表牌」手動指定，按「改回自動」還原。手動指定依牌組名稱（About 段落的 Name）記在 `data/deck-covers.json`，不改牌表檔；用這副牌的舊結果也會換封面。牌表沒有 Name 就不能指定。
   - 右邊列出 `decks/` 和 `gauntlet/` 裡的牌組，用代表牌當封面，點一下載入並檢查。
-- **對打**：雙方牌組各用一張代表牌卡片表示，點一下開選牌視窗更換（`decks/` 和 `gauntlet/` 的牌組兩邊都能選，「⇄ 交換」對調雙方）。每一方選 Forge AI 或 LLM 駕駛，局數用常用按鈕或自己填（LLM 駕駛最多 10 局），亂數種子在「進階」裡。每一局都會錄下來，結果存到 `results/replay-<時間>/`。大量勝率統計還是請用 `mtgsim forge-sim`。
+- **對打**：雙方牌組各用一張代表牌卡片表示，點一下開選牌視窗更換（`decks/` 和 `gauntlet/` 的牌組兩邊都能選，「⇄ 交換」對調雙方）。每一方選 Forge AI 或 LLM 駕駛，局數用常用按鈕或自己填（LLM 駕駛最多 10 局），亂數種子在「進階」裡。每一局都會錄下來，結果存到 `results/replay-<時間>/`。大量勝率統計還是請用 `deckanvil forge-sim`。
 - **回放**：先列出所有結果，每組對戰一張卡片，有雙方牌組名稱、代表牌、勝負和時間，可以搜尋牌組名稱、篩選完整回放／文字 log。點卡片就進入回放並打開第一局，左邊換局，按「← 所有結果」回到列表。
   - 代表牌從牌表自動挑：不算地，張數多、鵬洛客或生物、傳奇、費用高的優先；有指揮官就用指揮官。開了「顯示 Scryfall 卡圖」時顯示插畫，滑鼠停留看完整卡圖；沒開時用牌的顏色當底色，寫上牌名和費用。
   - 對打頁錄的結果會在資料夾的 `decks/` 留一份當時的牌表，之後改了牌表，舊結果的代表牌、匯出和分析還是用當時的版本。
@@ -189,15 +189,15 @@ uv run mtgsim viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-t
 
 | 來源 | 怎麼產生 | 盤面 |
 | --- | --- | --- |
-| 錄製器（`results/replay-*`） | 網頁的「對打」，或 `mtgsim forge-record` | 完整：雙方手牌、戰場、橫置、召喚失調、力量/防禦力、傷害、指示物、貼附、墳墓場、放逐區、堆疊、戰鬥配對、牌庫張數 |
-| 文字 log（`results/forge-*`） | `mtgsim forge-sim` 的 `logs/*.log` | 近似：看不到手牌和牌庫，有些離場的牌沒有記錄，網頁上會標示 |
+| 錄製器（`results/replay-*`） | 網頁的「對打」，或 `deckanvil forge-record` | 完整：雙方手牌、戰場、橫置、召喚失調、力量/防禦力、傷害、指示物、貼附、墳墓場、放逐區、堆疊、戰鬥配對、牌庫張數 |
+| 文字 log（`results/forge-*`） | `deckanvil forge-sim` 的 `logs/*.log` | 近似：看不到手牌和牌庫，有些離場的牌沒有記錄，網頁上會標示 |
 
 錄製器是 `tools/forge-events/src/ReplayRecorder.java`。它直接呼叫 Forge 的內部 API，在每一筆 log 出現時拍下整個盤面的快照。第一次對打時會用 `javac` 自動編譯，結果放在 `data/cache/forge-events/`，所以需要 **JDK 17 以上**，只有 JRE 不夠。Forge 換版本後，如果內部 API 有改，編譯會失敗，這時要調整 `ReplayRecorder.java`。
 
 不開網頁也可以錄製：
 
 ```powershell
-uv run mtgsim forge-record decks\example-mono-red.txt --vs gauntlet\example-azorius-control.txt -n 5 --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
+uv run deckanvil forge-record decks\example-mono-red.txt --vs gauntlet\example-azorius-control.txt -n 5 --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
 ```
 
 每局大約 1–3 秒。每局存成一個 `games/game-XXX.json.gz`，大小約 10–30 KB，格式見 [docs/replay-schema.md](docs/replay-schema.md)。
@@ -214,19 +214,19 @@ uv run mtgsim forge-record decks\example-mono-red.txt --vs gauntlet\example-azor
 
 - 「設定 → 卡片語言」可以選繁體中文：有官方繁中版的牌，牌桌、詳細資料和卡圖都用 Scryfall 上最新的繁中印刷（繁中印刷只到 2022 年 6 月的 CLB）；沒有繁中版的牌用英文卡圖和英文敘述。步驟 log 維持英文。繁中資料存在 `data/cache/cards-zht.json`，卡圖存在 `data/cache/images/zht/`，每 15 張牌查一次，查過的不會再查。
 - 回放頁詳細資料的「機翻」按鈕：用瀏覽器內建的翻譯（Chrome 138 以上的桌面版，離線、免費）把沒有官方譯名的卡名、類別行和規則敘述翻成中文。按鈕影響整個網頁（牌桌上的牌名也會換），設定裡可以選擇是否預設開啟。第一次要下載翻譯模型（按「機翻」或設定頁的「下載翻譯模型」）。Claude 桌面版的內建瀏覽器不能用這個功能。
-- 詞彙表把特定用語固定成官方譯法（例如 Flying → 飛行）：`英文 = 繁中` 在翻譯前先把英文換成中文，整行都是詞彙時（例如 `Flying, vigilance`）直接用詞彙表翻、不送機翻；`錯 => 對` 在翻譯後修正。內建的預設詞彙表在 `src/mtgsim/viewer/static/glossary-zht.txt`（從 Scryfall 的繁中印刷整理），在設定頁修改後存成 `data/glossary-zht.txt`。翻譯結果存在瀏覽器裡，改詞彙表後會自動重翻受影響的句子。
+- 詞彙表把特定用語固定成官方譯法（例如 Flying → 飛行）：`英文 = 繁中` 在翻譯前先把英文換成中文，整行都是詞彙時（例如 `Flying, vigilance`）直接用詞彙表翻、不送機翻；`錯 => 對` 在翻譯後修正。內建的預設詞彙表在 `src/deckanvil/viewer/static/glossary-zht.txt`（從 Scryfall 的繁中印刷整理），在設定頁修改後存成 `data/glossary-zht.txt`。翻譯結果存在瀏覽器裡，改詞彙表後會自動重翻受影響的句子。
 
 ## 對局分析
 
 `forge-sim` 留下的完整對局紀錄（`logs/*.log`）可以進一步分析：每張牌用了幾次、什麼時候用、卡地／爆地、輸局的常見模式、對手用什麼打敗你。
 
 ```powershell
-uv run mtgsim analyze results/forge-20261210-211013
+uv run deckanvil analyze results/forge-20261210-211013
 ```
 
 不給資料夾就分析 `results/` 裡最新的一次 `forge-sim`。視角固定是 Ai(1)，也就是 `forge-sim` 第一個參數的牌組。
 
-網頁「對打」頁錄的回放（`results/replay-*`）也能分析：網頁「分析」頁會列出所有對打結果，CLI 則指定資料夾，例如 `uv run mtgsim analyze results/replay-20261210-230717-631e9356`。回放會先轉成同樣格式的文字 log（存在該資料夾的 `analysis/source/`），視角是對打頁的「我方」。局數少的結果一樣能看，但勝率的信賴區間會很寬。
+網頁「對打」頁錄的回放（`results/replay-*`）也能分析：網頁「分析」頁會列出所有對打結果，CLI 則指定資料夾，例如 `uv run deckanvil analyze results/replay-20261210-230717-631e9356`。回放會先轉成同樣格式的文字 log（存在該資料夾的 `analysis/source/`），視角是對打頁的「我方」。局數少的結果一樣能看，但勝率的信賴區間會很寬。
 
 | 參數 | 說明 |
 |---|---|
@@ -245,12 +245,12 @@ uv run mtgsim analyze results/forge-20261210-211013
 
 ### 在網頁上看
 
-`uv run mtgsim viewer` 的「分析」頁會顯示同樣的統計，並加上圖表：對局長度、漏地比例、每輪的平均生命曲線，以及每張牌勝率的信賴區間。每張牌的表格可以點欄位標題排序。
+`uv run deckanvil viewer` 的「分析」頁會顯示同樣的統計，並加上圖表：對局長度、漏地比例、每輪的平均生命曲線，以及每張牌勝率的信賴區間。每張牌的表格可以點欄位標題排序。
 
 - 「關鍵局與對局列表」的每一局都有「回放」按鈕，會切到「回放」頁打開那一局。對局列表可以篩選，例如只看「卡地」的輸局。
 - 表格、清單和 AI 報告裡的卡名，滑鼠停留會顯示完整卡圖（跟回放一樣，要開「顯示 Scryfall 卡圖」）。
 - 分析結果存在該結果資料夾的 `analysis/`；log 沒有變動就直接讀，不會重算。要強制重算就按「重新分析」。
-- 「對打」頁打完、`mtgsim forge-sim` 跑完都會自動跑基本數據分析，不用手動按；對打頁完成後會出現「看分析」按鈕。
+- 「對打」頁打完、`deckanvil forge-sim` 跑完都會自動跑基本數據分析，不用手動按；對打頁完成後會出現「看分析」按鈕。
 - 頁面最下方是「AI 分析報告」，要手動按（見下面「讓 AI 寫分析報告」）。資料夾裡有 `analysis/claude-report.md` 的話也會一起顯示。
 
 ### 報告內容
@@ -280,7 +280,7 @@ uv run mtgsim analyze results/forge-20261210-211013
 
 #### 用 Claude Code 寫
 
-專案附了一個 Claude Code skill（`.claude/skills/deck-analysis/`）。在 Claude Code 裡說「分析最新的對局結果」或輸入 `/deck-analysis`，Claude 會跑 `mtgsim analyze`、讀統計和關鍵局，寫出 `analysis/claude-report.md`，內容包括輸贏原因、每張牌的評價、換牌建議和驗證用的 `forge-sim` 指令。不需要 API key。寫好的報告也會出現在網頁「分析」頁的最下方。
+專案附了一個 Claude Code skill（`.claude/skills/deck-analysis/`）。在 Claude Code 裡說「分析最新的對局結果」或輸入 `/deck-analysis`，Claude 會跑 `deckanvil analyze`、讀統計和關鍵局，寫出 `analysis/claude-report.md`，內容包括輸贏原因、每張牌的評價、換牌建議和驗證用的 `forge-sim` 指令。不需要 API key。寫好的報告也會出現在網頁「分析」頁的最下方。
 
 ## LLM 駕駛（原型）
 
@@ -288,11 +288,11 @@ uv run mtgsim analyze results/forge-20261210-211013
 
 ```powershell
 # 本機模型（Ollama，免費，每次決策約 30 秒）
-uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama
+uv run deckanvil pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama
 # Claude API（先 ant auth login 或設定 ANTHROPIC_API_KEY；預設 claude-sonnet-5-5、effort medium）
-uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot claude
+uv run deckanvil pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot claude
 # 不呼叫 LLM，只測流程；加 --keep-prompts 可以看 LLM 會收到的 prompt
-uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot forge --keep-prompts
+uv run deckanvil pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot forge --keep-prompts
 ```
 
 網頁 viewer 也可以用：對打頁每一方都能選「Forge AI」或一組 LLM 設定（兩邊都選就是 LLM 對 LLM），LLM 設定在「設定 → LLM 駕駛」新增、調整和測試，存在 `data/pilot-settings.json`。
@@ -306,7 +306,7 @@ Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第
 回放頁左邊的「匯出分析檔」可以下載整批或單局的 Markdown：開頭是給 AI 的分析指示，接著是雙方牌表、勝負表、每回合雙方的生命／手牌／戰場和動作，有 LLM 駕駛時含每個決策的選擇與理由。上傳或貼到 ChatGPT、Gemini、claude.ai 等任何 AI 就能請它分析，不需要 Claude Code。命令列：
 
 ```powershell
-uv run mtgsim export results/replay-20261211-000214-23331f92
+uv run deckanvil export results/replay-20261211-000214-23331f92
 ```
 
 局數多時預設只附 10 局細節（優先附輸掉的局），可以用 `--game game-003` 指定或 `--max-games` 調整。`forge-*`（文字 log）也能匯出，但看不到手牌。
@@ -314,7 +314,7 @@ uv run mtgsim export results/replay-20261211-000214-23331f92
 ## 專案結構
 
 ```
-src/mtgsim/
+src/deckanvil/
   deck.py       牌表讀寫（.dck／Arena／MTGO）
   scryfall.py   Scryfall 卡牌資料與快取
   printed.py    官方繁中印刷的卡名、敘述與卡圖網址（卡片語言用）

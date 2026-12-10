@@ -15,8 +15,8 @@ LLM 不需要懂所有規則細節：每次決策只能從 Forge 列出的合法
 ## 2. 架構總覽
 
 ```
-┌──────────────── Java（tools/agent-pilot/）────────────────┐      ┌──────── Python（src/mtgsim/pilot/）────────┐
-│ AgentPilotMain（自己的 main，classpath 帶 Forge jar）      │      │ mtgsim pilot（CLI）                          │
+┌──────────────── Java（tools/agent-pilot/）────────────────┐      ┌──────── Python（src/deckanvil/pilot/）────────┐
+│ AgentPilotMain（自己的 main，classpath 帶 Forge jar）      │      │ deckanvil pilot（CLI）                          │
 │  ├─ LobbyPlayerAgent  extends LobbyPlayerAi               │      │  ├─ bridge：本機 TCP 伺服器，JSON lines      │
 │  └─ PlayerControllerAgent extends PlayerControllerAi      │ TCP  │  ├─ prompt：盤面 → 文字、卡牌 Oracle 文字    │
 │       ├─ 關鍵決策 → 列合法動作 → 問 bridge ─────────────────┼─────►│  ├─ backends：claude / ollama /              │
@@ -109,7 +109,7 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 每個步驟、每次堆疊有東西時，雙方都會拿到優先權。如果每次都問，一局會有好幾百次呼叫，所以先篩過再問。
 停點可以調整：每組 LLM 設定有一個停點等級（網頁「設定 → LLM 駕駛」的拉桿，存在 `data/pilot-settings.json` 的
-`stops` 欄位；CLI 用 `mtgsim pilot --stops`）。
+`stops` 欄位；CLI 用 `deckanvil pilot --stops`）。
 
 不管哪個等級：
 
@@ -123,7 +123,7 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 | `standard` 加強 | 精簡全部，加上：自己的戰鬥開始、自己宣告攻擊之後、對手的維持步驟、對手的戰鬥開始、對手宣告攻擊之後 |
 | `full` 完整 | 每次拿到優先權都問（包括抽牌步驟、戰鬥傷害、自己的咒語還在堆疊上時） |
 
-實作：等級定義在 `src/mtgsim/pilot/settings.py` 的 `STOP_LEVELS`，Python 把停點清單用
+實作：等級定義在 `src/deckanvil/pilot/settings.py` 的 `STOP_LEVELS`，Python 把停點清單用
 `--stops 座位=停點,停點,...` 傳給 Java；Java 端 `tools/agent-pilot` 的 `StopPoints` 判斷。停點的寫法：
 
 - `own:階段`／`opp:階段`：堆疊是空的、在自己／對手回合的這個步驟。階段是 Forge 的 `PhaseType` 名稱
@@ -152,7 +152,7 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 Oracle 文字用 Forge 自己的牌面文字（`Card.getAbilityText()` 或 `CardView` 的 Oracle 文字）。好處是衍生物、轉化、變身後的牌面也有，而且和 Forge 實際執行的版本一致。Python 端的 Scryfall 快取當作補充，例如對手墳墓場裡的牌。
 
-欄位命名盡量跟視覺化那條線的回放快照（`mtgsim-replay/1`：`id`、`name`、`tapped`、`sick`、`power`、`toughness`、`counters`、`attachedTo`）一致，方便之後合併。
+欄位命名盡量跟視覺化那條線的回放快照（`deckanvil-replay/1`：`id`、`name`、`tapped`、`sick`、`power`、`toughness`、`counters`、`attachedTo`）一致，方便之後合併。
 
 ## 6. Bridge 協定（JSON lines）
 
@@ -190,10 +190,10 @@ Python → Java：
 用 `--pilot` 選後端，同一套 bridge 和 prompt：
 
 ```powershell
-uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot claude --model claude-sonnet-5-5 --effort medium
-uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot ollama --model gemma4:26b
-uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot forge      # 不呼叫 LLM，所有決策退回 Forge AI，用來測整條流程
-uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機自己選，除錯用
+uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot claude --model claude-sonnet-5-5 --effort medium
+uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot ollama --model gemma4:26b
+uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot forge      # 不呼叫 LLM，所有決策退回 Forge AI，用來測整條流程
+uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機自己選，除錯用
 ```
 
 ### 7.1 `claude`：Claude API
@@ -301,14 +301,14 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 - `game-NNN.log`：Forge 原始 GameLog（跟 `forge-sim` 相同格式，現有的解析程式可以直接用）。
 - `summary.json`：勝負、回合數、每局呼叫次數、總 token、總費用、退回次數。
 
-跟視覺化那條線的關係：每筆決策記錄當時的 GameLog 序號（對應回放 JSON 的 `steps[].i`），之後回放檢視器可以把「LLM 在這一步選了什麼、為什麼」疊上去。如果 `docs/replay-schema.md` 定案，可以加一個選項，直接輸出含 `decisions` 欄位的 `mtgsim-replay/1` JSON。這需要兩邊對一下欄位，不在原型範圍內。
+跟視覺化那條線的關係：每筆決策記錄當時的 GameLog 序號（對應回放 JSON 的 `steps[].i`），之後回放檢視器可以把「LLM 在這一步選了什麼、為什麼」疊上去。如果 `docs/replay-schema.md` 定案，可以加一個選項，直接輸出含 `decisions` 欄位的 `deckanvil-replay/1` JSON。這需要兩邊對一下欄位，不在原型範圍內。
 
 ## 11. 原型範圍與步驟
 
 完成條件：用 LLM 駕駛一方，完整跑完 1 局，對手是 Forge AI。
 
 1. **Java 骨架**：`AgentPilotMain`、`LobbyPlayerAgent`、`PlayerControllerAgent`。先接 `--pilot forge` 跑通（所有決策都問 bridge，bridge 一律回答「交給 Forge AI」）。這一步可以驗證盤面 JSON、合法動作清單和整條通訊。
-2. **Python bridge 與 CLI**：`mtgsim pilot` 子指令（`cli.py` 只新增）、TCP bridge、log 輸出。
+2. **Python bridge 與 CLI**：`deckanvil pilot` 子指令（`cli.py` 只新增）、TCP bridge、log 輸出。
 3. **第一階段決策**：調度、主要動作（含目標）、攻擊、阻擋，加上第 8 節的驗證與退回。
 4. **`claude` 後端**：prompt、提示快取、結構化輸出、費用統計。
 5. 跑 1 局完整對局，檢查 log 和費用估算是否準確。
@@ -328,7 +328,7 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 
 ### 2026-12-10：gemma4:26b（Ollama）駕駛 Mono Red，對 Forge AI 的 Azorius Control
 
-指令：`uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama --seed 1`
+指令：`uv run deckanvil pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama --seed 1`
 
 - 結果：Forge AI 獲勝，雙方合計 28 回合，16 分鐘。對手最低被打到 4 點。
 - 決策 31 次（priority 26、attack 4、mulligan 1），**全部是合法回答**：沒有重問，也沒有退回 Forge AI。結構化輸出加上 Java 端的驗證，格式問題等於零。
@@ -342,12 +342,12 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 
 ## 14. 網頁整合（分支 claude/pilot-web）
 
-`mtgsim viewer` 的網頁可以直接讓 LLM 駕駛：
+`deckanvil viewer` 的網頁可以直接讓 LLM 駕駛：
 
 - **對打頁**：我方、對手各有一個「駕駛」選單，選 Forge AI 或任何一組 LLM 設定；兩邊都選 LLM 就是 LLM 對 LLM。有 LLM 時一次最多 10 局，進度區即時列出每個決策（選擇、理由、秒數、費用、有沒有被引擎拒絕），可以隨時按「停止」，已經打完的局會保留。
 - **設定 → LLM 駕駛**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／Claude API）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 不經過網頁。
 - **錄製**：LLM 對局一樣用 `ReplayRecorder` 錄完整回放。`--bridge`／`--agent N` 讓指定座位改用 `AgentSeats` 建立的 LLM 控制器。決策寫在結果資料夾的 `decisions.jsonl`，`log_index` 對應回放的 `steps[].i`，`/api/replay` 會把那一局的決策放在 `decisions` 欄位（回放畫面還沒顯示）。
-- **CLI**：`mtgsim pilot` 只駕駛一個座位（`--seat 0` 或 `--seat 1`），LLM 對 LLM 目前要從網頁開。
+- **CLI**：`deckanvil pilot` 只駕駛一個座位（`--seat 0` 或 `--seat 1`），LLM 對 LLM 目前要從網頁開。
 
 雙方都是 LLM 時，每個座位各有一個後端實例（各自的筆記和已知牌），bridge 依決策請求裡的 `seat` 轉給對應的後端。
 
@@ -355,5 +355,5 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 
 Claude Code 只負責分析（`.claude/skills/deck-analysis`），不駕駛對局。2026-12-11 曾經加過讓 Claude Code 透過檔案佇列答題的 skill 模式駕駛，同一天移除：它不是需要的用途，而且雙方都選它時，同一個 session 會同時看到兩邊的手牌。
 
-- **匯出分析檔**：`src/mtgsim/export.py` 用 viewer 的 `load_replay` 讀回放（錄製器或文字 log 都可以），輸出 Markdown：分析指示 → 牌表 → 勝負表 → LLM 統計 → 每局逐回合（回合開始列生命、雙方手牌、戰場；略過 PHASE／MANA；牌的實體編號和觸發的附加資訊去掉；玩家名換成「我方／對手」），LLM 決策依 `log_index` 插在對應的 log 前。網頁 `GET /api/export/{run}?game=…`，CLI `mtgsim export`。一局約 1–2 萬字。
+- **匯出分析檔**：`src/deckanvil/export.py` 用 viewer 的 `load_replay` 讀回放（錄製器或文字 log 都可以），輸出 Markdown：分析指示 → 牌表 → 勝負表 → LLM 統計 → 每局逐回合（回合開始列生命、雙方手牌、戰場；略過 PHASE／MANA；牌的實體編號和觸發的附加資訊去掉；玩家名換成「我方／對手」），LLM 決策依 `log_index` 插在對應的 log 前。網頁 `GET /api/export/{run}?game=…`，CLI `deckanvil export`。一局約 1–2 萬字。
 

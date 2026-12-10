@@ -1,6 +1,6 @@
-from mtgsim.cards import SimCard, SimDeck
-from mtgsim.goldfish import Config, Need, run
-from mtgsim.mana import parse_cost
+from deckanvil.cards import SimCard, SimDeck
+from deckanvil.goldfish import Config, Need, run
+from deckanvil.mana import parse_cost
 
 R = frozenset("R")
 MOUNTAIN = SimCard("Mountain", is_land=True, land_colors=R)

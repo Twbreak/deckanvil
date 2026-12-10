@@ -1,4 +1,4 @@
-"""AI 分析報告（mtgsim.report）與對打完自動分析。"""
+"""AI 分析報告（deckanvil.report）與對打完自動分析。"""
 
 import json
 import time
@@ -7,11 +7,11 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-from mtgsim import report
-from mtgsim.analyze import cached_analysis
-from mtgsim.forge import ForgeEnv
-from mtgsim.scryfall import CardDB
-from mtgsim.viewer.server import create_app
+from deckanvil import report
+from deckanvil.analyze import cached_analysis
+from deckanvil.forge import ForgeEnv
+from deckanvil.scryfall import CardDB
+from deckanvil.viewer.server import create_app
 
 from test_analyze import A, make_log
 from test_replaylog import make_replay_run
@@ -118,7 +118,7 @@ def test_ai_report_api(tmp_path, monkeypatch):
 
 
 def test_battle_runs_analysis_when_done(tmp_path, monkeypatch):
-    from mtgsim.viewer import recorder
+    from deckanvil.viewer import recorder
 
     client = make_client(tmp_path)
     deck = "Deck\n60 Mountain\n"

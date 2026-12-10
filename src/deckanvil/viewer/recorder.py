@@ -23,7 +23,7 @@ from ..forge import ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card
 from ..scryfall import CardDB
 
 JAVA_SOURCE = Path(__file__).resolve().parents[3] / "tools" / "forge-events" / "src" / "ReplayRecorder.java"
-# LLM 駕駛的控制器（mtgsim.pilot.AgentSeats 等），跟錄製器一起編譯，--agent 時才會用到
+# LLM 駕駛的控制器（deckanvil.pilot.AgentSeats 等），跟錄製器一起編譯，--agent 時才會用到
 PILOT_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot" / "src"
 DEFAULT_CACHE = Path("data/cache")
 MAIN_CLASS = "ReplayRecorder"
@@ -124,7 +124,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                  cancel: threading.Event | None = None) -> RecordRun:
     """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。
 
-    agents＝{座位: mtgsim.pilot 的 Backend}：那些座位改由 LLM 駕駛（決策寫到 out_dir/decisions.jsonl，
+    agents＝{座位: deckanvil.pilot 的 Backend}：那些座位改由 LLM 駕駛（決策寫到 out_dir/decisions.jsonl，
     每筆的 log_index 對應回放的 steps[].i）。pilots 是給 run.json 和網頁看的駕駛名稱。
     cancel 被 set 時會結束 Forge 行程（已經錄完的局會保留）。
     """

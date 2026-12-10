@@ -3,7 +3,7 @@ import urllib.error
 
 import pytest
 
-from mtgsim.scryfall import CardDB, CardNotFound
+from deckanvil.scryfall import CardDB, CardNotFound
 
 
 def _card(name):
@@ -22,7 +22,7 @@ def test_download_error_still_saves_cards_already_fetched(tmp_path, monkeypatch)
         raise urllib.error.HTTPError(url, 503, "busy", {}, None)  # 模糊搜尋那一步失敗
 
     monkeypatch.setattr(CardDB, "_request", staticmethod(request))
-    monkeypatch.setattr("mtgsim.scryfall.time.sleep", lambda s: None)
+    monkeypatch.setattr("deckanvil.scryfall.time.sleep", lambda s: None)
     with pytest.raises(urllib.error.HTTPError):
         db.ensure(["Shock", "Misspeled Card"])
     assert "shock" in json.loads(path.read_text(encoding="utf-8"))
@@ -38,7 +38,7 @@ def test_not_found_cards_raise_after_saving_the_rest(tmp_path, monkeypatch):
         raise urllib.error.HTTPError(url, 404, "not found", {}, None)
 
     monkeypatch.setattr(CardDB, "_request", staticmethod(request))
-    monkeypatch.setattr("mtgsim.scryfall.time.sleep", lambda s: None)
+    monkeypatch.setattr("deckanvil.scryfall.time.sleep", lambda s: None)
     with pytest.raises(CardNotFound, match="Nope"):
         CardDB(path).ensure(["Shock", "Nope"])
     assert "shock" in CardDB(path)

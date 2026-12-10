@@ -2,11 +2,11 @@
 
 `src/ReplayRecorder.java` 把 Forge 的 desktop jar 放進 classpath，在同一個 JVM 裡跑 AI 對 AI 對局。它對 `GameLog` 掛觀察者，每寫入一筆 log，就拍下整個盤面的快照（雙方各區、堆疊、戰鬥），每局輸出一份 `game-XXX.json.gz`。格式見 [docs/replay-schema.md](../../docs/replay-schema.md)。
 
-平常不需要直接執行它：`mtgsim forge-record` 和 viewer 的「對打」頁會自動編譯（`javac --release 17`，輸出到 `data/cache/forge-events/<雜湊>/`），再用正確的參數執行。
+平常不需要直接執行它：`deckanvil forge-record` 和 viewer 的「對打」頁會自動編譯（`javac --release 17`，輸出到 `data/cache/forge-events/<雜湊>/`），再用正確的參數執行。
 
 ## 手動執行
 
-工作目錄必須是 Forge 安裝資料夾，這樣才會讀到 `forge.profile.properties`。牌組要先轉成 .dck，可以用 `mtgsim convert`，或直接沿用 forge-sim 寫在 `forge-user/decks/constructed/` 的檔案。
+工作目錄必須是 Forge 安裝資料夾，這樣才會讀到 `forge.profile.properties`。牌組要先轉成 .dck，可以用 `deckanvil convert`，或直接沿用 forge-sim 寫在 `forge-user/decks/constructed/` 的檔案。
 
 ```powershell
 javac --release 17 -encoding UTF-8 -cp forge-gui-desktop-2.0.16-jar-with-dependencies.jar -d build ..\tools\forge-events\src\ReplayRecorder.java

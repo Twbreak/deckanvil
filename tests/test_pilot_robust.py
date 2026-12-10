@@ -5,10 +5,10 @@ import socket
 
 import pytest
 
-from mtgsim.pilot.backends import Backend, Decision
-from mtgsim.pilot.bridge import PilotBridge, describe_choice
-from mtgsim.pilot.prompt import answer_problem
-from mtgsim.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
+from deckanvil.pilot.backends import Backend, Decision
+from deckanvil.pilot.bridge import PilotBridge, describe_choice
+from deckanvil.pilot.prompt import answer_problem
+from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
 from test_pilot import REQ
 
 
@@ -119,28 +119,28 @@ def test_bridge_survives_backend_errors(tmp_path):
     ('{"reason": "x", "keep": "yes"}', "mulligan"),
 ])
 def test_bad_llm_output_delegates_instead_of_empty_answer(raw, kind):
-    from mtgsim.pilot.backends import parse_answer
+    from deckanvil.pilot.backends import parse_answer
 
     answer, _, problem = parse_answer(raw, kind)
     assert answer is None and problem
 
 
 def test_good_llm_output_keeps_only_answer_fields():
-    from mtgsim.pilot.backends import parse_answer
+    from deckanvil.pilot.backends import parse_answer
 
     answer, data, problem = parse_answer('{"reason": "r", "notes": "n", "attacks": [{"attacker": 3}]}', "attack")
     assert problem is None and answer == {"attacks": [{"attacker": 3}]} and data["notes"] == "n"
 
 
 def test_ollama_truncated_output_delegates(monkeypatch):
-    from mtgsim.pilot.backends import OllamaBackend
+    from deckanvil.pilot.backends import OllamaBackend
 
     be = OllamaBackend.__new__(OllamaBackend)
     be.model, be.num_ctx, be.think, be.keep_prompts, be.notes, be.known = "m", 4096, None, False, None, {}
     be.system = ""
     monkeypatch.setattr(be, "_post", lambda path, body: {
         "message": {"content": '{"reason": "先'}, "done_reason": "length", "prompt_eval_count": 4000})
-    monkeypatch.setattr("mtgsim.pilot.backends.render_request", lambda req, notes, known: "prompt")
+    monkeypatch.setattr("deckanvil.pilot.backends.render_request", lambda req, notes, known: "prompt")
     d = be.decide({"kind": "attack"})
     assert d.answer.get("delegate") is True and "num_ctx" in d.error
 
@@ -148,10 +148,10 @@ def test_ollama_truncated_output_delegates(monkeypatch):
 def test_one_broken_profile_does_not_break_the_settings_page(tmp_path):
     from fastapi.testclient import TestClient
 
-    from mtgsim.forge import ForgeEnv
-    from mtgsim.pilot import settings
-    from mtgsim.scryfall import CardDB
-    from mtgsim.viewer.server import create_app
+    from deckanvil.forge import ForgeEnv
+    from deckanvil.pilot import settings
+    from deckanvil.scryfall import CardDB
+    from deckanvil.viewer.server import create_app
 
     good = {"id": "ok", "name": "好的", "backend": "claude", "model": "claude-sonnet-5-5"}
     path = settings.settings_path(tmp_path)

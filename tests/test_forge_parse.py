@@ -1,4 +1,4 @@
-from mtgsim.forge import parse_output
+from deckanvil.forge import parse_output
 
 SAMPLE = """
 Game 1 ended in 5123 ms. Ai(1)-Mono Red has won!
@@ -21,7 +21,7 @@ def test_parse_falls_back_to_deck_name():
 
 
 def test_card_script_and_deck_check():
-    from mtgsim.forge import _parse_card_script, check_deck
+    from deckanvil.forge import _parse_card_script, check_deck
 
     name, flags = _parse_card_script("Name:Some Combo Piece\nManaCost:2 U\nAI:RemoveDeck:All\nAI:RemoveDeck:Random\n")
     assert name == "Some Combo Piece" and flags == ["All", "Random"]
@@ -34,8 +34,8 @@ def test_card_script_and_deck_check():
 def test_deck_size_problem_and_install_rejects_empty(tmp_path):
     import pytest
 
-    from mtgsim.deck import parse_deck_text
-    from mtgsim.forge import ForgeEnv, _install_deck, deck_size_problem
+    from deckanvil.deck import parse_deck_text
+    from deckanvil.forge import ForgeEnv, _install_deck, deck_size_problem
 
     assert "沒有任何主牌" in deck_size_problem(parse_deck_text(""))
     assert "沒有任何主牌" in deck_size_problem(parse_deck_text("About\nName X\n\nSideboard\n2 Island\n"))
@@ -52,7 +52,7 @@ def test_deck_size_problem_and_install_rejects_empty(tmp_path):
 
 def _fake_gauntlet(tmp_path, monkeypatch, chunk_result):
     """run_gauntlet 但不開 Forge：安裝牌組和 run_chunk 都換成假的。"""
-    from mtgsim import forge
+    from deckanvil import forge
 
     env = forge.ForgeEnv(tmp_path / "forge", tmp_path / "user")
     decks = []
@@ -62,7 +62,7 @@ def _fake_gauntlet(tmp_path, monkeypatch, chunk_result):
         decks.append(p)
 
     def install(path, env, fmt, db, used, index):
-        filename = f"mtgsim_{path.stem}.dck"
+        filename = f"deckanvil_{path.stem}.dck"
         env.deck_dir(fmt).mkdir(parents=True, exist_ok=True)
         (env.deck_dir(fmt) / filename).write_text("[metadata]\n", encoding="utf-8")
         return path.stem, filename
@@ -82,7 +82,7 @@ def _fake_gauntlet(tmp_path, monkeypatch, chunk_result):
 
 
 def test_failed_chunk_counts_as_missing_and_others_still_count(tmp_path, monkeypatch):
-    from mtgsim.forge import Tally
+    from deckanvil.forge import Tally
 
     def result(n, games):
         if n == 2:
@@ -95,7 +95,7 @@ def test_failed_chunk_counts_as_missing_and_others_still_count(tmp_path, monkeyp
 
 
 def test_ctrl_c_stops_queued_chunks_and_keeps_finished_games(tmp_path, monkeypatch):
-    from mtgsim.forge import Tally
+    from deckanvil.forge import Tally
 
     def result(n, games):
         t = Tally(wins=1, losses=1)

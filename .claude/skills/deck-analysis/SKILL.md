@@ -1,6 +1,6 @@
 ---
 name: deck-analysis
-description: 根據 mtgsim 的 Forge 對局結果（results/forge-*/）寫牌組分析報告和換牌建議。先跑 `mtgsim analyze` 產生確定性統計，再讀統計摘要和幾局關鍵 log，詮釋輸贏原因並提出可驗證的換牌方案。使用者說「分析對局」「這副牌為什麼輸」「該換哪些牌」「看一下 Forge 結果」、或給了 results/forge-… 資料夾時使用。
+description: 根據 DeckAnvil 的 Forge 對局結果（results/forge-*/）寫牌組分析報告和換牌建議。先跑 `deckanvil analyze` 產生確定性統計，再讀統計摘要和幾局關鍵 log，詮釋輸贏原因並提出可驗證的換牌方案。使用者說「分析對局」「這副牌為什麼輸」「該換哪些牌」「看一下 Forge 結果」、或給了 results/forge-… 資料夾時使用。
 ---
 
 # 牌組對局分析
@@ -16,7 +16,7 @@ description: 根據 mtgsim 的 Forge 對局結果（results/forge-*/）寫牌組
 使用者沒指定資料夾時，用 `results/` 裡最新的 `forge-*`。Forge 和使用者資料在主專案目錄（worktree 裡沒有時，路徑通常是 `D:\code\mtg-test\forge`、`D:\code\mtg-test\forge-user`）。
 
 ```powershell
-uv run mtgsim analyze results/forge-<時間> --forge-dir <forge 資料夾> --user-dir <forge-user 資料夾>
+uv run deckanvil analyze results/forge-<時間> --forge-dir <forge 資料夾> --user-dir <forge-user 資料夾>
 ```
 
 - 會寫出 `<結果資料夾>/analysis/`：`report.md`（統計報告）、`analysis.json`（完整數字）、`games.jsonl`（逐局資料）、`key-games/*.txt`（代表局的精簡紀錄）。
@@ -41,7 +41,7 @@ uv run mtgsim analyze results/forge-<時間> --forge-dir <forge 資料夾> --use
 至少讀 3 局 `analysis/key-games/` 裡的精簡紀錄（輸局優先），確認統計看到的模式在實際對局裡長什麼樣子。想看其他局：
 
 ```powershell
-uv run mtgsim analyze results/forge-<時間> --show-game "<log 檔名>#<局號>"
+uv run deckanvil analyze results/forge-<時間> --show-game "<log 檔名>#<局號>"
 ```
 
 `games.jsonl` 每行是一局（`id` 欄位就是 `<log 檔名>#<局號>`），可以用來挑特定條件的局，例如「被 Supreme Verdict 清場的輸局」。

@@ -21,7 +21,7 @@ from .stats import wilson
 ME, OPP = 1, 2
 # analysis.json 的格式；欄位或算法有變動時改版號，舊快取就會重算
 # /2：衍生物歸屬改成每局分開、同名牌組依 .dck 分開、優先讀結果資料夾裡的 .dck
-FORMAT = "mtgsim-analysis/2"
+FORMAT = "deckanvil-analysis/2"
 MAX_TURN = 8  # 法術力與節奏表格看到自己的第幾回合
 SCREW_TURN = 3  # 自己第 3 回合結束時地少於 3 張算卡地
 FLOOD_FROM = 4  # 自己第 4 回合起「有上地卻整輪沒施放咒語」算一次空轉
@@ -759,7 +759,7 @@ def find_game(results: Path, ref: str, user_dir: Path | None = None) -> str:
     """ref 格式：<log 檔名>#<局號>，例如 xxx__000.log#3。"""
     name, _, num = ref.rpartition("#")
     if not name or not num.isdigit():
-        raise ValueError("局的格式是 <log 檔名>#<局號>，例如 mtgsim_a__vs__mtgsim_b__000.log#3")
+        raise ValueError("局的格式是 <log 檔名>#<局號>，例如 deckanvil_a__vs__deckanvil_b__000.log#3")
     logs_dir = log_dir(results)
     path = logs_dir / name
     if not path.exists():

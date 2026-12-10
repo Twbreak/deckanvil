@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-GLOSSARY_JS = Path(__file__).parent.parent / "src" / "mtgsim" / "viewer" / "static" / "glossary.js"
+GLOSSARY_JS = Path(__file__).parent.parent / "src" / "deckanvil" / "viewer" / "static" / "glossary.js"
 DEFAULT_TXT = GLOSSARY_JS.with_name("glossary-zht.txt")
 
 NODE = shutil.which("node")

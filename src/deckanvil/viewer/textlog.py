@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA = "mtgsim-replay/1"
+SCHEMA = "deckanvil-replay/1"
 
 # GameLogEntryType 的顯示名稱 → 列舉名稱（Forge 2.0.16）
 KINDS = {

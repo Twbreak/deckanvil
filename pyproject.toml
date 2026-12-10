@@ -1,5 +1,5 @@
 [project]
-name = "mtgsim"
+name = "deckanvil"
 version = "0.1.0"
 description = "MTG 牌組驗證：抽牌模擬 + Forge AI 批次對打"
 readme = "README.md"
@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-mtgsim = "mtgsim.cli:main"
+deckanvil = "deckanvil.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.11.16,<0.12.0"]

@@ -5,11 +5,11 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from mtgsim.analyze import analyze_results, cached_analysis
-from mtgsim.forge import ForgeEnv
-from mtgsim.replaylog import CAPTIONS, ensure_text_log, replay_ids
-from mtgsim.scryfall import CardDB
-from mtgsim.viewer.server import create_app
+from deckanvil.analyze import analyze_results, cached_analysis
+from deckanvil.forge import ForgeEnv
+from deckanvil.replaylog import CAPTIONS, ensure_text_log, replay_ids
+from deckanvil.scryfall import CardDB
+from deckanvil.viewer.server import create_app
 
 from test_analyze import A, B, DECK_A, DECK_B, GAME1, GAME2, P1, P2, make_log
 
@@ -30,7 +30,7 @@ def replay_from_log(text: str, pilot_seat: int | None = None) -> dict:
         if m := _LINE.match(line):
             body = m.group(2).replace(P1, names[0]).replace(P2, names[1])
             steps.append({"i": len(steps), "kind": KINDS[m.group(1)], "text": body, "state": {}})
-    return {"schema": "mtgsim-replay/1", "source": "forge-events", "approximate": False, "game": 0, "seed": 1,
+    return {"schema": "deckanvil-replay/1", "source": "forge-events", "approximate": False, "game": 0, "seed": 1,
             "players": [{"seat": 0, "name": names[0], "deck": A}, {"seat": 1, "name": names[1], "deck": B}],
             "result": {"winner": winner, "turns": 6, "ms": ms, "timedOut": False, "error": None},
             "steps": steps}

@@ -4,8 +4,8 @@ import urllib.parse
 
 import pytest
 
-from mtgsim.printed import PrintedDB
-from mtgsim.scryfall import CardDB
+from deckanvil.printed import PrintedDB
+from deckanvil.scryfall import CardDB
 
 SERRA = {"name": "Serra Angel", "set": "dom", "released_at": "2018-04-27", "lang": "zht",
          "printed_name": "撒拉天使", "printed_type_line": "生物 ～天使", "printed_text": "飛行，警戒",
@@ -21,7 +21,7 @@ DELVER = {"name": "Delver of Secrets // Insectile Aberration", "set": "mid", "re
 
 @pytest.fixture(autouse=True)
 def no_sleep(monkeypatch):
-    monkeypatch.setattr("mtgsim.printed.time.sleep", lambda s: None)
+    monkeypatch.setattr("deckanvil.printed.time.sleep", lambda s: None)
 
 
 def _query(url: str) -> str:

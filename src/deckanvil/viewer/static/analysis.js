@@ -1,5 +1,5 @@
 "use strict";
-// 對局分析分頁：讀 /api/analysis/{結果}（mtgsim analyze 的 analysis.json），畫成表格和圖表。
+// 對局分析分頁：讀 /api/analysis/{結果}（deckanvil analyze 的 analysis.json），畫成表格和圖表。
 // 依賴 app.js 的 $、el、api、store、loadRuns、openGame、cardInfo、loadCardInfo、attachPreview。
 
 const Ana = { runs: [], data: null, deck: 0, sort: { key: "games_used", dir: -1 }, gameFilter: "losses" };
@@ -369,7 +369,7 @@ async function anaLoadRuns() {
   // 對打頁錄的回放和 forge-sim 的結果都能分析；只有 1、2 局的也列出來，統計會提醒樣本太少
   Ana.runs = all.filter((r) => (r.kind === "forge-log" || r.kind === "replay") && r.games.length);
   const sel = $("#ana-run");
-  const keep = sel.value || store("mtgsim.anaRun");
+  const keep = sel.value || store("deckanvil.anaRun");
   const label = (r) => {
     const llm = (r.pilots || []).some((p) => p && p !== "Forge AI") ? "，LLM 駕駛" : "";
     const vs = r.players?.filter(Boolean).length ? `${r.players.join(" vs ")}，` : "";
@@ -382,7 +382,7 @@ async function anaLoadRuns() {
   sel.replaceChildren(...[group("replay", "對打頁"), group("forge-log", "forge-sim 批次")].filter(Boolean));
   if (!Ana.runs.length) {
     $("#ana-body").replaceChildren(el("p", { class: "empty",
-      text: "results/ 裡還沒有對局結果。到「對打」頁打幾局，或用 mtgsim forge-sim 跑批次（不要加 --quiet）。" }));
+      text: "results/ 裡還沒有對局結果。到「對打」頁打幾局，或用 deckanvil forge-sim 跑批次（不要加 --quiet）。" }));
     return;
   }
   if (keep && Ana.runs.some((r) => r.id === keep)) sel.value = keep;
@@ -418,7 +418,7 @@ async function anaLoad(refresh = false) {
 }
 
 $("#ana-run").addEventListener("change", () => {
-  store("mtgsim.anaRun", $("#ana-run").value);
+  store("deckanvil.anaRun", $("#ana-run").value);
   anaLoad();
 });
 $("#ana-refresh").addEventListener("click", () => anaLoad(true));

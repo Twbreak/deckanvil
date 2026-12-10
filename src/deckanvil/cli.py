@@ -1,4 +1,4 @@
-"""mtgsim 命令列：抽牌模擬、牌表轉換、Forge 批次對打。"""
+"""DeckAnvil 命令列：抽牌模擬、牌表轉換、Forge 批次對打。"""
 
 from __future__ import annotations
 
@@ -309,7 +309,7 @@ def cmd_forge_record(args: argparse.Namespace) -> int:
                        on_game=lambda g: print(f"第 {g.index + 1} 局："
                                                + ("平手" if g.winner is None else ("我方勝" if g.winner == 0 else "對手勝"))
                                                + f"，{g.turns} 回合，{g.steps} 步", flush=True))
-    print(f"回放：{run.out_dir}（用 mtgsim viewer 觀看）")
+    print(f"回放：{run.out_dir}（用 deckanvil viewer 觀看）")
     print(f"亂數種子：{run.seed}（加上 --seed {run.seed} 可以重跑出一模一樣的結果）")
     return 0
 
@@ -322,7 +322,7 @@ def cmd_pilot(args: argparse.Namespace) -> int:
     env = _env(args)
     _ = env.jar
     if not (env.forge_dir / "forge.profile.properties").exists():
-        raise FileNotFoundError(f"{env.forge_dir} 沒有 forge.profile.properties，請先執行 mtgsim forge-setup")
+        raise FileNotFoundError(f"{env.forge_dir} 沒有 forge.profile.properties，請先執行 deckanvil forge-setup")
     try:
         backend = make_backend(args.pilot, args.model, args.effort, keep_prompts=args.keep_prompts,
                                ollama_host=args.ollama_host)
@@ -352,7 +352,7 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="mtgsim", description="MTG 牌組驗證：抽牌模擬 + Forge AI 批次對打")
+    parser = argparse.ArgumentParser(prog="deckanvil", description="MTG 牌組驗證：抽牌模擬 + Forge AI 批次對打")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     g = sub.add_parser("goldfish", help="抽牌模擬：調度、上地、顏色、法術力曲線")

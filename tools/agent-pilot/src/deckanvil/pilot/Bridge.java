@@ -1,4 +1,4 @@
-package mtgsim.pilot;
+package deckanvil.pilot;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;

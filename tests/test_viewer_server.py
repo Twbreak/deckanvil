@@ -5,11 +5,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from mtgsim.forge import ForgeEnv
-from mtgsim.scryfall import CardDB, CardNotFound
-from mtgsim.viewer.recorder import parse_progress, recorder_command
-from mtgsim.viewer.runs import list_runs, load_replay
-from mtgsim.viewer.server import create_app
+from deckanvil.forge import ForgeEnv
+from deckanvil.scryfall import CardDB, CardNotFound
+from deckanvil.viewer.recorder import parse_progress, recorder_command
+from deckanvil.viewer.runs import list_runs, load_replay
+from deckanvil.viewer.server import create_app
 
 from test_viewer_textlog import LOG
 
@@ -40,7 +40,7 @@ Sideboard
 
 def _replay(seat_winner=0):
     state = {"turn": 1, "active": 0, "phase": "MAIN1", "players": [], "stack": []}
-    return {"schema": "mtgsim-replay/1", "source": "forge-events", "approximate": False, "game": 0, "seed": 1,
+    return {"schema": "deckanvil-replay/1", "source": "forge-events", "approximate": False, "game": 0, "seed": 1,
             "players": [{"seat": 0, "name": "Ai(1)-A", "deck": "A"}, {"seat": 1, "name": "Ai(2)-B", "deck": "B"}],
             "result": {"winner": seat_winner, "turns": 1, "ms": 10, "timedOut": False, "error": None},
             "steps": [{"i": 0, "kind": "TURN", "text": "Turn 1 (Ai(1)-A)", "state": state}]}
@@ -138,7 +138,7 @@ def test_api_battle_rejects_unknown_deck(client: TestClient):
 
 def test_home_page(client: TestClient):
     r = client.get("/")
-    assert r.status_code == 200 and "mtgsim" in r.text
+    assert r.status_code == 200 and "deckanvil" in r.text
     assert client.get("/static/app.js").status_code == 200
 
 
@@ -193,7 +193,7 @@ def test_save_never_writes_empty_or_odd_filenames(client: TestClient, project: P
 
 def test_battle_without_seed_gets_a_recorded_seed(client: TestClient, project: Path, monkeypatch):
     # 沒填種子時伺服器挑一個並回報，使用者才能重跑出同樣的結果
-    from mtgsim.viewer import recorder
+    from deckanvil.viewer import recorder
 
     full = ARENA.replace("20 Mountain", "52 Mountain")
     (project / "decks" / "red.txt").write_text(full, encoding="utf-8")
@@ -259,7 +259,7 @@ def test_double_faced_card_images(client: TestClient, monkeypatch):
 
 
 def test_host_check_blocks_dns_rebinding(project: Path):
-    from mtgsim.viewer.server import LOCAL_HOSTS
+    from deckanvil.viewer.server import LOCAL_HOSTS
 
     env = ForgeEnv(project / "forge", project / "forge-user")
     app = create_app(project, env, CardDB(project / "cards.json"), allowed_hosts=LOCAL_HOSTS)

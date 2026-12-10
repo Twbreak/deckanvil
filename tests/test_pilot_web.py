@@ -5,11 +5,11 @@ import socket
 
 import pytest
 
-from mtgsim.pilot import settings
-from mtgsim.pilot.backends import Backend, Decision
-from mtgsim.pilot.bridge import PilotBridge, describe_choice
-from mtgsim.pilot.prompt import deck_block, system_prompt
-from mtgsim.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
+from deckanvil.pilot import settings
+from deckanvil.pilot.backends import Backend, Decision
+from deckanvil.pilot.bridge import PilotBridge, describe_choice
+from deckanvil.pilot.prompt import deck_block, system_prompt
+from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
 
 
 def test_profiles_default_and_roundtrip(tmp_path):
@@ -49,7 +49,7 @@ def test_stop_levels():
 
 
 def test_stops_reach_java_args(tmp_path, monkeypatch):
-    from mtgsim.pilot.bridge import stop_args
+    from deckanvil.pilot.bridge import stop_args
 
     # 不真的連 Ollama：只測設定的停點有沒有傳到後端和 Java 參數
     monkeypatch.setattr(settings, "_make_backend", lambda profile, keep_prompts: Backend())
@@ -167,7 +167,7 @@ def test_bridge_routes_by_seat(tmp_path):
 def test_export_markdown_with_decisions(tmp_path):
     import gzip
 
-    from mtgsim.export import export_markdown
+    from deckanvil.export import export_markdown
 
     run = tmp_path / "replay-x"
     (run / "games").mkdir(parents=True)
@@ -183,7 +183,7 @@ def test_export_markdown_with_decisions(tmp_path):
         {"i": 1, "kind": "PHASE", "text": "phase", "state": state(1, 0)},
         {"i": 2, "kind": "LAND", "text": "Pilot(1)-Red played Mountain (33)", "state": state(1, 0)},
     ]
-    replay = {"schema": "mtgsim-replay/1", "players": players, "result": {"winner": 1, "turns": 1}, "steps": steps}
+    replay = {"schema": "deckanvil-replay/1", "players": players, "result": {"winner": 1, "turns": 1}, "steps": steps}
     with gzip.open(run / "games" / "game-000.json.gz", "wt", encoding="utf-8") as f:
         json.dump(replay, f)
     (run / "run.json").write_text(json.dumps({
@@ -194,7 +194,7 @@ def test_export_markdown_with_decisions(tmp_path):
         "game": 0, "seat": 0, "log_index": 2, "kind": "priority", "turn": 1, "choice": "Mountain",
         "reason": "先上地", "status": "ok"}, ensure_ascii=False) + "\n", encoding="utf-8")
     name, text = export_markdown(tmp_path, "replay-x", type_of=lambda n: "Basic Land" if n == "Mountain" else None)
-    assert name == "mtgsim-replay-x.md"
+    assert name == "deckanvil-replay-x.md"
     assert "LLM 決策" in text and "我方：Red（駕駛：本機 gemma）" in text
     assert "- ▶ **我方 LLM 決策（動作）**：Mountain｜理由：先上地\n- 我方 played Mountain" in text
     assert "phase" not in text and "(33)" not in text

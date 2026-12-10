@@ -123,7 +123,7 @@ def ensure_text_log(results: Path) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     decks = _write_decks(results, out)
     # parse_log 從開頭幾行找「sim -d A.dck B.dck」來讀牌表；沒有牌表時填個不存在的檔名
-    text = [f"$ (mtgsim 從 {results.name} 的回放轉出) sim -d {decks[0] or 'missing0.dck'} {decks[1] or 'missing1.dck'}", ""]
+    text = [f"$ (deckanvil 從 {results.name} 的回放轉出) sim -d {decks[0] or 'missing0.dck'} {decks[1] or 'missing1.dck'}", ""]
     ids = []  # 第 n 局對應的回放 id（壞掉的檔案會被略過，所以不能直接用檔案順序）
     for path in files:
         data = _read(path)

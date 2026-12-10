@@ -236,5 +236,5 @@ def export_markdown(results: Path, run_id: str, games: list[str] | None = None,
             decisions = load_decisions(run_dir, int(g["id"][5:]))
         out += ["", _game_md(replay, decisions, pilots, f"第 {number} 局", type_of)]
 
-    name = f"mtgsim-{run_id}" + (f"-{picked[0]['id']}" if games and len(picked) == 1 else "") + ".md"
+    name = f"deckanvil-{run_id}" + (f"-{picked[0]['id']}" if games and len(picked) == 1 else "") + ".md"
     return name, "\n".join(out).rstrip() + "\n"

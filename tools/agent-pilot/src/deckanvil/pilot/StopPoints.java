@@ -1,4 +1,4 @@
-package mtgsim.pilot;
+package deckanvil.pilot;
 
 import forge.game.Game;
 import forge.game.phase.PhaseHandler;
@@ -20,7 +20,7 @@ import java.util.Set;
  *   <li>{@code stack:opp}／{@code stack:own}：堆疊最上面是對手／自己的咒語或異能</li>
  *   <li>{@code all}：每次拿到優先權都問</li>
  * </ul>
- * 停點等級（精簡／加強／完整）定義在 Python 端 mtgsim.pilot.settings.STOP_LEVELS，用 --stops 傳進來。
+ * 停點等級（精簡／加強／完整）定義在 Python 端 deckanvil.pilot.settings.STOP_LEVELS，用 --stops 傳進來。
  * 不管哪個等級，沒有「讓過」以外的合法動作時都不會問。
  */
 public final class StopPoints {

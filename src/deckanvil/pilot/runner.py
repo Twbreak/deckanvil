@@ -95,7 +95,7 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend | dict
 
     bridge = PilotBridge(backends, out_dir, on_decision=on_decision, on_outcome=on_outcome, on_game=on_game)
     cmd = [env.java, f"-Xmx{env.xmx}", *_ENCODING_ARGS, *env.jvm_args(),
-           "-cp", f"{env.jar.resolve()}{os.pathsep}{build.resolve()}", "mtgsim.pilot.AgentPilotMain",
+           "-cp", f"{env.jar.resolve()}{os.pathsep}{build.resolve()}", "deckanvil.pilot.AgentPilotMain",
            "--bridge", bridge.address, "--games", str(games), "--timeout", str(timeout)]
     for s in sorted(backends):
         cmd += ["--seat", str(s)]

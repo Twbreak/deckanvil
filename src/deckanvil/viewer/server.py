@@ -78,7 +78,7 @@ class CardImages:
         with self.lock:
             if target.exists():
                 return target
-            req = urllib.request.Request(url, headers={"User-Agent": "mtgsim/0.1", "Accept": "image/*"})
+            req = urllib.request.Request(url, headers={"User-Agent": "deckanvil/0.1", "Accept": "image/*"})
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     data = resp.read()
@@ -149,7 +149,7 @@ class Job:
     output: list[str] = field(default_factory=list)
     pilots: list[str] = field(default_factory=lambda: ["Forge AI", "Forge AI"])  # 我方、對手的駕駛
     llm: bool = False  # 有任何一方是 LLM
-    decisions: list = field(default_factory=list)  # LLM 決策（mtgsim.pilot.bridge.DecisionEvent），最新的在後面
+    decisions: list = field(default_factory=list)  # LLM 決策（deckanvil.pilot.bridge.DecisionEvent），最新的在後面
     warning: str | None = None  # 完成了但有狀況，例如 LLM 連線中斷、提早結束
     analysis: str | None = None  # 打完自動跑的對局分析："ready"，或失敗原因
 
@@ -206,7 +206,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     lock = threading.Lock()
     forge_index: dict[str, list[str]] = {}
 
-    app = FastAPI(title="mtgsim viewer")
+    app = FastAPI(title="DeckAnvil viewer")
     if allowed_hosts:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
@@ -507,9 +507,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     @app.get("/api/analysis/{run}")
     def analysis(run: str, refresh: bool = False) -> dict:
-        """對局分析（mtgsim analyze）：結果存在 <結果>/analysis/，log 沒變就直接讀快取。
+        """對局分析（deckanvil analyze）：結果存在 <結果>/analysis/，log 沒變就直接讀快取。
 
-        forge-sim 的結果讀 logs/；對打頁錄的回放先轉成同樣格式的文字 log（mtgsim.replaylog）。
+        forge-sim 的結果讀 logs/；對打頁錄的回放先轉成同樣格式的文字 log（deckanvil.replaylog）。
         """
         from ..analyze import cached_analysis
         from ..replaylog import is_replay_run, replay_ids
@@ -636,7 +636,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             job.done += 1
             job.wins[2 if g.winner is None else g.winner] += 1
             result = "平手" if g.winner is None else ("我方勝" if g.winner == 0 else "對手勝")
-            add_output(f"[mtgsim] 第 {g.index + 1} 局：{result}，{g.turns} 回合，{g.steps} 步，{g.ms / 1000:.1f} 秒")
+            add_output(f"[deckanvil] 第 {g.index + 1} 局：{result}，{g.turns} 回合，{g.steps} 步，{g.ms / 1000:.1f} 秒")
             job.message = "對打中…"
 
         def on_output(line: str) -> None:
@@ -725,7 +725,7 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
         allowed = list(dict.fromkeys([*LOCAL_HOSTS, f"[{host}]" if ":" in host else host]))
     app = create_app(root, env, allowed_hosts=allowed)
     url = f"http://{host}:{port}/"
-    print(f"mtgsim viewer：{url}（Ctrl+C 結束）")
+    print(f"DeckAnvil viewer：{url}（Ctrl+C 結束）")
     if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host=host, port=port, log_level="warning")

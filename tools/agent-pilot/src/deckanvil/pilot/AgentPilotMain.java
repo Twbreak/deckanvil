@@ -1,4 +1,4 @@
-package mtgsim.pilot;
+package deckanvil.pilot;
 
 import com.google.gson.JsonArray;
 import forge.GuiDesktop;
@@ -22,7 +22,7 @@ import java.util.List;
  * 跑「LLM 駕駛 vs Forge AI」的對局。
  *
  * 用法（工作目錄必須是 Forge 安裝資料夾，才會讀到 forge.profile.properties）：
- *   java -cp forge-gui-desktop-...jar;tools/agent-pilot/build mtgsim.pilot.AgentPilotMain \
+ *   java -cp forge-gui-desktop-...jar;tools/agent-pilot/build deckanvil.pilot.AgentPilotMain \
  *        --bridge 127.0.0.1:PORT [--games N] [--seed S] [--seat 0|1]... [--stops SEAT=SPEC]... [--timeout SEC] deckA.dck deckB.dck
  *
  * --seat 指定哪一副由 agent 駕駛（預設 0，也就是第一副；給兩次 --seat 0 --seat 1 就是雙方都由 agent 駕駛）。決策透過 bridge 問 Python 端。

@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>mtgsim 對局回放</title>
+<title>DeckAnvil 對局回放</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header class="top">
-  <h1>mtgsim</h1>
+  <h1>DeckAnvil</h1>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="replay" aria-selected="true">回放</button>
     <button role="tab" data-tab="battle" aria-selected="false">對打</button>
@@ -29,7 +29,7 @@
         <div class="rg-filter" role="group" aria-label="結果種類">
           <button type="button" data-kind="" aria-pressed="true">全部</button>
           <button type="button" data-kind="replay" aria-pressed="false" title="對打頁錄的回放，含手牌的完整盤面">完整回放</button>
-          <button type="button" data-kind="forge-log" aria-pressed="false" title="mtgsim forge-sim 的文字 log，盤面是近似重建">文字 log</button>
+          <button type="button" data-kind="forge-log" aria-pressed="false" title="deckanvil forge-sim 的文字 log，盤面是近似重建">文字 log</button>
         </div>
         <span id="rg-count" class="muted small"></span>
       </div>
@@ -90,7 +90,7 @@
   <section id="tab-battle" class="tab">
     <div class="panel narrow bt">
       <h2>對打並錄製回放</h2>
-      <p class="muted small">點牌組可以換，選好駕駛和局數就按「開始對打」。每局都錄下完整盤面（含手牌），打完可以逐步回放和看分析。駕駛可以是 Forge AI 或 LLM（在「設定 → LLM 駕駛」新增）；大量勝率統計請用 <code>mtgsim forge-sim</code>。</p>
+      <p class="muted small">點牌組可以換，選好駕駛和局數就按「開始對打」。每局都錄下完整盤面（含手牌），打完可以逐步回放和看分析。駕駛可以是 Forge AI 或 LLM（在「設定 → LLM 駕駛」新增）；大量勝率統計請用 <code>deckanvil forge-sim</code>。</p>
       <!-- 實際送出的牌組路徑；畫面上是下面的代表牌卡片 -->
       <input type="hidden" id="battle-mine">
       <input type="hidden" id="battle-opp">
@@ -339,7 +339,7 @@ Sideboard
       <div id="ana-decks" class="ana-decks"></div>
       <button id="ana-refresh" class="small-btn" title="忽略快取，重新解析 log（新增 claude-report.md 不需要重新分析）">重新分析</button>
       <nav id="ana-nav" class="ana-nav" aria-label="分析章節"></nav>
-      <p class="muted small">和 <code>mtgsim analyze</code> 相同的統計，結果存在該資料夾的 <code>analysis/</code>。</p>
+      <p class="muted small">和 <code>deckanvil analyze</code> 相同的統計，結果存在該資料夾的 <code>analysis/</code>。</p>
     </aside>
     <div id="ana-body" class="ana-body">
       <p class="empty">讀取中…</p>
@@ -357,6 +357,16 @@ Sideboard
   <p class="muted small">要加新的牌組：到 <button type="button" id="dp-to-decks" class="link">牌組</button> 頁貼上牌表並儲存。</p>
 </dialog>
 
+<script>
+// 改名前（mtgsim）存的設定、上次選的牌組、機翻結果，搬到 deckanvil.* 的 key
+try {
+  for (const old of Object.keys(localStorage).filter((k) => k.startsWith("mtgsim."))) {
+    const key = "deckanvil." + old.slice("mtgsim.".length);
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, localStorage.getItem(old));
+    localStorage.removeItem(old);
+  }
+} catch {}
+</script>
 <script src="/static/logtext.js"></script>
 <script src="/static/glossary.js"></script>
 <script src="/static/translate.js"></script>

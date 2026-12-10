@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from mtgsim.printed import PrintedDB
+from deckanvil.printed import PrintedDB
 
 from test_viewer_server import client, project  # noqa: F401 — pytest fixtures
 

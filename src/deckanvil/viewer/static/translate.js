@@ -7,7 +7,7 @@
 
 const Translate = (() => {
   const LANGS = { sourceLanguage: "en", targetLanguage: "zh-Hant" };
-  const CACHE_KEY = "mtgsim.tr.v1";
+  const CACHE_KEY = "deckanvil.tr.v1";
   const state = {
     official: false, // 卡片語言是繁中：有官方繁中就用
     mt: false, // 機翻按鈕開著

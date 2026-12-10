@@ -1,4 +1,4 @@
-package mtgsim.pilot;
+package deckanvil.pilot;
 
 import forge.ai.LobbyPlayerAi;
 import forge.game.Game;

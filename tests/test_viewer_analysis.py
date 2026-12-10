@@ -3,9 +3,9 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from mtgsim.forge import ForgeEnv
-from mtgsim.scryfall import CardDB
-from mtgsim.viewer.server import create_app
+from deckanvil.forge import ForgeEnv
+from deckanvil.scryfall import CardDB
+from deckanvil.viewer.server import create_app
 
 from test_analyze import A, make_log
 
@@ -26,8 +26,8 @@ def test_analysis_api_builds_and_caches(tmp_path):
     deck = data["decks"][0]
     assert deck["deck"] == A and deck["never_used"] == ["Never Cast"]
     # 每局和關鍵局都對應到回放頁的局 id（從 0 起算）
-    assert [g["replay"] for g in deck["games"]] == ["mtgsim_a__vs__mtgsim_b__000.0", "mtgsim_a__vs__mtgsim_b__000.1"]
-    assert all(k["replay"].startswith("mtgsim_a__vs__mtgsim_b__000.") for k in deck["key_games"])
+    assert [g["replay"] for g in deck["games"]] == ["deckanvil_a__vs__deckanvil_b__000.0", "deckanvil_a__vs__deckanvil_b__000.1"]
+    assert all(k["replay"].startswith("deckanvil_a__vs__deckanvil_b__000.") for k in deck["key_games"])
     assert {"tags", "winner", "rounds"} <= set(deck["games"][0])
     out = run / "analysis" / "analysis.json"
     assert out.exists() and (run / "analysis" / "report.md").exists()

@@ -21,7 +21,7 @@ import forge.game.zone.ZoneType;
 import forge.gui.GuiBase;
 import forge.model.FModel;
 import forge.player.GamePlayerUtil;
-import mtgsim.pilot.AgentSeats;
+import deckanvil.pilot.AgentSeats;
 
 import java.io.File;
 import java.io.OutputStreamWriter;
@@ -47,7 +47,7 @@ import java.util.zip.GZIPOutputStream;
  *        --out out_dir --games N [--seed S] [--timeout SEC] [--bridge host:port --agent 0 [--agent 1] [--stops SEAT=SPEC]...] deckA.dck deckB.dck
  *
  * --agent 指定由外部 agent（LLM）駕駛的座位，決策透過 --bridge 問 Python 端（tools/agent-pilot 的
- * mtgsim.pilot.AgentSeats）；沒給就是雙方都是 Forge AI。
+ * deckanvil.pilot.AgentSeats）；沒給就是雙方都是 Forge AI。
  *
  * 每局寫一個 game-XXX.json.gz（schema 見 docs/replay-schema.md），並在 stdout 印一行
  * REPLAY<TAB>局號<TAB>檔名<TAB>勝方座位或-<TAB>回合數<TAB>毫秒<TAB>步數。
@@ -64,7 +64,7 @@ public class ReplayRecorder {
         List<String> decks = new ArrayList<>();
         String bridgeAddr = null;
         java.util.Set<Integer> agentSeats = new java.util.TreeSet<>();
-        java.util.Map<Integer, mtgsim.pilot.StopPoints> agentStops = new java.util.HashMap<>();
+        java.util.Map<Integer, deckanvil.pilot.StopPoints> agentStops = new java.util.HashMap<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--out" -> out = args[++i];
@@ -284,7 +284,7 @@ public class ReplayRecorder {
 
         void write(Writer w, long ms, int index, Long seed) {
             Map<String, Object> root = new LinkedHashMap<>();
-            root.put("schema", "mtgsim-replay/1");
+            root.put("schema", "deckanvil-replay/1");
             root.put("source", "forge-events");
             root.put("approximate", false);
             root.put("game", index);

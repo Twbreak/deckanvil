@@ -1,4 +1,4 @@
-from mtgsim.viewer.textlog import replay_from_text, split_games
+from deckanvil.viewer.textlog import replay_from_text, split_games
 
 A = "Ai(1)-Mono Red (test)"
 B = "Ai(2)-UW Control (test)"
@@ -62,7 +62,7 @@ def test_split_games_players_and_results():
 
 def test_replay_reconstructs_board():
     replay = replay_from_text(split_games(LOG)[0])
-    assert replay["schema"] == "mtgsim-replay/1"
+    assert replay["schema"] == "deckanvil-replay/1"
     assert replay["approximate"] is True
     assert [p["deck"] for p in replay["players"]] == ["Mono Red (test)", "UW Control (test)"]
     steps = {s["text"]: s["state"] for s in replay["steps"]}

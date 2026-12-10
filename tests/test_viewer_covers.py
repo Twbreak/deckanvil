@@ -1,10 +1,10 @@
 import json
 from pathlib import Path
 
-from mtgsim.deck import parse_deck_text
-from mtgsim.scryfall import CardDB
-from mtgsim.viewer.covers import CoverOverrides, DeckCovers, deck_colors, describe_cover, pick_cover
-from mtgsim.viewer.runs import list_runs, run_deck_paths
+from deckanvil.deck import parse_deck_text
+from deckanvil.scryfall import CardDB
+from deckanvil.viewer.covers import CoverOverrides, DeckCovers, deck_colors, describe_cover, pick_cover
+from deckanvil.viewer.runs import list_runs, run_deck_paths
 
 from test_viewer_server import CARDS, client, project  # noqa: F401 — pytest fixtures
 

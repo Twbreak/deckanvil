@@ -60,14 +60,14 @@ function showTab(name, sub) {
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
   if (name === "battle" || name === "decks") loadDecks();
   if (name === "battle") loadPilotOptions().finally(resumeBattle);
-  if (name === "settings") showSettings(sub || store("mtgsim.settingsTab") || "display");
+  if (name === "settings") showSettings(sub || store("deckanvil.settingsTab") || "display");
   if (name === "replay") loadRuns();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
 function showSettings(sub) {
   if (!document.getElementById(`sub-${sub}`)) sub = "display";
-  store("mtgsim.settingsTab", sub);
+  store("deckanvil.settingsTab", sub);
   document.querySelectorAll(".subtabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.sub === sub));
   document.querySelectorAll(".settings-pane").forEach((p) => p.classList.toggle("active", p.id === `sub-${sub}`));
   if (sub === "pilot") (pilotLoaded ? loadCatalog().then(renderPilot) : loadPilotSettings());
@@ -87,10 +87,10 @@ const opts = {
   skipPhase: $("#opt-skip-phase"),
 };
 for (const [key, box] of Object.entries(opts)) {
-  const saved = store(`mtgsim.${key}`);
+  const saved = store(`deckanvil.${key}`);
   if (saved !== null) box.checked = saved === "1";
   box.addEventListener("change", () => {
-    store(`mtgsim.${key}`, box.checked ? "1" : "0");
+    store(`deckanvil.${key}`, box.checked ? "1" : "0");
     if (key === "skipPhase") renderLog();
     syncImageOpts();
     renderBoard();
@@ -106,15 +106,15 @@ for (const [key, box] of Object.entries(opts)) {
 
 // ------------------------------------------------------------------ 卡片語言與機翻
 
-const cardLang = () => (store("mtgsim.cardLang") === "zht" ? "zht" : "en");
+const cardLang = () => (store("deckanvil.cardLang") === "zht" ? "zht" : "en");
 Translate.state.official = cardLang() === "zht";
-Translate.state.mt = store("mtgsim.autoTranslate") === "1"; // 機翻按鈕一開始的狀態
+Translate.state.mt = store("deckanvil.autoTranslate") === "1"; // 機翻按鈕一開始的狀態
 
 document.querySelectorAll('input[name="card-lang"]').forEach((r) => {
   r.checked = r.value === cardLang();
   r.addEventListener("change", () => {
     if (!r.checked) return;
-    store("mtgsim.cardLang", r.value);
+    store("deckanvil.cardLang", r.value);
     Translate.state.official = r.value === "zht";
     reloadCardInfo();
   });
@@ -122,7 +122,7 @@ document.querySelectorAll('input[name="card-lang"]').forEach((r) => {
 
 const autoTranslate = $("#opt-auto-translate");
 autoTranslate.checked = Translate.state.mt;
-autoTranslate.addEventListener("change", () => store("mtgsim.autoTranslate", autoTranslate.checked ? "1" : "0"));
+autoTranslate.addEventListener("change", () => store("deckanvil.autoTranslate", autoTranslate.checked ? "1" : "0"));
 
 // 換了卡片語言：重新讀所有已經讀過的牌（帶 lang），再重畫用到卡名和卡圖的地方
 async function reloadCardInfo() {
@@ -416,7 +416,7 @@ function runTags(run) {
   const tags = [
     run.kind === "replay"
       ? el("span", { class: "rc-tag ok", text: "完整回放", title: "對打頁錄的回放，含手牌的完整盤面" })
-      : el("span", { class: "rc-tag warn", text: "文字 log", title: "mtgsim forge-sim 的文字 log，盤面是近似重建" }),
+      : el("span", { class: "rc-tag warn", text: "文字 log", title: "deckanvil forge-sim 的文字 log，盤面是近似重建" }),
   ];
   const pilots = run.pilots || [];
   if (pilots.some((x) => x && x !== "Forge AI")) {
@@ -433,7 +433,7 @@ function runCard({ run, p, i }) {
   return el(
     "div",
     {
-      class: `rc${run.id === store("mtgsim.run") ? " last" : ""}`,
+      class: `rc${run.id === store("deckanvil.run") ? " last" : ""}`,
       role: "button",
       tabindex: 0,
       "data-run": run.id,
@@ -534,7 +534,7 @@ function enterRun(id, idx = null, openFirst = false) {
   if (runId !== id) clearReplay();
   runId = id;
   pairingIdx = idx ?? (pairingIdx < run.pairings.length ? pairingIdx : 0);
-  store("mtgsim.run", id);
+  store("deckanvil.run", id);
   hidePreview();
   replayTab.classList.remove("browsing");
   renderRun();
@@ -764,7 +764,7 @@ function replayText() {
   const outcome = res.winner === 0 ? "我方勝" : res.winner === 1 ? "對手勝" : "平手／未知";
   const decks = replay.players.map((p) => `${p.deck}（${LABELS[p.seat]}）`).join(" vs ");
   const lines = [
-    `mtgsim 回放：${current?.run ?? "?"} 第 ${current?.number || "?"} 局（${current?.game ?? "?"}）`,
+    `DeckAnvil 回放：${current?.run ?? "?"} 第 ${current?.number || "?"} 局（${current?.game ?? "?"}）`,
     `${decks}；結果：${outcome}，${res.turns ?? "?"} 回合${res.timedOut ? "（逾時）" : ""}${res.error ? `，錯誤：${res.error}` : ""}${replay.seed != null ? `；亂數種子 ${replay.seed}` : ""}`,
     `來源：${replay.approximate ? "文字 log（盤面為近似重建）" : "錄製器（完整盤面）"}；目前步驟 #${step}${opts.skipPhase.checked ? "；已略過階段行" : ""}`,
     "",
@@ -1272,8 +1272,8 @@ async function loadDecks() {
   // 對打頁的牌組：上次選的還在就沿用，不然我方挑 decks/、對手挑 gauntlet/ 裡第一副能用的
   const mine = $("#battle-mine");
   const opp = $("#battle-opp");
-  const keepMine = mine.value || store("mtgsim.mine");
-  const keepOpp = opp.value || store("mtgsim.opp");
+  const keepMine = mine.value || store("deckanvil.mine");
+  const keepOpp = opp.value || store("deckanvil.opp");
   const exists = (path) => decks.some((d) => d.path === path);
   const first = (folder) => decks.find((d) => d.folder === folder && !d.problem && !d.error)?.path;
   mine.value = exists(keepMine) ? keepMine : first("decks") || first("gauntlet") || decks[0]?.path || "";
@@ -1569,8 +1569,8 @@ let pilotProfiles = [];
 // ---------- 雙方牌組：代表牌卡片，點一下開選牌視窗（這頁只是選牌組，不顯示卡圖預覽）
 
 const BT_SIDES = {
-  mine: { input: "#battle-mine", button: "#bt-mine-deck", seat: 0, key: "mtgsim.mine" },
-  opp: { input: "#battle-opp", button: "#bt-opp-deck", seat: 1, key: "mtgsim.opp" },
+  mine: { input: "#battle-mine", button: "#bt-mine-deck", seat: 0, key: "deckanvil.mine" },
+  opp: { input: "#battle-opp", button: "#bt-opp-deck", seat: 1, key: "deckanvil.opp" },
 };
 
 function renderBattleDecks() {
@@ -1654,10 +1654,10 @@ $("#bt-swap").addEventListener("click", () => {
   [a.value, b.value] = [b.value, a.value];
   const [pa, pb] = [$("#battle-mine-pilot"), $("#battle-opp-pilot")];
   [pa.value, pb.value] = [pb.value, pa.value];
-  store("mtgsim.mine", a.value);
-  store("mtgsim.opp", b.value);
-  store("mtgsim.minePilot", pa.value);
-  store("mtgsim.oppPilot", pb.value);
+  store("deckanvil.mine", a.value);
+  store("deckanvil.opp", b.value);
+  store("deckanvil.minePilot", pa.value);
+  store("deckanvil.oppPilot", pb.value);
   renderBattleDecks();
   updatePilotNote();
 });
@@ -1692,7 +1692,7 @@ async function loadPilotOptions() {
   } catch {
     pilotProfiles = [];
   }
-  for (const [id, key] of [["#battle-mine-pilot", "mtgsim.minePilot"], ["#battle-opp-pilot", "mtgsim.oppPilot"]]) {
+  for (const [id, key] of [["#battle-mine-pilot", "deckanvil.minePilot"], ["#battle-opp-pilot", "deckanvil.oppPilot"]]) {
     const sel = $(id);
     const keep = sel.value || store(key) || "forge";
     sel.replaceChildren(
@@ -1794,8 +1794,8 @@ $("#battle-copy").addEventListener("click", (e) =>
 $("#battle-start").addEventListener("click", async () => {
   const mine = $("#battle-mine").value;
   const opponent = $("#battle-opp").value;
-  store("mtgsim.mine", mine);
-  store("mtgsim.opp", opponent);
+  store("deckanvil.mine", mine);
+  store("deckanvil.opp", opponent);
   const games = Number($("#battle-games").value) || 5;
   const seedText = $("#battle-seed").value.trim();
   $("#battle-msg").classList.remove("muted");
@@ -1811,8 +1811,8 @@ $("#battle-start").addEventListener("click", async () => {
   try {
     const mine_pilot = $("#battle-mine-pilot").value || "forge";
     const opp_pilot = $("#battle-opp-pilot").value || "forge";
-    store("mtgsim.minePilot", mine_pilot);
-    store("mtgsim.oppPilot", opp_pilot);
+    store("deckanvil.minePilot", mine_pilot);
+    store("deckanvil.oppPilot", opp_pilot);
     job = await api("/api/battles", {
       method: "POST",
       body: { mine, opponent, games, seed: seedText ? Number(seedText) : null, mine_pilot, opp_pilot },
@@ -1889,8 +1889,8 @@ async function followBattle(job) {
 }
 
 $("#battle-analysis").addEventListener("click", () => {
-  // 分析頁讀選單時，沒有選中的結果就用 mtgsim.anaRun
-  store("mtgsim.anaRun", lastRun);
+  // 分析頁讀選單時，沒有選中的結果就用 deckanvil.anaRun
+  store("deckanvil.anaRun", lastRun);
   $("#ana-run").replaceChildren();
   document.querySelector('.tabs button[data-tab="analysis"]').click();
 });
@@ -1959,7 +1959,7 @@ async function loadPilotSettings() {
     pilotSaved = pilotEdit = [];
     pilotError(
       /not found/i.test(e.message)
-        ? ["這個 viewer 是更新前啟動的，還沒有 LLM 駕駛設定功能。到執行 viewer 的終端機按 Ctrl+C 停掉，再執行 ", el("code", { text: "uv run mtgsim viewer" }), "，然後重新整理這頁。"]
+        ? ["這個 viewer 是更新前啟動的，還沒有 LLM 駕駛設定功能。到執行 viewer 的終端機按 Ctrl+C 停掉，再執行 ", el("code", { text: "uv run deckanvil viewer" }), "，然後重新整理這頁。"]
         : ["讀不到設定：" + e.message],
     );
   }

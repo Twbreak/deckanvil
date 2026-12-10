@@ -1,5 +1,5 @@
-from mtgsim.pilot.backends import ForgeBackend, price
-from mtgsim.pilot.prompt import ANSWER_FIELDS, deck_block, render_request
+from deckanvil.pilot.backends import ForgeBackend, price
+from deckanvil.pilot.prompt import ANSWER_FIELDS, deck_block, render_request
 
 HELLO = {
     "type": "hello", "game": 0, "seat": 0,
