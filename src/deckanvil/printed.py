@@ -120,6 +120,24 @@ class PrintedDB:
         for key, slim in found.items():  # 雙面牌的另一面名字也記起來
             self.cards.setdefault(key, slim)
 
+    def stats(self) -> dict:
+        """查過幾張牌、其中幾張有這個語言的印刷。"""
+        with self._lock:
+            found = sum(1 for v in self.cards.values() if v)
+            return {"entries": len(self.cards), "found": found, "none": len(self.cards) - found}
+
+    def clear(self, missing_only: bool = False) -> int:
+        """清掉快取（missing_only：只清「沒有這個語言印刷」的紀錄，下次用到時重查），回傳清掉幾筆。"""
+        with self._lock:
+            drop = [k for k, v in self.cards.items() if not missing_only or v is None]
+            for k in drop:
+                del self.cards[k]
+            if self.cards:
+                self.save()
+            else:
+                self.cache_path.unlink(missing_ok=True)
+            return len(drop)
+
     def save(self) -> None:
         with self._lock:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)

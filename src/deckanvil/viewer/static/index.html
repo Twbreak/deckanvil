@@ -162,6 +162,7 @@
         <button role="tab" data-sub="display" aria-selected="true">顯示</button>
         <button role="tab" data-sub="language" aria-selected="false">卡片語言</button>
         <button role="tab" data-sub="pilot" aria-selected="false">LLM 駕駛</button>
+        <button role="tab" data-sub="cache" aria-selected="false">快取</button>
       </nav>
 
       <!-- 顯示 -->
@@ -200,7 +201,6 @@
         <div class="row-buttons">
           <button id="gl-save" class="primary">儲存</button>
           <button id="gl-reset" title="刪掉自訂的詞彙表，改回內建的預設詞彙表">還原預設</button>
-          <button id="tr-clear" title="刪掉這個瀏覽器存的機翻結果，下次顯示時重新翻譯">清除翻譯快取</button>
           <span id="gl-msg" class="muted small"></span>
         </div>
       </div>
@@ -287,6 +287,18 @@
           </form>
         </div>
       </div>
+      </div>
+
+      <!-- 快取 -->
+      <div id="sub-cache" class="settings-pane" role="tabpanel">
+        <h2>快取</h2>
+        <p class="muted small">這裡的資料都能重新下載或重建，清掉不會遺失牌組、回放或設定，只是下次用到時要重新下載（要連網）或重新建立。伺服器的快取放在 <code id="cache-root">data/cache</code>。</p>
+        <div class="row-buttons">
+          <button id="cache-refresh">重新整理</button>
+          <span id="cache-total" class="muted small"></span>
+          <span id="cache-msg" class="muted small" role="status"></span>
+        </div>
+        <div id="cache-list" class="cache-list"></div>
       </div>
     </div>
   </section>

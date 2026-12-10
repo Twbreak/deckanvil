@@ -217,6 +217,19 @@ uv run deckanvil forge-record decks\example-mono-red.txt --vs decks\example-azor
 - 回放頁詳細資料的「機翻」按鈕：用瀏覽器內建的翻譯（Chrome 138 以上的桌面版，離線、免費）把沒有官方譯名的卡名、類別行和規則敘述翻成中文。按鈕影響整個網頁（牌桌上的牌名也會換），設定裡可以選擇是否預設開啟。第一次要下載翻譯模型（按「機翻」或設定頁的「下載翻譯模型」）。Claude 桌面版的內建瀏覽器不能用這個功能。
 - 詞彙表把特定用語固定成官方譯法（例如 Flying → 飛行）：`英文 = 繁中` 在翻譯前先把英文換成中文，整行都是詞彙時（例如 `Flying, vigilance`）直接用詞彙表翻、不送機翻；`錯 => 對` 在翻譯後修正。內建的預設詞彙表在 `src/deckanvil/viewer/static/glossary-zht.txt`（從 Scryfall 的繁中印刷整理），在設定頁修改後存成 `data/glossary-zht.txt`。翻譯結果存在瀏覽器裡，改詞彙表後會自動重翻受影響的句子。
 
+### 快取
+
+「設定 → 快取」列出各種快取用了多少空間，並可以清除。這些都能重新下載或重建，清掉不會遺失牌組、回放或設定：
+
+| 快取 | 位置 | 可以做的事 |
+|---|---|---|
+| 卡圖 | `data/cache/images/` | 全部清除；或只清「Scryfall 沒有這張卡圖」的紀錄，讓它重試 |
+| 官方繁中卡牌資料 | `data/cache/cards-zht.json` | 全部清除；或只重查沒有繁中版的牌 |
+| Scryfall 卡牌資料 | `data/cache/cards.json` | 只顯示：回放和分析靠它對卡名，清掉後舊回放會暫時看不到卡牌資料 |
+| Forge 卡牌索引 | `data/cache/forge_cards_*.json` | 清除舊 Forge 版本的索引 |
+| 對打錄製器 | `data/cache/forge-events/` | 清除舊版本的編譯檔（對打進行中不能清） |
+| 機翻結果 | 瀏覽器的 localStorage | 清除這個瀏覽器存的翻譯 |
+
 ## 對局分析
 
 `forge-sim` 留下的完整對局紀錄（`logs/*.log`）可以進一步分析：每張牌用了幾次、什麼時候用、卡地／爆地、輸局的常見模式、對手用什麼打敗你。

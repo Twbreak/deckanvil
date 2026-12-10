@@ -28,7 +28,7 @@ from ..printed import PrintedDB
 from ..export import export_markdown
 from .. import report as ai_report
 from ..pilot import settings as pilot_settings
-from . import recorder
+from . import caches, recorder
 from .covers import CoverOverrides, DeckCovers, describe_cover
 from .runs import list_runs, load_replay
 from .runs import _safe as safe_run_dir
@@ -420,6 +420,67 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     def reset_glossary() -> dict:
         glossary_path.unlink(missing_ok=True)
         return glossary()
+
+    # ---------------------------------------------------------------- 快取（設定頁）
+
+    cache_dir = root / "data" / "cache"
+
+    def rel(p: Path) -> str:
+        return str(p.relative_to(root)).replace("\\", "/")
+
+    def forge_current() -> tuple[Path | None, Path | None]:
+        """目前 Forge 版本用的索引檔和錄製器編譯資料夾；沒裝 Forge 時都是 None（全部算舊版本）。"""
+        try:
+            jar = env.jar
+        except OSError:
+            return None, None
+        try:
+            build = cache_dir / "forge-events" / recorder.recorder_key(env)
+        except OSError:
+            build = None
+        return cache_dir / f"forge_cards_{jar.stem}.json", build
+
+    def battling() -> bool:
+        with lock:
+            return any(j.status == "running" for j in jobs.values())
+
+    def cache_report() -> dict:
+        index_file, build = forge_current()
+        items = {
+            "images": {"path": rel(images.cache_dir), **caches.image_stats(images.cache_dir)},
+            **{f"printed-{lang}": {"path": rel(pdb.cache_path), **caches.file_stats(pdb.cache_path), **pdb.stats()}
+               for lang, pdb in printed.items()},
+            "scryfall": {"path": rel(db.cache_path), **caches.file_stats(db.cache_path), "entries": len(db.cards)},
+            "forge-index": {"path": rel(cache_dir) + "/forge_cards_*.json",
+                            **caches.versioned_stats(caches.forge_index_files(cache_dir), index_file)},
+            "recorder": {"path": rel(cache_dir / "forge-events"), "busy": battling(),
+                         **caches.versioned_stats(caches.recorder_builds(cache_dir), build)},
+        }
+        total = sum(v["bytes"] for v in items.values())
+        return {"root": rel(cache_dir), "total": total, "items": items}
+
+    @app.get("/api/cache")
+    def cache_info() -> dict:
+        """data/cache 底下各種快取的大小和筆數。"""
+        return cache_report()
+
+    @app.delete("/api/cache/{kind}")
+    def clear_cache(kind: str, scope: str = "all") -> dict:
+        """清快取。scope：all（全部）、missing（只清「找不到」的紀錄，下次重查）、old（只清舊版本）。"""
+        if kind == "images" and scope in ("all", "missing"):
+            with images.lock:  # 等正在下載的那張圖寫完
+                removed = caches.clear_images(images.cache_dir, missing_only=scope == "missing")
+        elif kind.startswith("printed-") and kind[8:] in printed and scope in ("all", "missing"):
+            removed = printed[kind[8:]].clear(missing_only=scope == "missing")
+        elif kind == "forge-index" and scope == "old":
+            removed = caches.remove_old(caches.forge_index_files(cache_dir), forge_current()[0])
+        elif kind == "recorder" and scope == "old":
+            if battling():
+                raise HTTPException(409, "對打進行中，等打完再清")
+            removed = caches.remove_old(caches.recorder_builds(cache_dir), forge_current()[1])
+        else:
+            raise HTTPException(400, f"不能這樣清除：{kind}（{scope}）")
+        return {"removed": removed, **cache_report()}
 
     @app.get("/api/runs")
     def runs() -> list[dict]:

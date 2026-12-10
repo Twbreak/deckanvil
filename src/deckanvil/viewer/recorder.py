@@ -78,16 +78,21 @@ def _javac(env: ForgeEnv) -> str:
     return found
 
 
-def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-events") -> Path:
-    """編譯 ReplayRecorder.java（原始碼或 Forge jar 有變才重新編譯），回傳 class 資料夾。"""
+def recorder_key(env: ForgeEnv) -> str:
+    """錄製器這一版的編譯資料夾名稱：原始碼（含 LLM 駕駛）和 Forge jar 的雜湊。"""
     if not JAVA_SOURCE.exists():
         raise FileNotFoundError(f"找不到錄製器原始碼：{JAVA_SOURCE}")
+    h = hashlib.sha1(JAVA_SOURCE.read_bytes() + env.jar.resolve().name.encode())
+    for f in sorted(PILOT_SOURCES.rglob("*.java")) if PILOT_SOURCES.exists() else []:
+        h.update(f.read_bytes())
+    return h.hexdigest()[:12]
+
+
+def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-events") -> Path:
+    """編譯 ReplayRecorder.java（原始碼或 Forge jar 有變才重新編譯），回傳 class 資料夾。"""
+    key = recorder_key(env)
     jar = env.jar.resolve()
     pilot = sorted(PILOT_SOURCES.rglob("*.java")) if PILOT_SOURCES.exists() else []
-    h = hashlib.sha1(JAVA_SOURCE.read_bytes() + jar.name.encode())
-    for f in pilot:
-        h.update(f.read_bytes())
-    key = h.hexdigest()[:12]
     out = build_root / key
     if (out / f"{MAIN_CLASS}.class").exists():
         return out

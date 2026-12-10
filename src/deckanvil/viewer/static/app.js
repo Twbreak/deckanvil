@@ -75,6 +75,7 @@ function showSettings(sub) {
     loadGlossary();
     Translate.availability().then(() => renderTrStatus());
   }
+  if (sub === "cache") loadCaches();
 }
 document.querySelectorAll(".subtabs button").forEach((b) => b.addEventListener("click", () => showSettings(b.dataset.sub)));
 
@@ -194,11 +195,6 @@ function renderTrStatus(error) {
   $("#tr-download").hidden = a !== "downloadable";
 }
 $("#tr-download").addEventListener("click", startTranslatorDownload);
-$("#tr-clear").addEventListener("click", () => {
-  Translate.clearCache();
-  $("#gl-msg").textContent = "已清除翻譯快取";
-  renderTrStatus();
-});
 
 // 詞彙表：機翻前後用來固定譯法，存在伺服器（data/glossary-zht.txt），沒改過就用內建預設
 const glText = $("#gl-text");
@@ -211,7 +207,9 @@ async function loadGlossary() {
     if (glText.value === glSaved) glText.value = g.text; // 編輯中還沒存的內容不蓋掉
     glSaved = g.text;
     Translate.setGlossary(g.text);
-    $("#gl-msg").textContent = g.custom ? "目前用的是你改過的詞彙表" : "目前用的是內建的預設詞彙表";
+    $("#gl-msg").textContent = !g.default
+      ? "讀不到內建的預設詞彙表：viewer 可能是更新前就開著的舊程式，請關掉再重新啟動。"
+      : g.custom ? "目前用的是你改過的詞彙表" : "目前用的是內建的預設詞彙表";
   } catch (e) {
     $("#gl-msg").textContent = "讀不到詞彙表：" + e.message;
   }
@@ -240,6 +238,138 @@ $("#gl-reset").addEventListener("click", async () => {
     $("#gl-msg").textContent = "還原失敗：" + e.message;
   }
 });
+
+// ------------------------------------------------------------------ 快取（設定頁）
+
+const fmtBytes = (n) =>
+  n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+
+// 伺服器上的快取（/api/cache 的 items[id]）：說明、細項和能做的清除
+const CACHE_UI = [
+  {
+    id: "images",
+    name: "卡圖",
+    desc: "從 Scryfall 下載的卡圖：完整卡圖用在滑鼠停留預覽和詳細資料，插畫用在牌桌格子；卡片語言選繁體中文時另外存官方繁中版。",
+    detail: (s) => [
+      `完整卡圖 ${s.normal} 張、牌桌插畫 ${s.art_crop} 張` + (s.printed ? `（其中官方繁中 ${s.printed} 張）` : ""),
+      s.missing ? `Scryfall 沒有卡圖的 ${s.missing} 張（記下來避免重複查詢）` : "",
+    ],
+    actions: (s) => [
+      { scope: "missing", label: "重試找不到的卡圖", disabled: !s.missing, title: "清掉「Scryfall 沒有這張卡圖」的紀錄，下次顯示時重新下載" },
+      { scope: "all", label: "全部清除", disabled: !s.bytes, confirm: `刪除全部 ${s.files} 張卡圖（${fmtBytes(s.bytes)}）？之後看到哪張牌才會重新下載。` },
+    ],
+  },
+  {
+    id: "printed-zht",
+    name: "官方繁中卡牌資料",
+    desc: "查過的牌有沒有官方繁中印刷，以及繁中卡名、類別行和規則敘述。卡片語言選繁體中文時才會用到。",
+    detail: (s) => [s.entries ? `查過 ${s.entries} 張：有繁中版 ${s.found} 張、沒有 ${s.none} 張` : "還沒查過任何牌"],
+    actions: (s) => [
+      { scope: "missing", label: "重查沒有繁中版的牌", disabled: !s.none, title: "Scryfall 的繁中印刷停在 2022 年 6 月，通常不需要重查" },
+      { scope: "all", label: "全部清除", disabled: !s.entries, confirm: `清除 ${s.entries} 張牌的繁中資料？之後用到時會重新向 Scryfall 查詢。` },
+    ],
+  },
+  {
+    id: "scryfall",
+    name: "Scryfall 卡牌資料",
+    desc: "英文卡牌資料（費用、類別、規則敘述）。抽牌模擬、牌組檢查、回放和分析都靠它對卡名，遇到新牌會自動下載。",
+    detail: (s) => [`${s.entries} 張牌`],
+    note: "不提供清除：清掉後舊回放會暫時看不到卡牌資料，要等重新檢查牌組才會補回來。",
+    actions: () => [],
+  },
+  {
+    id: "forge-index",
+    name: "Forge 卡牌索引",
+    desc: "從 Forge 的卡片腳本整理出 AI 不會用的牌，牌組檢查會提醒。每個 Forge 版本各存一份，第一次建立要幾秒。",
+    detail: (s) => [
+      s.current ? `目前版本：${s.current}` : "目前的 Forge 版本還沒建立（或找不到 Forge）",
+      s.old ? `舊版本 ${s.old} 份（${fmtBytes(s.old_bytes)}）` : "沒有舊版本",
+    ],
+    actions: (s) => [{ scope: "old", label: "清除舊版本", disabled: !s.old }],
+  },
+  {
+    id: "recorder",
+    name: "對打錄製器",
+    desc: "對打頁錄回放用的 Java 錄製器編譯檔。原始碼或 Forge 版本變了就會重新編譯一份，舊的會留著。",
+    detail: (s) => [
+      s.current ? `目前版本：${s.current}` : "目前版本還沒編譯（下次對打時編譯）",
+      s.old ? `舊版本 ${s.old} 份（${fmtBytes(s.old_bytes)}）` : "沒有舊版本",
+    ],
+    actions: (s) => [
+      { scope: "old", label: "清除舊版本", disabled: !s.old || s.busy, title: s.busy ? "對打進行中，等打完再清" : "" },
+    ],
+  },
+];
+
+function cacheCard({ name, desc, path, size, detail, note, buttons }) {
+  return el(
+    "section",
+    { class: "cache-item" },
+    el("div", { class: "cache-head" }, el("h3", { text: name }), el("span", { class: "cache-size", text: size })),
+    el("p", { class: "muted small", text: desc }),
+    el("div", { class: "cache-meta small" }, el("code", { text: path }), detail.filter(Boolean).map((t) => el("span", { text: t }))),
+    note ? el("p", { class: "muted small", text: note }) : null,
+    buttons.length ? el("div", { class: "row-buttons" }, buttons) : null,
+  );
+}
+
+async function clearCacheItem(id, a) {
+  if (a.confirm && !confirm(a.confirm)) return;
+  try {
+    const r = await api(`/api/cache/${encodeURIComponent(id)}?scope=${a.scope}`, { method: "DELETE" });
+    renderCaches(r);
+    $("#cache-msg").textContent = `${a.label}：清掉 ${r.removed} 項`;
+  } catch (e) {
+    $("#cache-msg").textContent = `${a.label}失敗：${e.message}`;
+  }
+}
+
+// 這個瀏覽器存的機翻結果（localStorage），不在伺服器上
+function translationCacheCard() {
+  const n = Translate.cacheSize();
+  const clear = el("button", {
+    text: "清除",
+    disabled: !n,
+    title: "刪掉這個瀏覽器存的機翻結果，下次顯示時重新翻譯",
+    onclick: () => {
+      Translate.clearCache();
+      $("#cache-list").lastChild.replaceWith(translationCacheCard());
+      $("#cache-msg").textContent = `已清除 ${n} 筆機翻結果`;
+      refreshCards();
+    },
+  });
+  return cacheCard({
+    name: "機翻結果（這個瀏覽器）",
+    desc: "機翻過的卡名和規則敘述存在這個瀏覽器裡，每個瀏覽器各自一份。改了詞彙表的「=」規則，受影響的句子會自動重翻，不用清。",
+    path: "localStorage",
+    size: fmtBytes(n ? Translate.cacheBytes() : 0),
+    detail: [`${n} 筆`],
+    buttons: [clear],
+  });
+}
+
+function renderCaches(r) {
+  $("#cache-root").textContent = r.root;
+  $("#cache-total").textContent = `伺服器快取共 ${fmtBytes(r.total)}`;
+  const cards = CACHE_UI.filter((u) => r.items[u.id]).map((u) => {
+    const s = r.items[u.id];
+    const buttons = u.actions(s).map((a) =>
+      el("button", { text: a.label, title: a.title || null, disabled: a.disabled, onclick: () => clearCacheItem(u.id, a) }),
+    );
+    return cacheCard({ name: u.name, desc: u.desc, path: s.path, size: fmtBytes(s.bytes), detail: u.detail(s), note: u.note, buttons });
+  });
+  $("#cache-list").replaceChildren(...cards, translationCacheCard());
+}
+
+async function loadCaches() {
+  $("#cache-msg").textContent = "";
+  try {
+    renderCaches(await api("/api/cache"));
+  } catch (e) {
+    $("#cache-msg").textContent = "讀不到快取資訊：" + e.message;
+  }
+}
+$("#cache-refresh").addEventListener("click", loadCaches);
 loadGlossary();
 Translate.availability().then(() => {
   renderTrStatus();

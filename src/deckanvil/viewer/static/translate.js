@@ -54,6 +54,7 @@ const Translate = (() => {
   }
 
   const cacheSize = () => Object.keys(cache).length;
+  const cacheBytes = () => JSON.stringify(cache).length * 2; // localStorage 用 UTF-16 存，大約兩倍字元數
 
   function setGlossary(text) {
     gl = Glossary.parseGlossary(text);
@@ -255,6 +256,7 @@ const Translate = (() => {
     setGlossary,
     clearCache,
     cacheSize,
+    cacheBytes,
     name,
     type,
     detail,

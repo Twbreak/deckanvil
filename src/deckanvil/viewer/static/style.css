@@ -610,3 +610,13 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .oracle-en { margin: 6px 0; }
 .oracle-en summary { cursor: pointer; color: var(--muted); }
 .oracle-en .oracle { color: var(--muted); }
+
+/* 設定 → 快取 */
+.cache-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.cache-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--surface); }
+.cache-item p { margin: 4px 0; }
+.cache-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.cache-head h3 { margin: 0; font-size: 15px; }
+.cache-size { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.cache-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); margin: 4px 0 6px; }
+.cache-meta code { color: var(--text); }
