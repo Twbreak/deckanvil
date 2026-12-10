@@ -1,6 +1,6 @@
 # Agent 駕駛（agent-pilot）設計
 
-> 狀態：設計草案，待討論。原型還沒開始寫。
+> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude` 兩個後端已實作；`ollama`、`skill`、`human` 後端與第二階段決策還沒做。
 > 依據：Forge 2.0.16 原始碼（tag `forge-2.0.16`）、`results/` 裡現有的 Forge 對局 log、Claude API 現行文件（2026-11 版）。
 
 ## 1. 目標與定位
@@ -110,7 +110,7 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 每個步驟、每次堆疊有東西時，雙方都會拿到優先權。如果每次都問，一局會有好幾百次呼叫。規則如下：
 
 1. **沒有合法動作就不問**：清單裡只剩「讓過」時，直接讓過。
-2. **自己的回合**：在主要階段 1、主要階段 2 問；宣告攻擊、宣告阻擋各問一次。其他步驟只在手上有瞬間類動作時才問。
+2. **自己的回合**：在主要階段 1、主要階段 2 問；宣告攻擊時問一次；進入宣告阻擋步驟後（對手已宣告阻擋）再問一次，給戰鬥技巧用。其他步驟不問。
 3. **對手的回合**，有瞬間類動作時只在這幾個點問：
    - 對手把咒語或異能放上堆疊之後（回應的時機）
    - 對手宣告阻擋之後（戰鬥技巧）
@@ -182,14 +182,14 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 
 - 套件：`uv add anthropic`（官方 Python SDK）。
 - 認證：`ant auth login`（Claude Console 帳號，跟 claude.ai 不同），或設定 `ANTHROPIC_API_KEY`。
-- 預設模型 `claude-opus-5-5`，可以換成 `claude-sonnet-5-5`、`claude-haiku-5-5`。
-- 思考：Opus 5.5 的思考不能關，用 `output_config.effort`（`low`／`medium`／`high`）控制深度與費用。Opus 5.5 預設是 `medium`，程式會明確設定。
+- 預設模型 `claude-sonnet-5-5`、effort `medium`（2026-12-10 跟使用者確認），可以用 `--model`、`--effort` 換成 `claude-opus-5-5` 或 `claude-haiku-5-5`。
+- 思考：Sonnet 5.5 和 Opus 5.5 都用 `output_config.effort`（`low`／`medium`／`high`）控制深度與費用，程式一律明確設定。
 - 輸出格式：用結構化輸出（`output_config.format` 的 JSON schema），固定欄位 `action`、`targets`、`reason`、`notes`。schema 每次都一樣，不會讓快取失效；合不合法由 Java 驗證。
 - 提示快取：
   - **固定前綴**（快取，5 分鐘 TTL）：系統提示（協定說明、出牌原則），加上這局雙方牌表裡所有卡牌的 Oracle 文字。自己的牌表是公開資訊；對手的牌只列「已經看過的牌」，放在不快取的部分。
   - **每次變動的部分**：盤面、合法動作、最近事件、筆記。
   - 每局的呼叫間隔遠小於 5 分鐘，快取會一直有效。
-- 拒答處理：Opus 5.5 預設開啟伺服器端 fallback（`server-side-fallback-2026-07-01` beta，`fallbacks: "default"`），使用者可以關掉。如果還是拒答，就當作無效回應處理（見第 8 節）。
+- 拒答處理：Sonnet 5.5／Opus 5.5 預設開啟伺服器端 fallback（`server-side-fallback-2026-07-01` beta，`fallbacks: "default"`）。如果還是拒答，這個決策交給 Forge AI（見第 8 節）。
 
 ### 7.2 `ollama`：本機模型
 

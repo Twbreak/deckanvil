@@ -1,4 +1,4 @@
-"""決策後端：forge（全部交給 Forge AI，測流程用）、claude（Claude API）。"""
+"""決策後端：forge（全部交給 Forge AI，測流程用）、claude（Claude API）、ollama（本機模型）。"""
 
 from __future__ import annotations
 
@@ -41,6 +41,9 @@ class Backend:
 
     def end_game(self, over: dict) -> None:
         pass
+
+    def close(self) -> None:
+        """整批對局結束時呼叫（例如讓本機模型釋放 VRAM）。"""
 
 
 class ForgeBackend(Backend):
@@ -150,9 +153,115 @@ class ClaudeBackend(Backend):
                         prompt=text if self.keep_prompts else None)
 
 
-def make_backend(name: str, model: str | None, effort: str, keep_prompts: bool = False) -> Backend:
+class OllamaBackend(Backend):
+    """本機模型（Ollama /api/chat）。用 format 傳 JSON schema 強制輸出格式；免費，但打牌品質比較差。"""
+
+    name = "ollama"
+
+    def __init__(self, model: str = "gemma4:26b", effort: str = "medium",
+                 host: str = "http://127.0.0.1:11434", num_ctx: int = 16384, timeout: float = 300.0,
+                 keep_prompts: bool = False):
+        self.model = model
+        self.effort = effort
+        self.host = host.rstrip("/")
+        self.num_ctx = num_ctx
+        self.timeout = timeout
+        self.keep_prompts = keep_prompts
+        self.system = ""
+        self.known: set[str] = set()
+        self.notes = ""
+        self.think: bool | str | None = None
+        tags = self._post_get("/api/tags")
+        found = next((m for m in tags.get("models", []) if m.get("name") == model or m.get("model") == model), None)
+        if found is None:
+            names = "、".join(m.get("name", "?") for m in tags.get("models", []))
+            raise RuntimeError(f"Ollama 沒有模型 {model}，目前有：{names}（用 ollama pull {model} 下載）")
+        if "thinking" in (found.get("capabilities") or []):
+            # gpt-oss 吃 low/medium/high，其他有思考能力的模型只吃 true/false
+            if model.startswith("gpt-oss"):
+                self.think = {"xhigh": "high", "max": "high"}.get(effort, effort)
+            else:
+                self.think = effort != "low"
+
+    def _post(self, path: str, body: dict, timeout: float | None = None) -> dict:
+        import urllib.error
+        import urllib.request
+
+        req = urllib.request.Request(self.host + path, data=json.dumps(body).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:300]
+            raise RuntimeError(f"Ollama 回應 {e.code}：{detail}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"連不到 Ollama（{self.host}）：{e.reason}") from e
+
+    def _post_get(self, path: str) -> dict:
+        import urllib.error
+        import urllib.request
+
+        try:
+            with urllib.request.urlopen(self.host + path, timeout=30) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"連不到 Ollama（{self.host}），請確認 Ollama 有在執行：{e.reason}") from e
+
+    def close(self) -> None:
+        # 打完就卸載模型，把 VRAM 還給其他程式
+        try:
+            self._post("/api/generate", {"model": self.model, "keep_alive": 0}, timeout=30)
+        except (RuntimeError, OSError):
+            pass
+
+    def start_game(self, hello: dict) -> None:
+        self.notes = ""
+        self.known = {c["name"] for c in hello.get("deck", [])}
+        # 系統提示放前面且每次一樣，Ollama 會重用這段前綴的 KV 快取
+        self.system = SYSTEM_PROMPT + "\n\n" + deck_block(hello)
+
+    def decide(self, req: dict) -> Decision:
+        text = render_request(req, self.notes, self.known)
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
+            "format": ANSWER_SCHEMA,
+            "stream": False,
+            "keep_alive": "30m",
+            "options": {"num_ctx": self.num_ctx},
+        }
+        if self.think is not None:
+            body["think"] = self.think
+        t0 = time.perf_counter()
+        try:
+            resp = self._post("/api/chat", body)
+        except (RuntimeError, TimeoutError, OSError) as e:
+            return Decision({"delegate": True, "reason": str(e)}, error=str(e), seconds=time.perf_counter() - t0,
+                            prompt=text if self.keep_prompts else None)
+        secs = time.perf_counter() - t0
+        usage = {"input_tokens": int(resp.get("prompt_eval_count") or 0),
+                 "output_tokens": int(resp.get("eval_count") or 0)}
+        raw = (resp.get("message") or {}).get("content", "")
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return Decision({}, error=f"回答不是 JSON：{raw[:200]}", usage=usage, seconds=secs,
+                            prompt=text if self.keep_prompts else None)
+        if data.get("notes"):
+            self.notes = str(data["notes"])[:600]
+        answer = {k: data.get(k) for k in ANSWER_FIELDS.get(req["kind"], ())}
+        return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
+                        seconds=secs, prompt=text if self.keep_prompts else None)
+
+
+def make_backend(name: str, model: str | None, effort: str, keep_prompts: bool = False,
+                 ollama_host: str = "http://127.0.0.1:11434") -> Backend:
     if name == "forge":
         return ForgeBackend(keep_prompts=keep_prompts)
     if name == "claude":
         return ClaudeBackend(model=model or "claude-sonnet-5-5", effort=effort, keep_prompts=keep_prompts)
-    raise ValueError(f"不認得的後端：{name}（目前有 forge、claude）")
+    if name == "ollama":
+        return OllamaBackend(model=model or "gemma4:26b", effort=effort, host=ollama_host,
+                             keep_prompts=keep_prompts)
+    raise ValueError(f"不認得的後端：{name}（目前有 forge、claude、ollama）")

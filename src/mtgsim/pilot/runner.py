@@ -207,6 +207,7 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend, *, ga
                 break
     finally:
         log.close()
+        backend.close()
         try:
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
