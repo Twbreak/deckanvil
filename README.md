@@ -159,6 +159,46 @@ uv run mtgsim forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
 - **局數要夠。** 勝率在 50% 左右時，100 局的誤差大約 ±10%，400 局約 ±5%。要分辨兩個版本差 5% 勝率，每個版本大約要 1,500 局。
 - **先檢查有沒有 AI 不會用的牌。** Forge 的卡片腳本會用 `AI:RemoveDeck` 標記 AI 打不好的牌，牌組裡有這類牌的話，結果要打折扣。
 
+## 視覺化
+
+本機網頁，可以貼上牌表、讓兩副牌組對打，再逐步回放每一局：
+
+```powershell
+uv run mtgsim viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
+```
+
+會自動開啟 <http://127.0.0.1:8765/>。加上 `--no-browser` 就不會自動開瀏覽器，`--port` 可以換連接埠。網頁有三個分頁：
+
+- **牌組**：貼上 Arena 格式的牌表，按「檢查」會用 Scryfall 和 Forge 卡牌索引檢查。檢查項目有：Scryfall 找不到的牌、Forge 沒有的牌，以及 Forge 標記 AI 不會用的牌。檢查完可以存到 `decks/`（我方）或 `gauntlet/`（對手）。
+- **對打**：選我方牌組、對手牌組和局數（1–50），用 Forge AI 對打並錄下每一局，結果存到 `results/replay-<時間>/`。大量勝率統計還是請用 `mtgsim forge-sim`。
+- **回放**：從左邊選結果和局，牌桌分成上下兩區，上方是對手、下方是我方，各自顯示手牌、戰場（地另外一列）、生命、牌庫張數、墳墓場和放逐區。中間一列是回合、階段和堆疊。
+  - 橫置的牌會轉 90°。召喚失調的牌用虛線框。攻擊者和阻擋者用不同顏色的框標示，跟上一步比有變動的牌會用黃框標示。
+  - 右邊的 log 會同步高亮目前步驟，點任何一行都可以跳過去。
+  - 可以用 ← →（一步）、PageUp／PageDown（一回合）、空白鍵（自動播放）操作；「略過階段」會把只有階段變化的步驟藏起來。
+  - 點一張牌，右上角會顯示它的費用、類型和規則敘述。
+
+### 回放資料從哪來
+
+| 來源 | 怎麼產生 | 盤面 |
+| --- | --- | --- |
+| 錄製器（`results/replay-*`） | 網頁的「對打」，或 `mtgsim forge-record` | 完整：雙方手牌、戰場、橫置、召喚失調、力量/防禦力、傷害、指示物、貼附、墳墓場、放逐區、堆疊、戰鬥配對、牌庫張數 |
+| 文字 log（`results/forge-*`） | `mtgsim forge-sim` 的 `logs/*.log` | 近似：看不到手牌和牌庫，有些離場的牌沒有記錄，網頁上會標示 |
+
+錄製器是 `tools/forge-events/src/ReplayRecorder.java`。它直接呼叫 Forge 的內部 API，在每一筆 log 出現時拍下整個盤面的快照。第一次對打時會用 `javac` 自動編譯，結果放在 `data/cache/forge-events/`，所以需要 **JDK 17 以上**，只有 JRE 不夠。Forge 換版本後，如果內部 API 有改，編譯會失敗，這時要調整 `ReplayRecorder.java`。
+
+不開網頁也可以錄製：
+
+```powershell
+uv run mtgsim forge-record decks\example-mono-red.txt --vs gauntlet\example-azorius-control.txt -n 5 --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
+```
+
+每局大約 1–3 秒。每局存成一個 `games/game-XXX.json.gz`，大小約 10–30 KB，格式見 [docs/replay-schema.md](docs/replay-schema.md)。
+
+### 卡圖與版權
+
+- 預設只用**純文字卡框**，顯示名稱、費用、類型和力量/防禦力。點一張牌可以看規則敘述，這些文字資料來自本機的 Scryfall 快取，完全不使用卡圖。
+- 勾選右上角「顯示 Scryfall 卡圖」後，卡牌詳細資料裡才會顯示卡圖。卡圖由瀏覽器直接從 Scryfall 即時載入，不會存進 repo 或快取。顯示的是完整卡面，保留畫家與版權列，屬於 Wizards of the Coast 粉絲內容政策允許的非商業個人用途。
+
 ## 專案結構
 
 ```
@@ -170,7 +210,10 @@ src/mtgsim/
   goldfish.py   抽牌模擬
   forge.py      執行 Forge sim 模式並解析結果
   cli.py        命令列
+  viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
 decks/          你的牌組
 gauntlet/       對手牌組
 tests/          uv run pytest
+tools/forge-events/  Forge 對局錄製器（Java）
+docs/replay-schema.md  回放 JSON 格式
 ```
