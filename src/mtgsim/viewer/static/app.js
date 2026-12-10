@@ -371,8 +371,8 @@ function colorsClass(colors) {
   return colors.length > 1 ? "c-multi" : `c-${colors.toLowerCase()}`;
 }
 
-// 一副牌的封面：代表牌的插畫（沒開卡圖時用顏色底＋牌名和費用）；滑鼠停留顯示完整卡圖
-function coverTile(deck, seat) {
+// 一副牌的封面：代表牌的插畫（沒開卡圖時用顏色底＋牌名和費用）；滑鼠停留顯示完整卡圖（preview: false 就不顯示）
+function coverTile(deck, seat, { preview = true } = {}) {
   const name = deck?.cover;
   const info = name ? cardInfo[name] : null;
   const tile = el("div", { class: `rc-art seat-${seat ? "opp" : "me"} ${info ? colorClass(info, {}) : colorsClass(deck?.colors)}` });
@@ -388,7 +388,7 @@ function coverTile(deck, seat) {
     tile.append(manaCost(info.mana_cost));
   }
   tile.append(el("span", { class: "rc-art-name", text: name ? shownName(name, info) : "找不到牌表" }));
-  if (info) attachPreview(tile, info, name);
+  if (info && preview) attachPreview(tile, info, name);
   return tile;
 }
 
@@ -1269,59 +1269,59 @@ async function loadDecks() {
     $("#deck-list").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
     return;
   }
-  const opt = (d) => el("option", { value: d.path, text: `${d.problem ? "⚠ " : ""}${d.name}（${d.path}）` });
+  // 對打頁的牌組：上次選的還在就沿用，不然我方挑 decks/、對手挑 gauntlet/ 裡第一副能用的
   const mine = $("#battle-mine");
   const opp = $("#battle-opp");
   const keepMine = mine.value || store("mtgsim.mine");
   const keepOpp = opp.value || store("mtgsim.opp");
-  mine.replaceChildren(...decks.map(opt));
-  opp.replaceChildren(...decks.map(opt));
-  const first = (folder) => decks.find((d) => d.folder === folder)?.path;
-  mine.value = decks.some((d) => d.path === keepMine) ? keepMine : first("decks") || decks[0]?.path || "";
-  opp.value = decks.some((d) => d.path === keepOpp) ? keepOpp : first("gauntlet") || decks[0]?.path || "";
+  const exists = (path) => decks.some((d) => d.path === path);
+  const first = (folder) => decks.find((d) => d.folder === folder && !d.problem && !d.error)?.path;
+  mine.value = exists(keepMine) ? keepMine : first("decks") || first("gauntlet") || decks[0]?.path || "";
+  opp.value = exists(keepOpp) ? keepOpp : first("gauntlet") || first("decks") || decks[0]?.path || "";
   await loadCardInfo(decks.map((d) => d.cover)).catch(() => {});
   renderDeckList();
 }
 
-// 現有牌組：跟回放頁的結果卡片一樣用代表牌當封面；我方底線藍色、對手紅色
+// 一副牌的小卡片：代表牌當封面（我方底線藍色、對手紅色），加上名稱、顏色、張數、路徑。
+// 牌組頁的清單和對打頁的選牌視窗共用；onPick 沒給就是不能選（例如張數不合法，不能拿來對打）
+function deckCard(d, { active = false, onPick = null, tag = null, preview = true } = {}) {
+  const pick = onPick
+    ? {
+        role: "button",
+        tabindex: 0,
+        "aria-label": `${d.name}，${d.path}${tag ? `，${tag}` : ""}`,
+        onclick: onPick,
+        onkeydown: (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onPick();
+          }
+        },
+      }
+    : {};
+  return el(
+    "div",
+    { class: `dk${active ? " active" : ""}${onPick ? "" : " blocked"}`, ...pick },
+    el("div", { class: "dk-cover" }, coverTile(d, d.folder === "gauntlet" ? 1 : 0, { preview })),
+    el(
+      "div",
+      { class: "dk-body" },
+      el("div", { class: "dk-name" }, el("span", { text: d.name }), d.colors ? manaCost([...d.colors].map((c) => `{${c}}`).join("")) : null),
+      el("div", { class: "muted small", text: d.error ? "讀不到檔案" : `主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}${d.manual ? "・手動代表牌" : ""}` }),
+      el("div", { class: "dk-path muted small", text: d.path }),
+      tag ? el("div", { class: "dk-tag small", text: tag }) : null,
+      d.problem ? el("div", { class: "err small", text: `⚠ ${d.problem}，不能用來對打` }) : null,
+    ),
+  );
+}
+
+// 牌組頁右邊的現有牌組
 function renderDeckList() {
   const groups = [
     ["decks", "我方（decks/）"],
     ["gauntlet", "對手（gauntlet/）"],
   ];
-  const card = (d) => {
-    const open = () => loadDeckText(d.path);
-    return el(
-      "div",
-      {
-        class: `dk${d.path === deckPath ? " active" : ""}`,
-        role: "button",
-        tabindex: 0,
-        "aria-label": `${d.name}，${d.path}`,
-        onclick: open,
-        onkeydown: (e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            open();
-          }
-        },
-      },
-      el("div", { class: "dk-cover" }, coverTile(d, d.folder === "gauntlet" ? 1 : 0)),
-      el(
-        "div",
-        { class: "dk-body" },
-        el(
-          "div",
-          { class: "dk-name" },
-          el("span", { text: d.name }),
-          d.colors ? manaCost([...d.colors].map((c) => `{${c}}`).join("")) : null,
-        ),
-        el("div", { class: "muted small", text: d.error ? "讀不到檔案" : `主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}${d.manual ? "・手動代表牌" : ""}` }),
-        el("div", { class: "dk-path muted small", text: d.path }),
-        d.problem ? el("div", { class: "err small", text: `⚠ ${d.problem}，不能用來對打` }) : null,
-      ),
-    );
-  };
+  const card = (d) => deckCard(d, { active: d.path === deckPath, onPick: () => loadDeckText(d.path) });
   const out = [];
   for (const [folder, title] of groups) {
     const list = decks.filter((d) => d.folder === folder);
@@ -1329,6 +1329,7 @@ function renderDeckList() {
     out.push(el("h3", { class: "dk-group", text: title }), el("div", { class: "dk-grid" }, ...list.map(card)));
   }
   $("#deck-list").replaceChildren(...(out.length ? out : [el("p", { class: "muted small", text: "decks/ 和 gauntlet/ 裡還沒有牌組。" })]));
+  renderBattleDecks(); // 對打頁的牌組卡片用同一份資料，換卡圖設定、換語言時一起重畫
 }
 
 async function loadDeckText(path) {
@@ -1565,6 +1566,126 @@ let battleOutput = [];
 let battleJob = null;
 let pilotProfiles = [];
 
+// ---------- 雙方牌組：代表牌卡片，點一下開選牌視窗（這頁只是選牌組，不顯示卡圖預覽）
+
+const BT_SIDES = {
+  mine: { input: "#battle-mine", button: "#bt-mine-deck", seat: 0, key: "mtgsim.mine" },
+  opp: { input: "#battle-opp", button: "#bt-opp-deck", seat: 1, key: "mtgsim.opp" },
+};
+
+function renderBattleDecks() {
+  for (const s of Object.values(BT_SIDES)) {
+    const d = decks.find((x) => x.path === $(s.input).value);
+    const btn = $(s.button);
+    btn.classList.toggle("empty", !d);
+    btn.setAttribute("aria-label", d ? `${LABELS[s.seat]}牌組：${d.name}，按一下更換` : `選擇${LABELS[s.seat]}牌組`);
+    if (!d) {
+      btn.replaceChildren(el("span", { class: "bt-empty", text: decks.length ? "＋ 選擇牌組" : "還沒有牌組，先到「牌組」頁新增" }));
+      continue;
+    }
+    btn.replaceChildren(
+      el("div", { class: "bt-cover" }, coverTile(d, s.seat, { preview: false })),
+      el(
+        "div",
+        { class: "bt-info" },
+        el("div", { class: "bt-name" }, el("span", { text: d.name }), d.colors ? manaCost([...d.colors].map((c) => `{${c}}`).join("")) : null),
+        el("div", { class: "muted small", text: `主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}` }),
+        el("div", { class: "bt-path muted small", text: d.path, title: d.path }), // 路徑太長只顯示一行，兩邊的框才會一樣高
+        d.problem ? el("div", { class: "err small", text: `⚠ ${d.problem}，不能用來對打` }) : null,
+      ),
+      el("span", { class: "bt-change", "aria-hidden": "true", text: "更換" }),
+    );
+  }
+}
+
+function openDeckPicker(side) {
+  if (!decks.length) return showTab("decks");
+  const s = BT_SIDES[side];
+  const current = $(s.input).value;
+  const other = $(BT_SIDES[side === "mine" ? "opp" : "mine"].input).value;
+  $("#dp-title").textContent = `選擇${LABELS[s.seat]}牌組`;
+  // 我方先列 decks/，對手先列 gauntlet/；兩邊都可以選任何一副（鏡像對戰也可以）
+  const order = side === "mine" ? ["decks", "gauntlet"] : ["gauntlet", "decks"];
+  const titles = { decks: "decks/（我方牌組）", gauntlet: "gauntlet/（對手牌組）" };
+  const out = [];
+  for (const folder of order) {
+    const list = decks.filter((d) => d.folder === folder);
+    if (!list.length) continue;
+    const card = (d) =>
+      deckCard(d, {
+        active: d.path === current,
+        onPick: d.problem || d.error ? null : () => pickDeck(side, d.path),
+        tag: d.path === current ? "目前選的" : d.path === other ? `${LABELS[1 - s.seat]}正在用` : null,
+        preview: false,
+      });
+    out.push(el("h3", { class: "dk-group", text: titles[folder] }), el("div", { class: "dk-grid" }, ...list.map(card)));
+  }
+  $("#dp-list").replaceChildren(...out);
+  const dlg = $("#deck-picker");
+  dlg.showModal();
+  ($("#dp-list .dk.active[role=button]") || $("#dp-list .dk[role=button]"))?.focus();
+}
+
+function pickDeck(side, path) {
+  const s = BT_SIDES[side];
+  $(s.input).value = path;
+  store(s.key, path);
+  $("#deck-picker").close();
+  renderBattleDecks();
+}
+
+$("#bt-mine-deck").addEventListener("click", () => openDeckPicker("mine"));
+$("#bt-opp-deck").addEventListener("click", () => openDeckPicker("opp"));
+$("#dp-close").addEventListener("click", () => $("#deck-picker").close());
+$("#dp-to-decks").addEventListener("click", () => {
+  $("#deck-picker").close();
+  showTab("decks");
+});
+// 點視窗外面的陰影也關掉
+$("#deck-picker").addEventListener("click", (e) => {
+  const dlg = e.currentTarget;
+  if (e.target !== dlg) return;
+  const r = dlg.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dlg.close();
+});
+
+$("#bt-swap").addEventListener("click", () => {
+  const [a, b] = [$("#battle-mine"), $("#battle-opp")];
+  [a.value, b.value] = [b.value, a.value];
+  const [pa, pb] = [$("#battle-mine-pilot"), $("#battle-opp-pilot")];
+  [pa.value, pb.value] = [pb.value, pa.value];
+  store("mtgsim.mine", a.value);
+  store("mtgsim.opp", b.value);
+  store("mtgsim.minePilot", pa.value);
+  store("mtgsim.oppPilot", pb.value);
+  renderBattleDecks();
+  updatePilotNote();
+});
+
+// ---------- 局數：常用的幾個按鈕＋自訂欄位；LLM 駕駛最多 10 局
+
+function syncGames() {
+  const input = $("#battle-games");
+  const n = Number(input.value);
+  for (const b of document.querySelectorAll(".bt-chips button")) {
+    const g = Number(b.dataset.games);
+    b.setAttribute("aria-pressed", String(g === n));
+    b.disabled = g > Number(input.max);
+  }
+  const llm = [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].some((v) => v && v !== "forge");
+  const k = Math.max(1, n || 0);
+  $("#bt-estimate").textContent = llm ? `${k} 局，預估 ${k * 10}～${k * 20} 分鐘` : `${k} 局，Forge AI 每局約 1～3 秒`;
+}
+
+for (const b of document.querySelectorAll(".bt-chips button")) {
+  b.addEventListener("click", () => {
+    const input = $("#battle-games");
+    input.value = b.dataset.games;
+    input.dataset.touched = "1";
+    syncGames();
+  });
+}
+
 async function loadPilotOptions() {
   try {
     pilotProfiles = (await api("/api/pilot/profiles")).profiles;
@@ -1589,6 +1710,7 @@ function updatePilotNote() {
   const games = $("#battle-games");
   games.max = llm.length ? 10 : 50;
   if (llm.length && Number(games.value) > 3 && !games.dataset.touched) games.value = 1;
+  syncGames();
   if (!llm.length) {
     // 還沒有任何 LLM 駕駛時提示去哪裡新增
     note.hidden = pilotProfiles.length > 0;
@@ -1610,7 +1732,10 @@ function updatePilotNote() {
 }
 
 ["#battle-mine-pilot", "#battle-opp-pilot"].forEach((id) => $(id).addEventListener("change", updatePilotNote));
-$("#battle-games").addEventListener("input", (e) => (e.currentTarget.dataset.touched = "1"));
+$("#battle-games").addEventListener("input", (e) => {
+  e.currentTarget.dataset.touched = "1";
+  syncGames();
+});
 
 $("#battle-cancel").addEventListener("click", async () => {
   if (!battleJob) return;
@@ -1675,6 +1800,7 @@ $("#battle-start").addEventListener("click", async () => {
   const seedText = $("#battle-seed").value.trim();
   $("#battle-msg").classList.remove("muted");
   $("#battle-msg").textContent = "送出中…";
+  $("#battle-status").classList.remove("idle");
   $("#battle-view").hidden = true;
   $("#battle-analysis").hidden = true;
   battleOutput = [];
@@ -1723,6 +1849,7 @@ async function resumeBattle() {
 
 async function followBattle(job) {
   battleJob = job.id;
+  $("#battle-status").classList.remove("idle"); // 開始過才顯示進度條和 log 工具
   $("#battle-start").disabled = true;
   $("#battle-cancel").hidden = false;
   $("#battle-cancel").disabled = false;

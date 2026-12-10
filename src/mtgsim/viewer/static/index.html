@@ -88,23 +88,52 @@
 
   <!-- 對打 -->
   <section id="tab-battle" class="tab">
-    <div class="panel narrow">
+    <div class="panel narrow bt">
       <h2>對打並錄製回放</h2>
-      <p class="muted">跑少量局數，每局都錄下完整盤面（含手牌），跑完可以逐步回放。每一方可以由 Forge AI 或 LLM 駕駛（在「設定 → LLM 駕駛」新增）。大量勝率統計請用 <code>mtgsim forge-sim</code>。</p>
-      <div class="form-grid two-col">
-        <label class="field">我方牌組 <select id="battle-mine"></select></label>
-        <label class="field" title="Forge AI 每局 1～3 秒；LLM 每次決策數秒到一分鐘，一局約 10～20 分鐘">我方駕駛 <select id="battle-mine-pilot"></select></label>
-        <label class="field">對手牌組 <select id="battle-opp"></select></label>
-        <label class="field" title="兩邊都選 LLM 就是 LLM 對 LLM；兩邊都用同一台電腦的 Ollama 時速度會再慢一倍">對手駕駛 <select id="battle-opp-pilot"></select></label>
-        <label class="field">局數 <input id="battle-games" type="number" min="1" max="50" value="5"></label>
-        <label class="field" title="同一個種子、同樣的牌組和局數，會跑出一模一樣的結果；留空則每次隨機，跑完會顯示這次用的種子">亂數種子 <input id="battle-seed" type="number" min="1" placeholder="留空＝每次隨機"></label>
+      <p class="muted small">點牌組可以換，選好駕駛和局數就按「開始對打」。每局都錄下完整盤面（含手牌），打完可以逐步回放和看分析。駕駛可以是 Forge AI 或 LLM（在「設定 → LLM 駕駛」新增）；大量勝率統計請用 <code>mtgsim forge-sim</code>。</p>
+      <!-- 實際送出的牌組路徑；畫面上是下面的代表牌卡片 -->
+      <input type="hidden" id="battle-mine">
+      <input type="hidden" id="battle-opp">
+      <div class="bt-match">
+        <div class="bt-side seat-me">
+          <span class="bt-side-label">我方</span>
+          <button type="button" id="bt-mine-deck" class="bt-deck" aria-haspopup="dialog"></button>
+          <label class="bt-pilot" title="Forge AI 每局 1～3 秒；LLM 每次決策數秒到一分鐘，一局約 10～20 分鐘">駕駛 <select id="battle-mine-pilot"></select></label>
+        </div>
+        <div class="bt-vs">
+          <span class="bt-vs-mark">VS</span>
+          <button type="button" id="bt-swap" class="small-btn" title="交換雙方的牌組和駕駛">⇄ 交換</button>
+        </div>
+        <div class="bt-side seat-opp">
+          <span class="bt-side-label">對手</span>
+          <button type="button" id="bt-opp-deck" class="bt-deck" aria-haspopup="dialog"></button>
+          <label class="bt-pilot" title="兩邊都選 LLM 就是 LLM 對 LLM；兩邊都用同一台電腦的 Ollama 時速度會再慢一倍">駕駛 <select id="battle-opp-pilot"></select></label>
+        </div>
+      </div>
+      <div class="bt-options">
+        <div class="bt-games" role="group" aria-labelledby="bt-games-label">
+          <span id="bt-games-label" class="bt-opt-label">局數</span>
+          <span class="bt-chips">
+            <button type="button" data-games="1">1</button>
+            <button type="button" data-games="3">3</button>
+            <button type="button" data-games="5">5</button>
+            <button type="button" data-games="10">10</button>
+            <button type="button" data-games="20">20</button>
+          </span>
+          <input id="battle-games" type="number" min="1" max="50" value="5" aria-label="自訂局數">
+        </div>
+        <details class="bt-adv">
+          <summary>進階</summary>
+          <label class="field inline" title="同一個種子、同樣的牌組和局數，會跑出一模一樣的結果；留空則每次隨機，跑完會顯示這次用的種子">亂數種子 <input id="battle-seed" type="number" min="1" placeholder="留空＝每次隨機"></label>
+        </details>
       </div>
       <p id="battle-pilot-note" class="muted small" hidden></p>
-      <div class="row-buttons">
+      <div class="bt-go">
         <button id="battle-start" class="primary">開始對打</button>
         <button id="battle-cancel" hidden title="結束 Forge；已經打完的局會保留">停止</button>
+        <span id="bt-estimate" class="muted small"></span>
       </div>
-      <div id="battle-status" class="job">
+      <div id="battle-status" class="job idle">
         <div class="progress"><div id="battle-bar"></div></div>
         <p id="battle-msg" class="muted">還沒開始對打。按「開始對打」後，這裡會顯示進度、每局結果和 Forge 的輸出。</p>
         <div class="log-tools">
@@ -317,6 +346,16 @@ Sideboard
     </div>
   </section>
 </main>
+
+<!-- 對打頁：選牌組 -->
+<dialog id="deck-picker" class="deck-picker" aria-labelledby="dp-title">
+  <div class="dp-head">
+    <h2 id="dp-title">選擇牌組</h2>
+    <button type="button" id="dp-close" class="small-btn">關閉</button>
+  </div>
+  <div id="dp-list" class="dp-list"></div>
+  <p class="muted small">要加新的牌組：到 <button type="button" id="dp-to-decks" class="link">牌組</button> 頁貼上牌表並儲存。</p>
+</dialog>
 
 <script src="/static/logtext.js"></script>
 <script src="/static/glossary.js"></script>

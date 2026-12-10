@@ -290,12 +290,66 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 /* ---------- 對打、牌組 */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
 .panel.narrow { width: 100%; max-width: 760px; margin: 0 auto; }
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 12px 0; }
 .job { margin-top: 12px; }
+.job.idle .progress, .job.idle .log-tools { display: none; } /* 還沒對打過：只留一句說明 */
 .progress { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
 #battle-bar { height: 100%; background: var(--accent); width: 0; transition: width 0.3s; }
 .output { font-size: 12px; max-height: 200px; overflow: auto; background: var(--bg); padding: 8px; border-radius: var(--radius); white-space: pre-wrap; }
 .output:empty { display: none; }
+
+/* ---------- 對打頁：雙方牌組用代表牌卡片表示，點一下換 */
+.panel.narrow.bt { max-width: 840px; }
+.bt-match { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 14px; align-items: stretch; margin: 16px 0 12px; }
+.bt-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.bt-side-label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--seat-me); }
+.bt-side-label::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: currentColor; }
+.seat-opp > .bt-side-label { color: var(--seat-opp); }
+.bt-deck { position: relative; flex: 1; display: flex; flex-direction: column; padding: 0; min-height: 200px; text-align: left; color: inherit; font: inherit; border-radius: 10px; overflow: hidden; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.bt-deck:hover { border-color: var(--accent); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); }
+.bt-deck:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bt-deck.empty { align-items: center; justify-content: center; border-style: dashed; color: var(--muted); padding: 16px; text-align: center; }
+.bt-cover { display: grid; width: 100%; aspect-ratio: 16 / 9; }
+.bt-cover .rc-art { padding: 8px 10px 11px; }
+.bt-cover .rc-art::after { height: 4px; }
+.bt-cover .rc-art-name { font-size: 12px; }
+.bt-info { display: flex; flex-direction: column; gap: 3px; padding: 8px 12px 11px; }
+.bt-name { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; font-size: 15px; font-weight: 600; line-height: 1.3; }
+.bt-name > span:first-child { overflow-wrap: anywhere; }
+.bt-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-change { position: absolute; top: 8px; right: 8px; z-index: 1; font-size: 12px; padding: 1px 9px; border-radius: 999px; background: rgba(0, 0, 0, 0.6); color: #fff; }
+.seat-opp .bt-change { right: auto; left: 8px; } /* 對手封面的費用在右上角，「更換」放左邊 */
+.bt-deck:hover .bt-change, .bt-deck:focus-visible .bt-change { background: var(--accent); }
+.bt-vs { display: flex; flex-direction: column; align-items: center; align-self: center; gap: 8px; padding-top: 22px; }
+.bt-vs-mark { font-size: 20px; font-weight: 800; letter-spacing: 0.06em; color: var(--muted); }
+.bt-pilot { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.bt-pilot select { flex: 1; min-width: 0; color: var(--text); }
+.bt-options { display: flex; align-items: center; gap: 10px 24px; flex-wrap: wrap; padding: 12px 0 4px; border-top: 1px solid var(--border); }
+.bt-games { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bt-opt-label { font-size: 13px; color: var(--muted); }
+.bt-chips { display: inline-flex; gap: 4px; }
+.bt-chips button { min-width: 38px; padding: 2px 10px; border-radius: 999px; font-variant-numeric: tabular-nums; }
+.bt-chips button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.bt-chips button:disabled { opacity: 0.4; cursor: not-allowed; }
+.bt-games input { width: 72px; }
+.bt-adv summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.bt-adv[open] summary { margin-bottom: 6px; }
+.bt-go { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+.bt-go .primary { padding: 8px 26px; font-size: 15px; font-weight: 600; }
+@media (max-width: 700px) {
+  .bt-match { grid-template-columns: 1fr; }
+  .bt-vs { flex-direction: row; justify-content: center; padding-top: 0; }
+  /* 一欄時封面放左邊、資料放右邊，不然封面會佔掉整個畫面 */
+  .bt-deck { flex-direction: row; min-height: 0; }
+  .bt-cover { width: 45%; flex: none; aspect-ratio: 4 / 3; }
+  .bt-info { align-self: center; }
+}
+
+/* 選牌視窗 */
+.deck-picker { width: min(880px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+.deck-picker::backdrop { background: rgba(0, 0, 0, 0.45); }
+.dp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.dp-head h2 { margin: 0; }
+.dp-list .dk-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
 .log-tools { display: flex; align-items: center; gap: 10px; padding: 4px 10px; margin-top: 8px; }
 .side .log-tools { margin-top: 0; border-bottom: 1px solid var(--border); }
 .log-tools .small-btn { margin-left: auto; }
@@ -313,6 +367,9 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .dk:hover { border-color: var(--accent); }
 .dk:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .dk.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+.dk.blocked { cursor: not-allowed; opacity: 0.55; }
+.dk.blocked:hover { border-color: var(--border); }
+.dk-tag { color: var(--accent); font-weight: 600; }
 .dk-cover { display: grid; aspect-ratio: 2 / 1; }
 .dk-cover .rc-art { padding: 5px 7px 8px; }
 .dk-body { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 8px; }
@@ -420,6 +477,9 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .ana-limits { margin-top: 8px; font-size: 13px; }
 .ana-limits summary { cursor: pointer; color: var(--accent); }
 .ana-facts { padding-left: 20px; margin: 8px 0; font-size: 13px; }
+/* 分析頁的卡名：滑鼠停留顯示完整卡圖 */
+.card-ref { text-decoration: underline dotted color-mix(in srgb, var(--muted) 70%, transparent); text-underline-offset: 3px; cursor: default; }
+.card-ref:hover { color: var(--accent); text-decoration-color: var(--accent); }
 .ana-table-wrap { overflow-x: auto; margin: 8px 0; }
 .ana-table { border-collapse: collapse; font-size: 13px; width: 100%; }
 .ana-table th, .ana-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; white-space: nowrap; }

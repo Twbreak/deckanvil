@@ -1,6 +1,6 @@
 "use strict";
 // 對局分析分頁：讀 /api/analysis/{結果}（mtgsim analyze 的 analysis.json），畫成表格和圖表。
-// 依賴 app.js 的 $、el、api、store、loadRuns、openGame。
+// 依賴 app.js 的 $、el、api、store、loadRuns、openGame、cardInfo、loadCardInfo、attachPreview。
 
 const Ana = { runs: [], data: null, deck: 0, sort: { key: "games_used", dir: -1 }, gameFilter: "losses" };
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -9,6 +9,73 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 const fmtPct = (x, digits = 0) => (x === null || x === undefined ? "—" : `${(x * 100).toFixed(digits)}%`);
 const fmtNum = (x, digits = 1) => (x === null || x === undefined ? "—" : Number(x).toFixed(digits).replace(/\.0+$/, ""));
+
+// 卡名：滑鼠停留顯示完整卡圖（跟回放一樣，要開「顯示 Scryfall 卡圖」）；卡牌快取裡沒有的（例如衍生物）維持一般文字
+function cardRef(name) {
+  const info = cardInfo[name];
+  if (!info) return name;
+  const span = el("span", { class: "card-ref", text: name });
+  attachPreview(span, info, name);
+  return span;
+}
+
+// 一串節點用「、」接起來
+function joinNodes(items, sep = "、") {
+  return items.flatMap((x, i) => (i ? [sep, x] : [x]));
+}
+
+// 這次分析裡出現的所有卡名：先一次讀好卡牌資料，畫表格時才能加預覽
+function analysisCardNames(data) {
+  const names = [];
+  for (const d of data?.decks || []) {
+    const ls = d.losses || {};
+    names.push(
+      ...(d.cards || []).map((c) => c.card),
+      ...(d.opponent_cards || []).map((c) => c.card),
+      ...(d.ai_weak_cards || []),
+      ...(d.never_used || []),
+      ...(d.damage_dealt || []).map((x) => x.source),
+      ...(ls.damage_sources || []).map((x) => x.source),
+      ...["countered", "counter_spells", "opp_targeting_spells", "my_cards_targeted", "my_cards_left_battlefield"].flatMap((k) => (ls[k] || []).map(([n]) => n)),
+    );
+  }
+  return [...new Set(names.filter(Boolean))];
+}
+
+// AI 報告裡提到的卡名也加預覽：只認這次分析出現過的牌，要整個字相符、大小寫一樣；程式碼區塊不動
+function linkCards(root) {
+  const names = analysisCardNames(Ana.data).filter((n) => cardInfo[n]).sort((a, b) => b.length - a.length);
+  if (!names.length) return root;
+  // LLM 常把卡名包在 `反引號` 裡：整段剛好是卡名的行內程式碼也加預覽
+  for (const code of root.querySelectorAll("code")) {
+    const name = code.textContent.trim();
+    if (!code.closest("pre") && cardInfo[name] && names.includes(name)) {
+      code.classList.add("card-ref");
+      attachPreview(code, cardInfo[name], name);
+    }
+  }
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?<![A-Za-z0-9])(?:${names.map(esc).join("|")})(?![A-Za-z0-9])`, "g");
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest("code, pre, .card-ref") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const texts = [];
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  for (const t of texts) {
+    const text = t.nodeValue;
+    const matches = [...text.matchAll(re)];
+    if (!matches.length) continue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const m of matches) {
+      frag.append(text.slice(last, m.index), cardRef(m[0]));
+      last = m.index + m[0].length;
+    }
+    frag.append(text.slice(last));
+    t.replaceWith(frag);
+  }
+  return root;
+}
 
 function wrText(r) {
   if (!r || !r.decided) return "—";
@@ -286,7 +353,7 @@ function renderMarkdown(src) {
     for (i++; i < lines.length && !mdStartsBlock(lines[i]); i++) buf.push(lines[i]);
     root.append(el("p", {}, ...mdInline(buf.join(" "))));
   }
-  return root;
+  return linkCards(root);
 }
 
 // ------------------------------------------------------------------ 載入
@@ -334,6 +401,8 @@ async function anaLoad(refresh = false) {
   $("#ana-refresh").disabled = true;
   try {
     const data = await api(`/api/analysis/${encodeURIComponent(run)}${refresh ? "?refresh=true" : ""}`);
+    if (seq !== anaSeq) return;
+    await loadCardInfo(analysisCardNames(data)).catch(() => {}); // 卡名預覽用；讀不到就只是沒有預覽
     if (seq !== anaSeq) return;
     if (!Ana.data || Ana.data.run !== run) Ana.deck = 0;
     Ana.data = data;
@@ -416,9 +485,9 @@ function overview(data, deck) {
     ))));
   const warn = [];
   if (deck.ai_weak_cards?.length)
-    warn.push(el("li", {}, el("strong", { text: "Forge 標記為 AI 不會用的牌：" }), deck.ai_weak_cards.join("、"), "。這些牌的數據和整體勝率都會偏低。"));
+    warn.push(el("li", {}, el("strong", { text: "Forge 標記為 AI 不會用的牌：" }), ...joinNodes(deck.ai_weak_cards.map(cardRef)), "。這些牌的數據和整體勝率都會偏低。"));
   if (deck.never_used?.length)
-    warn.push(el("li", {}, el("strong", { text: "整批對局從沒施放／打出過：" }), deck.never_used.join("、"), "。"));
+    warn.push(el("li", {}, el("strong", { text: "整批對局從沒施放／打出過：" }), ...joinNodes(deck.never_used.map(cardRef)), "。"));
   if ((data.owner_mode || []).includes("evidence"))
     warn.push(el("li", { text: "有些 log 找不到對應的 .dck，牌的歸屬改用 log 內的線索推斷，鏡像對局時可能不準。" }));
   if (warn.length) out.push(el("ul", { class: "banner ana-warn" }, ...warn));
@@ -500,7 +569,7 @@ function cards(data, deck) {
     wrap.replaceWith(cards(data, deck)[1]);
   };
   const rows = list.map((c) => [
-    el("span", {}, c.card, c.in_deck ? null : el("span", { class: "muted small", text: "（牌表外）" }),
+    el("span", {}, cardRef(c.card), c.in_deck ? null : el("span", { class: "muted small", text: "（牌表外）" }),
       c.in_deck && c.games_used === 0 ? el("span", { class: "tag-warn", text: "沒用過" }) : null),
     c.copies, `${c.games_used}（${fmtPct(c.used_rate)}）`, c.total, fmtNum(c.avg_first_turn), c.earliest_turn,
     c.activations || "", enough(c) ? wrCell(c.wr_used, o) : "—",
@@ -548,7 +617,7 @@ function losses(deck) {
   if (ls.damage_sources.length) {
     out.push(el("h3", { text: "輸局中對我方造成傷害的來源" }));
     out.push(table(["來源", "屬於", "總傷害", "占比", "出現局數"],
-      ls.damage_sources.map((d) => [d.source, d.owner, d.amount, fmtPct(d.share), d.games]), { numeric: [2, 3, 4] }));
+      ls.damage_sources.map((d) => [cardRef(d.source), d.owner, d.amount, fmtPct(d.share), d.games]), { numeric: [2, 3, 4] }));
   }
   return out;
 }
@@ -558,14 +627,14 @@ function damage(deck) {
   return [
     el("p", { class: "muted small", text: "所有局中我方對對手造成的傷害。" }),
     table(["來源", "總傷害", "占比", "其中戰鬥傷害", "每局平均", "出現局數"],
-      deck.damage_dealt.map((d) => [d.source, d.amount, fmtPct(d.share), fmtPct(d.combat_share), fmtNum(d.per_game, 2), d.games]),
+      deck.damage_dealt.map((d) => [cardRef(d.source), d.amount, fmtPct(d.share), fmtPct(d.combat_share), fmtNum(d.per_game, 2), d.games]),
       { numeric: [1, 2, 3, 4, 5] }),
   ];
 }
 
 function opponent(deck) {
   const ls = deck.losses;
-  const kv = (pairs) => (pairs.length ? pairs.map(([k, v]) => `${k} ×${v}`).join("、") : "無");
+  const kv = (pairs) => (pairs.length ? joinNodes(pairs.map(([k, v]) => el("span", {}, cardRef(k), ` ×${v}`))) : "無");
   return [
     el("ul", { class: "ana-facts" },
       el("li", {}, el("strong", { text: "我方被反擊的牌：" }), kv(ls.countered)),
@@ -577,7 +646,7 @@ function opponent(deck) {
     el("p", { class: "muted small", text: "差距大的是對手的關鍵牌；但對手的貴牌只在長局出現，而我方輸局通常比較長，要一起考慮。" }),
     legend([["s-opp", "輸局出現", "rect"], ["s-me", "贏局出現", "rect"]]),
     table(["對手的牌", "輸局出現", "贏局出現", "", "差距", "平均首次回合"],
-      deck.opponent_cards.map((c) => [c.card, fmtPct(c.in_losses), fmtPct(c.in_wins), pairBar(c.in_losses, c.in_wins),
+      deck.opponent_cards.map((c) => [cardRef(c.card), fmtPct(c.in_losses), fmtPct(c.in_wins), pairBar(c.in_losses, c.in_wins),
         `${c.gap >= 0 ? "+" : ""}${(c.gap * 100).toFixed(0)}%`, fmtNum(c.avg_first_turn)]), { numeric: [1, 2, 4, 5] }),
   ];
 }
