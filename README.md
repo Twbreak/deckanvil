@@ -33,8 +33,7 @@ Sideboard
 
 另外也讀得懂 Forge `.dck` 和 MTGO 牌表。Forge 需要的 `.dck` 由 `forge-sim` 自動轉換，不用自己準備。
 
-- `decks/`：放你要測的牌組
-- `gauntlet/`：放對手牌組（例如目前環境的主流牌組）
+- `decks/`：所有牌組都放這裡，自己的和對手的（例如目前環境的主流牌組）都一樣。對打時雙方各自從這裡挑。
 
 卡牌資料從 Scryfall 下載，存在 `data/cache/cards.json`，同一張牌只會下載一次。
 
@@ -102,7 +101,7 @@ uv run deckanvil forge-setup
 ### 跑對打
 
 ```powershell
-uv run deckanvil forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
+uv run deckanvil forge-sim decks/mono-blue-towns.txt -n 200
 ```
 
 你只需要提供 Arena 格式的 `.txt`。每次執行時，程式會自動做以下幾件事：
@@ -116,7 +115,7 @@ uv run deckanvil forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
 
 | 參數 | 說明 |
 |---|---|
-| `--vs` | 對手牌組，可以給檔案或資料夾；不給就用 `gauntlet/` |
+| `--vs` | 對手牌組，可以給檔案或資料夾；不給就是 `decks/` 裡其他所有牌組（不含這次要測的） |
 | `-n 100` | 每組對局跑幾局 |
 | `--parallel 3` | 同時跑幾個 Forge，每個約吃 1～3 GB 記憶體 |
 | `--chunk 25` | 每個 Forge 行程跑幾局。每次啟動要先載入卡牌資料庫，所以不要設太小 |
@@ -169,11 +168,11 @@ uv run deckanvil viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mt
 
 會自動開啟 <http://127.0.0.1:8765/>。加上 `--no-browser` 就不會自動開瀏覽器，`--port` 可以換連接埠。網頁有三個分頁：
 
-- **牌組**：貼上 Arena 格式的牌表，按「檢查」會用 Scryfall 和 Forge 卡牌索引檢查。檢查項目有：Scryfall 找不到的牌、Forge 沒有的牌，以及 Forge 標記 AI 不會用的牌。檢查完可以存到 `decks/`（我方）或 `gauntlet/`（對手）。
+- **牌組**：貼上 Arena 格式的牌表，按「檢查」會用 Scryfall 和 Forge 卡牌索引檢查。檢查項目有：Scryfall 找不到的牌、Forge 沒有的牌，以及 Forge 標記 AI 不會用的牌。檢查完可以存到 `decks/`。
   - 檢查後下方用卡圖列出牌組組成：依指揮官、生物、鵬洛客、瞬間・巫術、其他、地、備牌分組，標出張數和有問題的牌，旁邊有法術力曲線。
   - 代表牌（回放頁結果卡片的封面）預設自動挑，也可以在組成圖的牌上按「設為代表牌」手動指定，按「改回自動」還原。手動指定依牌組名稱（About 段落的 Name）記在 `data/deck-covers.json`，不改牌表檔；用這副牌的舊結果也會換封面。牌表沒有 Name 就不能指定。
-  - 右邊列出 `decks/` 和 `gauntlet/` 裡的牌組，用代表牌當封面，點一下載入並檢查。
-- **對打**：雙方牌組各用一張代表牌卡片表示，點一下開選牌視窗更換（`decks/` 和 `gauntlet/` 的牌組兩邊都能選，「⇄ 交換」對調雙方）。每一方選 Forge AI 或 LLM 駕駛，局數用常用按鈕或自己填（LLM 駕駛最多 10 局），亂數種子在「進階」裡。每一局都會錄下來，結果存到 `results/replay-<時間>/`。大量勝率統計還是請用 `deckanvil forge-sim`。
+  - 右邊列出 `decks/` 裡的牌組，用代表牌當封面，點一下載入並檢查。
+- **對打**：雙方牌組各用一張代表牌卡片表示，點一下開選牌視窗更換（`decks/` 裡的牌組兩邊都能選，「⇄ 交換」對調雙方）。每一方選 Forge AI 或 LLM 駕駛，局數用常用按鈕或自己填（LLM 駕駛最多 10 局），亂數種子在「進階」裡。每一局都會錄下來，結果存到 `results/replay-<時間>/`。大量勝率統計還是請用 `deckanvil forge-sim`。
 - **回放**：先列出所有結果，每組對戰一張卡片，有雙方牌組名稱、代表牌、勝負和時間，可以搜尋牌組名稱、篩選完整回放／文字 log。點卡片就進入回放並打開第一局，左邊換局，按「← 所有結果」回到列表。
   - 代表牌從牌表自動挑：不算地，張數多、鵬洛客或生物、傳奇、費用高的優先；有指揮官就用指揮官。開了「顯示 Scryfall 卡圖」時顯示插畫，滑鼠停留看完整卡圖；沒開時用牌的顏色當底色，寫上牌名和費用。
   - 對打頁錄的結果會在資料夾的 `decks/` 留一份當時的牌表，之後改了牌表，舊結果的代表牌、匯出和分析還是用當時的版本。
@@ -197,7 +196,7 @@ uv run deckanvil viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mt
 不開網頁也可以錄製：
 
 ```powershell
-uv run deckanvil forge-record decks\example-mono-red.txt --vs gauntlet\example-azorius-control.txt -n 5 --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
+uv run deckanvil forge-record decks\example-mono-red.txt --vs decks\example-azorius-control.txt -n 5 --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
 ```
 
 每局大約 1–3 秒。每局存成一個 `games/game-XXX.json.gz`，大小約 10–30 KB，格式見 [docs/replay-schema.md](docs/replay-schema.md)。
@@ -288,11 +287,11 @@ uv run deckanvil analyze results/forge-20261210-211013
 
 ```powershell
 # 本機模型（Ollama，免費，每次決策約 30 秒）
-uv run deckanvil pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama
+uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot ollama
 # Claude API（先 ant auth login 或設定 ANTHROPIC_API_KEY；預設 claude-sonnet-5-5、effort medium）
-uv run deckanvil pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot claude
+uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot claude
 # 不呼叫 LLM，只測流程；加 --keep-prompts 可以看 LLM 會收到的 prompt
-uv run deckanvil pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot forge --keep-prompts
+uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot forge --keep-prompts
 ```
 
 網頁 viewer 也可以用：對打頁每一方都能選「Forge AI」或一組 LLM 設定（兩邊都選就是 LLM 對 LLM），LLM 設定在「設定 → LLM 駕駛」新增、調整和測試，存在 `data/pilot-settings.json`。
@@ -329,8 +328,7 @@ src/deckanvil/
   cli.py        命令列
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
 tools/agent-pilot/  LLM 駕駛的 Java 控制器（Forge PlayerController）
-decks/          你的牌組
-gauntlet/       對手牌組
+decks/          牌組（自己的和對手的都放這裡）
 tests/          uv run pytest
 tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式

@@ -1269,22 +1269,23 @@ async function loadDecks() {
     $("#deck-list").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
     return;
   }
-  // 對打頁的牌組：上次選的還在就沿用，不然我方挑 decks/、對手挑 gauntlet/ 裡第一副能用的
+  // 對打頁的牌組：上次選的還在就沿用，不然挑能用的前兩副（只有一副就兩邊都用它）
   const mine = $("#battle-mine");
   const opp = $("#battle-opp");
-  const keepMine = mine.value || store("deckanvil.mine");
-  const keepOpp = opp.value || store("deckanvil.opp");
+  const moved = (path) => path?.replace(/^gauntlet\//, "decks/"); // 舊版記的 gauntlet/ 已經併進 decks/
+  const keepMine = mine.value || moved(store("deckanvil.mine"));
+  const keepOpp = opp.value || moved(store("deckanvil.opp"));
   const exists = (path) => decks.some((d) => d.path === path);
-  const first = (folder) => decks.find((d) => d.folder === folder && !d.problem && !d.error)?.path;
-  mine.value = exists(keepMine) ? keepMine : first("decks") || first("gauntlet") || decks[0]?.path || "";
-  opp.value = exists(keepOpp) ? keepOpp : first("gauntlet") || first("decks") || decks[0]?.path || "";
+  const usable = decks.filter((d) => !d.problem && !d.error).map((d) => d.path);
+  mine.value = exists(keepMine) ? keepMine : usable[0] || decks[0]?.path || "";
+  opp.value = exists(keepOpp) ? keepOpp : usable.find((p) => p !== mine.value) || mine.value;
   await loadCardInfo(decks.map((d) => d.cover)).catch(() => {});
   renderDeckList();
 }
 
-// 一副牌的小卡片：代表牌當封面（我方底線藍色、對手紅色），加上名稱、顏色、張數、路徑。
-// 牌組頁的清單和對打頁的選牌視窗共用；onPick 沒給就是不能選（例如張數不合法，不能拿來對打）
-function deckCard(d, { active = false, onPick = null, tag = null, preview = true } = {}) {
+// 一副牌的小卡片：代表牌當封面，加上名稱、顏色、張數、檔名。牌組頁的清單和對打頁的選牌視窗共用；
+// seat 決定封面底線的顏色（選對手牌組時是紅色），onPick 沒給就是不能選（例如張數不合法，不能拿來對打）
+function deckCard(d, { active = false, onPick = null, tag = null, preview = true, seat = 0 } = {}) {
   const pick = onPick
     ? {
         role: "button",
@@ -1302,42 +1303,32 @@ function deckCard(d, { active = false, onPick = null, tag = null, preview = true
   return el(
     "div",
     { class: `dk${active ? " active" : ""}${onPick ? "" : " blocked"}`, ...pick },
-    el("div", { class: "dk-cover" }, coverTile(d, d.folder === "gauntlet" ? 1 : 0, { preview })),
+    el("div", { class: "dk-cover" }, coverTile(d, seat, { preview })),
     el(
       "div",
       { class: "dk-body" },
       el("div", { class: "dk-name" }, el("span", { text: d.name }), d.colors ? manaCost([...d.colors].map((c) => `{${c}}`).join("")) : null),
       el("div", { class: "muted small", text: d.error ? "讀不到檔案" : `主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}${d.manual ? "・手動代表牌" : ""}` }),
-      el("div", { class: "dk-path muted small", text: d.path }),
+      el("div", { class: "dk-path muted small", text: d.path.replace(/^decks\//, ""), title: d.path }),
       tag ? el("div", { class: "dk-tag small", text: tag }) : null,
       d.problem ? el("div", { class: "err small", text: `⚠ ${d.problem}，不能用來對打` }) : null,
     ),
   );
 }
 
-// 牌組頁右邊的現有牌組
+// 牌組頁右邊的現有牌組（decks/ 裡的全部；對打時雙方都從這裡挑）
 function renderDeckList() {
-  const groups = [
-    ["decks", "我方（decks/）"],
-    ["gauntlet", "對手（gauntlet/）"],
-  ];
   const card = (d) => deckCard(d, { active: d.path === deckPath, onPick: () => loadDeckText(d.path) });
-  const out = [];
-  for (const [folder, title] of groups) {
-    const list = decks.filter((d) => d.folder === folder);
-    if (!list.length) continue;
-    out.push(el("h3", { class: "dk-group", text: title }), el("div", { class: "dk-grid" }, ...list.map(card)));
-  }
-  $("#deck-list").replaceChildren(...(out.length ? out : [el("p", { class: "muted small", text: "decks/ 和 gauntlet/ 裡還沒有牌組。" })]));
+  $("#deck-list").replaceChildren(
+    decks.length ? el("div", { class: "dk-grid" }, ...decks.map(card)) : el("p", { class: "muted small", text: "decks/ 裡還沒有牌組，在左邊貼上牌表儲存就會出現在這裡。" }),
+  );
   renderBattleDecks(); // 對打頁的牌組卡片用同一份資料，換卡圖設定、換語言時一起重畫
 }
 
 async function loadDeckText(path) {
   const d = await api(`/api/decks/${path}`);
   $("#deck-text").value = d.text;
-  const [folder, file] = path.split("/");
-  $("#deck-folder").value = folder;
-  $("#deck-filename").value = file.replace(/\.[^.]+$/, "");
+  $("#deck-filename").value = path.split("/").pop().replace(/\.[^.]+$/, "");
   deckPath = path;
   renderDeckList();
   // 一欄的版面（窄視窗）牌組清單排在最上面，選完捲到編輯區；兩欄時清單在旁邊，不用捲
@@ -1384,7 +1375,7 @@ async function saveDeck(overwrite = false) {
   try {
     const r = await api("/api/decks", {
       method: "POST",
-      body: { text: $("#deck-text").value, folder: $("#deck-folder").value, filename: $("#deck-filename").value || null, overwrite },
+      body: { text: $("#deck-text").value, filename: $("#deck-filename").value || null, overwrite },
     });
     out.replaceChildren(el("p", { class: "ok", text: `已儲存 ${r.path}` }));
     deckPath = r.path;
@@ -1527,7 +1518,7 @@ function renderDeckView() {
     el(
       "div",
       { class: "dv-top" },
-      el("div", { class: "dv-cover" }, coverTile({ cover: r.cover, colors: r.colors }, $("#deck-folder").value === "gauntlet" ? 1 : 0)),
+      el("div", { class: "dv-cover" }, coverTile({ cover: r.cover, colors: r.colors }, 0)),
       el(
         "div",
         { class: "dv-cover-info" },
@@ -1604,23 +1595,16 @@ function openDeckPicker(side) {
   const current = $(s.input).value;
   const other = $(BT_SIDES[side === "mine" ? "opp" : "mine"].input).value;
   $("#dp-title").textContent = `選擇${LABELS[s.seat]}牌組`;
-  // 我方先列 decks/，對手先列 gauntlet/；兩邊都可以選任何一副（鏡像對戰也可以）
-  const order = side === "mine" ? ["decks", "gauntlet"] : ["gauntlet", "decks"];
-  const titles = { decks: "decks/（我方牌組）", gauntlet: "gauntlet/（對手牌組）" };
-  const out = [];
-  for (const folder of order) {
-    const list = decks.filter((d) => d.folder === folder);
-    if (!list.length) continue;
-    const card = (d) =>
-      deckCard(d, {
-        active: d.path === current,
-        onPick: d.problem || d.error ? null : () => pickDeck(side, d.path),
-        tag: d.path === current ? "目前選的" : d.path === other ? `${LABELS[1 - s.seat]}正在用` : null,
-        preview: false,
-      });
-    out.push(el("h3", { class: "dk-group", text: titles[folder] }), el("div", { class: "dk-grid" }, ...list.map(card)));
-  }
-  $("#dp-list").replaceChildren(...out);
+  // 兩邊都從 decks/ 的全部牌組挑（鏡像對戰也可以）
+  const card = (d) =>
+    deckCard(d, {
+      active: d.path === current,
+      onPick: d.problem || d.error ? null : () => pickDeck(side, d.path),
+      tag: d.path === current ? "目前選的" : d.path === other ? `${LABELS[1 - s.seat]}正在用` : null,
+      preview: false,
+      seat: s.seat,
+    });
+  $("#dp-list").replaceChildren(el("div", { class: "dk-grid" }, ...decks.map(card)));
   const dlg = $("#deck-picker");
   dlg.showModal();
   ($("#dp-list .dk.active[role=button]") || $("#dp-list .dk[role=button]"))?.focus();

@@ -190,10 +190,10 @@ Python → Java：
 用 `--pilot` 選後端，同一套 bridge 和 prompt：
 
 ```powershell
-uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot claude --model claude-sonnet-5-5 --effort medium
-uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot ollama --model gemma4:26b
-uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot forge      # 不呼叫 LLM，所有決策退回 Forge AI，用來測整條流程
-uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機自己選，除錯用
+uv run deckanvil pilot decks/a.txt decks/b.txt --pilot claude --model claude-sonnet-5-5 --effort medium
+uv run deckanvil pilot decks/a.txt decks/b.txt --pilot ollama --model gemma4:26b
+uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LLM，所有決策退回 Forge AI，用來測整條流程
+uv run deckanvil pilot decks/a.txt decks/b.txt --pilot human      # 在終端機自己選，除錯用
 ```
 
 ### 7.1 `claude`：Claude API
@@ -328,7 +328,7 @@ uv run deckanvil pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端
 
 ### 2026-12-10：gemma4:26b（Ollama）駕駛 Mono Red，對 Forge AI 的 Azorius Control
 
-指令：`uv run deckanvil pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama --seed 1`
+指令：`uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot ollama --seed 1`
 
 - 結果：Forge AI 獲勝，雙方合計 28 回合，16 分鐘。對手最低被打到 4 點。
 - 決策 31 次（priority 26、attack 4、mulligan 1），**全部是合法回答**：沒有重問，也沒有退回 Forge AI。結構化輸出加上 Java 端的驗證，格式問題等於零。

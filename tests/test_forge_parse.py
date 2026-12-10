@@ -1,3 +1,6 @@
+import pytest
+
+from deckanvil.cli import _default_opponents
 from deckanvil.forge import parse_output
 
 SAMPLE = """
@@ -106,3 +109,16 @@ def test_ctrl_c_stops_queued_chunks_and_keeps_finished_games(tmp_path, monkeypat
     assert len(calls) == 3  # 第 4、5 批沒有再開 Forge
     t = mu.tally
     assert (t.wins, t.losses, t.missing) == (3, 3, 4)  # 被中斷那批已完成的局也保留
+
+
+def test_forge_sim_default_opponents_are_other_decks(tmp_path, monkeypatch):
+    # 沒給 --vs：對手是 decks/ 裡其他所有牌組，不含要測的那幾副
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "decks").mkdir()
+    for name in ("a.txt", "b.txt", "c.dck", "notes.md"):
+        (tmp_path / "decks" / name).write_text("Deck\n60 Mountain\n", encoding="utf-8")
+    from pathlib import Path
+    assert [p.name for p in _default_opponents([Path("decks/a.txt")])] == ["b.txt", "c.dck"]
+    with pytest.raises(ValueError, match="--vs"):
+        _default_opponents([Path("decks/a.txt"), Path("decks/b.txt"), Path("decks/c.dck")])
+

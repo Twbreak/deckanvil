@@ -12,7 +12,7 @@ import gzip
 import json
 import re
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .textlog import TextGame, replay_from_text, split_games
 
@@ -58,8 +58,12 @@ def _created(d: Path, *metas: dict) -> str:
 
 def run_deck_paths(run_dir: Path, meta: dict) -> list[Path | None]:
     """錄製的回放雙方用的牌表檔案：優先用結果資料夾裡的副本（deck_snapshots），
-    舊的結果只記了原始路徑（deck_files），那個檔案之後可能被改過。找不到的那一方是 None。"""
+    舊的結果只記了原始路徑（deck_files），那個檔案之後可能被改過。
+
+    原始路徑找不到時（例如牌組從舊的 gauntlet/ 搬進 decks/），改找專案 decks/ 裡同檔名的牌表。
+    找不到的那一方是 None。"""
     root = run_dir.resolve()
+    project_decks = root.parent.parent / "decks"  # <專案>/results/<結果>/ → <專案>/decks/
     snaps = meta.get("deck_snapshots") or []
     files = meta.get("deck_files") or []
     out: list[Path | None] = []
@@ -73,6 +77,10 @@ def run_deck_paths(run_dir: Path, meta: dict) -> list[Path | None]:
             p = Path(files[seat])
             if p.is_file():
                 found = p
+            else:  # 路徑是錄製時的絕對路徑，Windows 錄的是反斜線分隔
+                moved = project_decks / PureWindowsPath(files[seat]).name
+                if moved.is_file():
+                    found = moved
         out.append(found)
     return out
 

@@ -211,13 +211,23 @@ def cmd_forge_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _default_opponents(mine: list[Path]) -> list[Path]:
+    """沒給 --vs：對手是 decks/ 裡其他所有牌組（不含這次要測的）。"""
+    folder = Path("decks")
+    testing = {p.resolve() for p in mine}
+    others = [p for p in (_deck_files([folder]) if folder.is_dir() else []) if p.resolve() not in testing]
+    if not others:
+        raise ValueError("decks/ 裡沒有其他牌組可以當對手，請用 --vs 指定對手牌組")
+    return others
+
+
 def cmd_forge_sim(args: argparse.Namespace) -> int:
     env = _env(args)
     _ = env.jar
     if not (env.forge_dir / "forge.profile.properties").exists():
         env.write_profile()
     mine = _deck_files(args.decks)
-    opponents = _deck_files(args.vs or [Path("gauntlet")])
+    opponents = _deck_files(args.vs) if args.vs else _default_opponents(mine)
     out_dir = Path("results") / f"forge-{dt.datetime.now():%Y%m%d-%H%M%S}"
     start = time.perf_counter()
     results = run_gauntlet(env, mine, opponents, games=args.games, chunk=args.chunk,
@@ -383,7 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     f = sub.add_parser("forge-sim", help="用 Forge AI 批次對打，統計勝率")
     f.add_argument("decks", nargs="+", type=Path, help="要測的牌組（檔案或資料夾）")
-    f.add_argument("--vs", nargs="+", type=Path, help="對手牌組（檔案或資料夾，預設 gauntlet/）")
+    f.add_argument("--vs", nargs="+", type=Path, help="對手牌組（檔案或資料夾；預設是 decks/ 裡其他所有牌組）")
     f.add_argument("-n", "--games", type=int, default=100, help="每組對局的局數（預設 100）")
     f.add_argument("--chunk", type=int, default=25, help="每個 Forge 行程跑幾局（預設 25）")
     f.add_argument("--parallel", type=int, default=3, help="同時跑幾個 Forge（預設 3，每個約吃 1～3 GB 記憶體）")

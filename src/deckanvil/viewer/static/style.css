@@ -360,8 +360,6 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 /* 牌組頁：左邊是編輯區和組成圖，右邊的現有牌組跨兩列，捲動時留在畫面上 */
 .deck-editor, .deck-view { grid-column: 1; min-width: 0; }
 .deck-list { grid-column: 2; grid-row: 1 / span 2; align-self: start; position: sticky; top: 16px; max-height: calc(100vh - 82px); overflow-y: auto; }
-.dk-group { font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
-.dk-group:first-of-type { margin-top: 4px; }
 .dk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .dk { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; background: var(--surface); transition: border-color 0.15s ease, box-shadow 0.15s ease; }
 .dk:hover { border-color: var(--accent); }

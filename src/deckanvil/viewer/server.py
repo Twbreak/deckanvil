@@ -34,7 +34,7 @@ from .runs import list_runs, load_replay
 from .runs import _safe as safe_run_dir
 
 STATIC = Path(__file__).parent / "static"
-DECK_FOLDERS = ("decks", "gauntlet")
+DECK_DIR = "decks"  # 牌組都放這裡；對打時雙方各自挑，沒有分我方／對手資料夾
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 MAX_GAMES = 50
 MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘
@@ -104,7 +104,6 @@ class DeckText(BaseModel):
 
 class SaveDeck(BaseModel):
     text: str
-    folder: str = "decks"
     filename: str | None = None
     overwrite: bool = False
 
@@ -238,7 +237,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     def deck_path(rel: str) -> Path:
         p = (root / rel).resolve()
-        if p.parent.name not in DECK_FOLDERS or p.parent.parent != root or not p.is_file():
+        if p.parent.name != DECK_DIR or p.parent.parent != root or not p.is_file():
             raise HTTPException(404, f"找不到牌組：{rel}")
         return p
 
@@ -253,20 +252,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     @app.get("/api/decks")
     def decks() -> list[dict]:
         out = []
-        for folder in DECK_FOLDERS:
-            d = root / folder
-            if not d.is_dir():
+        d = root / DECK_DIR
+        for f in sorted(d.iterdir()) if d.is_dir() else []:
+            if f.suffix.lower() not in DECK_SUFFIXES:
                 continue
-            for f in sorted(d.iterdir()):
-                if f.suffix.lower() not in DECK_SUFFIXES:
-                    continue
-                try:
-                    deck = parse_deck(f)
-                    out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": deck.name,
-                                "main": deck.main_count, "side": sum(e.count for e in deck.sideboard),
-                                "problem": deck_size_problem(deck), **covers.get(f)})
-                except (OSError, UnicodeDecodeError) as e:
-                    out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": f.stem, "error": str(e)})
+            try:
+                deck = parse_deck(f)
+                out.append({"path": f"{DECK_DIR}/{f.name}", "name": deck.name,
+                            "main": deck.main_count, "side": sum(e.count for e in deck.sideboard),
+                            "problem": deck_size_problem(deck), **covers.get(f)})
+            except (OSError, UnicodeDecodeError) as e:
+                out.append({"path": f"{DECK_DIR}/{f.name}", "name": f.stem, "error": str(e)})
         return out
 
     @app.get("/api/decks/{folder}/{filename}")
@@ -327,19 +323,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     @app.post("/api/decks")
     def save(body: SaveDeck) -> dict:
-        if body.folder not in DECK_FOLDERS:
-            raise HTTPException(400, "資料夾只能是 decks 或 gauntlet")
         deck = parse_deck_text(body.text, default_name="")
         if not deck.main:
             raise HTTPException(400, "牌表沒有主牌")
         stem = _safe_filename(body.filename or deck.name or "deck").removesuffix(".txt")
-        path = root / body.folder / f"{stem}.txt"
+        path = root / DECK_DIR / f"{stem}.txt"
         if path.exists() and not body.overwrite:
-            raise HTTPException(409, f"{body.folder}/{path.name} 已經存在")
+            raise HTTPException(409, f"{DECK_DIR}/{path.name} 已經存在")
         path.parent.mkdir(parents=True, exist_ok=True)
         text = body.text.replace("\r\n", "\n").strip() + "\n"
         path.write_text(text, encoding="utf-8")
-        return {"path": f"{body.folder}/{path.name}", "name": deck.name or stem}
+        return {"path": f"{DECK_DIR}/{path.name}", "name": deck.name or stem}
 
     printed = {lang: PrintedDB(root / "data" / "cache" / f"cards-{lang}.json", lang) for lang in CARD_LANGS}
 

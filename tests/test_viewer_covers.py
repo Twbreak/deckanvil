@@ -79,6 +79,19 @@ def test_run_deck_paths_prefers_snapshot(tmp_path: Path):
     assert run_deck_paths(run, {"deck_snapshots": ["../red.txt"]}) == [None, None]
 
 
+def test_run_deck_paths_finds_decks_moved_into_decks_folder(tmp_path: Path):
+    # gauntlet/ 合併進 decks/ 之後，舊結果記的原始路徑不見了：改找專案 decks/ 裡同檔名的牌表
+    run = tmp_path / "results" / "replay-20261210-120000"
+    run.mkdir(parents=True)
+    (tmp_path / "decks").mkdir()
+    moved = tmp_path / "decks" / "azorius.txt"
+    moved.write_text("Deck\n4 Lightning Strike\n", encoding="utf-8")
+    meta = {"deck_files": [str(tmp_path / "gauntlet" / "azorius.txt"),  # 這台電腦錄的
+                           "D:\\other\\gauntlet\\azorius.txt"]}  # 別台 Windows 錄的，用反斜線
+    assert run_deck_paths(run, meta) == [moved.resolve(), moved.resolve()]
+    assert run_deck_paths(run, {"deck_files": [str(tmp_path / "gauntlet" / "gone.txt")]}) == [None, None]
+
+
 def test_list_runs_pairings(project: Path):
     rec = project / "results" / "replay-20261210-120000"
     meta = json.loads((rec / "run.json").read_text(encoding="utf-8"))
