@@ -52,10 +52,10 @@ def test_analysis_api_errors(tmp_path):
     client, _ = make_client(tmp_path)
     assert client.get("/api/analysis/nope").status_code == 404
     assert client.get("/api/analysis/..").status_code == 404
-    replay = tmp_path / "results" / "replay-x" / "games"
+    replay = tmp_path / "results" / "replay-x" / "games"  # 回放資料夾裡一局都沒有
     replay.mkdir(parents=True)
     r = client.get("/api/analysis/replay-x")
-    assert r.status_code == 400 and "forge-sim" in r.json()["detail"]
+    assert r.status_code == 400 and "沒有可以分析" in r.json()["detail"]
 
 
 def test_home_page_has_analysis_tab(tmp_path):

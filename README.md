@@ -212,7 +212,9 @@ uv run mtgsim forge-record decks\example-mono-red.txt --vs gauntlet\example-azor
 uv run mtgsim analyze results/forge-20261210-211013
 ```
 
-不給資料夾就分析 `results/` 裡最新的一次。視角固定是 Ai(1)，也就是 `forge-sim` 第一個參數的牌組。
+不給資料夾就分析 `results/` 裡最新的一次 `forge-sim`。視角固定是 Ai(1)，也就是 `forge-sim` 第一個參數的牌組。
+
+網頁「對打」頁錄的回放（`results/replay-*`）也能分析：網頁「分析」頁會列出所有對打結果，CLI 則指定資料夾，例如 `uv run mtgsim analyze results/replay-20261210-230717-631e9356`。回放會先轉成同樣格式的文字 log（存在該資料夾的 `analysis/source/`），視角是對打頁的「我方」。局數少的結果一樣能看，但勝率的信賴區間會很寬。
 
 | 參數 | 說明 |
 |---|---|

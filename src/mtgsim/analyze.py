@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .deck import Deck, ascii_hash, parse_deck
 from .forgelog import Game, LogFile, condensed_game, find_dck, parse_log
+from .replaylog import ensure_text_log, is_replay_run
 from .stats import wilson
 
 ME, OPP = 1, 2
@@ -465,9 +466,18 @@ def _disambiguate_names(files: list[LogFile]) -> None:
                     g.players[side] = label
 
 
+def log_dir(results: Path) -> Path:
+    """這批結果的文字 log 在哪：forge-sim 的 logs/；對打頁錄的回放先轉成 analysis/source/games.log。"""
+    if (results / "logs").is_dir():
+        return results / "logs"
+    if is_replay_run(results):
+        return ensure_text_log(results)
+    return results
+
+
 def analyze_results(results: Path, *, user_dir: Path | None = None, forge_dir: Path | None = None,
                     cards_cache: Path | None = None, top: int = 10) -> tuple[list[DeckReport], list[LogFile]]:
-    logs_dir = results / "logs" if (results / "logs").is_dir() else results
+    logs_dir = log_dir(results)
     log_paths = sorted(logs_dir.glob("*.log"))
     if not log_paths:
         raise FileNotFoundError(f"{logs_dir} 裡沒有 Forge 對局紀錄（*.log）")
@@ -750,11 +760,11 @@ def find_game(results: Path, ref: str, user_dir: Path | None = None) -> str:
     name, _, num = ref.rpartition("#")
     if not name or not num.isdigit():
         raise ValueError("局的格式是 <log 檔名>#<局號>，例如 mtgsim_a__vs__mtgsim_b__000.log#3")
-    logs_dir = results / "logs" if (results / "logs").is_dir() else results
+    logs_dir = log_dir(results)
     path = logs_dir / name
     if not path.exists():
         raise FileNotFoundError(f"找不到 {path}")
-    lf = parse_log(path, [p for p in (user_dir, results) if p])
+    lf = parse_log(path, [p for p in (user_dir, results, logs_dir) if p])
     for g in lf.games:
         if g.number == int(num):
             return condensed_game(path, g)
@@ -765,7 +775,7 @@ def cached_analysis(results: Path, *, user_dir: Path | None = None, forge_dir: P
                     cards_cache: Path | None = None, refresh: bool = False, min_games: int = 5) -> dict:
     """讀 <結果>/analysis/analysis.json；不存在、格式舊了或 log 比它新，就重新分析並寫出所有檔案。"""
     out = results / "analysis" / "analysis.json"
-    logs_dir = results / "logs" if (results / "logs").is_dir() else results
+    logs_dir = log_dir(results)
     newest = max((p.stat().st_mtime for p in logs_dir.glob("*.log")), default=0)
     if not refresh and out.exists() and out.stat().st_mtime >= newest:
         try:

@@ -299,13 +299,23 @@ async function anaLoadRuns() {
     $("#ana-body").replaceChildren(el("p", { class: "empty", text: "讀不到結果：" + e.message }));
     return;
   }
-  Ana.runs = all.filter((r) => r.kind === "forge-log");
+  // 對打頁錄的回放和 forge-sim 的結果都能分析；只有 1、2 局的也列出來，統計會提醒樣本太少
+  Ana.runs = all.filter((r) => (r.kind === "forge-log" || r.kind === "replay") && r.games.length);
   const sel = $("#ana-run");
   const keep = sel.value || store("mtgsim.anaRun");
-  sel.replaceChildren(...Ana.runs.map((r) => el("option", { value: r.id, text: r.id })));
+  const label = (r) => {
+    const llm = (r.pilots || []).some((p) => p && p !== "Forge AI") ? "，LLM 駕駛" : "";
+    const vs = r.players?.filter(Boolean).length ? `${r.players.join(" vs ")}，` : "";
+    return `${r.id.replace(/^(replay|forge)-/, "")}（${vs}${r.games.length} 局${llm}）`;
+  };
+  const group = (kind, title) => {
+    const rs = Ana.runs.filter((r) => r.kind === kind);
+    return rs.length ? el("optgroup", { label: title }, ...rs.map((r) => el("option", { value: r.id, text: label(r), title: r.id }))) : null;
+  };
+  sel.replaceChildren(...[group("replay", "對打頁"), group("forge-log", "forge-sim 批次")].filter(Boolean));
   if (!Ana.runs.length) {
     $("#ana-body").replaceChildren(el("p", { class: "empty",
-      text: "results/ 裡還沒有 forge-sim 的結果。對局分析需要 forge-sim 的文字 log（用 mtgsim forge-sim 跑對打，不要加 --quiet）。" }));
+      text: "results/ 裡還沒有對局結果。到「對打」頁打幾局，或用 mtgsim forge-sim 跑批次（不要加 --quiet）。" }));
     return;
   }
   if (keep && Ana.runs.some((r) => r.id === keep)) sel.value = keep;
@@ -351,6 +361,7 @@ async function openReplay(gameId) {
 }
 
 function replayButton(gameId, label = "看回放") {
+  if (!gameId) return el("span", { class: "muted small", text: "（沒有回放）" });
   return el("button", { class: "small-btn", onclick: () => openReplay(gameId), title: "到「回放」頁看這一局" }, label);
 }
 

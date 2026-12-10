@@ -355,25 +355,35 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return f"{p['name']}（{p['model']}）"
     @app.get("/api/analysis/{run}")
     def analysis(run: str, refresh: bool = False) -> dict:
-        """對局分析（mtgsim analyze）：結果存在 <結果>/analysis/，log 沒變就直接讀快取。"""
+        """對局分析（mtgsim analyze）：結果存在 <結果>/analysis/，log 沒變就直接讀快取。
+
+        forge-sim 的結果讀 logs/；對打頁錄的回放先轉成同樣格式的文字 log（mtgsim.replaylog）。
+        """
         from ..analyze import cached_analysis
+        from ..replaylog import is_replay_run, replay_ids
 
         try:
             d = safe_run_dir(results, run)
         except FileNotFoundError:
             raise HTTPException(404, "找不到這個結果") from None
-        if not (d / "logs").is_dir():
-            raise HTTPException(400, "對局分析目前只支援 forge-sim 的結果（含 logs/ 文字紀錄）")
+        replay = is_replay_run(d)
+        if not (d / "logs").is_dir() and not replay:
+            raise HTTPException(400, "這個結果沒有可以分析的對局紀錄")
         try:
             data = cached_analysis(d, user_dir=env.user_dir, forge_dir=env.forge_dir,
                                    cards_cache=root / "data" / "cache" / "cards.json", refresh=refresh)
         except (FileNotFoundError, ValueError) as e:
             raise HTTPException(400, str(e)) from None
-        for deck in data["decks"]:  # 對應到回放頁的局 id：<log 檔名去掉 .log>.<從 0 起算的局號>
+        ids = replay_ids(d) if replay else []
+        for deck in data["decks"]:  # 對應到回放頁的局 id
             for g in [*deck.get("key_games", []), *deck.get("games", [])]:
                 ref = g.get("game") or g.get("id")
                 log, _, num = ref.rpartition("#")
-                g["replay"] = f"{Path(log).stem}.{int(num) - 1}"
+                if replay:  # 回放：games.log 的第 n 局 → game-XXX
+                    n = int(num) - 1
+                    g["replay"] = ids[n] if 0 <= n < len(ids) else None
+                else:  # forge-sim：<log 檔名去掉 .log>.<從 0 起算的局號>
+                    g["replay"] = f"{Path(log).stem}.{int(num) - 1}"
         report = d / "analysis" / "claude-report.md"
         data["claude_report"] = report.read_text(encoding="utf-8") if report.exists() else None
         data["run"] = run
