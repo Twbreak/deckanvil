@@ -564,6 +564,37 @@ function cardEl(c, seat, zone, ctx, extra = "") {
   return node;
 }
 
+// 階段進度點：開始／戰鬥前主階段／戰鬥／戰鬥後主階段／結束，目前階段放大並用回合玩家的顏色
+const PHASE_GROUPS = [
+  ["UNTAP", "UPKEEP", "DRAW"],
+  ["MAIN1"],
+  ["COMBAT_BEGIN", "COMBAT_DECLARE_ATTACKERS", "COMBAT_DECLARE_BLOCKERS", "COMBAT_FIRST_STRIKE_DAMAGE", "COMBAT_DAMAGE", "COMBAT_END"],
+  ["MAIN2"],
+  ["END_OF_TURN", "CLEANUP"],
+];
+const PHASE_ORDER = PHASE_GROUPS.flat();
+
+function phaseTrack(st) {
+  const at = PHASE_ORDER.indexOf(st.phase);
+  const seat = st.active === 0 ? "seat-me" : st.active === 1 ? "seat-opp" : "";
+  return el(
+    "span",
+    { class: `phase-track ${seat}`, "aria-label": `階段：${LogText.PHASE_ZH[st.phase] || "無"}` },
+    PHASE_GROUPS.map((group) =>
+      el(
+        "span",
+        { class: "phase-group" },
+        group.map((ph) => {
+          const i = PHASE_ORDER.indexOf(ph);
+          const state = at < 0 ? "" : i < at ? "past" : i === at ? "now" : "";
+          const main = ph === "MAIN1" || ph === "MAIN2" ? "main" : "";
+          return el("span", { class: `phase-dot ${main} ${state}`, title: LogText.PHASE_ZH[ph] });
+        }),
+      ),
+    ),
+  );
+}
+
 function middleStrip(st) {
   const phase = LogText.PHASE_ZH[st.phase] || st.phase || "";
   const who = st.active === null || st.active === undefined ? "" : LABELS[st.active];
@@ -572,7 +603,7 @@ function middleStrip(st) {
   return el(
     "div",
     { class: "middle" },
-    el("div", { class: "turn" }, el("b", { text: st.turn ? `第 ${st.turn} 回合` : "開局" }), " " + [who, phase].filter(Boolean).join("・")),
+    el("div", { class: "turn" }, el("b", { text: st.turn ? `第 ${st.turn} 回合` : "開局" }), " " + [who, phase].filter(Boolean).join("・"), st.turn ? phaseTrack(st) : null),
     el(
       "div",
       { class: "stack" },
