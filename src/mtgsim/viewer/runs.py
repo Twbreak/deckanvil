@@ -54,8 +54,10 @@ def list_runs(results: Path) -> list[dict]:
             if not games:  # 沒有 run.json（例如被中斷）就直接看檔案
                 games = [{"id": f.name.removesuffix(".json.gz"), "winner": None, "turns": None, "steps": None}
                          for f in sorted((d / "games").glob("game-*.json.gz"))]
+            pilots = meta.get("pilots") or {}
             runs.append({"id": d.name, "kind": "replay", "approximate": False,
                          "players": [meta.get("deck"), meta.get("opponent")],
+                         "pilots": [pilots.get("0", "Forge AI"), pilots.get("1", "Forge AI")],
                          "matchups": summary.get("matchups", []), "games": games})
         elif (d / "logs").is_dir():
             games = []
@@ -87,7 +89,12 @@ def load_replay(results: Path, run: str, game: str, type_of=lambda name: None) -
     gz = d / "games" / f"{game}.json.gz"
     if gz.exists():
         with gzip.open(gz, "rt", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if game.startswith("game-") and game[5:].isdigit():
+            decisions = load_decisions(d, int(game[5:]))
+            if decisions:
+                data["decisions"] = decisions
+        return data
     stem, _, idx = game.rpartition(".")
     log = d / "logs" / f"{stem}.log"
     if log.exists() and idx.isdigit():
@@ -96,3 +103,21 @@ def load_replay(results: Path, run: str, game: str, type_of=lambda name: None) -
         if i < len(games):
             return replay_from_text(games[i], type_of=type_of)
     raise FileNotFoundError(game)
+
+
+def load_decisions(run_dir: Path, game: int) -> list[dict]:
+    """LLM 駕駛的決策（decisions.jsonl）。log_index＝做決定時已經有幾筆 log，也就是對應回放的 steps[].i。"""
+    path = run_dir / "decisions.jsonl"
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("game") != game or r.get("status") == "delegated" and not r.get("reason"):
+            continue
+        out.append({k: r.get(k) for k in ("seat", "log_index", "kind", "turn", "phase", "choice", "reason",
+                                          "status", "engine_error", "seconds", "cost", "model")})
+    return out

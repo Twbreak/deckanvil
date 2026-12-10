@@ -250,3 +250,36 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
   .runs { border-right: 0; max-height: 30vh; }
   :root { --card-w: 78px; --card-h: 64px; }
 }
+
+/* ---------------------------------------------------------------- LLM 駕駛 */
+.row-buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+button.danger { color: var(--err); border-color: var(--err); background: var(--surface); }
+.decisions { margin: 8px 0; }
+.decisions ol { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; background: var(--bg); border-radius: var(--radius); font-size: 13px; }
+.decisions li { padding: 6px 8px; border-bottom: 1px solid var(--border); border-left: 3px solid transparent; }
+.decisions li.seat-me { border-left-color: var(--seat-me); }
+.decisions li.seat-opp { border-left-color: var(--seat-opp); }
+.decisions li.bad { background: #fdf3e6; }
+.decisions .when { color: var(--muted); font-size: 12px; margin-right: 6px; }
+.decisions .choice { font-weight: 600; }
+.decisions .reason { color: var(--muted); display: block; margin-top: 2px; }
+.decisions .meta { color: var(--muted); font-size: 12px; margin-left: 6px; }
+.pilot-settings { max-width: 980px; }
+.pilot-status { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; margin: 8px 0 12px; }
+.pilot-status .ok { color: var(--ok); }
+.pilot-status .bad { color: var(--warn); }
+.pilot-layout { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: start; }
+.pilot-list { list-style: none; margin: 0 0 8px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+.pilot-list li button { width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: var(--surface); padding: 8px 10px; }
+.pilot-list li:last-child button { border-bottom: 0; }
+.pilot-list li button[aria-current="true"] { background: var(--accent-bg); }
+.pilot-list .sub { display: block; font-size: 12px; color: var(--muted); }
+.pilot-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.pilot-form .wide { grid-column: 1 / -1; }
+.pilot-form textarea { width: 100%; font: inherit; color: var(--text); }
+.pilot-form.is-claude .ollama-only { display: none; }
+.test-result { background: var(--bg); border-radius: var(--radius); padding: 10px; font-size: 13px; }
+.test-result details { margin-top: 6px; }
+.test-result pre { white-space: pre-wrap; font-size: 12px; max-height: 300px; overflow: auto; }
+@media (max-width: 760px) { .pilot-layout { grid-template-columns: 1fr; } }
+.form-grid.two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }

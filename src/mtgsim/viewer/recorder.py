@@ -14,6 +14,7 @@ import os
 import random
 import shutil
 import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,8 @@ from ..forge import ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card
 from ..scryfall import CardDB
 
 JAVA_SOURCE = Path(__file__).resolve().parents[3] / "tools" / "forge-events" / "src" / "ReplayRecorder.java"
+# LLM 駕駛的控制器（mtgsim.pilot.AgentSeats 等），跟錄製器一起編譯，--agent 時才會用到
+PILOT_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot" / "src"
 DEFAULT_CACHE = Path("data/cache")
 MAIN_CLASS = "ReplayRecorder"
 
@@ -78,14 +81,18 @@ def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-even
     if not JAVA_SOURCE.exists():
         raise FileNotFoundError(f"找不到錄製器原始碼：{JAVA_SOURCE}")
     jar = env.jar.resolve()
-    key = hashlib.sha1(JAVA_SOURCE.read_bytes() + jar.name.encode()).hexdigest()[:12]
+    pilot = sorted(PILOT_SOURCES.rglob("*.java")) if PILOT_SOURCES.exists() else []
+    h = hashlib.sha1(JAVA_SOURCE.read_bytes() + jar.name.encode())
+    for f in pilot:
+        h.update(f.read_bytes())
+    key = h.hexdigest()[:12]
     out = build_root / key
     if (out / f"{MAIN_CLASS}.class").exists():
         return out
     out.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [_javac(env), "--release", "17", "-encoding", "UTF-8", "-nowarn", "-cp", str(jar), "-d", str(out),
-         str(JAVA_SOURCE)],
+         str(JAVA_SOURCE), *map(str, pilot)],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if proc.returncode != 0:
@@ -95,22 +102,30 @@ def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-even
 
 
 def recorder_command(env: ForgeEnv, classes: Path, deck_files: tuple[str, str], out_dir: Path, games: int,
-                     seed: int | None, timeout: int) -> list[str]:
+                     seed: int | None, timeout: int, extra: list[str] | None = None) -> list[str]:
     deck_dir = env.deck_dir("Constructed").resolve()
     cp = [str(env.jar.resolve()), str(classes.resolve())]
     cmd = [env.java, f"-Xmx{env.xmx}", *_ENCODING_ARGS, *env.jvm_args(), "-cp", os.pathsep.join(cp), MAIN_CLASS,
            "--out", str(out_dir.resolve()), "--games", str(games), "--timeout", str(timeout)]
     if seed is not None:
         cmd += ["--seed", str(seed)]
-    return cmd + [str(deck_dir / f) for f in deck_files]
+    return cmd + list(extra or []) + [str(deck_dir / f) for f in deck_files]
 
 
 def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: CardDB,
                  out_dir: Path | None = None, seed: int | None = None, timeout: int = 120,
                  cache_dir: Path = DEFAULT_CACHE,
                  on_game: Callable[[RecordedGame], None] | None = None,
-                 on_output: Callable[[str], None] | None = None) -> RecordRun:
-    """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。"""
+                 on_output: Callable[[str], None] | None = None,
+                 agents: dict | None = None, pilots: dict[int, str] | None = None,
+                 on_decision: Callable | None = None, on_outcome: Callable | None = None,
+                 cancel: threading.Event | None = None) -> RecordRun:
+    """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。
+
+    agents＝{座位: mtgsim.pilot 的 Backend}：那些座位改由 LLM 駕駛（決策寫到 out_dir/decisions.jsonl，
+    每筆的 log_index 對應回放的 steps[].i）。pilots 是給 run.json 和網頁看的駕駛名稱。
+    cancel 被 set 時會結束 Forge 行程（已經錄完的局會保留）。
+    """
     if not (env.forge_dir / "forge.profile.properties").exists():
         env.write_profile()
     env.deck_dir("Constructed").mkdir(parents=True, exist_ok=True)
@@ -127,11 +142,29 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         seed = new_seed()
     run = RecordRun(out_dir, name_a, name_b, seed=seed)
 
-    cmd = recorder_command(env, classes, (file_a, file_b), games_dir, games, seed, timeout)
+    bridge = None
+    extra: list[str] = []
+    if agents:
+        from ..pilot.bridge import PilotBridge
+
+        bridge = PilotBridge(agents, out_dir, on_decision=on_decision, on_outcome=on_outcome)
+        extra = bridge.java_args()
+    cmd = recorder_command(env, classes, (file_a, file_b), games_dir, games, seed, timeout, extra)
     log_lines: list[str] = ["$ " + " ".join(cmd), ""]
     proc = subprocess.Popen(cmd, cwd=env.forge_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace")
     assert proc.stdout is not None
+    if bridge:
+        bridge.start()
+    cancelled = threading.Event()
+    if cancel is not None:
+        def watch() -> None:
+            while proc.poll() is None:
+                if cancel.wait(0.5):
+                    cancelled.set()
+                    proc.kill()
+                    return
+        threading.Thread(target=watch, daemon=True).start()
     for line in proc.stdout:
         log_lines.append(line.rstrip("\n"))
         game = parse_progress(line)
@@ -142,6 +175,11 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         elif on_output:
             on_output(line.rstrip("\n"))
     code = proc.wait()
+    if bridge:
+        bridge.join(2 if cancelled.is_set() else 10)
+        bridge.close()
+        if bridge.error and not cancelled.is_set():
+            log_lines.append(f"[bridge] {bridge.error}")
     (out_dir / "recorder.log").write_text("\n".join(log_lines) + f"\n\n(exit code {code})\n", encoding="utf-8")
 
     mu = Matchup(name_a, name_b)
@@ -163,8 +201,14 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         "opponent": name_b,
         "deck_files": [str(mine), str(opponent)],
         "seed": seed,
+        "pilots": {str(i): (pilots or {}).get(i, "Forge AI") for i in range(2)},
+        "decisions": "decisions.jsonl" if agents else None,
+        "pilot_stats": {str(k): v for k, v in bridge.stats_total().items()} if bridge else None,
+        "cancelled": cancelled.is_set(),
         "games": [g.__dict__ for g in run.games],
     }, ensure_ascii=False, indent=2), encoding="utf-8")
+    if cancelled.is_set():
+        return run
     if code != 0 and not run.games:
         raise RuntimeError(f"錄製器失敗（exit code {code}），請看 {out_dir / 'recorder.log'}")
     return run

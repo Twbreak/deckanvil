@@ -13,6 +13,7 @@
     <button role="tab" data-tab="replay" aria-selected="true">回放</button>
     <button role="tab" data-tab="battle" aria-selected="false">對打</button>
     <button role="tab" data-tab="decks" aria-selected="false">牌組</button>
+    <button role="tab" data-tab="pilot" aria-selected="false">LLM 設定</button>
   </nav>
   <div class="settings">
     <label title="顯示雙方手牌；關閉時只看得到我方手牌"><input type="checkbox" id="opt-hands" checked> 公開對手手牌</label>
@@ -75,14 +76,20 @@
   <section id="tab-battle" class="tab">
     <div class="panel narrow">
       <h2>對打並錄製回放</h2>
-      <p class="muted">用 Forge AI 跑少量局數，每局都錄下完整盤面（含手牌），跑完可以逐步回放。大量勝率統計請用 <code>mtgsim forge-sim</code>。</p>
-      <div class="form-grid">
+      <p class="muted">跑少量局數，每局都錄下完整盤面（含手牌），跑完可以逐步回放。每一方可以由 Forge AI 或 LLM 駕駛（LLM 設定在「LLM 設定」分頁）。大量勝率統計請用 <code>mtgsim forge-sim</code>。</p>
+      <div class="form-grid two-col">
         <label class="field">我方牌組 <select id="battle-mine"></select></label>
+        <label class="field" title="Forge AI 每局 1～3 秒；LLM 每次決策數秒到一分鐘，一局約 10～20 分鐘">我方駕駛 <select id="battle-mine-pilot"></select></label>
         <label class="field">對手牌組 <select id="battle-opp"></select></label>
+        <label class="field" title="兩邊都選 LLM 就是 LLM 對 LLM；兩邊都用同一台電腦的 Ollama 時速度會再慢一倍">對手駕駛 <select id="battle-opp-pilot"></select></label>
         <label class="field">局數 <input id="battle-games" type="number" min="1" max="50" value="5"></label>
         <label class="field" title="同一個種子、同樣的牌組和局數，會跑出一模一樣的結果；留空則每次隨機，跑完會顯示這次用的種子">亂數種子 <input id="battle-seed" type="number" min="1" placeholder="留空＝每次隨機"></label>
       </div>
-      <button id="battle-start" class="primary">開始對打</button>
+      <p id="battle-pilot-note" class="muted small" hidden></p>
+      <div class="row-buttons">
+        <button id="battle-start" class="primary">開始對打</button>
+        <button id="battle-cancel" hidden title="結束 Forge；已經打完的局會保留">停止</button>
+      </div>
       <div id="battle-status" class="job">
         <div class="progress"><div id="battle-bar"></div></div>
         <p id="battle-msg" class="muted">還沒開始對打。按「開始對打」後，這裡會顯示進度、每局結果和 Forge 的輸出。</p>
@@ -92,8 +99,53 @@
           <label class="small" title="Forge 啟動時會印出大量無害訊息（例如卡牌沒有歸到系列），預設隱藏"><input type="checkbox" id="battle-show-all"> 顯示全部</label>
           <button id="battle-copy" class="small-btn" title="依目前的顯示狀態複製整段 log">複製</button>
         </div>
+        <div id="battle-decisions" class="decisions" hidden>
+          <div class="log-tools"><span class="muted small">LLM 決策（最新的在下面）</span></div>
+          <ol id="battle-decision-list"></ol>
+        </div>
         <pre id="battle-output" class="output"></pre>
         <button id="battle-view" hidden>觀看回放</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- LLM 設定 -->
+  <section id="tab-pilot" class="tab">
+    <div class="panel pilot-settings">
+      <h2>LLM 駕駛設定</h2>
+      <p class="muted small">每一組設定就是對打頁「駕駛」選單裡的一個選項。設定存在本機 <code id="pilot-path">data/pilot-settings.json</code>，不會進 git。</p>
+      <div id="pilot-status" class="pilot-status"></div>
+      <div class="pilot-layout">
+        <aside>
+          <ul id="pilot-list" class="pilot-list"></ul>
+          <div class="row-buttons">
+            <button id="pilot-add-ollama" class="small-btn">＋ 本機模型</button>
+            <button id="pilot-add-claude" class="small-btn">＋ Claude API</button>
+          </div>
+        </aside>
+        <form id="pilot-form" class="pilot-form" autocomplete="off">
+          <label class="field">名稱 <input id="pf-name" required maxlength="60"></label>
+          <label class="field">後端
+            <select id="pf-backend"><option value="ollama">本機模型（Ollama，免費）</option><option value="claude">Claude API（按用量計費）</option></select>
+          </label>
+          <label class="field">模型 <select id="pf-model"></select></label>
+          <label class="field" title="思考越多越慢、越貴，通常也打得越好。Ollama：gpt-oss 分 low／medium／high，其他模型只有開（medium 以上）或關（low）">思考強度
+            <select id="pf-effort"></select>
+          </label>
+          <label class="field ollama-only" title="Ollama 伺服器位址，本機是 http://127.0.0.1:11434">Ollama 位址 <input id="pf-host"></label>
+          <label class="field ollama-only" title="模型一次能讀的 token 數。一次決策的 prompt 約 4,000～7,000 token，16384 足夠；調大會多用顯示卡記憶體">Context 長度 <input id="pf-ctx" type="number" min="4096" max="131072" step="1024"></label>
+          <label class="field" title="一次決策超過這個秒數就交給 Forge AI 決定">每次決策逾時（秒） <input id="pf-timeout" type="number" min="10" max="1800"></label>
+          <label class="field wide" title="會加進系統提示，例如「積極攻擊，優先把燒傷打對手臉」「對手是控制牌組，不要一次把生物全下」">附加打牌指示
+            <textarea id="pf-instructions" rows="4" placeholder="（選填）例如：你是快攻牌組，優先打對手的臉；除非能換掉關鍵威脅，否則不要用燒傷打生物。"></textarea>
+          </label>
+          <div class="row-buttons wide">
+            <button type="submit" class="primary">儲存</button>
+            <button type="button" id="pf-test" title="用一個固定盤面問一次（對手剩 3 點生命，手上有 Lightning Strike），看回答和速度。Claude 會計費（約 $0.01）">測試</button>
+            <button type="button" id="pf-delete" class="danger">刪除這組</button>
+            <span id="pf-msg" class="muted small"></span>
+          </div>
+          <div id="pf-test-result" class="test-result wide" hidden></div>
+        </form>
       </div>
     </div>
   </section>

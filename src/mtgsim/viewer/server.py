@@ -23,6 +23,7 @@ from ..cards import forge_name
 from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
 from ..scryfall import API, CardDB, CardNotFound, norm
+from ..pilot import settings as pilot_settings
 from . import recorder
 from .runs import list_runs, load_replay
 
@@ -30,6 +31,8 @@ STATIC = Path(__file__).parent / "static"
 DECK_FOLDERS = ("decks", "gauntlet")
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 MAX_GAMES = 50
+MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘
+MAX_DECISIONS = 400  # 每個工作保留的決策筆數
 MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前端過濾
 IMAGE_VERSIONS = {"normal", "art_crop"}  # normal：完整卡圖（含畫家與版權行）；art_crop：牌桌縮圖
 DFC_LAYOUTS = {"transform", "modal_dfc", "reversible_card", "double_faced_token"}  # 兩面各有一張卡圖
@@ -96,6 +99,12 @@ class BattleRequest(BaseModel):
     opponent: str
     games: int = Field(5, ge=1, le=MAX_GAMES)
     seed: int | None = None
+    mine_pilot: str = "forge"  # "forge" 或 LLM 設定的 id（見 /api/pilot/profiles）
+    opp_pilot: str = "forge"
+
+
+class PilotProfiles(BaseModel):
+    profiles: list[dict]
 
 
 @dataclass
@@ -109,6 +118,9 @@ class Job:
     wins: list[int] = field(default_factory=lambda: [0, 0, 0])  # 我方勝、對手勝、平手
     seed: int | None = None  # 實際用的亂數種子（沒填時由伺服器隨機挑）
     output: list[str] = field(default_factory=list)
+    pilots: list[str] = field(default_factory=lambda: ["Forge AI", "Forge AI"])  # 我方、對手的駕駛
+    llm: bool = False  # 有任何一方是 LLM
+    decisions: list = field(default_factory=list)  # LLM 決策（mtgsim.pilot.bridge.DecisionEvent），最新的在後面
 
 
 def card_info(db: CardDB, name: str) -> dict | None:
@@ -140,6 +152,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     env = env or ForgeEnv(root / "forge", root / "forge-user")
     db = db or CardDB(root / "data" / "cache" / "cards.json")
     jobs: dict[str, Job] = {}
+    cancels: dict[str, threading.Event] = {}
     lock = threading.Lock()
     forge_index: dict[str, list[str]] = {}
 
@@ -286,6 +299,48 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         except FileNotFoundError:
             raise HTTPException(404, "找不到這一局") from None
 
+    # ---------------------------------------------------------------- LLM 駕駛設定
+
+    @app.get("/api/pilot/profiles")
+    def pilot_profiles() -> dict:
+        return {"profiles": pilot_settings.load_profiles(root),
+                "path": str(pilot_settings.settings_path(root).relative_to(root))}
+
+    @app.put("/api/pilot/profiles")
+    def save_pilot_profiles(body: PilotProfiles) -> dict:
+        try:
+            return {"profiles": pilot_settings.save_profiles(root, body.profiles)}
+        except pilot_settings.SettingsError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.get("/api/pilot/models")
+    def pilot_models(host: str = pilot_settings.DEFAULT_OLLAMA_HOST) -> dict:
+        return pilot_settings.model_catalog(host)
+
+    @app.post("/api/pilot/test")
+    def pilot_test(profile: dict) -> dict:
+        try:
+            return pilot_settings.test_profile(profile)
+        except pilot_settings.SettingsError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str) -> dict:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "找不到這個工作")
+        ev = cancels.get(job_id)
+        if job.status == "running" and ev is not None:
+            ev.set()
+            job.message = "停止中…"
+        return asdict(job)
+
+    def pilot_label(pilot_id: str) -> str:
+        if pilot_id == "forge":
+            return "Forge AI"
+        p = pilot_settings.find_profile(root, pilot_id)
+        return f"{p['name']}（{p['model']}）"
+
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:
         mine, opp = deck_path(body.mine), deck_path(body.opponent)
@@ -293,9 +348,25 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             problem = deck_size_problem(parse_deck(p))
             if problem:
                 raise HTTPException(400, f"{rel}：{problem}，請先到「牌組」頁修正")
-        job = Job(uuid.uuid4().hex[:8], body.games, seed=body.seed if body.seed is not None else recorder.new_seed())
+        pilot_ids = {0: body.mine_pilot or "forge", 1: body.opp_pilot or "forge"}
+        try:
+            labels = [pilot_label(pilot_ids[0]), pilot_label(pilot_ids[1])]
+        except pilot_settings.SettingsError as e:
+            raise HTTPException(400, str(e)) from None
+        llm_seats = [s for s, pid in pilot_ids.items() if pid != "forge"]
+        if llm_seats:
+            if body.games > MAX_LLM_GAMES:
+                raise HTTPException(400, f"有 LLM 駕駛時一次最多 {MAX_LLM_GAMES} 局（每局約 10～20 分鐘）")
+            with lock:
+                busy = [j for j in jobs.values() if j.llm and j.status == "running"]
+            if busy:
+                raise HTTPException(409, "已經有一場 LLM 對局在跑，請等它結束或先停止")
+        job = Job(uuid.uuid4().hex[:8], body.games, seed=body.seed if body.seed is not None else recorder.new_seed(),
+                  pilots=labels, llm=bool(llm_seats))
+        cancel = threading.Event()
         with lock:
             jobs[job.id] = job
+            cancels[job.id] = cancel
 
         def add_output(*lines: str) -> None:
             job.output = (job.output + list(lines))[-MAX_OUTPUT_LINES:]
@@ -308,20 +379,35 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             job.message = "對打中…"
 
         def on_output(line: str) -> None:
-            if job.done == 0:
+            if job.done == 0 and not job.decisions:
                 job.message = "Forge 啟動中（載入卡牌資料約需 10 秒）…"
             add_output(line)
 
+        def on_decision(ev) -> None:
+            job.decisions = (job.decisions + [ev])[-MAX_DECISIONS:]
+            side = "我方" if ev.seat == 0 else "對手"
+            job.message = f"第 {ev.game + 1} 局，第 {ev.turn or 0} 回合：{side} LLM 剛決定「{ev.choice}」（{ev.seconds:.0f} 秒）"
+
         def work() -> None:
+            agents = {}
             try:
                 job.message = "準備牌組、編譯錄製器…"
+                if llm_seats:
+                    job.message = "載入 LLM 設定…"
+                    for s in llm_seats:
+                        agents[s] = pilot_settings.make_backend(pilot_settings.find_profile(root, pilot_ids[s]))
+                    job.message = "Forge 啟動中（載入卡牌資料約需 10 秒）…"
                 run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=job.seed,
                                             on_game=on_game, on_output=on_output,
                                             cache_dir=root / "data" / "cache",
-                                            out_dir=results / f"replay-{_stamp()}-{job.id}")
-                job.run_id = run.out_dir.name
+                                            out_dir=results / f"replay-{_stamp()}-{job.id}",
+                                            timeout=7200 if agents else 120,
+                                            agents=agents or None, pilots=dict(enumerate(labels)),
+                                            on_decision=on_decision, cancel=cancel)
+                job.run_id = run.out_dir.name if run.games else None
                 job.status = "done"
-                job.message = f"完成 {len(run.games)} 局"
+                job.message = (f"已停止，保留 {len(run.games)} 局" if cancel.is_set()
+                               else f"完成 {len(run.games)} 局")
             except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
                 job.status = "error"
                 job.message = str(e)

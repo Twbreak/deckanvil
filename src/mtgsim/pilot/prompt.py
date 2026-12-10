@@ -107,12 +107,25 @@ ANSWER_FIELDS = {
 }
 
 
+def system_prompt(instructions: str = "") -> str:
+    """固定的系統提示，加上使用者在設定頁填的附加打牌指示。"""
+    extra = (instructions or "").strip()
+    if not extra:
+        return SYSTEM_PROMPT
+    return SYSTEM_PROMPT + "\n\n使用者給你的附加打牌指示（跟上面的回答格式衝突時，以回答格式為準）：\n" + extra
+
+
 def deck_block(hello: dict) -> str:
-    me = next(p for p in hello["players"] if p["pilot"] == "agent")
-    opp = next((p for p in hello["players"] if p["pilot"] != "agent"), None)
+    players = hello["players"]
+    seat = hello.get("seat")
+    if seat is None:
+        seat = next(i for i, p in enumerate(players) if p["pilot"] == "agent")
+    me = players[seat]
+    opp = next((p for i, p in enumerate(players) if i != seat), None)
     lines = [f"你是 {me['ref']}（{me['name']}），牌組：{me['deck']}。"]
     if opp:
-        lines.append(f"對手是 {opp['ref']}（{opp['name']}），牌組名稱：{opp['deck']}（內容未知）。")
+        who = "另一個 AI agent" if opp.get("pilot") == "agent" else "Forge 內建 AI"
+        lines.append(f"對手是 {opp['ref']}（{opp['name']}，由{who}操作），牌組名稱：{opp['deck']}（內容未知）。")
     lines.append("")
     lines.append("你的主牌（張數、名稱、費用、類別、規則敘述）：")
     for c in sorted(hello.get("deck", []), key=lambda c: (c.get("type", "").startswith("Basic"), c["name"])):

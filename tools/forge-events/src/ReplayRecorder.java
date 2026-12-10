@@ -21,6 +21,7 @@ import forge.game.zone.ZoneType;
 import forge.gui.GuiBase;
 import forge.model.FModel;
 import forge.player.GamePlayerUtil;
+import mtgsim.pilot.AgentSeats;
 
 import java.io.File;
 import java.io.OutputStreamWriter;
@@ -43,7 +44,10 @@ import java.util.zip.GZIPOutputStream;
  *
  * 用法（工作目錄必須是 Forge 安裝資料夾，才會讀到 forge.profile.properties）：
  *   java -cp forge-gui-desktop-...jar;tools/forge-events/build ReplayRecorder \
- *        --out out_dir --games N [--seed S] [--timeout SEC] deckA.dck deckB.dck
+ *        --out out_dir --games N [--seed S] [--timeout SEC] [--bridge host:port --agent 0 [--agent 1]] deckA.dck deckB.dck
+ *
+ * --agent 指定由外部 agent（LLM）駕駛的座位，決策透過 --bridge 問 Python 端（tools/agent-pilot 的
+ * mtgsim.pilot.AgentSeats）；沒給就是雙方都是 Forge AI。
  *
  * 每局寫一個 game-XXX.json.gz（schema 見 docs/replay-schema.md），並在 stdout 印一行
  * REPLAY<TAB>局號<TAB>檔名<TAB>勝方座位或-<TAB>回合數<TAB>毫秒<TAB>步數。
@@ -58,12 +62,16 @@ public class ReplayRecorder {
         Long seed = null;
         int timeout = 120;
         List<String> decks = new ArrayList<>();
+        String bridgeAddr = null;
+        java.util.Set<Integer> agentSeats = new java.util.TreeSet<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--out" -> out = args[++i];
                 case "--games" -> games = Integer.parseInt(args[++i]);
                 case "--seed" -> seed = Long.parseLong(args[++i]);
                 case "--timeout" -> timeout = Integer.parseInt(args[++i]);
+                case "--bridge" -> bridgeAddr = args[++i];
+                case "--agent" -> agentSeats.add(Integer.parseInt(args[++i]));
                 default -> decks.add(args[i]);
             }
         }
@@ -83,11 +91,19 @@ public class ReplayRecorder {
             if (deck == null) throw new IllegalArgumentException("讀不到牌組 " + d);
             loaded.add(deck);
         }
+        if (!agentSeats.isEmpty() && bridgeAddr == null) {
+            System.err.println("--agent 需要搭配 --bridge");
+            System.exit(2);
+        }
+        AgentSeats agents = agentSeats.isEmpty() ? null : new AgentSeats(bridgeAddr, agentSeats);
         for (int g = 0; g < games; g++) {
             List<RegisteredPlayer> players = new ArrayList<>();
+            if (agents != null) agents.newGame();
             for (int i = 0; i < loaded.size(); i++) {
                 RegisteredPlayer rp = new RegisteredPlayer(loaded.get(i));
-                LobbyPlayer lp = GamePlayerUtil.createAiPlayer("Ai(" + (i + 1) + ")-" + loaded.get(i).getName(), i);
+                String deckName = loaded.get(i).getName();
+                LobbyPlayer lp = agents != null ? agents.lobbyPlayer(i, deckName)
+                        : GamePlayerUtil.createAiPlayer("Ai(" + (i + 1) + ")-" + deckName, i);
                 rp.setPlayer(lp);
                 players.add(rp);
             }
@@ -99,6 +115,7 @@ public class ReplayRecorder {
             Recorder rec = new Recorder(game, loaded);
             game.getGameLog().addObserver(rec);
             game.setNoGUIUser();
+            if (agents != null) agents.startGame(game, g, seed, loaded);
             long t0 = System.currentTimeMillis();
             Thread th = new Thread(() -> {
                 try {
@@ -126,11 +143,13 @@ public class ReplayRecorder {
                 rec.write(w, ms, g, seed);
             }
             Integer win = rec.winnerSeat();
+            if (agents != null) agents.gameOver(game, g, ms, rec.timedOut, rec.error, null);
             // 給 Python 端解析的進度行
             System.out.println("REPLAY\t" + g + "\t" + file.getFileName() + "\t" + (win == null ? "-" : win)
                     + "\t" + game.getPhaseHandler().getTurn() + "\t" + ms + "\t" + rec.steps.size());
             System.out.flush();
         }
+        if (agents != null) agents.close();
         System.exit(0);
     }
 

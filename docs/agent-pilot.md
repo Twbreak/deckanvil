@@ -336,3 +336,14 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 - 沒測到：阻擋（對手攻擊時我方都沒有能擋的生物）、重問流程。
 - 另外：這台的 `gpt-oss:20b` 模型檔在 Ollama 0.32.9 載入失敗（`tensor ... size overflow`），可能要重新 `ollama pull`。
 
+## 14. 網頁整合（分支 claude/pilot-web）
+
+`mtgsim viewer` 的網頁可以直接讓 LLM 駕駛：
+
+- **對打頁**：我方、對手各有一個「駕駛」選單，選 Forge AI 或任何一組 LLM 設定；兩邊都選 LLM 就是 LLM 對 LLM。有 LLM 時一次最多 10 局，進度區即時列出每個決策（選擇、理由、秒數、費用、有沒有被引擎拒絕），可以隨時按「停止」，已經打完的局會保留。
+- **LLM 設定頁**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／Claude API）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 不經過網頁。
+- **錄製**：LLM 對局一樣用 `ReplayRecorder` 錄完整回放。`--bridge`／`--agent N` 讓指定座位改用 `AgentSeats` 建立的 LLM 控制器。決策寫在結果資料夾的 `decisions.jsonl`，`log_index` 對應回放的 `steps[].i`，`/api/replay` 會把那一局的決策放在 `decisions` 欄位（回放畫面還沒顯示）。
+- **CLI**：`mtgsim pilot` 給兩次 `--seat`（`--seat 0 --seat 1`）時雙方都由 LLM 駕駛，但目前兩邊只能用同一個後端設定。
+
+雙方都是 LLM 時，每個座位各有一個後端實例（各自的筆記和已知牌），bridge 依決策請求裡的 `seat` 轉給對應的後端。
+

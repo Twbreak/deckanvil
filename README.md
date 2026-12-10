@@ -263,6 +263,8 @@ uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.
 uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot forge --keep-prompts
 ```
 
+網頁 viewer 也可以用：對打頁每一方都能選「Forge AI」或一組 LLM 設定（兩邊都選就是 LLM 對 LLM），LLM 設定在「LLM 設定」分頁新增、調整和測試，存在 `data/pilot-settings.json`。
+
 Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第一次執行會用 `javac` 編譯 `tools/agent-pilot/`。結果寫到 `results/pilot-*/`：`decisions.jsonl`（每次決策的選擇與理由）、`game-*.log`、`summary.json`。
 
 ## 專案結構

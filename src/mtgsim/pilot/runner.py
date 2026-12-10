@@ -5,13 +5,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-import socket
 import subprocess
 from pathlib import Path
 
 from ..forge import _ENCODING_ARGS, ForgeEnv, _install_deck, forge_card_index
 from ..scryfall import CardDB
-from .backends import Backend, Decision
+from .backends import Backend
+from .bridge import DecisionEvent, GameResult, PilotBridge
 
 TOOL_DIR = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot"
 
@@ -37,80 +37,21 @@ def compile_java(env: ForgeEnv, javac: str = "javac") -> Path:
     return build
 
 
-class Logger:
-    def __init__(self, out_dir: Path):
-        self.out_dir = out_dir
-        out_dir.mkdir(parents=True, exist_ok=True)
-        self.decisions = (out_dir / "decisions.jsonl").open("a", encoding="utf-8")
-        self.games: list[dict] = []
-        self.pending: dict[int, dict] = {}
-
-    def decision(self, game: int, req: dict, d: Decision, backend: Backend) -> dict:
-        state = req.get("state", {})
-        rec = {
-            "game": game, "id": req["id"], "attempt": req.get("attempt", 1), "kind": req["kind"],
-            "turn": state.get("turn"), "phase": state.get("phase"), "active": state.get("active"),
-            "log_index": req.get("log_index"),
-            "options": _options(req), "answer": d.answer, "reason": d.reason, "notes": d.notes,
-            "backend": backend.name, "model": backend.model, "usage": d.usage, "cost": round(d.cost, 6),
-            "seconds": round(d.seconds, 2), "error": d.error, "rejected": req.get("error"),
-        }
-        if d.prompt:
-            rec["prompt"] = d.prompt
-        self.pending[req["id"]] = rec
-        return rec
-
-    def outcome(self, msg: dict) -> None:
-        rec = self.pending.pop(msg["id"], None)
-        if rec is None:
-            rec = {"id": msg["id"]}
-        rec["status"] = msg["status"]
-        if msg.get("error"):
-            rec["engine_error"] = msg["error"]
-        self.decisions.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        self.decisions.flush()
-
-    def close(self) -> None:
-        self.decisions.close()
+def _summary_line(ev: DecisionEvent, multi: bool) -> str:
+    head = f"T{ev.turn} {ev.phase or '-'} {ev.kind}"
+    if multi:
+        head = f"[座位 {ev.seat}] " + head
+    extra = f"  ${ev.cost:.4f} {ev.seconds:.1f}s" if ev.cost or ev.seconds > 0.5 else ""
+    reason = f"｜{ev.reason}" if ev.reason and ev.choice != "交給 Forge AI" else ""
+    err = f"｜錯誤：{ev.error}" if ev.error else ""
+    return f"  {head} → {ev.choice}{extra}{reason}{err}"
 
 
-def _options(req: dict) -> list:
-    k = req["kind"]
-    if k == "priority":
-        return [f"{a['id']}:{a.get('name', a.get('text'))}" for a in req.get("actions", [])]
-    if k in ("mulligan", "tuck"):
-        return [f"{c['id']}:{c['name']}" for c in req.get("hand", [])]
-    if k == "attack":
-        return [f"{c['id']}:{c['name']}" for c in req.get("attackers", [])]
-    if k == "block":
-        return [f"{c['id']}:{c['name']}" for c in req.get("blockers", [])]
-    return []
-
-
-def _summary_line(req: dict, d: Decision) -> str:
-    st = req.get("state", {})
-    head = f"T{st.get('turn')} {st.get('phase') or '-'} {req['kind']}"
-    if req.get("attempt", 1) > 1:
-        head += "（重問）"
-    a = d.answer
-    if a.get("delegate"):
-        choice = "→ 交給 Forge AI"
-    elif req["kind"] == "priority":
-        act = next((x for x in req.get("actions", []) if x["id"] == a.get("action")), None)
-        choice = "→ " + (act.get("name") or act["text"] if act else str(a.get("action")))
-        if act and act.get("targets") and a.get("targets"):
-            choice += f" 目標 {a['targets']}"
-    else:
-        choice = "→ " + json.dumps(a, ensure_ascii=False)
-    extra = f"  ${d.cost:.4f} {d.seconds:.1f}s" if d.cost or d.seconds > 0.5 else ""
-    reason = f"｜{d.reason}" if d.reason and not a.get("delegate") else ""
-    err = f"｜錯誤：{d.error}" if d.error else ""
-    return f"  {head} {choice}{extra}{reason}{err}"
-
-
-def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend, *, games: int = 1,
-              seed: int | None = None, seat: int = 0, timeout: int = 7200, out_dir: Path | None = None,
-              javac: str = "javac", verbose: bool = True) -> dict:
+def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend | dict[int, Backend], *,
+              games: int = 1, seed: int | None = None, seat: int = 0, timeout: int = 7200,
+              out_dir: Path | None = None, javac: str = "javac", verbose: bool = True) -> dict:
+    """跑 LLM 駕駛的對局。backend 可以是單一後端（駕駛 seat 那一方）或 {座位: 後端}（例如雙方都是 LLM）。"""
+    backends = backend if isinstance(backend, dict) else {seat: backend}
     out_dir = out_dir or Path("results") / f"pilot-{dt.datetime.now():%Y%m%d-%H%M%S}"
     build = compile_java(env, javac)
     db = CardDB()
@@ -123,14 +64,40 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend, *, ga
         names.append(name)
         files.append(str((env.deck_dir("Constructed") / filename).resolve()))
 
-    log = Logger(out_dir)
-    srv = socket.create_server(("127.0.0.1", 0))
-    srv.settimeout(300)
-    port = srv.getsockname()[1]
+    multi = len(backends) > 1
+
+    def on_decision(ev: DecisionEvent) -> None:
+        if verbose and (backends[ev.seat].name != "forge" or ev.kind != "priority"):
+            print(_summary_line(ev, multi), flush=True)
+
+    def on_outcome(ev: DecisionEvent) -> None:
+        if verbose and ev.status in ("retry", "fallback"):
+            print(f"    引擎拒絕（{ev.status}）：{ev.error}", flush=True)
+
+    def pilot_name(i: int) -> str:
+        b = backends.get(i)
+        if b is None:
+            return "Forge AI"
+        return b.name + (f"：{b.model}" if b.model else "")
+
+    def on_game(r: GameResult) -> None:
+        (out_dir / f"game-{r.game:03d}.log").write_text("\n".join(r.log), encoding="utf-8")
+        if not verbose:
+            return
+        who = "和局" if r.winner is None else f"{names[r.winner]}（{pilot_name(r.winner)}）獲勝"
+        parts = []
+        for s, st in r.seats.items():
+            parts.append(f"{'座位 ' + str(s) + ' ' if multi else ''}LLM 決策 {st['decisions']} 次，"
+                         f"重問 {st['retries']}，退回 Forge AI {st['fallbacks'] + st['delegated']}，費用 ${st['cost']:.3f}")
+        print(f"第 {r.game + 1} 局結束：{who}，{r.turns} 回合，{r.ms / 60000:.1f} 分鐘，" + "；".join(parts)
+              + (f"，錯誤：{r.error}" if r.error else ""), flush=True)
+
+    bridge = PilotBridge(backends, out_dir, on_decision=on_decision, on_outcome=on_outcome, on_game=on_game)
     cmd = [env.java, f"-Xmx{env.xmx}", *_ENCODING_ARGS, *env.jvm_args(),
            "-cp", f"{env.jar.resolve()}{os.pathsep}{build.resolve()}", "mtgsim.pilot.AgentPilotMain",
-           "--bridge", f"127.0.0.1:{port}", "--games", str(games), "--seat", str(seat),
-           "--timeout", str(timeout)]
+           "--bridge", bridge.address, "--games", str(games), "--timeout", str(timeout)]
+    for s in sorted(backends):
+        cmd += ["--seat", str(s)]
     if seed is not None:
         cmd += ["--seed", str(seed)]
     cmd += files
@@ -139,89 +106,43 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend, *, ga
     forge_log.flush()
     proc = subprocess.Popen(cmd, cwd=env.forge_dir, stdout=forge_log, stderr=subprocess.STDOUT)
     if verbose:
-        print(f"{names[seat]}（{backend.name}{'：' + backend.model if backend.model else ''}）"
-              f" vs {names[1 - seat]}（Forge AI），{games} 局")
-    results: list[dict] = []
-    totals = {"decisions": 0, "cost": 0.0, "fallbacks": 0, "retries": 0, "delegated": 0}
-    game = 0
+        print(" vs ".join(f"{names[i]}（{pilot_name(i)}）" for i in range(2)) + f"，{games} 局", flush=True)
     try:
-        try:
-            conn, _ = srv.accept()
-        except TimeoutError:
-            raise RuntimeError(f"Java 端沒有連上 bridge，請看 {out_dir / 'forge-stdout.log'}")
-        conn.settimeout(None)
-        rf = conn.makefile("r", encoding="utf-8", newline="\n")
-        wf = conn.makefile("w", encoding="utf-8", newline="\n")
-        game_stats: dict = {}
-        for line in rf:
-            if not line.strip():
-                continue
-            msg = json.loads(line)
-            t = msg.get("type")
-            if t == "hello":
-                game = msg["game"]
-                backend.start_game(msg)
-                game_stats = {"decisions": 0, "cost": 0.0, "fallbacks": 0, "retries": 0, "delegated": 0}
-                if verbose:
-                    print(f"\n第 {game + 1} 局開始")
-            elif t == "decide":
-                d = backend.decide(msg)
-                ans = dict(d.answer)
-                ans.update({"type": "answer", "id": msg["id"]})
-                wf.write(json.dumps(ans, ensure_ascii=False) + "\n")
-                wf.flush()
-                log.decision(game, msg, d, backend)
-                if not d.answer.get("delegate"):
-                    game_stats["decisions"] += 1
-                game_stats["cost"] += d.cost
-                if verbose and (backend.name != "forge" or msg["kind"] != "priority"):
-                    print(_summary_line(msg, d))
-            elif t == "outcome":
-                log.outcome(msg)
-                st = msg["status"]
-                if st == "retry":
-                    game_stats["retries"] += 1
-                elif st == "fallback":
-                    game_stats["fallbacks"] += 1
-                elif st == "delegated":
-                    game_stats["delegated"] += 1
-                if verbose and st in ("retry", "fallback"):
-                    print(f"    引擎拒絕（{st}）：{msg.get('error')}")
-            elif t == "game_over":
-                (out_dir / f"game-{game:03d}.log").write_text("\n".join(msg.pop("log", [])), encoding="utf-8")
-                winner = msg.get("winner")
-                res = {**msg, **game_stats, "cost": round(game_stats["cost"], 4),
-                       "agent_won": (winner == seat) if winner is not None else None}
-                results.append(res)
-                for k in totals:
-                    totals[k] += game_stats[k]
-                backend.end_game(msg)
-                if verbose:
-                    who = "和局" if msg.get("draw") else ("LLM 駕駛獲勝" if winner == seat else "Forge AI 獲勝")
-                    print(f"第 {game + 1} 局結束：{who}，{msg.get('turns')} 回合，"
-                          f"{msg.get('ms', 0) / 60000:.1f} 分鐘，LLM 決策 {game_stats['decisions']} 次，"
-                          f"重問 {game_stats['retries']}，退回 Forge AI {game_stats['fallbacks'] + game_stats['delegated']}，"
-                          f"費用 ${game_stats['cost']:.3f}"
-                          + (f"，錯誤：{msg['error']}" if msg.get("error") else ""))
-            elif t == "bye":
-                break
+        bridge.run()
     finally:
-        log.close()
-        backend.close()
         try:
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             proc.kill()
         forge_log.close()
-        srv.close()
+    if bridge.error:
+        raise RuntimeError(f"{bridge.error}（Java 輸出：{out_dir / 'forge-stdout.log'}）")
 
+    results = []
+    for r in bridge.results:
+        res = {"game": r.game, "winner": r.winner, "draw": r.draw, "turns": r.turns, "ms": r.ms,
+               "timed_out": r.timed_out, "error": r.error, "seats": r.seats}
+        if not multi:
+            res.update(r.seats.get(seat, {}))
+            res["agent_won"] = (r.winner == seat) if r.winner is not None else None
+        results.append(res)
+    totals = bridge.stats_total()
     summary = {
-        "deck": names[seat], "opponent": names[1 - seat], "seat": seat, "backend": backend.name,
-        "model": backend.model, "effort": getattr(backend, "effort", None), "seed": seed,
-        "games": results, "totals": {**totals, "cost": round(totals["cost"], 4)},
+        "decks": names, "pilots": {i: pilot_name(i) for i in range(2)},
+        "seats": {s: {"backend": b.name, "model": b.model, "effort": getattr(b, "effort", None)}
+                  for s, b in backends.items()},
+        "seed": seed, "games": results, "totals": totals if multi else totals[seat],
     }
+    if not multi:
+        summary.update({"deck": names[seat], "opponent": names[1 - seat], "seat": seat})
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     if verbose:
-        print(f"\n結果：{out_dir}（decisions.jsonl、game-*.log、summary.json）")
+        if not multi:
+            t = totals[seat]
+            wins = sum(1 for r in results if r.get("agent_won"))
+            print(f"\n結果：{out_dir}（decisions.jsonl、game-*.log、summary.json）")
+            print(f"LLM 駕駛 {wins}／{len(results)} 勝，決策 {t['decisions']} 次，"
+                  f"退回 Forge AI {t['fallbacks'] + t['delegated']} 次，總費用 ${t['cost']:.3f}")
+        else:
+            print(f"\n結果：{out_dir}（decisions.jsonl、game-*.log、summary.json）")
     return summary
-

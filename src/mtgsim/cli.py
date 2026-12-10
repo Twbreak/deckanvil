@@ -319,12 +319,8 @@ def cmd_pilot(args: argparse.Namespace) -> int:
     except RuntimeError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 1
-    summary = run_pilot(env, args.deck, args.opponent, backend, games=args.games, seed=args.seed,
-                        seat=args.seat, timeout=args.timeout, javac=args.javac)
-    t = summary["totals"]
-    won = sum(1 for g in summary["games"] if g.get("agent_won"))
-    print(f"LLM 駕駛 {won}／{len(summary['games'])} 勝，決策 {t['decisions']} 次，"
-          f"退回 Forge AI {t['fallbacks'] + t['delegated']} 次，總費用 ${t['cost']:.3f}")
+    run_pilot(env, args.deck, args.opponent, backend, games=args.games, seed=args.seed,
+              seat=args.seat, timeout=args.timeout, javac=args.javac)
     return 0
 
 

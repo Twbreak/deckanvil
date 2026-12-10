@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .prompt import ANSWER_FIELDS, ANSWER_SCHEMA, SYSTEM_PROMPT, deck_block, render_request
+from .prompt import ANSWER_FIELDS, ANSWER_SCHEMA, deck_block, render_request, system_prompt
 
 # 每百萬 token 的價格（美元）：輸入、輸出、快取讀取。快取寫入（5 分鐘）是輸入的 1.25 倍。
 PRICES: dict[str, tuple[float, float, float]] = {
@@ -80,7 +80,7 @@ class ClaudeBackend(Backend):
 
     name = "claude"
 
-    def __init__(self, model: str = "claude-sonnet-5-5", effort: str = "medium",
+    def __init__(self, model: str = "claude-sonnet-5-5", effort: str = "medium", instructions: str = "",
                  fallbacks: bool = True, timeout: float = 120.0, keep_prompts: bool = False):
         import anthropic
 
@@ -88,6 +88,7 @@ class ClaudeBackend(Backend):
         self.client = anthropic.Anthropic(timeout=timeout, max_retries=2)
         self.model = model
         self.effort = effort
+        self.instructions = instructions
         self.fallbacks = fallbacks
         self.keep_prompts = keep_prompts
         self.system: list[dict] = []
@@ -98,7 +99,7 @@ class ClaudeBackend(Backend):
         self.notes = ""
         self.known = {c["name"] for c in hello.get("deck", [])}
         self.system = [
-            {"type": "text", "text": SYSTEM_PROMPT},
+            {"type": "text", "text": system_prompt(self.instructions)},
             {"type": "text", "text": deck_block(hello), "cache_control": {"type": "ephemeral"}},
         ]
 
@@ -158,11 +159,12 @@ class OllamaBackend(Backend):
 
     name = "ollama"
 
-    def __init__(self, model: str = "gemma4:26b", effort: str = "medium",
+    def __init__(self, model: str = "gemma4:26b", effort: str = "medium", instructions: str = "",
                  host: str = "http://127.0.0.1:11434", num_ctx: int = 16384, timeout: float = 300.0,
                  keep_prompts: bool = False):
         self.model = model
         self.effort = effort
+        self.instructions = instructions
         self.host = host.rstrip("/")
         self.num_ctx = num_ctx
         self.timeout = timeout
@@ -219,7 +221,7 @@ class OllamaBackend(Backend):
         self.notes = ""
         self.known = {c["name"] for c in hello.get("deck", [])}
         # 系統提示放前面且每次一樣，Ollama 會重用這段前綴的 KV 快取
-        self.system = SYSTEM_PROMPT + "\n\n" + deck_block(hello)
+        self.system = system_prompt(self.instructions) + "\n\n" + deck_block(hello)
 
     def decide(self, req: dict) -> Decision:
         text = render_request(req, self.notes, self.known)

@@ -58,6 +58,8 @@ function showTab(name) {
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
   if (name === "battle" || name === "decks") loadDecks();
+  if (name === "battle") loadPilotOptions();
+  if (name === "pilot") (pilotLoaded ? loadCatalog() : loadPilotSettings());
   if (name === "replay") loadRuns();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -801,6 +803,83 @@ $("#deck-save").addEventListener("click", () => saveDeck());
 
 let lastRun = null;
 let battleOutput = [];
+let battleJob = null;
+let pilotProfiles = [];
+
+async function loadPilotOptions() {
+  try {
+    pilotProfiles = (await api("/api/pilot/profiles")).profiles;
+  } catch {
+    pilotProfiles = [];
+  }
+  for (const [id, key] of [["#battle-mine-pilot", "mtgsim.minePilot"], ["#battle-opp-pilot", "mtgsim.oppPilot"]]) {
+    const sel = $(id);
+    const keep = sel.value || store(key) || "forge";
+    sel.replaceChildren(
+      el("option", { value: "forge", text: "Forge AI" }),
+      ...pilotProfiles.map((p) => el("option", { value: p.id, text: `LLM：${p.name}（${p.model}）` })),
+    );
+    sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "forge";
+  }
+  updatePilotNote();
+}
+
+function updatePilotNote() {
+  const llm = [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].filter((v) => v && v !== "forge");
+  const note = $("#battle-pilot-note");
+  const games = $("#battle-games");
+  games.max = llm.length ? 10 : 50;
+  if (llm.length && Number(games.value) > 3 && !games.dataset.touched) games.value = 1;
+  note.hidden = !llm.length;
+  if (!llm.length) return;
+  const profs = llm.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
+  const claude = profs.some((p) => p.backend === "claude");
+  const ollamaBoth = profs.length === 2 && profs.every((p) => p.backend === "ollama");
+  note.textContent =
+    "LLM 駕駛一局大約 10～20 分鐘（每次決策幾秒到一分鐘），一次最多 10 局，可以隨時按「停止」。" +
+    (claude ? "Claude API 按用量計費，Sonnet 5.5 一局約 $1。" : "") +
+    (ollamaBoth ? "兩邊都用同一台電腦的 Ollama，會輪流使用顯示卡，速度再慢一倍。" : "");
+}
+
+["#battle-mine-pilot", "#battle-opp-pilot"].forEach((id) => $(id).addEventListener("change", updatePilotNote));
+$("#battle-games").addEventListener("input", (e) => (e.currentTarget.dataset.touched = "1"));
+
+$("#battle-cancel").addEventListener("click", async () => {
+  if (!battleJob) return;
+  $("#battle-cancel").disabled = true;
+  try {
+    await api(`/api/jobs/${battleJob}/cancel`, { method: "POST" });
+  } catch (e) {
+    $("#battle-msg").textContent = "停止失敗：" + e.message;
+  }
+});
+
+const KIND_LABELS = { priority: "動作", mulligan: "調度", tuck: "放牌庫底", attack: "攻擊", block: "阻擋" };
+const STATUS_LABELS = { retry: "引擎拒絕，重問", fallback: "兩次都不合法，交給 Forge AI", delegated: "交給 Forge AI" };
+
+function renderDecisions(list, pilots = ["", ""]) {
+  const box = $("#battle-decisions");
+  box.hidden = !list.length;
+  const ol = $("#battle-decision-list");
+  const atBottom = ol.scrollTop + ol.clientHeight >= ol.scrollHeight - 4;
+  ol.replaceChildren(
+    ...list.map((d) => {
+      const bad = d.status && d.status !== "ok";
+      const meta = [`${d.seconds} 秒`, d.cost ? `$${d.cost.toFixed(4)}` : null, bad ? STATUS_LABELS[d.status] || d.status : null, d.error && bad ? d.error : null]
+        .filter(Boolean)
+        .join("・");
+      return el(
+        "li",
+        { class: `${seatClass(d.seat)}${bad ? " bad" : ""}`, title: pilots[d.seat] || "" },
+        el("span", { class: "when", text: `${LABELS[d.seat]}・第 ${d.game + 1} 局 T${d.turn ?? 0}・${KIND_LABELS[d.kind] || d.kind}` }),
+        el("span", { class: "choice", text: d.choice }),
+        el("span", { class: "meta", text: meta }),
+        d.reason ? el("span", { class: "reason", text: d.reason }) : null,
+      );
+    }),
+  );
+  if (atBottom) ol.scrollTop = ol.scrollHeight;
+}
 
 function renderBattleOutput() {
   const showAll = $("#battle-show-all").checked;
@@ -834,23 +913,36 @@ $("#battle-start").addEventListener("click", async () => {
   $("#battle-bar").style.width = "0%";
   $("#battle-start").disabled = true;
   try {
-    let job = await api("/api/battles", { method: "POST", body: { mine, opponent, games, seed: seedText ? Number(seedText) : null } });
+    const mine_pilot = $("#battle-mine-pilot").value || "forge";
+    const opp_pilot = $("#battle-opp-pilot").value || "forge";
+    store("mtgsim.minePilot", mine_pilot);
+    store("mtgsim.oppPilot", opp_pilot);
+    let job = await api("/api/battles", {
+      method: "POST",
+      body: { mine, opponent, games, seed: seedText ? Number(seedText) : null, mine_pilot, opp_pilot },
+    });
+    battleJob = job.id;
+    $("#battle-cancel").hidden = false;
+    $("#battle-cancel").disabled = false;
+    renderDecisions([]);
     while (job.status === "running") {
       const [w, l, d] = job.wins;
       $("#battle-msg").textContent = `${job.done} / ${job.total} 局　我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}　${job.message}`;
       $("#battle-bar").style.width = `${(100 * job.done) / job.total}%`;
       battleOutput = job.output;
       renderBattleOutput();
-      await new Promise((r) => setTimeout(r, 1000));
+      if (job.llm) renderDecisions(job.decisions, job.pilots);
+      await new Promise((r) => setTimeout(r, job.llm ? 2000 : 1000));
       job = await api(`/api/jobs/${job.id}`);
     }
+    if (job.llm) renderDecisions(job.decisions, job.pilots);
     $("#battle-bar").style.width = "100%";
     const [w, l, d] = job.wins;
     $("#battle-msg").textContent =
       job.status === "done" ? `完成：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；填同一個種子可重跑出相同結果）` : `失敗：${job.message}`;
     battleOutput = job.output;
     renderBattleOutput();
-    if (job.status === "done") {
+    if (job.status === "done" && job.run_id) {
       lastRun = job.run_id;
       $("#battle-view").hidden = false;
     }
@@ -858,6 +950,8 @@ $("#battle-start").addEventListener("click", async () => {
     $("#battle-msg").textContent = "失敗：" + e.message;
   } finally {
     $("#battle-start").disabled = false;
+    $("#battle-cancel").hidden = true;
+    battleJob = null;
   }
 });
 
@@ -866,6 +960,221 @@ $("#battle-view").addEventListener("click", async () => {
   await loadRuns(lastRun);
   const run = runs.find((r) => r.id === lastRun);
   if (run?.games.length) openGame(run.id, run.games[0].id);
+});
+
+// ------------------------------------------------------------------ LLM 設定
+
+let pilotEdit = []; // 編輯中的設定（還沒存的改動也在這裡）
+let pilotCurrent = null; // 選中的 id
+let pilotCatalog = null;
+let pilotLoaded = false; // 第一次打開分頁才讀檔，之後切回來只更新模型清單，不蓋掉編輯中的內容
+
+const EFFORT_LABELS = { low: "low（最快）", medium: "medium（建議）", high: "high", xhigh: "xhigh", max: "max（最慢）" };
+
+async function loadPilotSettings() {
+  try {
+    const data = await api("/api/pilot/profiles");
+    pilotEdit = data.profiles;
+    $("#pilot-path").textContent = data.path;
+    pilotLoaded = true;
+  } catch (e) {
+    $("#pf-msg").textContent = "讀不到設定：" + e.message;
+    pilotEdit = [];
+  }
+  if (!pilotEdit.some((p) => p.id === pilotCurrent)) pilotCurrent = pilotEdit[0]?.id ?? null;
+  renderPilotList();
+  await loadCatalog();
+  fillPilotForm();
+}
+
+async function loadCatalog() {
+  const host = $("#pf-host").value || pilotEdit.find((p) => p.backend === "ollama")?.ollama_host || "http://127.0.0.1:11434";
+  try {
+    pilotCatalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}`);
+  } catch (e) {
+    pilotCatalog = { ollama: { ok: false, error: e.message, models: [] }, claude: { models: [], credentials: { ok: false } }, efforts: Object.keys(EFFORT_LABELS) };
+  }
+  const o = pilotCatalog.ollama;
+  const c = pilotCatalog.claude.credentials;
+  $("#pilot-status").replaceChildren(
+    el("span", { class: o.ok ? "ok" : "bad", text: o.ok ? `● Ollama：${o.models.length} 個模型` : `● Ollama：${o.error}` }),
+    el("span", { class: c.ok ? "ok" : "bad", text: c.ok ? `● Claude API：已偵測到憑證（${c.source}）` : `● Claude API：${c.hint || "沒有憑證"}` }),
+  );
+}
+
+function renderPilotList() {
+  $("#pilot-list").replaceChildren(
+    ...pilotEdit.map((p) =>
+      el(
+        "li",
+        {},
+        el(
+          "button",
+          { type: "button", "aria-current": p.id === pilotCurrent ? "true" : "false", onclick: () => selectPilot(p.id) },
+          p.name,
+          el("span", { class: "sub", text: `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model}・${p.effort}` }),
+        ),
+      ),
+    ),
+  );
+  if (!pilotEdit.length) $("#pilot-list").replaceChildren(el("li", { class: "muted small", style: "padding:8px", text: "還沒有設定，按下面的按鈕新增。" }));
+}
+
+function selectPilot(id) {
+  readPilotForm();
+  pilotCurrent = id;
+  renderPilotList();
+  fillPilotForm();
+}
+
+function currentPilot() {
+  return pilotEdit.find((p) => p.id === pilotCurrent) || null;
+}
+
+function modelOptions(backend, selected) {
+  const opts = [];
+  if (backend === "claude") {
+    for (const m of pilotCatalog?.claude.models || []) opts.push(el("option", { value: m.id, text: m.label }));
+  } else {
+    for (const m of pilotCatalog?.ollama.models || []) {
+      const fit = m.size_gb > 15 ? "，可能超過 16 GB 顯示卡記憶體，會比較慢" : "";
+      opts.push(el("option", { value: m.id, text: `${m.id}（${m.params || "?"}，${m.size_gb} GB${m.thinking ? "，會思考" : ""}${fit}）` }));
+    }
+  }
+  if (selected && !opts.some((o) => o.value === selected)) opts.unshift(el("option", { value: selected, text: `${selected}（目前找不到這個模型）` }));
+  return opts;
+}
+
+function fillPilotForm() {
+  const p = currentPilot();
+  const form = $("#pilot-form");
+  form.hidden = !p;
+  $("#pf-test-result").hidden = true;
+  $("#pf-msg").textContent = "";
+  if (!p) return;
+  $("#pf-name").value = p.name;
+  $("#pf-backend").value = p.backend;
+  $("#pf-model").replaceChildren(...modelOptions(p.backend, p.model));
+  $("#pf-model").value = p.model;
+  $("#pf-effort").replaceChildren(...(pilotCatalog?.efforts || Object.keys(EFFORT_LABELS)).map((e) => el("option", { value: e, text: EFFORT_LABELS[e] || e })));
+  $("#pf-effort").value = p.effort;
+  $("#pf-host").value = p.ollama_host;
+  $("#pf-ctx").value = p.num_ctx;
+  $("#pf-timeout").value = p.timeout;
+  $("#pf-instructions").value = p.instructions || "";
+  form.classList.toggle("is-claude", p.backend === "claude");
+}
+
+function readPilotForm() {
+  const p = currentPilot();
+  if (!p || $("#pilot-form").hidden) return;
+  Object.assign(p, {
+    name: $("#pf-name").value.trim(),
+    backend: $("#pf-backend").value,
+    model: $("#pf-model").value,
+    effort: $("#pf-effort").value,
+    ollama_host: $("#pf-host").value.trim(),
+    num_ctx: Number($("#pf-ctx").value) || 16384,
+    timeout: Number($("#pf-timeout").value) || (p.backend === "claude" ? 120 : 300),
+    instructions: $("#pf-instructions").value,
+  });
+}
+
+$("#pf-backend").addEventListener("change", () => {
+  const p = currentPilot();
+  readPilotForm();
+  const first = $("#pf-backend").value === "claude" ? "claude-sonnet-5-5" : pilotCatalog?.ollama.models[0]?.id || "";
+  p.model = first;
+  p.timeout = p.backend === "claude" ? 120 : 300;
+  fillPilotForm();
+});
+
+$("#pf-host").addEventListener("change", async () => {
+  readPilotForm();
+  await loadCatalog();
+  fillPilotForm();
+});
+
+function addPilot(backend) {
+  readPilotForm();
+  const base = backend === "claude"
+    ? { name: "Claude Sonnet 5.5", model: "claude-sonnet-5-5", timeout: 120 }
+    : { name: `本機 ${pilotCatalog?.ollama.models[0]?.id || "模型"}`, model: pilotCatalog?.ollama.models[0]?.id || "", timeout: 300 };
+  let name = base.name;
+  for (let i = 2; pilotEdit.some((p) => p.name === name); i++) name = `${base.name} (${i})`;
+  const p = { id: Math.random().toString(36).slice(2, 10), backend, effort: "medium", num_ctx: 16384, ollama_host: "http://127.0.0.1:11434", instructions: "", ...base, name };
+  pilotEdit.push(p);
+  pilotCurrent = p.id;
+  renderPilotList();
+  fillPilotForm();
+  $("#pf-msg").textContent = "新增了一組設定，按「儲存」才會保存。";
+}
+
+$("#pilot-add-ollama").addEventListener("click", () => addPilot("ollama"));
+$("#pilot-add-claude").addEventListener("click", () => addPilot("claude"));
+
+async function savePilots() {
+  readPilotForm();
+  const data = await api("/api/pilot/profiles", { method: "PUT", body: { profiles: pilotEdit } });
+  pilotEdit = data.profiles;
+  renderPilotList();
+  return data;
+}
+
+$("#pilot-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await savePilots();
+    $("#pf-msg").textContent = "已儲存。";
+  } catch (err) {
+    $("#pf-msg").textContent = "沒有儲存：" + err.message;
+  }
+});
+
+$("#pf-delete").addEventListener("click", async () => {
+  const p = currentPilot();
+  if (!p || !confirm(`刪除「${p.name}」這組設定？`)) return;
+  pilotEdit = pilotEdit.filter((x) => x.id !== p.id);
+  pilotCurrent = pilotEdit[0]?.id ?? null;
+  try {
+    await api("/api/pilot/profiles", { method: "PUT", body: { profiles: pilotEdit } });
+    $("#pf-msg").textContent = "已刪除。";
+  } catch (err) {
+    $("#pf-msg").textContent = "刪除失敗：" + err.message;
+  }
+  renderPilotList();
+  fillPilotForm();
+});
+
+$("#pf-test").addEventListener("click", async (e) => {
+  readPilotForm();
+  const p = currentPilot();
+  if (!p) return;
+  const btn = e.currentTarget;
+  const box = $("#pf-test-result");
+  btn.disabled = true;
+  box.hidden = false;
+  box.replaceChildren(el("span", { class: "muted", text: p.backend === "ollama" ? "測試中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" : "測試中…" }));
+  try {
+    const r = await api("/api/pilot/test", { method: "POST", body: p });
+    if (r.error && !r.choice) {
+      box.replaceChildren(el("div", { class: "err", text: "失敗：" + r.error }));
+      return;
+    }
+    const verdict = r.matches_expected ? "✓ 跟預期一樣" : r.ok ? "△ 合法，但跟預期不同" : "✗ 回答不合法";
+    box.replaceChildren(...[
+      el("div", {}, el("b", { text: verdict }), ` — ${r.seconds} 秒${r.cost ? `，$${r.cost.toFixed(4)}` : ""}${r.usage?.input_tokens ? `，輸入 ${r.usage.input_tokens} token、輸出 ${r.usage.output_tokens} token` : ""}`),
+      el("div", {}, "選擇：", el("b", { text: r.choice })),
+      el("div", { class: "muted" }, "理由：" + (r.reason || "（沒有）")),
+      el("div", { class: "muted small" }, "範例盤面：對手剩 3 點生命，手上有 Lightning Strike 和 4 張未橫置的山。預期：" + r.expected.text),
+      r.error ? el("div", { class: "err small", text: r.error }) : null,
+      r.prompt ? el("details", {}, el("summary", { text: "看送給模型的 prompt" }), el("pre", { text: r.prompt })) : null,
+    ].filter(Boolean));
+  } catch (err) {
+    box.replaceChildren(el("div", { class: "err", text: "失敗：" + err.message }));
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 loadRuns();

@@ -85,6 +85,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             req.addProperty("type", "decide");
             req.addProperty("id", id);
             req.addProperty("kind", kind);
+            req.addProperty("seat", seats.indexOf(getPlayer()));
             req.addProperty("attempt", attempt);
             req.addProperty("log_index", s.logSize());
             req.add("state", s.state());

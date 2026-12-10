@@ -1,0 +1,301 @@
+"""本機 TCP bridge：Java 端（AgentSeats）連進來，依座位把決策請求交給對應的後端。
+
+CLI（runner.run_pilot）和網頁對打（viewer.recorder.record_games）共用。一條連線可以有一或兩個
+agent 座位，每個座位各有自己的 Backend（各自的筆記和已知牌）。
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .backends import Backend, Decision
+
+
+@dataclass
+class SeatStats:
+    decisions: int = 0
+    cost: float = 0.0
+    seconds: float = 0.0
+    retries: int = 0
+    fallbacks: int = 0
+    delegated: int = 0
+
+    def as_dict(self) -> dict:
+        return {"decisions": self.decisions, "cost": round(self.cost, 4), "seconds": round(self.seconds, 1),
+                "retries": self.retries, "fallbacks": self.fallbacks, "delegated": self.delegated}
+
+
+@dataclass
+class DecisionEvent:
+    """給 UI 用的一筆決策摘要。"""
+
+    game: int
+    seat: int
+    kind: str
+    turn: int | None
+    phase: str | None
+    choice: str
+    reason: str
+    seconds: float
+    cost: float
+    error: str | None = None
+    status: str | None = None  # outcome 回來後才有：ok／retry／fallback／delegated
+
+
+@dataclass
+class GameResult:
+    game: int
+    winner: int | None
+    draw: bool
+    turns: int
+    ms: int
+    timed_out: bool
+    error: str | None
+    seats: dict[int, dict] = field(default_factory=dict)
+    log: list[str] = field(default_factory=list)
+
+
+def describe_choice(req: dict, d: Decision) -> str:
+    """把回答寫成一句人看得懂的話（終端機和網頁共用）。"""
+    a = d.answer
+    if a.get("delegate"):
+        return "交給 Forge AI"
+    kind = req["kind"]
+    if kind == "priority":
+        act = next((x for x in req.get("actions", []) if x["id"] == a.get("action")), None)
+        if act is None:
+            return f"（不在清單裡的動作 {a.get('action')}）"
+        if act["id"] == "pass":
+            return act.get("text") or "讓過"
+        s = act.get("name") or act.get("text") or act["id"]
+        if act.get("targets") and a.get("targets"):
+            names = {c["ref"]: c["text"] for t in act["targets"] for c in t.get("candidates", [])}
+            picked = [names.get(str(r), str(r)) for slot in a["targets"] for r in slot]
+            s += " → " + "、".join(picked)
+        return s
+    if kind == "mulligan":
+        return "留下起手" if a.get("keep") else "重洗"
+    if kind == "tuck":
+        hand = {c["id"]: c["name"] for c in req.get("hand", [])}
+        return "放到牌庫底：" + "、".join(hand.get(i, str(i)) for i in a.get("cards") or [])
+    if kind == "attack":
+        att = {c["id"]: c["name"] for c in req.get("attackers", [])}
+        if not a.get("attacks"):
+            return "不攻擊"
+        return "攻擊：" + "、".join(f"{att.get(x['attacker'], x['attacker'])}→{x['defender']}" for x in a["attacks"])
+    if kind == "block":
+        bl = {c["id"]: c["name"] for c in req.get("blockers", [])}
+        at = {c["id"]: c["name"] for c in req.get("attackers", [])}
+        if not a.get("blocks"):
+            return "不阻擋"
+        return "阻擋：" + "、".join(f"{bl.get(x['blocker'], x['blocker'])} 擋 {at.get(x['attacker'], x['attacker'])}"
+                                  for x in a["blocks"])
+    return json.dumps(a, ensure_ascii=False)
+
+
+def _options(req: dict) -> list:
+    k = req["kind"]
+    if k == "priority":
+        return [f"{a['id']}:{a.get('name', a.get('text'))}" for a in req.get("actions", [])]
+    if k in ("mulligan", "tuck"):
+        return [f"{c['id']}:{c['name']}" for c in req.get("hand", [])]
+    if k == "attack":
+        return [f"{c['id']}:{c['name']}" for c in req.get("attackers", [])]
+    if k == "block":
+        return [f"{c['id']}:{c['name']}" for c in req.get("blockers", [])]
+    return []
+
+
+class PilotBridge:
+    """監聽 127.0.0.1 的隨機 port，等 Java 端連進來後處理訊息直到 bye 或斷線。"""
+
+    def __init__(self, backends: dict[int, Backend], out_dir: Path, *,
+                 on_decision: Callable[[DecisionEvent], None] | None = None,
+                 on_outcome: Callable[[DecisionEvent], None] | None = None,
+                 on_game: Callable[[GameResult], None] | None = None,
+                 accept_timeout: float = 300.0):
+        self.backends = backends
+        self.out_dir = out_dir
+        self.on_decision = on_decision
+        self.on_outcome = on_outcome
+        self.on_game = on_game
+        self.results: list[GameResult] = []
+        self.error: str | None = None
+        out_dir.mkdir(parents=True, exist_ok=True)
+        self._decisions = (out_dir / "decisions.jsonl").open("a", encoding="utf-8")
+        self._pending: dict[int, tuple[dict, DecisionEvent]] = {}
+        self._stats: dict[int, SeatStats] = {s: SeatStats() for s in backends}
+        self._game = 0
+        self._in_game = False
+        self._srv = socket.create_server(("127.0.0.1", 0))
+        self._srv.settimeout(accept_timeout)
+        self.port = self._srv.getsockname()[1]
+        self._thread: threading.Thread | None = None
+        self._closed = False
+
+    @property
+    def address(self) -> str:
+        return f"127.0.0.1:{self.port}"
+
+    def java_args(self) -> list[str]:
+        """給 ReplayRecorder 的參數：--bridge 加上每個 agent 座位。"""
+        args = ["--bridge", self.address]
+        for seat in sorted(self.backends):
+            args += ["--agent", str(seat)]
+        return args
+
+    # ------------------------------------------------------------------ 執行
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run_safe, name="pilot-bridge", daemon=True)
+        self._thread.start()
+
+    def join(self, timeout: float | None = None) -> None:
+        if self._thread:
+            self._thread.join(timeout)
+
+    def run(self) -> None:
+        """在目前的執行緒處理到結束（CLI 用）。"""
+        self._run_safe()
+
+    def _run_safe(self) -> None:
+        try:
+            self._run()
+        except Exception as e:  # noqa: BLE001 — 錯誤交給呼叫端回報
+            if not self._closed:
+                self.error = f"{type(e).__name__}: {e}"
+        finally:
+            self.close()
+
+    def _run(self) -> None:
+        try:
+            conn, _ = self._srv.accept()
+        except TimeoutError:
+            raise RuntimeError("Java 端沒有連上 bridge") from None
+        conn.settimeout(None)
+        with conn:
+            rf = conn.makefile("r", encoding="utf-8", newline="\n")
+            wf = conn.makefile("w", encoding="utf-8", newline="\n")
+            for line in rf:
+                if not line.strip():
+                    continue
+                msg = json.loads(line)
+                t = msg.get("type")
+                if t == "hello":
+                    self._game = msg["game"]
+                    seat = msg.get("seat", 0)
+                    if seat == min(self.backends):
+                        self._stats = {s: SeatStats() for s in self.backends}
+                        self._in_game = True
+                    self.backends[seat].start_game(msg)
+                elif t == "decide":
+                    ans = self._decide(msg)
+                    wf.write(json.dumps(ans, ensure_ascii=False) + "\n")
+                    wf.flush()
+                elif t == "outcome":
+                    self._outcome(msg)
+                elif t == "game_over":
+                    self._game_over(msg)
+                elif t == "bye":
+                    break
+
+    def _decide(self, req: dict) -> dict:
+        seat = req.get("seat", min(self.backends))
+        backend = self.backends.get(seat)
+        if backend is None:
+            return {"type": "answer", "id": req["id"], "delegate": True}
+        d = backend.decide(req)
+        st = self._stats[seat]
+        if not d.answer.get("delegate"):
+            st.decisions += 1
+        st.cost += d.cost
+        st.seconds += d.seconds
+        state = req.get("state", {})
+        ev = DecisionEvent(self._game, seat, req["kind"], state.get("turn"), state.get("phase"),
+                           describe_choice(req, d), d.reason, round(d.seconds, 1), round(d.cost, 5), d.error)
+        rec = {
+            "game": self._game, "seat": seat, "id": req["id"], "attempt": req.get("attempt", 1),
+            "kind": req["kind"], "turn": state.get("turn"), "phase": state.get("phase"),
+            "active": state.get("active"), "log_index": req.get("log_index"),
+            "options": _options(req), "answer": d.answer, "choice": ev.choice, "reason": d.reason,
+            "notes": d.notes, "backend": backend.name, "model": backend.model, "usage": d.usage,
+            "cost": round(d.cost, 6), "seconds": round(d.seconds, 2), "error": d.error,
+            "rejected": req.get("error"),
+        }
+        if d.prompt:
+            rec["prompt"] = d.prompt
+        self._pending[req["id"]] = (rec, ev)
+        if self.on_decision:
+            self.on_decision(ev)
+        ans = dict(d.answer)
+        ans.update({"type": "answer", "id": req["id"]})
+        return ans
+
+    def _outcome(self, msg: dict) -> None:
+        rec, ev = self._pending.pop(msg["id"], ({"id": msg["id"]}, None))
+        status = msg["status"]
+        rec["status"] = status
+        if msg.get("error"):
+            rec["engine_error"] = msg["error"]
+        self._decisions.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        self._decisions.flush()
+        seat = rec.get("seat")
+        if seat in self._stats:
+            st = self._stats[seat]
+            if status == "retry":
+                st.retries += 1
+            elif status == "fallback":
+                st.fallbacks += 1
+            elif status == "delegated":
+                st.delegated += 1
+        if ev is not None:
+            ev.status = status
+            if msg.get("error"):
+                ev.error = msg["error"]
+            if self.on_outcome:
+                self.on_outcome(ev)
+
+    def _game_over(self, msg: dict) -> None:
+        res = GameResult(msg["game"], msg.get("winner"), bool(msg.get("draw")), int(msg.get("turns") or 0),
+                         int(msg.get("ms") or 0), bool(msg.get("timed_out")), msg.get("error"),
+                         {s: st.as_dict() for s, st in self._stats.items()}, msg.get("log") or [])
+        self.results.append(res)
+        self._in_game = False
+        for b in self.backends.values():
+            b.end_game(msg)
+        if self.on_game:
+            self.on_game(res)
+
+    def stats_total(self) -> dict[int, dict]:
+        """所有局加總；中途停止時，打到一半那局的決策也算進去。"""
+        tot: dict[int, SeatStats] = {s: SeatStats() for s in self.backends}
+        seats = [r.seats for r in self.results]
+        if self._in_game:
+            seats.append({s: st.as_dict() for s, st in self._stats.items()})
+        for one in seats:
+            for s, d in one.items():
+                t = tot[s]
+                for k in ("decisions", "retries", "fallbacks", "delegated"):
+                    setattr(t, k, getattr(t, k) + d[k])
+                t.cost += d["cost"]
+                t.seconds += d["seconds"]
+        return {s: t.as_dict() for s, t in tot.items()}
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+        self._decisions.close()
+        # 後端的 close（例如請 Ollama 卸載模型）可能要等進行中的請求結束，放到另一個執行緒，
+        # 不卡住呼叫端；不設 daemon，程式結束前還是會等它做完
+        backends = list({id(b): b for b in self.backends.values()}.values())
+        threading.Thread(target=lambda: [b.close() for b in backends], name="pilot-backend-close").start()
