@@ -199,6 +199,52 @@ uv run mtgsim forge-record decks\example-mono-red.txt --vs gauntlet\example-azor
 - 預設只用**純文字卡框**，顯示名稱、費用、類型和力量/防禦力。點一張牌可以看規則敘述，這些文字資料來自本機的 Scryfall 快取，完全不使用卡圖。
 - 勾選右上角「顯示 Scryfall 卡圖」後，卡牌詳細資料裡才會顯示卡圖。卡圖由瀏覽器直接從 Scryfall 即時載入，不會存進 repo 或快取。顯示的是完整卡面，保留畫家與版權列，屬於 Wizards of the Coast 粉絲內容政策允許的非商業個人用途。
 
+## 對局分析
+
+`forge-sim` 留下的完整對局紀錄（`logs/*.log`）可以進一步分析：每張牌用了幾次、什麼時候用、卡地／爆地、輸局的常見模式、對手用什麼打敗你。
+
+```powershell
+uv run mtgsim analyze results/forge-20261210-211013
+```
+
+不給資料夾就分析 `results/` 裡最新的一次。視角固定是 Ai(1)，也就是 `forge-sim` 第一個參數的牌組。
+
+| 參數 | 說明 |
+|---|---|
+| `-o` | 輸出資料夾，預設 `<結果資料夾>/analysis/` |
+| `--forge-dir`、`--user-dir` | Forge 和使用者資料的位置。用來找 `.dck`（判斷每張牌屬於哪一方、列出沒用過的牌），以及檢查 AI 不會用的牌 |
+| `--top 10` | 排行榜列幾名 |
+| `--min-games 5` | 使用局數少於這個數字的牌不列勝率 |
+| `--show-game "<log 檔名>#3"` | 只印出某一局的精簡紀錄 |
+
+輸出：
+
+- `report.md`：可讀的統計報告
+- `analysis.json`：完整數字，給視覺化或 LLM 使用
+- `games.jsonl`：逐局的結構化資料（先後手、調度、每回合上地、施放、傷害、生命變化、勝因）
+- `key-games/`：幾局代表性對局的精簡紀錄（最快／最長的輸局、差一點贏的輸局、卡地、爆地、最快的贏局），去掉了階段、法術力等雜訊行
+
+### 報告內容
+
+- **總覽**：每組對局的勝率、95% 信賴區間、平均輪數。
+- **先後手、調度、對局長度**：先手／後手、留 7／6／5 張的勝率，以及贏局和輸局各在第幾輪結束。
+- **法術力與節奏**：自己每個回合的平均累計地數、漏地比例、卡地和爆地跡象的比例與勝率。
+- **每張牌**：使用局數、總次數、平均首次回合、起動次數，以及「有使用」和「沒使用」的勝率差。整批對局從沒用過的牌會另外列出。
+- **輸局模式**：調度、後手、卡地、爆地、速敗、長局等情況在輸局和贏局各占多少；每輪的平均生命曲線；對我方造成傷害的來源。
+- **我方的傷害來源**：哪些牌造成了多少傷害、其中多少是戰鬥傷害。
+- **對手的互動與威脅**：被反擊、被指定的牌，以及在我方輸局中出現比例特別高的對手牌。
+
+### 解讀限制
+
+- log 沒有抽牌紀錄，看不到手牌。每張牌的勝率是「這局有施放／打出」，不是 17lands 的「在手上」，而且長局施放的牌比較多，有偏誤。
+- 卡地、爆地是從打出的地和施放紀錄推估的，用效果放進場的地不算。「爆地跡象」和長局高度相關。
+- Forge 讓上一局的輸家選先手，先後手勝率有選擇偏誤。
+- 和對打勝率一樣，結果反映的是「牌組＋Forge AI 的駕駛能力」。
+
+### 讓 Claude 寫分析報告
+
+專案附了一個 Claude Code skill（`.claude/skills/deck-analysis/`）。在 Claude Code 裡說「分析最新的對局結果」或輸入 `/deck-analysis`，Claude 會跑 `mtgsim analyze`、讀統計和關鍵局，寫出 `analysis/claude-report.md`，內容包括輸贏原因、每張牌的評價、換牌建議和驗證用的 `forge-sim` 指令。不需要 API key。
+
 ## 專案結構
 
 ```
@@ -209,6 +255,8 @@ src/mtgsim/
   mana.py       法術力費用解析與支付（二分圖匹配）
   goldfish.py   抽牌模擬
   forge.py      執行 Forge sim 模式並解析結果
+  forgelog.py   逐局解析 Forge 完整對局紀錄
+  analyze.py    對局分析：統計與報告
   cli.py        命令列
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
 decks/          你的牌組
@@ -216,4 +264,5 @@ gauntlet/       對手牌組
 tests/          uv run pytest
 tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
+.claude/skills/ Claude Code skill（deck-analysis：寫分析報告）
 ```
