@@ -1,0 +1,871 @@
+# MTG 英文 → 台灣官方繁體中文 預設詞彙表
+# 資料來源：Scryfall 繁中印刷（lang:zht，至 2022-06 CLB 為止，約 23,000 筆）。
+#   以同一印刷的英文 oracle_text / type_line 對照 printed_text / printed_type_line 核對；
+#   每條中文都至少有一張繁中印刷的實例。2022 年後的新機制（繁中停印）一律不收。
+#
+# 格式（UTF-8，一行一條）：
+#   英文 = 中文      詞彙：翻譯前先把英文換成中文（不分大小寫、整個字比對、最長的先換）。
+#                    一般複數（+s／+es／y→ies）由程式處理，這裡只列單數；不規則複數另列。
+#   錯 => 對         機翻修正：機翻完成後套用（左邊是機翻常見錯誤，右邊是官方譯法）。
+#   # 開頭為註解；「# ===== 標題 =====」分段。
+#
+# 繁中印刷格式重點：
+#   - 類別行：超類別與類別直接相連（傳奇生物、神器生物、基本地），副類別以「／」分隔。
+#     分隔記號 2017 XLN 以後為「 ～」（前空格、後不空格），例：傳奇生物 ～人類／修行僧；
+#     2010–2017 為「～」不空格，例：生物～人類／駕手。
+#   - 規則敘述中的關鍵字異能在句中要加「異能」：獲得飛行異能、具飛行異能的…、具有辟邪異能。
+#   - 數字：傷害、生命、力量/防禦力、關鍵字參數用半形阿拉伯數字（3點傷害、2點生命、+1/+1、占卜2、守護{2}）；
+#     牌與物件的數量用中文數字（抽兩張牌、派出兩個…衍生生物、放置兩個+1/+1指示物）；X 照寫。費用符號保留 {2}{R}、{T}。
+#   - 提示文字用全形括號（…）；引號用「…」；em dash（—）一律印成「～」（選擇一項～、守護～支付3點生命、地落～每當…），
+#     唯一例外是傳紀章節保留「I — 」。模式選項的項目符號多為「•」，CLB 有些印「‧」。
+#   - 逗號「，」、冒號「：」、句號「。」用全形；多個關鍵字並列用「，」（飛行，警戒）。
+
+# ===== 超類別與類別 =====
+# 超類別在中文是直接接在類別前面：Legendary Artifact Creature → 傳奇神器生物
+Legendary = 傳奇
+Basic = 基本
+Snow = 雪境
+# 注意語序：Basic Snow Land 印成「雪境基本地」（雪境在基本之前），例：Snow-Covered Plains（KHM）
+Basic Snow Land = 雪境基本地
+Artifact = 神器
+Creature = 生物
+Enchantment = 結界
+Land = 地
+Instant = 瞬間
+Sorcery = 巫術
+# 2018 DOM 以前的鵬洛客印「鵬洛客」，之後印「傳奇鵬洛客」
+Planeswalker = 鵬洛客
+# Tribal 在 2023 年後的 oracle 改稱 Kindred，繁中印刷皆為「部族」，例：Crib Swap（CLB）部族瞬間 ～變形獸
+Tribal = 部族
+Kindred = 部族
+
+# ===== 副類別 =====
+# 類別行裡副類別用「／」分隔：Creature — Human Monk → 生物 ～人類／修行僧
+# 譯名取印刷中出現最多的；有其他譯法的在上一行註解（多為生物類別合併前的舊印刷）
+# --- 生物類別 ---
+Advisor = 參謀
+Aetherborn = 乙太種
+Ally = 伙伴
+Angel = 天使
+Antelope = 羚羊
+Ape = 猿猴
+Archer = 弓箭手
+Archon = 統領
+Artificer = 神器師
+Assassin = 殺手
+Assembly-Worker = 組裝工人
+Avatar = 聖者
+Azra = 亞札人
+Badger = 獾
+Barbarian = 野蠻人
+Bard = 詩人
+Basilisk = 蜥怪
+Bat = 蝙蝠
+Bear = 熊
+Beast = 野獸
+Beholder = 眼魔
+Berserker = 狂戰士
+Bird = 鳥
+Boar = 野豬
+Brushwagg = 叢枝獸
+Camel = 駱駝
+Cat = 貓
+Centaur = 半人馬
+Chimera = 蓋美拉
+Citizen = 市民
+Cleric = 僧侶
+Cockatrice = 石化雞蛇
+Construct = 組構體
+Coward = 懦夫
+Crab = 蟹
+Crocodile = 鱷魚
+Cyclops = 獨眼巨人
+Dauthi = 道西
+Demigod = 半神
+Demon = 惡魔
+Devil = 魔鬼
+# Dinosaur：少數舊印刷（oracle 後改為 Dinosaur）印「蜥蜴」
+Dinosaur = 恐龍
+Djinn = 巨靈
+# Dog：舊印刷（Hound 併入 Dog 前）印「獵犬」；2020 年後的印刷印「狗」
+Dog = 狗
+Dragon = 龍
+Drake = 龍獸
+Drone = 奴獸
+Druid = 德魯伊
+Dryad = 樹靈
+Dwarf = 矮人
+Efreet = 魔神
+Egg = 蛋
+Elder = 長老
+Eldrazi = 奧札奇
+Elemental = 元素
+Elephant = 象
+# Elf：注意 Elf 是「妖精」，Spirit 是「精靈」
+Elf = 妖精
+Elk = 麋鹿
+Eye = 眼
+Faerie = 仙靈
+Fish = 魚
+Fox = 狐
+Fractal = 分靈
+Frog = 蛙
+Fungus = 真菌
+Gargoyle = 石像鬼
+Giant = 巨人
+Gith = 吉斯人
+Gnoll = 豺狼人
+Gnome = 地侏
+Goat = 山羊
+Goblin = 鬼怪
+God = 神
+Golem = 魔像
+Gorgon = 蛇髮妖
+Gremlin = 怪靈
+Griffin = 獅鷲
+Hag = 巫婆
+Halfling = 半身人
+Harpy = 哈痞
+Hellion = 地獄獸
+Hippo = 河馬
+Hippogriff = 駿鷹
+Homarid = 荷馬利
+Homunculus = 造妖
+Horror = 驚懼獸
+Horse = 馬
+Human = 人類
+Hydra = 多頭龍
+Hyena = 鬣狗
+Illusion = 虛影
+Imp = 小惡魔
+Incarnation = 化身
+Insect = 昆蟲
+Jackal = 豺狼
+Jellyfish = 水母
+Juggernaut = 攻城巨車
+Kavu = 卡甫
+Kirin = 麒麟
+Kithkin = 潔英
+Knight = 騎士
+Kobold = 鬼崽
+Kor = 寇族
+Kraken = 巨海獸
+Lamia = 拉彌亞
+Lammasu = 拉瑪蘇
+Leech = 蛭
+Leviathan = 海怪
+Lhurgoyf = 拉高耶夫
+# Lizard：Viashino 併入 Lizard 前的印刷印「凡爾西諾」
+Lizard = 蜥蜴
+Manticore = 翼獅
+Masticore = 異獅
+Mercenary = 傭兵
+Merfolk = 人魚
+Minion = 奴僕
+Minotaur = 牛頭怪
+Mole = 鼴鼠
+Mongoose = 貓鼬
+Monk = 修行僧
+Monkey = 猴
+Moonfolk = 月人
+Mouse = 家鼠
+Mutant = 突變體
+Myr = 秘耳
+Nautilus = 鸚鵡螺
+Nightmare = 夢魘
+Ninja = 忍者
+Noble = 貴族
+Nymph = 寧芙
+# Octopus：Cephalid 併入 Octopus 前的印刷印「鱆人」（SNC/NCC）
+Octopus = 章魚
+Ogre = 食人魔
+Ooze = 流漿
+Orc = 半獸人
+Otter = 水獺
+Ouphe = 奧夫
+Ox = 牛
+Pangolin = 穿山甲
+Peasant = 平民
+Pegasus = 飛馬
+Pest = 害蟲
+Phoenix = 鳳凰
+Phyrexian = 非瑞人
+Pilot = 駕手
+Pirate = 海盜
+Plant = 植物
+Praetor = 魔判官
+Processor = 噬體
+Rabbit = 兔
+Raccoon = 浣熊
+Ranger = 遊俠
+Rat = 老鼠
+Rebel = 反抗軍
+Reflection = 映影
+Rhino = 犀牛
+Rogue = 浪客
+Sable = 紫貂
+Salamander = 火蜥蜴
+Samurai = 武士
+Satyr = 羊蹄人
+Scarecrow = 稻草人
+Scorpion = 蠍子
+Scout = 斥候
+Serpent = 巨蛇
+Shade = 陰魂
+# Shaman：另有 「狼人」×1
+Shaman = 祭師
+Shapeshifter = 變形獸
+# Shark：少數舊印刷（oracle 後改為 Shark）印「魚」
+Shark = 鯊魚
+Sheep = 綿羊
+Siren = 塞連
+Skeleton = 骷髏妖
+Slith = 斯立茲
+Sliver = 裂片妖
+Slug = 蛞蝓
+# Snake：Naga 併入 Snake 前的印刷印「那伽」
+Snake = 蛇
+Soldier = 士兵
+Specter = 幽靈
+Spellshaper = 塑法師
+Sphinx = 史芬斯
+Spider = 蜘蛛
+# Spirit：注意 Spirit 是「精靈」，Elf 是「妖精」
+Spirit = 精靈
+Squid = 烏賊
+Squirrel = 松鼠
+Starfish = 海星
+Thopter = 振翼機
+Thrull = 索爾獸
+Tiefling = 魔人
+Treefolk = 樹妖
+Trilobite = 三葉蟲
+Troll = 巨魔
+Turtle = 龜
+Unicorn = 獨角獸
+Vampire = 吸血鬼
+Vedalken = 維多肯
+Wall = 牆
+Walrus = 海象
+# Warlock：NCC 有一張印「術士」
+Warlock = 邪術師
+Warrior = 戰士
+Weird = 怪奇
+# Werewolf：另有 「祭師」×1
+Werewolf = 狼人
+# Whale：M14 有一張印「鯨」
+Whale = 鯨魚
+Wizard = 魔法師
+Wolf = 狼
+Wolverine = 狼獾
+Worm = 蠕蟲
+Wraith = 鬼魂
+Wurm = 亞龍
+Yeti = 雪怪
+Zombie = 殭屍
+# 不規則複數
+Elves = 妖精
+Dwarves = 矮人
+Wolves = 狼
+Werewolves = 狼人
+# --- 神器類別 ---
+Clue = 線索
+Equipment = 武具
+Food = 食品
+Treasure = 珍寶
+Vehicle = 載具
+# Army 只出現在衍生物（囤兵提示文字：殭屍／軍隊衍生物）
+Army = 軍隊
+# --- 結界類別 ---
+Aura = 靈氣
+Background = 身世
+Cartouche = 魔符
+Class = 職業
+Curse = 詛咒
+Rune = 符文
+Saga = 傳紀
+Shrine = 祭祠
+# --- 地類別 ---
+Desert = 沙漠
+Forest = 樹林
+Gate = 門
+Island = 海島
+Locus = 處所
+Mountain = 山脈
+Plains = 平原
+Swamp = 沼澤
+Urza's = 克撒的
+# --- 瞬間／巫術類別 ---
+Adventure = 歷險
+Arcane = 古咒
+Lesson = 課程
+# --- 鵬洛客類別（角色名；Will 因與英文 will 衝突不收） ---
+Ajani = 阿耶尼
+Angrath = 安戈斯
+Arlinn = 雅琳
+Ashiok = 安梭苛
+Bahamut = 巴哈姆特
+Basri = 巴席利
+Bolas = 波拉斯
+Calix = 凱利斯
+Chandra = 茜卓
+Dakkon = 達肯
+Daretti = 達雷迪
+Davriel = 達夫黎
+Dihada = 迪哈達
+Domri = 多密
+Dovin = 多溫
+Ellywick = 艾利薇
+Elminster = 伊爾明斯特
+Elspeth = 艾紫培
+Garruk = 賈路
+Gideon = 基定
+Grist = 格蕊斯
+Huatli = 華特莉
+Jace = 傑斯
+Jaya = 雅亞
+Jeska = 潔絲卡
+Kaito = 魁渡
+Karn = 卡恩
+Kasmina = 克蜜娜
+Kaya = 卡婭
+Kiora = 奇奧拉
+Koth = 寇斯
+Liliana = 莉蓮娜
+Lolth = 羅絲
+Lukka = 盧卡
+Minsc = 明斯克
+Mordenkainen = 魔鄧肯
+Nahiri = 娜希麗
+Narset = 娜爾施
+Niko = 尼科
+Nissa = 妮莎
+Nixilis = 尼希茲
+Oko = 甌柯
+Ral = 拉爾
+Rowan = 蘿婉
+Saheeli = 莎希莉
+Samut = 撒姆特
+Sarkhan = 薩坎
+Serra = 撒拉
+Sorin = 索霖
+Szat = 剎特
+Tamiyo = 多美代
+Tasha = 塔莎
+Teferi = 泰菲力
+Teyo = 泰佑
+Tezzeret = 泰茲瑞
+Tibalt = 提勃
+Tyvar = 泰瓦
+Ugin = 烏金
+Venser = 凡瑟
+Vivien = 薇薇安
+Vraska = 瓦絲卡
+Wrenn = 芮恩
+Xenagos = 謝納戈斯
+Yanggu = 暘谷
+Yanling = 燕靈
+Zariel = 扎瑞爾
+
+# ===== 關鍵字異能 =====
+# 一整行只有關鍵字時用「，」連接（Flying, vigilance → 飛行，警戒）。
+# 帶費用的直接接在後面不空格：增幅{2}{R}、守護{2}、循環{2}；非魔法力費用用「～」：守護～支付3點生命、佩帶～棄一張牌。
+# --- 常青 ---
+Flying = 飛行
+First strike = 先攻
+Double strike = 連擊
+Deathtouch = 死觸
+Defender = 守軍
+Flash = 閃現
+Haste = 敏捷
+Hexproof = 辟邪
+Indestructible = 不滅
+Lifelink = 繫命
+Menace = 威懾
+Reach = 延勢
+Trample = 踐踏
+Vigilance = 警戒
+Ward = 守護
+Equip = 佩帶
+# Protection from X 印成「反X保護」
+Protection = 保護
+Protection from white = 反白保護
+Protection from blue = 反藍保護
+Protection from black = 反黑保護
+Protection from red = 反紅保護
+Protection from green = 反綠保護
+Protection from creatures = 反生物保護
+Protection from artifacts = 反神器保護
+Protection from multicolored = 反多色保護
+Protection from everything = 反一切保護
+# Hexproof from X 印成「反X辟邪」
+Hexproof from white = 反白辟邪
+Hexproof from black = 反黑辟邪
+Hexproof from monocolored = 反單色辟邪
+# Enchant X 印成「結附於X」
+Enchant = 結附於
+Enchant creature = 結附於生物
+Enchant land = 結附於地
+Enchant player = 結附於玩家
+Enchant artifact = 結附於神器
+Enchant permanent = 結附於永久物
+Enchant creature you control = 結附於由你操控的生物
+Enchant creature or Vehicle = 結附於生物或載具
+# --- 舊常青／退場的常青 ---
+Fear = 恐懼
+Intimidate = 威嚇
+Shroud = 帷幕
+Islandwalk = 海島行者
+Swampwalk = 沼澤行者
+Forestwalk = 樹林行者
+Mountainwalk = 山脈行者
+# --- 系列機制 ---
+Affinity = 共鳴
+# Affinity for X 印成「X共鳴」
+Affinity for artifacts = 神器共鳴
+Afflict = 折磨
+Afterlife = 往生
+Aftermath = 餘響
+Annihilator = 殲滅
+Ascend = 登殿
+Awaken = 醒轉
+Battle cry = 戰嚎
+Bestow = 神授
+Blitz = 急襲
+Bloodthirst = 嗜血
+Boast = 炫威
+Bushido = 武士道
+Buyback = 購回
+Cascade = 傾曳
+Casualty = 催命
+Changeling = 化形
+Choose a Background = 選擇身世
+Cipher = 暗碼
+Cleave = 貫通
+Companion = 行侶
+Compleated = 完化
+Convoke = 召集
+Crew = 搭載
+Cycling = 循環
+# 地循環類：Xcycling 印成「循環X」
+Basic landcycling = 循環基本地
+Plainscycling = 循環平原
+Mountaincycling = 循環山脈
+Slivercycling = 循環裂片妖
+Wizardcycling = 循環魔法師
+Dash = 掩襲
+Daybound = 晝形
+Nightbound = 夜形
+Delve = 掘穴
+Demonstrate = 示範
+Dethrone = 義勇
+Devoid = 虛色
+Devour = 吞噬
+Disturb = 驚擾
+Dredge = 發掘
+Echo = 返響
+Embalm = 遺存
+Emerge = 化生
+Encore = 返場
+Entwine = 打包
+Escalate = 增效
+Escape = 逸脫
+Eternalize = 永生
+Evoke = 呼魂
+Evolve = 進化
+Exalted = 頌威
+Exploit = 搾取
+Extort = 敲詐
+Fabricate = 裝配
+Flanking = 側面攻擊
+Flashback = 返照
+Forecast = 預報
+Foretell = 預示
+Fuse = 融咒
+Graft = 接殖
+Hideaway = 掩蔽
+Improvise = 拼造
+Infect = 侵染
+Ingest = 攝食
+Jump-start = 再起
+Kicker = 增幅
+Multikicker = 多重增幅
+Level up = 升級
+Living weapon = 活化武器
+Madness = 瘋魔
+Megamorph = 威力變身
+Melee = 亂鬥
+Mentor = 訓導
+Miracle = 奇蹟
+Modular = 套件
+Morph = 變身
+Mutate = 合變
+Myriad = 繁影
+Ninjutsu = 忍術
+Commander ninjutsu = 指揮官忍術
+Outlast = 延生
+Overload = 超載
+Partner = 拍檔
+# Partner with X 印成「與X拍檔」，無法用固定詞條表示
+Persist = 留存
+Prowess = 靈技
+Rebound = 彈回
+Reconfigure = 重配
+Reinforce = 補強
+Renown = 銘勇
+Replicate = 覆誦
+Retrace = 追溯
+Riot = 起事
+Scavenge = 食腐
+Shadow = 次元幽影
+Skulk = 潛匿
+Soulbond = 魂繫
+Spectacle = 揭幕
+Split second = 轉瞬
+Storm = 風暴
+Surge = 潮湧
+Suspend = 延緩
+# Totem armor 在 2023 年後的 oracle 改稱 Umbra armor，繁中印刷皆為「替身甲」
+Totem armor = 替身甲
+Umbra armor = 替身甲
+Training = 見習
+Transmute = 易質
+Tribute = 致敬
+Undaunted = 不屈
+Undying = 不息
+Unearth = 破墳
+Unleash = 脫韁
+Vanishing = 消逝
+# --- 異能標記（ability word，印成「X～…」） ---
+Adamant = 固色
+Addendum = 附案
+Alliance = 聯手
+Battalion = 協戰
+Bloodrush = 血激
+Channel = 魂力
+Cohort = 齊力
+Constellation = 星彩
+Converge = 聚輝
+Council's dilemma = 議爭
+Coven = 鳩集
+Delirium = 躁狂
+Domain = 領土
+Enrage = 激怒
+Fateful hour = 命懸一刻
+Ferocious = 威猛
+Formidable = 強橫
+Hellbent = 背水戰
+Heroic = 勇行
+Imprint = 壓印
+Inspired = 啟悟
+Landfall = 地落
+Lieutenant = 副官
+Magecraft = 魔藝
+Metalcraft = 金技
+Morbid = 喪心
+Pack tactics = 集群戰術
+Parley = 論爭
+Raid = 突擊
+Rally = 奮揚
+Revolt = 反抗
+Spell mastery = 精熟咒語
+Strive = 積力
+Threshold = 門檻
+Undergrowth = 朽力
+Will of the council = 議定
+
+# ===== 關鍵字動作 =====
+Activate = 起動
+Attach = 貼附
+Cast = 施放
+Create = 派出
+Destroy = 消滅
+Discard = 棄
+Exile = 放逐
+Play = 使用
+Reveal = 展示
+Sacrifice = 犧牲
+Search = 搜尋
+Shuffle = 洗牌
+Tap = 橫置
+Untap = 重置
+# tapped 形容詞（tapped creature → 已橫置的生物）；enters tapped 等見片語段
+tapped = 已橫置
+untapped = 未橫置
+# A fights B 印成「A與B互鬥」
+Fight = 互鬥
+Mill = 磨
+Scry = 占卜
+Surveil = 刺探
+Regenerate = 重生
+Transform = 轉化
+Investigate = 探查
+Explore = 勘察
+Proliferate = 增殖
+Populate = 殖民
+Amass = 囤兵
+Adapt = 演化
+Bolster = 振勵
+Support = 支援
+Detain = 拘留
+Goad = 煽惑
+Connive = 籌謀
+Learn = 溫習
+Manifest = 顯化
+Monstrosity = 蠻化
+Exert = 耗竭
+Meld = 融合
+Vote = 投票
+Venture into the dungeon = 深入地城
+Phase out = 躍離
+Phases out = 躍離
+Phase in = 躍回
+Flip a coin = 擲一枚硬幣
+Roll a d20 = 擲一顆d20
+Take the initiative = 掌握先制
+Become the monarch = 成為君主
+
+# ===== 常用片語與遊戲用語 =====
+# --- 區域 ---
+battlefield = 戰場
+graveyard = 墳墓場
+library = 牌庫
+stack = 堆疊
+command zone = 統帥區
+from exile = 從放逐區
+exiled card = 所放逐的牌
+your hand = 你手上
+from your hand = 從你手上
+its owner's hand = 其擁有者手上
+their owners' hands = 其擁有者手上
+cards in hand = 手牌
+top of your library = 你的牌庫頂
+bottom of your library = 你的牌庫底
+search your library = 從你的牌庫中搜尋
+then shuffle = 然後洗牌
+look at = 檢視
+random order = 隨機順序
+any order = 任意順序
+# --- 牌與物件 ---
+card = 牌
+spell = 咒語
+ability = 異能
+activated ability = 起動式異能
+triggered ability = 觸發式異能
+loyalty ability = 忠誠異能
+mana ability = 魔法力異能
+permanent = 永久物
+token = 衍生物
+# 衍生物的類別寫在「衍生」後面：1/1白色士兵衍生生物、1/1無色組構體衍生神器生物
+creature token = 衍生生物
+artifact token = 衍生神器
+artifact creature token = 衍生神器生物
+Treasure token = 珍寶衍生物
+Food token = 食品衍生物
+Clue token = 線索衍生物
+Blood token = 血滴衍生物
+emblem = 徽記
+commander = 指揮官
+dungeon = 地城
+double-faced card = 雙面牌
+copy = 複製
+face down = 牌面朝下
+turn it face up = 使其翻回正面
+turned face up = 翻回正面
+additional cost = 額外費用
+# --- 魔法力（繁中官方是「魔法力」，不是「法術力」） ---
+mana = 魔法力
+mana cost = 魔法力費用
+mana value = 魔法力值
+converted mana cost = 總魔法力費用
+mana pool = 魔法力池
+mana of any color = 任意顏色的魔法力
+add = 加
+pay = 支付
+# --- 數值 ---
+power = 力量
+toughness = 防禦力
+loyalty = 忠誠
+life = 生命
+life total = 總生命
+damage = 傷害
+combat damage = 戰鬥傷害
+noncombat damage = 非戰鬥傷害
+# --- 指示物（counter 名詞只用片語收） ---
++1/+1 counter = +1/+1指示物
+-1/-1 counter = -1/-1指示物
+loyalty counter = 忠誠指示物
+lore counter = 學問指示物
+poison counter = 中毒指示物
+time counter = 計時指示物
+charge counter = 充電指示物
+shield counter = 後盾指示物
+flying counter = 飛行指示物
+# --- 反擊（counter 動詞） ---
+counter target = 反擊目標
+# --- 玩家與操控 ---
+player = 玩家
+opponent = 對手
+each opponent = 每位對手
+target opponent = 目標對手
+each player = 每位玩家
+target player = 目標玩家
+defending player = 防禦玩家
+controller = 操控者
+owner = 擁有者
+control = 操控
+you control = 由你操控的
+you don't control = 不由你操控的
+an opponent controls = 由對手操控的
+your opponents control = 由對手操控的
+you own = 由你擁有的
+# --- 目標 ---
+target = 目標
+any target = 任意一個目標
+up to = 至多
+# --- 回合結構 ---
+# turn 單字不收（turn it face up 的動詞用法很多）
+this turn = 本回合
+your turn = 你的回合
+next turn = 下一個回合
+that turn = 該回合
+each turn = 每回合
+extra turn = 額外的一個回合
+phase = 階段
+step = 步驟
+untap step = 重置步驟
+upkeep = 維持
+draw step = 抽牌步驟
+# main phase 印「行動階段」；precombat/first main phase 印「戰鬥前的行動階段」
+main phase = 行動階段
+precombat main phase = 戰鬥前的行動階段
+first main phase = 戰鬥前的行動階段
+postcombat main phase = 戰鬥後的行動階段
+combat = 戰鬥
+beginning of combat = 戰鬥開始
+end of combat = 戰鬥結束
+declare attackers step = 宣告攻擊者步驟
+end step = 結束步驟
+end of turn = 回合結束
+until end of turn = 直到回合結束
+# --- 戰鬥 ---
+attack = 攻擊
+block = 阻擋
+attacking = 進行攻擊的
+blocking = 進行阻擋的
+attacking creature = 進行攻擊的生物
+attacking or blocking creature = 進行攻擊或阻擋的生物
+blocking creature = 進行阻擋的生物
+can't block = 不能進行阻擋
+can't be blocked = 不能被阻擋
+# --- 移動與事件（新版 oracle 只寫 enters，繁中一律「進戰場」） ---
+enters the battlefield = 進戰場
+enter the battlefield = 進戰場
+entered the battlefield = 進戰場
+enters = 進戰場
+enters tapped = 須橫置進戰場
+enters the battlefield tapped = 須橫置進戰場
+onto the battlefield tapped = 橫置放進戰場
+tapped and attacking = 橫置且正進行攻擊
+leaves the battlefield = 離開戰場
+dies = 死去
+died = 死去
+# --- 抽牌與棄牌（繁中官方是「抽」，不是「抓」） ---
+draw = 抽
+draw a card = 抽一張牌
+draws a card = 抽一張牌
+discard a card = 棄一張牌
+# --- 「此…」：新版 oracle 以 this creature 等當主詞；繁中印刷在引號異能與提示文字中用「此生物」 ---
+this creature = 此生物
+this artifact = 此神器
+this enchantment = 此結界
+this land = 此地
+this spell = 此咒語
+this card = 此牌
+this permanent = 此永久物
+this Equipment = 此武具
+this Aura = 此靈氣
+this Vehicle = 此載具
+this token = 此衍生物
+this planeswalker = 此鵬洛客
+this Saga = 此傳紀
+this ability = 此異能
+equipped creature = 佩帶此武具的生物
+enchanted creature = 所結附的生物
+enchanted permanent = 所結附的永久物
+enchanted land = 所結附的地
+# --- 非…（non- 前綴） ---
+noncreature = 非生物
+nonland = 非地
+nontoken = 非衍生物
+nonartifact = 非神器
+nonbasic = 非基本
+nonlegendary = 非傳奇
+non-Human = 非人類
+# --- 顏色 ---
+white = 白色
+blue = 藍色
+black = 黑色
+red = 紅色
+green = 綠色
+colorless = 無色
+multicolored = 多色
+monocolored = 單色
+color = 顏色
+# --- 其他 ---
+prevent = 防止
+Activate only as a sorcery = 只能於巫術時機起動
+Choose one — = 選擇一項～
+Choose two — = 選擇兩項～
+Choose one or more — = 選擇一項或多項～
+win the game = 贏得這盤遊戲
+lose the game = 輸掉這盤遊戲
+the initiative = 先制
+monarch = 君主
+becomes day = 成為白晝
+becomes night = 成為黑夜
+party = 冒險團
+
+# ===== 機翻修正 =====
+# 錯 => 對：機翻完再修正（右邊都已在繁中印刷核對）
+# 注意：繁中官方是「抽一張牌」（不是抓）、「魔法力」（不是法術力）、「玩家」（不是牌手），不要反向修正。
+墓地 => 墳墓場
+法力 => 魔法力
+附魔 => 結界
+代幣 => 衍生物
+令牌 => 衍生物
+計數器 => 指示物
+櫃檯 => 指示物
+即時 => 瞬間
+法術 => 咒語
+流放 => 放逐
+圖書館 => 牌庫
+旅法師 => 鵬洛客
+維護 => 維持
+結束階段 => 結束步驟
+主要階段 => 行動階段
+韌性 => 防禦力
+急速 => 敏捷
+警惕 => 警戒
+生命連結 => 繫命
+死亡之觸 => 死觸
+先發制人 => 先攻
+雙重打擊 => 連擊
+不可摧毀 => 不滅
+摧毀 => 消滅
+丟棄 => 棄
+返回 => 移回
+施法 => 施放
+啟動 => 起動
+激活 => 起動
+光環 => 靈氣
+忠誠度 => 忠誠
+副本 => 複製品
+威脅 => 威懾
+張卡 => 張牌
+卡牌 => 牌
+卡片 => 牌
+手中 => 手上
+牌庫頂端 => 牌庫頂
+法術力 => 魔法力
+張卡牌 => 張牌

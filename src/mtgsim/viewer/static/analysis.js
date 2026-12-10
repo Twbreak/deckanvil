@@ -612,7 +612,7 @@ function games(deck) {
 }
 
 // ------------------------------------------------------------------ AI 分析報告
-// 基本數據分析是程式自動算的；AI 報告要手動按，用「LLM 設定」裡的本機模型或 Claude API 寫。
+// 基本數據分析是程式自動算的；AI 報告要手動按，用「設定 → LLM 駕駛」裡的本機模型或 Claude API 寫。
 
 const AiRep = { settings: null, timer: null };
 
@@ -697,7 +697,7 @@ function aiReport(data) {
       el("option", { value: p.id, text: p.name + (p.name.includes(p.model) ? "" : `（${p.model}）`)
         + (p.backend === "claude" ? "・Claude API 會計費" : "") })));
     if (!usable.length) {
-      sel.append(el("option", { value: "", text: "（沒有可用的 LLM 設定，請到「LLM 設定」新增本機模型或 Claude API）" }));
+      sel.append(el("option", { value: "", text: "（沒有可用的 LLM，請到「設定 → LLM 駕駛」新增本機模型或 Claude API）" }));
       startBtn.disabled = true;
     }
     if (usable.some((p) => p.id === st.profile)) sel.value = st.profile;
@@ -708,10 +708,10 @@ function aiReport(data) {
     prompt.value = st.prompt || st.default_prompt;
     markEdited();
     poll();
-  }).catch((e) => { status.textContent = "讀不到 LLM 設定：" + e.message; });
+  }).catch((e) => { status.textContent = "讀不到 LLM 駕駛設定：" + e.message; });
 
   const out = [
-    el("p", { class: "muted small", text: "把上面的統計、雙方牌表與卡牌內容、關鍵局紀錄交給 LLM，寫成輸贏原因、每張牌的評價和換牌建議。用哪一組 LLM 在「LLM 設定」頁管理；本機模型免費但較慢，資料太長時會截斷關鍵局。" }),
+    el("p", { class: "muted small", text: "把上面的統計、雙方牌表與卡牌內容、關鍵局紀錄交給 LLM，寫成輸贏原因、每張牌的評價和換牌建議。用哪一組 LLM 在「設定 → LLM 駕駛」管理；本機模型免費但較慢，資料太長時會截斷關鍵局。" }),
     el("div", { class: "row-buttons" }, el("label", { class: "field inline" }, "用 ", sel), startBtn),
     el("details", { class: "ai-prompt" }, el("summary", {}, "Prompt ", edited),
       prompt, el("div", { class: "row-buttons" }, resetBtn,

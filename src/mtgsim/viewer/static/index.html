@@ -13,14 +13,9 @@
     <button role="tab" data-tab="replay" aria-selected="true">回放</button>
     <button role="tab" data-tab="battle" aria-selected="false">對打</button>
     <button role="tab" data-tab="decks" aria-selected="false">牌組</button>
-    <button role="tab" data-tab="pilot" aria-selected="false">LLM 設定</button>
     <button role="tab" data-tab="analysis" aria-selected="false">分析</button>
+    <button role="tab" data-tab="settings" aria-selected="false">設定</button>
   </nav>
-  <div class="settings">
-    <label title="顯示雙方手牌；關閉時只看得到我方手牌"><input type="checkbox" id="opt-hands" checked> 公開對手手牌</label>
-    <label title="滑鼠停在牌上時顯示完整卡圖，詳細資料裡也會顯示；卡圖從 Scryfall 下載後存在本機 data/cache/images/，完整卡圖保留畫家與版權資訊"><input type="checkbox" id="opt-images"> 顯示 Scryfall 卡圖</label>
-    <label title="牌桌上的格子直接顯示卡圖插畫，不顯示牌名；牌名和完整卡圖用滑鼠停留或點一下看（需要先開「顯示 Scryfall 卡圖」）"><input type="checkbox" id="opt-table-art"> 牌桌顯示卡圖</label>
-  </div>
 </header>
 <div id="card-preview" hidden></div>
 
@@ -95,7 +90,7 @@
   <section id="tab-battle" class="tab">
     <div class="panel narrow">
       <h2>對打並錄製回放</h2>
-      <p class="muted">跑少量局數，每局都錄下完整盤面（含手牌），跑完可以逐步回放。每一方可以由 Forge AI 或 LLM 駕駛（LLM 設定在「LLM 設定」分頁）。大量勝率統計請用 <code>mtgsim forge-sim</code>。</p>
+      <p class="muted">跑少量局數，每局都錄下完整盤面（含手牌），跑完可以逐步回放。每一方可以由 Forge AI 或 LLM 駕駛（在「設定 → LLM 駕駛」新增）。大量勝率統計請用 <code>mtgsim forge-sim</code>。</p>
       <div class="form-grid two-col">
         <label class="field">我方牌組 <select id="battle-mine"></select></label>
         <label class="field" title="Forge AI 每局 1～3 秒；LLM 每次決策數秒到一分鐘，一局約 10～20 分鐘">我方駕駛 <select id="battle-mine-pilot"></select></label>
@@ -131,9 +126,58 @@
     </div>
   </section>
 
-  <!-- LLM 設定 -->
-  <section id="tab-pilot" class="tab">
-    <div class="panel pilot-settings">
+  <!-- 設定：顯示／卡片語言／LLM 駕駛 -->
+  <section id="tab-settings" class="tab">
+    <div class="panel settings-page">
+      <nav class="subtabs" role="tablist" aria-label="設定分頁">
+        <button role="tab" data-sub="display" aria-selected="true">顯示</button>
+        <button role="tab" data-sub="language" aria-selected="false">卡片語言</button>
+        <button role="tab" data-sub="pilot" aria-selected="false">LLM 駕駛</button>
+      </nav>
+
+      <!-- 顯示 -->
+      <div id="sub-display" class="settings-pane active" role="tabpanel">
+        <h2>顯示</h2>
+        <label class="opt-row"><input type="checkbox" id="opt-hands" checked>
+          <span><b>公開對手手牌</b><span class="hint">回放時顯示雙方手牌；關閉時只看得到我方手牌。</span></span></label>
+        <label class="opt-row"><input type="checkbox" id="opt-images">
+          <span><b>顯示 Scryfall 卡圖</b><span class="hint">滑鼠停在牌上時顯示完整卡圖，詳細資料裡也會顯示。卡圖從 Scryfall 下載後存在本機 data/cache/images/，完整卡圖保留畫家與版權資訊。</span></span></label>
+        <label class="opt-row"><input type="checkbox" id="opt-table-art">
+          <span><b>牌桌顯示卡圖</b><span class="hint">牌桌上的格子直接顯示卡圖插畫；完整卡圖用滑鼠停留或點一下看。需要先開「顯示 Scryfall 卡圖」。</span></span></label>
+      </div>
+
+      <!-- 卡片語言 -->
+      <div id="sub-language" class="settings-pane" role="tabpanel">
+        <h2>卡片語言</h2>
+        <div class="opt-group" role="radiogroup" aria-label="卡片語言">
+          <label class="opt-row"><input type="radio" name="card-lang" value="en" checked>
+            <span><b>English</b><span class="hint">卡圖、卡名和規則敘述都用英文。</span></span></label>
+          <label class="opt-row"><input type="radio" name="card-lang" value="zht">
+            <span><b>繁體中文</b><span class="hint">有官方繁中版的牌，牌桌、詳細資料和卡圖都用官方繁中（Scryfall 的繁中印刷只到 2022 年 6 月）；沒有繁中版的牌用英文卡圖和英文敘述，可以按「機翻」翻成中文。步驟 log 維持英文。</span></span></label>
+        </div>
+
+        <h3>機器翻譯</h3>
+        <p class="muted small">回放頁右邊的詳細資料有「機翻」按鈕：用瀏覽器內建的翻譯（Chrome 138 以上的桌面版，離線、免費）把英文卡名和規則敘述翻成中文，再用下面的詞彙表把特定用語固定成官方譯法。按鈕開著時，詳細資料和牌桌上沒有官方譯名的牌都會換成機翻。</p>
+        <label class="opt-row"><input type="checkbox" id="opt-auto-translate">
+          <span><b>預設開啟機翻</b><span class="hint">打開網頁時「機翻」按鈕一開始就是開著的；按按鈕只改這次瀏覽，不會改這個設定。</span></span></label>
+        <div class="tr-status">
+          <span id="tr-status" class="muted small">檢查瀏覽器翻譯…</span>
+          <button id="tr-download" class="small-btn" hidden>下載翻譯模型</button>
+        </div>
+
+        <h3>詞彙表</h3>
+        <p class="muted small">一行一條，<code>#</code> 開頭是註解。<code>英文 = 繁中</code>：翻譯前先把英文換成中文，整行都是詞彙時（例如 <code>Flying, vigilance</code>）直接用詞彙表翻；<code>錯 => 對</code>：翻譯後修正，詞彙表裡的中文譯名不會被改到。英文不分大小寫，一般複數（+s、+es、y→ies）會自動認得。改過的詞彙表存在 <code id="gl-path">data/glossary-zht.txt</code>。</p>
+        <textarea id="gl-text" class="gl-text" spellcheck="false" rows="16" aria-label="詞彙表"></textarea>
+        <div class="row-buttons">
+          <button id="gl-save" class="primary">儲存</button>
+          <button id="gl-reset" title="刪掉自訂的詞彙表，改回內建的預設詞彙表">還原預設</button>
+          <button id="tr-clear" title="刪掉這個瀏覽器存的機翻結果，下次顯示時重新翻譯">清除翻譯快取</button>
+          <span id="gl-msg" class="muted small"></span>
+        </div>
+      </div>
+
+      <!-- LLM 駕駛 -->
+      <div id="sub-pilot" class="settings-pane pilot-settings" role="tabpanel">
       <h2>LLM 駕駛</h2>
       <p class="muted small">在這裡建立的駕駛，會出現在「對打」頁的「駕駛」選單裡，可以讓 LLM 代替 Forge AI 打其中一方。設定只存在這台電腦（<code id="pilot-path">data/pilot-settings.json</code>），不會進 git。</p>
       <div id="pilot-error" class="pilot-error" role="alert" hidden></div>
@@ -227,6 +271,7 @@
           </form>
         </div>
       </div>
+      </div>
     </div>
   </section>
 
@@ -287,6 +332,8 @@ Sideboard
 </main>
 
 <script src="/static/logtext.js"></script>
+<script src="/static/glossary.js"></script>
+<script src="/static/translate.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/analysis.js"></script>
 </body>

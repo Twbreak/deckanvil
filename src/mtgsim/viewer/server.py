@@ -24,6 +24,7 @@ from ..cards import forge_name
 from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
 from ..scryfall import API, CardDB, CardNotFound, norm
+from ..printed import PrintedDB
 from ..export import export_markdown
 from .. import report as ai_report
 from ..pilot import settings as pilot_settings
@@ -40,6 +41,8 @@ MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘
 MAX_DECISIONS = 400  # 每個工作保留的決策筆數
 MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前端過濾
 IMAGE_VERSIONS = {"normal", "art_crop"}  # normal：完整卡圖（含畫家與版權行）；art_crop：牌桌縮圖
+CARD_LANGS = ("zht",)  # 卡片語言：英文以外有官方印刷可以查的語言（Scryfall 語言代碼）
+GLOSSARY_DEFAULT = Path(__file__).parent / "static" / "glossary-zht.txt"  # 預設詞彙表（隨程式更新）
 DFC_LAYOUTS = {"transform", "modal_dfc", "reversible_card", "double_faced_token"}  # 兩面各有一張卡圖
 
 
@@ -50,12 +53,23 @@ class CardImages:
         self.cache_dir = cache_dir
         self.lock = threading.Lock()
 
-    def path(self, name: str, version: str, face: str = "front") -> Path:
+    def path(self, name: str, version: str, face: str = "front", lang: str = "en") -> Path:
         key = hashlib.sha1(norm(name).encode("utf-8")).hexdigest()[:16]
-        return self.cache_dir / version / (f"{key}.jpg" if face == "front" else f"{key}-{face}.jpg")
+        folder = self.cache_dir / version if lang == "en" else self.cache_dir / lang / version
+        return folder / (f"{key}.jpg" if face == "front" else f"{key}-{face}.jpg")
 
     def get(self, name: str, version: str, face: str = "front") -> Path | None:
-        target = self.path(name, version, face)
+        """英文版卡圖（Scryfall 預設的印刷）。"""
+        params = {"format": "image", "version": version, "exact": name}
+        if face != "front":
+            params["face"] = face
+        return self._fetch(self.path(name, version, face), f"{API}/cards/named?" + urllib.parse.urlencode(params))
+
+    def get_printed(self, name: str, version: str, face: str, lang: str, url: str) -> Path | None:
+        """其他語言印刷的卡圖：網址來自 PrintedDB（Scryfall 卡圖伺服器）。"""
+        return self._fetch(self.path(name, version, face, lang), url)
+
+    def _fetch(self, target: Path, url: str) -> Path | None:
         missing = target.with_suffix(".missing")
         if target.exists():
             return target
@@ -64,10 +78,6 @@ class CardImages:
         with self.lock:
             if target.exists():
                 return target
-            params = {"format": "image", "version": version, "exact": name}
-            if face != "front":
-                params["face"] = face
-            url = f"{API}/cards/named?" + urllib.parse.urlencode(params)
             req = urllib.request.Request(url, headers={"User-Agent": "mtgsim/0.1", "Accept": "image/*"})
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
@@ -111,6 +121,10 @@ class BattleRequest(BaseModel):
     seed: int | None = None
     mine_pilot: str = "forge"  # "forge" 或 LLM 設定的 id（見 /api/pilot/profiles）
     opp_pilot: str = "forge"
+
+
+class GlossaryText(BaseModel):
+    text: str = Field(max_length=200_000)
 
 
 class PilotProfiles(BaseModel):
@@ -157,6 +171,15 @@ def card_info(db: CardDB, name: str) -> dict | None:
                    "oracle_text": f.get("oracle_text", "")} for f in faces],
         "dfc": data.get("layout") in DFC_LAYOUTS and len(faces) >= 2,
     }
+
+
+def printed_text(data: dict | None) -> dict | None:
+    """PrintedDB 的資料去掉卡圖網址（網頁用 /api/card-image?lang= 拿卡圖）。"""
+    if not data:
+        return None
+    out = {k: v for k, v in data.items() if k not in ("image", "faces")}
+    out["faces"] = [{k: v for k, v in f.items() if k != "image"} for f in data.get("faces") or []]
+    return out
 
 
 def _safe_filename(name: str) -> str:
@@ -318,14 +341,41 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         path.write_text(text, encoding="utf-8")
         return {"path": f"{body.folder}/{path.name}", "name": deck.name or stem}
 
+    printed = {lang: PrintedDB(root / "data" / "cache" / f"cards-{lang}.json", lang) for lang in CARD_LANGS}
+
     @app.post("/api/cards")
-    def cards(names: list[str]) -> dict:
-        return {n: card_info(db, n) for n in names[:500]}
+    def cards(names: list[str], lang: str = "en") -> dict:
+        """卡框和詳細資料用的文字資料。lang=zht 時每張牌多一個 zh：官方繁中印刷的卡名、類別行、敘述（沒有繁中版是 null）。"""
+        names = names[:500]
+        out = {n: card_info(db, n) for n in names}
+        if lang in printed:
+            pdb = printed[lang]
+            pdb.ensure(info["name"] for info in out.values() if info)  # 第一次要向 Scryfall 查，之後讀快取
+            for info in out.values():
+                if info:
+                    info["zh"] = printed_text(pdb.get(info["name"]))
+        return out
 
     images = CardImages(root / "data" / "cache" / "images")
 
+    def printed_image(name: str, version: str, face: str, lang: str) -> Path | None:
+        """這個語言的印刷卡圖；沒有這個語言的印刷時回傳 None（改用英文版）。"""
+        pdb = printed[lang]
+        if not pdb.known(name):
+            pdb.ensure([name])
+        data = pdb.get(name)
+        if not data:
+            return None
+        faces = data.get("faces") or []
+        if face == "back":
+            src = faces[1] if len(faces) > 1 else {}
+        else:  # 雙面牌的卡圖在各面裡，單面牌在整張牌上
+            src = data if data.get("image") else (faces[0] if faces else {})
+        url = (src.get("image") or {}).get(version)
+        return images.get_printed(name, version, face, lang, url) if url else None
+
     @app.get("/api/card-image")
-    def card_image(name: str, version: str = "normal", face: str = "front") -> FileResponse:
+    def card_image(name: str, version: str = "normal", face: str = "front", lang: str = "en") -> FileResponse:
         if version not in IMAGE_VERSIONS:
             raise HTTPException(400, "version 只能是 normal 或 art_crop")
         if face not in ("front", "back"):
@@ -335,10 +385,47 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(404, f"找不到卡牌資料：{name}")
         if face == "back" and not info["dfc"]:
             raise HTTPException(404, f"{name} 不是雙面牌")
-        path = images.get(info["name"], version, face)
+        path = printed_image(info["name"], version, face, lang) if lang in printed else None
+        path = path or images.get(info["name"], version, face)  # 沒有這個語言的印刷就用英文版
         if path is None:
             raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
+
+    # ---------------------------------------------------------------- 機翻詞彙表
+
+    glossary_path = root / "data" / "glossary-zht.txt"
+
+    def default_glossary() -> str:
+        try:
+            return GLOSSARY_DEFAULT.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    @app.get("/api/glossary")
+    def glossary() -> dict:
+        """機翻用的詞彙表：有自訂的（data/glossary-zht.txt）就用自訂的，否則用預設。"""
+        custom = glossary_path.exists()
+        default = default_glossary()
+        text = glossary_path.read_text(encoding="utf-8-sig") if custom else default
+        return {"text": text, "default": default, "custom": custom,
+                "path": str(glossary_path.relative_to(root)).replace("\\", "/")}
+
+    @app.put("/api/glossary")
+    def save_glossary(body: GlossaryText) -> dict:
+        text = body.text.replace("\r\n", "\n")
+        if text.strip() == default_glossary().strip():  # 跟預設一樣就不另存，之後預設更新時會跟著更新
+            glossary_path.unlink(missing_ok=True)
+        else:
+            glossary_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = glossary_path.with_suffix(".tmp")
+            tmp.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
+            tmp.replace(glossary_path)
+        return glossary()
+
+    @app.delete("/api/glossary")
+    def reset_glossary() -> dict:
+        glossary_path.unlink(missing_ok=True)
+        return glossary()
 
     @app.get("/api/runs")
     def runs() -> list[dict]:

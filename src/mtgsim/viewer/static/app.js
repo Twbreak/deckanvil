@@ -54,15 +54,29 @@ async function copyText(text, button) {
 
 // ------------------------------------------------------------------ 分頁
 
-function showTab(name) {
+// sub：設定頁的子分頁（display／language／pilot），沒給就用上次看的那個
+function showTab(name, sub) {
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
   if (name === "battle" || name === "decks") loadDecks();
   if (name === "battle") loadPilotOptions().finally(resumeBattle);
-  if (name === "pilot") (pilotLoaded ? loadCatalog().then(renderPilot) : loadPilotSettings());
+  if (name === "settings") showSettings(sub || store("mtgsim.settingsTab") || "display");
   if (name === "replay") loadRuns();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+function showSettings(sub) {
+  if (!document.getElementById(`sub-${sub}`)) sub = "display";
+  store("mtgsim.settingsTab", sub);
+  document.querySelectorAll(".subtabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.sub === sub));
+  document.querySelectorAll(".settings-pane").forEach((p) => p.classList.toggle("active", p.id === `sub-${sub}`));
+  if (sub === "pilot") (pilotLoaded ? loadCatalog().then(renderPilot) : loadPilotSettings());
+  if (sub === "language") {
+    loadGlossary();
+    Translate.availability().then(() => renderTrStatus());
+  }
+}
+document.querySelectorAll(".subtabs button").forEach((b) => b.addEventListener("click", () => showSettings(b.dataset.sub)));
 
 // ------------------------------------------------------------------ 設定
 
@@ -90,6 +104,148 @@ for (const [key, box] of Object.entries(opts)) {
   });
 }
 
+// ------------------------------------------------------------------ 卡片語言與機翻
+
+const cardLang = () => (store("mtgsim.cardLang") === "zht" ? "zht" : "en");
+Translate.state.official = cardLang() === "zht";
+Translate.state.mt = store("mtgsim.autoTranslate") === "1"; // 機翻按鈕一開始的狀態
+
+document.querySelectorAll('input[name="card-lang"]').forEach((r) => {
+  r.checked = r.value === cardLang();
+  r.addEventListener("change", () => {
+    if (!r.checked) return;
+    store("mtgsim.cardLang", r.value);
+    Translate.state.official = r.value === "zht";
+    reloadCardInfo();
+  });
+});
+
+const autoTranslate = $("#opt-auto-translate");
+autoTranslate.checked = Translate.state.mt;
+autoTranslate.addEventListener("change", () => store("mtgsim.autoTranslate", autoTranslate.checked ? "1" : "0"));
+
+// 換了卡片語言：重新讀所有已經讀過的牌（帶 lang），再重畫用到卡名和卡圖的地方
+async function reloadCardInfo() {
+  const names = Object.keys(cardInfo);
+  for (const n of names) delete cardInfo[n];
+  await loadCardInfo(names).catch(() => {});
+  refreshCards();
+  if (typeof renderDeckList === "function") renderDeckList();
+  if (typeof renderDeckView === "function") renderDeckView();
+}
+
+// 翻譯好了或語言換了：重畫牌桌、詳細資料、結果列表
+function refreshCards() {
+  renderBoard();
+  refreshDetail();
+  renderGallery();
+  if (runId) renderRunHead();
+}
+let refreshTimer = null;
+Translate.onUpdate = () => {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    refreshCards();
+    renderTrStatus();
+  }, 150);
+};
+
+// 牌桌、清單上顯示的牌名：中文（官方或機翻）或英文
+function shownName(name, info = cardInfo[name]) {
+  return (info && Translate.name(info, name)) || name;
+}
+
+function toggleTranslate() {
+  Translate.state.mt = !Translate.state.mt;
+  const a = Translate.state.availability;
+  // 還沒下載翻譯模型：Chrome 規定要在點擊時開始下載，所以由這個按鈕直接觸發
+  if (Translate.state.mt && (a === "downloadable" || a === "downloading")) startTranslatorDownload();
+  refreshCards();
+}
+
+function startTranslatorDownload() {
+  Translate.download(() => {
+    renderTrStatus();
+    refreshDetail();
+  })
+    .then(() => refreshCards())
+    .catch((e) => {
+      Translate.state.availability = "unavailable";
+      renderTrStatus(`下載翻譯模型失敗：${e.message}`);
+    })
+    .finally(renderTrStatus);
+}
+
+const TR_STATUS = {
+  unknown: "檢查瀏覽器翻譯…",
+  unsupported: "這個瀏覽器沒有內建翻譯（需要 Chrome 138 以上的桌面版）。繁中模式仍會顯示有官方繁中版的牌。",
+  unavailable: "這個瀏覽器不能用內建的英翻繁中（或沒有回應，例如 Claude 的內建瀏覽器）。要機翻請用 Chrome 138 以上的桌面版打開這個網址；繁中模式仍會顯示有官方繁中版的牌。",
+  downloadable: "要先下載翻譯模型（只要下載一次，之後離線也能用）。也可以直接在回放頁按「機翻」開始下載。",
+  downloading: "翻譯模型下載中…",
+  available: "✓ 瀏覽器翻譯可以用。",
+};
+
+function renderTrStatus(error) {
+  const a = Translate.state.availability;
+  let text = error || TR_STATUS[a] || a;
+  if (!error && a === "downloading" && Translate.state.progress) text = `翻譯模型下載中… ${Math.round(Translate.state.progress * 100)}%`;
+  if (!error && a === "available") text += ` 這個瀏覽器存了 ${Translate.cacheSize()} 筆翻譯。`;
+  $("#tr-status").textContent = text;
+  $("#tr-download").hidden = a !== "downloadable";
+}
+$("#tr-download").addEventListener("click", startTranslatorDownload);
+$("#tr-clear").addEventListener("click", () => {
+  Translate.clearCache();
+  $("#gl-msg").textContent = "已清除翻譯快取";
+  renderTrStatus();
+});
+
+// 詞彙表：機翻前後用來固定譯法，存在伺服器（data/glossary-zht.txt），沒改過就用內建預設
+const glText = $("#gl-text");
+let glSaved = "";
+
+async function loadGlossary() {
+  try {
+    const g = await api("/api/glossary");
+    $("#gl-path").textContent = g.path;
+    if (glText.value === glSaved) glText.value = g.text; // 編輯中還沒存的內容不蓋掉
+    glSaved = g.text;
+    Translate.setGlossary(g.text);
+    $("#gl-msg").textContent = g.custom ? "目前用的是你改過的詞彙表" : "目前用的是內建的預設詞彙表";
+  } catch (e) {
+    $("#gl-msg").textContent = "讀不到詞彙表：" + e.message;
+  }
+}
+glText.addEventListener("input", () => {
+  $("#gl-msg").textContent = glText.value === glSaved ? "" : "尚未儲存";
+});
+$("#gl-save").addEventListener("click", async () => {
+  try {
+    const g = await api("/api/glossary", { method: "PUT", body: { text: glText.value } });
+    glSaved = glText.value = g.text;
+    Translate.setGlossary(g.text);
+    $("#gl-msg").textContent = g.custom ? `已儲存到 ${g.path}` : "跟預設一樣，改用內建的預設詞彙表";
+  } catch (e) {
+    $("#gl-msg").textContent = "儲存失敗：" + e.message;
+  }
+});
+$("#gl-reset").addEventListener("click", async () => {
+  if (!confirm("改回內建的預設詞彙表？你改過的詞彙表會被刪掉。")) return;
+  try {
+    const g = await api("/api/glossary", { method: "DELETE" });
+    glSaved = glText.value = g.text;
+    Translate.setGlossary(g.text);
+    $("#gl-msg").textContent = "已改回預設詞彙表";
+  } catch (e) {
+    $("#gl-msg").textContent = "還原失敗：" + e.message;
+  }
+});
+loadGlossary();
+Translate.availability().then(() => {
+  renderTrStatus();
+  refreshDetail(); // 機翻按鈕依結果啟用或停用
+});
+
 // ------------------------------------------------------------------ 卡牌資料
 
 const cardInfo = {};
@@ -97,7 +253,9 @@ const cardInfo = {};
 async function loadCardInfo(names) {
   const need = [...new Set(names)].filter((n) => n && !(n in cardInfo));
   if (!need.length) return;
-  Object.assign(cardInfo, await api("/api/cards", { method: "POST", body: need }));
+  const lang = cardLang();
+  const data = await api(`/api/cards${lang === "en" ? "" : `?lang=${lang}`}`, { method: "POST", body: need });
+  if (lang === cardLang()) Object.assign(cardInfo, data); // 讀的途中換了語言就丟掉，換語言時會重新讀
 }
 
 function colorClass(info, card) {
@@ -134,6 +292,7 @@ let step = 0;
 let visible = []; // 目前篩選下看得到的步驟索引
 let playing = null;
 let selected = null; // {card, seat, zone}
+let shownDetail = null; // 詳細資料目前顯示的：{ card: showDetail 的參數 } 或 { pile: showPile 的參數 }
 let current = null; // {run, game, number}
 
 const replayTab = $("#tab-replay");
@@ -228,7 +387,7 @@ function coverTile(deck, seat) {
   } else if (info) {
     tile.append(manaCost(info.mana_cost));
   }
-  tile.append(el("span", { class: "rc-art-name", text: name || "找不到牌表" }));
+  tile.append(el("span", { class: "rc-art-name", text: name ? shownName(name, info) : "找不到牌表" }));
   if (info) attachPreview(tile, info, name);
   return tile;
 }
@@ -359,6 +518,7 @@ function clearReplay() {
   $("#log").replaceChildren();
   $("#slider").max = 0;
   $("#step-label").textContent = "0 / 0";
+  shownDetail = null;
   $("#detail").replaceChildren(el("p", { class: "muted small", text: "點一張牌看詳細資料。" }));
 }
 
@@ -509,6 +669,7 @@ async function openGame(runId, gameId) {
   if (seq !== openSeq) return;
   $("#approx-banner").hidden = !replay.approximate;
   selected = null;
+  shownDetail = null;
   $("#detail").replaceChildren(el("p", { class: "muted small", text: "點一張牌看詳細資料。" }));
   step = 0;
   renderLog();
@@ -777,8 +938,10 @@ function cardStack(c, attached, seat, ctx) {
 
 // ------------------------------------------------------------------ 卡圖
 
+// 卡片語言選繁中時帶 lang：有繁中印刷就給繁中卡圖（牌桌插畫也用同一個印刷），沒有就是英文卡圖
 function imageUrl(name, version = "normal", face = "front") {
-  return `/api/card-image?version=${version}&face=${face}&name=${encodeURIComponent(name)}`;
+  const lang = cardLang() === "en" ? "" : `&lang=${cardLang()}`;
+  return `/api/card-image?version=${version}&face=${face}${lang}&name=${encodeURIComponent(name)}`;
 }
 
 // 雙面牌現在朝上的是哪一面（戰場上轉化後，Forge 給的是背面的名字）
@@ -848,7 +1011,7 @@ function attachPreview(node, info, cardName) {
       preview.replaceChildren(
         ...faces.map((face, i) => {
           const frame = newFrame(info.dfc && face === up ? "face-up" : "");
-          loadIntoFrame(frame, info.name, face, info.dfc ? info.faces[i].name : info.name);
+          loadIntoFrame(frame, info.name, face, frameLabel(info, i));
           return frame;
         }),
       );
@@ -867,8 +1030,16 @@ function attachPreview(node, info, cardName) {
 }
 window.addEventListener("scroll", hidePreview, true);
 
+// 卡圖框載入中、找不到卡圖時顯示的牌名（雙面牌每一面各自的名字）
+function frameLabel(info, i) {
+  const en = info.dfc ? info.faces[i].name : info.name;
+  return shownName(en, info);
+}
+
 function cardEl(c, seat, zone, ctx, extra = "") {
   const info = cardInfo[c.name];
+  const name = c.faceDown ? "（牌面朝下）" : c.name ? shownName(c.name, info) : "?";
+  const zhType = info && !c.faceDown ? Translate.type(info, c.name) : null;
   const cls = ["card", colorClass(info, c), extra];
   if (c.tapped) cls.push("tapped");
   if (c.sick) cls.push("sick");
@@ -889,7 +1060,7 @@ function cardEl(c, seat, zone, ctx, extra = "") {
     {
       class: cls.join(" "),
       tabindex: 0,
-      title: [c.name, c.tapped ? "橫置" : "", ...flags].filter(Boolean).join("・"),
+      title: [name !== c.name && !c.faceDown ? `${name}（${c.name}）` : c.name, c.tapped ? "橫置" : "", ...flags].filter(Boolean).join("・"),
       style: art ? `--art: url("${imageUrl(info.name, "art_crop", faceOf(info, c.name))}")` : null,
       onclick: () => {
         hidePreview();
@@ -898,10 +1069,10 @@ function cardEl(c, seat, zone, ctx, extra = "") {
         renderBoard();
       },
     },
-    art ? el("div", { class: "c-strip", text: c.name }) : null,
+    art ? el("div", { class: "c-strip", text: name }) : null,
     art ? el("div", { class: "c-art" }) : null,
-    el("div", { class: "c-head" }, el("span", { class: "c-name", text: c.faceDown ? "（牌面朝下）" : c.name || "?" }), info ? manaCost(info.mana_cost) : null),
-    el("div", { class: "c-type", text: info ? shortType(info.type_line) : c.token ? "衍生物" : "" }),
+    el("div", { class: "c-head" }, el("span", { class: "c-name", text: name }), info ? manaCost(info.mana_cost) : null),
+    el("div", { class: "c-type", text: info ? shortType(zhType || info.type_line) : c.token ? "衍生物" : "" }),
     c.counters ? el("div", { class: "c-counters", text: Object.entries(c.counters).map(([k, v]) => `${k}×${v}`).join(" ") }) : null,
     flags.length ? el("div", { class: "c-flags", text: flags.join(" ") }) : null,
     c.damage ? el("span", { class: "c-damage", title: "已受傷害", text: `-${c.damage}` }) : null,
@@ -956,7 +1127,7 @@ function middleStrip(st) {
       { class: "stack" },
       el("span", { class: "zone-label", text: `堆疊 ${stack.length}` }),
       stack.map((s) =>
-        el("div", { class: "stack-item", title: s.text }, el("b", { text: s.name || "?" }), el("span", { class: "muted", text: ` ${LABELS[s.controller] ?? ""}` })),
+        el("div", { class: "stack-item", title: s.text }, el("b", { text: s.name ? shownName(s.name) : "?" }), el("span", { class: "muted", text: ` ${LABELS[s.controller] ?? ""}` })),
       ),
     ),
     el("div", { class: "now" }, el("span", { class: "kind", text: LogText.KIND_ZH[cur.kind] || cur.kind }), " ", LogText.translateLog(cur.kind, cur.text, replay.players)),
@@ -965,17 +1136,80 @@ function middleStrip(st) {
 
 // ------------------------------------------------------------------ 詳細資料
 
-function showDetail({ card, zone }) {
+// 翻譯好了、換了語言時重畫詳細資料（不會把墳墓場清單換成別的牌）
+function refreshDetail() {
+  if (shownDetail?.card) showDetail(shownDetail.card);
+  else if (shownDetail?.pile) showPile(...shownDetail.pile);
+}
+
+function translateButton() {
+  const a = Translate.state.availability;
+  const blocked = a === "unsupported" || a === "unavailable";
+  return el("button", {
+    type: "button",
+    class: "small-btn tr-toggle",
+    "aria-pressed": Translate.state.mt ? "true" : "false",
+    disabled: blocked,
+    title: blocked
+      ? TR_STATUS[a]
+      : Translate.state.mt
+        ? "關閉機翻，改回英文（整個網頁）"
+        : "用瀏覽器內建的翻譯把卡名和規則敘述翻成中文，詞彙表裡的用語用固定譯法（整個網頁）",
+    text: "機翻",
+    onclick: toggleTranslate,
+  });
+}
+
+// 機翻開著但還沒翻好時的說明
+function translateNote(zh) {
+  if (!Translate.state.mt || !zh.hasEnglish) return null;
+  const a = Translate.state.availability;
+  if (a === "unsupported" || a === "unavailable") return el("p", { class: "muted small", text: TR_STATUS[a] });
+  if (a === "downloading") {
+    const pct = Translate.state.progress ? ` ${Math.round(Translate.state.progress * 100)}%` : "";
+    return el("p", { class: "muted small", text: `下載翻譯模型中…${pct}` });
+  }
+  if (a === "downloadable")
+    return el("p", { class: "muted small" }, "要先下載翻譯模型（只要一次）：", el("button", { type: "button", class: "link", text: "下載", onclick: startTranslatorDownload }));
+  if (zh.pending) return el("p", { class: "muted small", text: "翻譯中…" });
+  return null;
+}
+
+function showDetail(arg) {
+  shownDetail = { card: arg };
+  const { card, zone } = arg;
   const info = cardInfo[card.name];
   const d = $("#detail");
-  const body = [
-    el("div", { class: "d-head" }, el("h3", { text: card.name || "（牌面朝下）" }), info ? manaCost(info.mana_cost) : null),
-    el("div", { class: "muted", text: info ? info.type_line : card.token ? "衍生物" : "沒有卡牌資料" }),
-  ];
+  const zh = info && card.name ? Translate.detail(info) : null;
+  const name = card.name ? shownName(card.name, info) : "（牌面朝下）";
+  const zhType = info ? Translate.type(info, card.name) : null;
+  const body = [el("div", { class: "d-head" }, el("h3", { text: name }), info ? manaCost(info.mana_cost) : null)];
+  if (card.name && name !== card.name) body.push(el("div", { class: "d-en muted small", text: card.name }));
+  if (zh) {
+    const tags = [];
+    if (zh.sources.has("official"))
+      tags.push(el("span", { class: "lang-tag", title: "Scryfall 上這張牌最新的繁中印刷；印刷文字的用詞可能跟現行的英文 Oracle 不同", text: `官方繁中（${zh.set}）` }));
+    if (zh.sources.has("mt")) tags.push(el("span", { class: "lang-tag mt", text: "機器翻譯" }));
+    if (zh.hasEnglish || Translate.state.mt) tags.push(translateButton());
+    body.push(el("div", { class: "d-lang" }, tags), translateNote(zh));
+  }
+  body.push(el("div", { class: "muted", text: info ? zhType || info.type_line : card.token ? "衍生物" : "沒有卡牌資料" }));
   const faces = info?.faces?.length ? info.faces : info ? [info] : [];
-  for (const f of faces) {
-    if (faces.length > 1) body.push(el("div", { class: "face-name" }, el("b", { text: f.name }), " ", manaCost(f.mana_cost), el("span", { class: "muted", text: ` ${f.type_line}` })));
-    if (f.oracle_text) body.push(el("p", { class: "oracle", text: f.oracle_text }));
+  faces.forEach((f, i) => {
+    const z = zh?.faces[i] || {};
+    if (faces.length > 1) body.push(el("div", { class: "face-name" }, el("b", { text: z.name || f.name }), " ", manaCost(f.mana_cost), el("span", { class: "muted", text: ` ${z.type_line || f.type_line}` })));
+    const text = z.text || f.oracle_text;
+    if (text) body.push(el("p", { class: "oracle", text }));
+  });
+  if (zh && faces.some((f, i) => zh.faces[i]?.text && f.oracle_text)) {
+    body.push(
+      el(
+        "details",
+        { class: "oracle-en" },
+        el("summary", { class: "small", text: "英文原文（Oracle）" }),
+        faces.map((f) => el("p", { class: "oracle", text: (faces.length > 1 ? `${f.name}\n` : "") + (f.oracle_text || "") })),
+      ),
+    );
   }
   const facts = [];
   if (card.power !== undefined) facts.push(`力量/防禦力 ${card.power}/${card.toughness}`);
@@ -990,7 +1224,7 @@ function showDetail({ card, zone }) {
     const up = faceOf(info, card.name);
     const frames = faces.map((face, i) => {
       const frame = newFrame(info.dfc && face === up ? "face-up" : "");
-      loadIntoFrame(frame, info.name, face, info.dfc ? info.faces[i].name : info.name);
+      loadIntoFrame(frame, info.name, face, frameLabel(info, i));
       return frame;
     });
     body.push(
@@ -998,11 +1232,12 @@ function showDetail({ card, zone }) {
       el("p", { class: "muted small", text: "卡圖來自 Scryfall（存在本機快取），版權屬 Wizards of the Coast 與畫家。" }),
     );
   }
-  d.replaceChildren(...body);
+  d.replaceChildren(...body.filter(Boolean));
 }
 
 function showPile(seat, zone, label) {
   if (!replay) return;
+  shownDetail = { pile: [seat, zone, label] };
   const p = replay.steps[step].state.players.find((x) => x.seat === seat);
   const cards = p.zones[zone] || [];
   $("#detail").replaceChildren(
@@ -1012,7 +1247,7 @@ function showPile(seat, zone, label) {
           "ol",
           { class: "pile-list" },
           cards.map((c) => {
-            const li = el("li", { onclick: () => showDetail({ card: c, seat, zone }) }, el("span", { text: c.name }), cardInfo[c.name] ? manaCost(cardInfo[c.name].mana_cost) : null);
+            const li = el("li", { onclick: () => showDetail({ card: c, seat, zone }) }, el("span", { text: shownName(c.name) }), cardInfo[c.name] ? manaCost(cardInfo[c.name].mana_cost) : null);
             if (cardInfo[c.name] && !c.token) attachPreview(li, cardInfo[c.name], c.name);
             return li;
           }),
@@ -1357,7 +1592,9 @@ function updatePilotNote() {
   if (!llm.length) {
     // 還沒有任何 LLM 駕駛時提示去哪裡新增
     note.hidden = pilotProfiles.length > 0;
-    note.textContent = "想讓 LLM 來打？先到「LLM 設定」分頁新增駕駛，之後就能在「駕駛」選單選它。";
+    note.replaceChildren("想讓 LLM 來打？先到",
+      el("button", { type: "button", class: "link", text: "設定 → LLM 駕駛", onclick: () => showTab("settings", "pilot") }),
+      "新增駕駛，之後就能在「駕駛」選單選它。");
     return;
   }
   note.hidden = false;
@@ -1540,7 +1777,7 @@ $("#battle-view").addEventListener("click", async () => {
   if (run?.games.length) openGame(run.id, run.games[0].id);
 });
 
-// ------------------------------------------------------------------ LLM 設定
+// ------------------------------------------------------------------ 設定 → LLM 駕駛
 
 let pilotSaved = []; // 伺服器上存好的設定
 let pilotEdit = []; // 畫面上的設定（含還沒存的改動）；_new／_dirty／_autoName 是只在畫面上用的標記
@@ -1597,7 +1834,7 @@ async function loadPilotSettings() {
     pilotSaved = pilotEdit = [];
     pilotError(
       /not found/i.test(e.message)
-        ? ["這個 viewer 是更新前啟動的，還沒有 LLM 設定功能。到執行 viewer 的終端機按 Ctrl+C 停掉，再執行 ", el("code", { text: "uv run mtgsim viewer" }), "，然後重新整理這頁。"]
+        ? ["這個 viewer 是更新前啟動的，還沒有 LLM 駕駛設定功能。到執行 viewer 的終端機按 Ctrl+C 停掉，再執行 ", el("code", { text: "uv run mtgsim viewer" }), "，然後重新整理這頁。"]
         : ["讀不到設定：" + e.message],
     );
   }

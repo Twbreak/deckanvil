@@ -205,10 +205,16 @@ uv run mtgsim forge-record decks\example-mono-red.txt --vs gauntlet\example-azor
 ### 卡圖與版權
 
 - 預設只用**純文字卡框**，顯示名稱、費用、類型和力量/防禦力。點一張牌可以看規則敘述，這些文字資料來自本機的 Scryfall 快取，完全不使用卡圖。
-- 勾選右上角「顯示 Scryfall 卡圖」後，滑鼠停在牌上會跳出完整卡圖，卡牌詳細資料裡也會顯示。完整卡面保留畫家與版權列，屬於 Wizards of the Coast 粉絲內容政策允許的非商業個人用途。
+- 在「設定 → 顯示」勾選「顯示 Scryfall 卡圖」後，滑鼠停在牌上會跳出完整卡圖，卡牌詳細資料裡也會顯示。完整卡面保留畫家與版權列，屬於 Wizards of the Coast 粉絲內容政策允許的非商業個人用途。
 - 再勾「牌桌顯示卡圖」，牌桌上的牌會變成依顏色上色的外框，上方一條牌名、中間是插畫（Scryfall 的 art crop），力量/防禦力在右下角。
 - 雙面牌在滑鼠停留和詳細資料裡會兩面並排，朝上的那面加藍框，詳細資料也會列出兩面的規則敘述。
 - 卡圖由 viewer 從 Scryfall 下載，存在本機 `data/cache/images/`（不進 repo），同一張圖只下載一次，下載時依 Scryfall 的規範每次間隔 0.1 秒。第一次打開一局時圖會陸續出現。
+
+### 卡片語言與機翻
+
+- 「設定 → 卡片語言」可以選繁體中文：有官方繁中版的牌，牌桌、詳細資料和卡圖都用 Scryfall 上最新的繁中印刷（繁中印刷只到 2022 年 6 月的 CLB）；沒有繁中版的牌用英文卡圖和英文敘述。步驟 log 維持英文。繁中資料存在 `data/cache/cards-zht.json`，卡圖存在 `data/cache/images/zht/`，每 15 張牌查一次，查過的不會再查。
+- 回放頁詳細資料的「機翻」按鈕：用瀏覽器內建的翻譯（Chrome 138 以上的桌面版，離線、免費）把沒有官方譯名的卡名、類別行和規則敘述翻成中文。按鈕影響整個網頁（牌桌上的牌名也會換），設定裡可以選擇是否預設開啟。第一次要下載翻譯模型（按「機翻」或設定頁的「下載翻譯模型」）。Claude 桌面版的內建瀏覽器不能用這個功能。
+- 詞彙表把特定用語固定成官方譯法（例如 Flying → 飛行）：`英文 = 繁中` 在翻譯前先把英文換成中文，整行都是詞彙時（例如 `Flying, vigilance`）直接用詞彙表翻、不送機翻；`錯 => 對` 在翻譯後修正。內建的預設詞彙表在 `src/mtgsim/viewer/static/glossary-zht.txt`（從 Scryfall 的繁中印刷整理），在設定頁修改後存成 `data/glossary-zht.txt`。翻譯結果存在瀏覽器裡，改詞彙表後會自動重翻受影響的句子。
 
 ## 對局分析
 
@@ -267,9 +273,9 @@ uv run mtgsim analyze results/forge-20261210-211013
 
 基本數據分析是程式算的；把統計「詮釋」成輸贏原因、每張牌的評價和換牌建議，交給 LLM：
 
-- **網頁**：「分析」頁最下方的「AI 分析報告」選一組 LLM（跟「LLM 設定」頁共用，可以用本機 Ollama 模型或 Claude API），按「產生 AI 報告」。報告存成該結果的 `analysis/ai-report.md`，寫作過程會即時顯示。
+- **網頁**：「分析」頁最下方的「AI 分析報告」選一組 LLM（跟「設定 → LLM 駕駛」共用，可以用本機 Ollama 模型或 Claude API），按「產生 AI 報告」。報告存成該結果的 `analysis/ai-report.md`，寫作過程會即時顯示。
 - **預設 prompt**：已經內建一份（結論、勝率與信心、怎麼贏怎麼輸、每張牌評價、換牌建議、怎麼驗證、限制，以及解讀陷阱）。展開「Prompt」可以修改，改過的版本會存在 `data/report-settings.json`，按「還原預設 prompt」回到內建版本。統計報告、雙方牌表與卡牌內容、關鍵局紀錄會自動接在 prompt 後面。
-- **本機模型的長度限制**：Context 至少用 16K。放不下時關鍵局只送開頭和結尾，頁面會說明截斷了哪些；想讓模型看更多就到「LLM 設定」調大 Context 長度（需要更多顯示卡記憶體）。Claude API 不會截斷，但會計費。
+- **本機模型的長度限制**：Context 至少用 16K。放不下時關鍵局只送開頭和結尾，頁面會說明截斷了哪些；想讓模型看更多就到「設定 → LLM 駕駛」調大 Context 長度（需要更多顯示卡記憶體）。Claude API 不會截斷，但會計費。
 
 #### 用 Claude Code 寫
 
@@ -288,11 +294,11 @@ uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.
 uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot forge --keep-prompts
 ```
 
-網頁 viewer 也可以用：對打頁每一方都能選「Forge AI」或一組 LLM 設定（兩邊都選就是 LLM 對 LLM），LLM 設定在「LLM 設定」分頁新增、調整和測試，存在 `data/pilot-settings.json`。
+網頁 viewer 也可以用：對打頁每一方都能選「Forge AI」或一組 LLM 設定（兩邊都選就是 LLM 對 LLM），LLM 設定在「設定 → LLM 駕駛」新增、調整和測試，存在 `data/pilot-settings.json`。
 
 **停點**：拿到優先權時什麼時候要問 LLM。每組 LLM 設定都有一個停點拉桿：精簡（預設，只問主要階段、阻擋之後、對手回合結束、回應對手的咒語）、加強（再加上戰鬥前後和對手的維持步驟）、完整（每次拿到優先權都問）。停點越多，能用到的瞬間時機越多，但決策次數越多、越慢。CLI 用 `--stops minimal|standard|full`。詳細見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 4 節。
 
-**Claude Code 駕駛（skill 模式，選用）**：不用 API key，也不用顯示卡，由開著的 Claude Code 親自答題。網頁的「LLM 設定」新增「Claude Code（skill）」，或 CLI 用 `--pilot skill`，開局後在 Claude Code 說「用 mtg-pilot skill 駕駛」。題目和答案透過 `data/pilot-queue/` 的檔案交換（`mtgsim pilot-wait`／`mtgsim pilot-answer`），沒人答的題目逾時後交給 Forge AI。
+**Claude Code 駕駛（skill 模式，選用）**：不用 API key，也不用顯示卡，由開著的 Claude Code 親自答題。網頁的「設定 → LLM 駕駛」新增「Claude Code（skill）」，或 CLI 用 `--pilot skill`，開局後在 Claude Code 說「用 mtg-pilot skill 駕駛」。題目和答案透過 `data/pilot-queue/` 的檔案交換（`mtgsim pilot-wait`／`mtgsim pilot-answer`），沒人答的題目逾時後交給 Forge AI。
 
 Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第一次執行會用 `javac` 編譯 `tools/agent-pilot/`。結果寫到 `results/pilot-*/`：`decisions.jsonl`（每次決策的選擇與理由）、`game-*.log`、`summary.json`。
 
@@ -312,6 +318,7 @@ uv run mtgsim export results/replay-20261211-000214-23331f92
 src/mtgsim/
   deck.py       牌表讀寫（.dck／Arena／MTGO）
   scryfall.py   Scryfall 卡牌資料與快取
+  printed.py    官方繁中印刷的卡名、敘述與卡圖網址（卡片語言用）
   cards.py      把卡牌資料轉成模擬用的模型
   mana.py       法術力費用解析與支付（二分圖匹配）
   goldfish.py   抽牌模擬
