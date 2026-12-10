@@ -1,0 +1,288 @@
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import forge.GuiDesktop;
+import forge.LobbyPlayer;
+import forge.deck.Deck;
+import forge.deck.io.DeckSerializer;
+import forge.game.Game;
+import forge.game.GameEntity;
+import forge.game.GameLogEntry;
+import forge.game.GameRules;
+import forge.game.GameType;
+import forge.game.Match;
+import forge.game.card.Card;
+import forge.game.card.CounterType;
+import forge.game.combat.Combat;
+import forge.game.phase.PhaseHandler;
+import forge.game.player.Player;
+import forge.game.player.RegisteredPlayer;
+import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.zone.ZoneType;
+import forge.gui.GuiBase;
+import forge.model.FModel;
+import forge.player.GamePlayerUtil;
+
+import java.io.File;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Observable;
+import java.util.Observer;
+import java.util.zip.GZIPOutputStream;
+
+/**
+ * 跑 Forge AI 對 AI 對局，每一筆 GameLog 紀錄都附上完整盤面快照，輸出回放 JSON。
+ *
+ * 用法（工作目錄必須是 Forge 安裝資料夾，才會讀到 forge.profile.properties）：
+ *   java -cp forge-gui-desktop-...jar;tools/forge-events/build ReplayRecorder \
+ *        --out out_dir --games N [--seed S] [--timeout SEC] deckA.dck deckB.dck
+ *
+ * 每局寫一個 game-XXX.json.gz（schema 見 docs/replay-schema.md），並在 stdout 印一行
+ * REPLAY<TAB>局號<TAB>檔名<TAB>勝方座位或-<TAB>回合數<TAB>毫秒<TAB>步數。
+ */
+public class ReplayRecorder {
+    static final ZoneType[] ZONES = {ZoneType.Hand, ZoneType.Battlefield, ZoneType.Graveyard,
+            ZoneType.Exile, ZoneType.Command};
+
+    public static void main(String[] args) throws Exception {
+        String out = "replays";
+        int games = 1;
+        Long seed = null;
+        int timeout = 120;
+        List<String> decks = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            switch (args[i]) {
+                case "--out" -> out = args[++i];
+                case "--games" -> games = Integer.parseInt(args[++i]);
+                case "--seed" -> seed = Long.parseLong(args[++i]);
+                case "--timeout" -> timeout = Integer.parseInt(args[++i]);
+                default -> decks.add(args[i]);
+            }
+        }
+        if (decks.size() != 2) {
+            System.err.println("需要剛好兩副 .dck 牌組");
+            System.exit(2);
+        }
+        System.setProperty("java.awt.headless", "true");
+        GuiBase.setInterface(new GuiDesktop());
+        FModel.initialize(null, null);
+        if (seed != null) forge.util.MyRandom.setRandom(new java.util.Random(seed));
+
+        Files.createDirectories(Path.of(out));
+        List<Deck> loaded = new ArrayList<>();
+        for (String d : decks) {
+            Deck deck = DeckSerializer.fromFile(new File(d));
+            if (deck == null) throw new IllegalArgumentException("讀不到牌組 " + d);
+            loaded.add(deck);
+        }
+        for (int g = 0; g < games; g++) {
+            List<RegisteredPlayer> players = new ArrayList<>();
+            for (int i = 0; i < loaded.size(); i++) {
+                RegisteredPlayer rp = new RegisteredPlayer(loaded.get(i));
+                LobbyPlayer lp = GamePlayerUtil.createAiPlayer("Ai(" + (i + 1) + ")-" + loaded.get(i).getName(), i);
+                rp.setPlayer(lp);
+                players.add(rp);
+            }
+            GameRules rules = new GameRules(GameType.Constructed);
+            rules.setAppliedVariants(EnumSet.of(GameType.Constructed));
+            rules.setGamesPerMatch(1);
+            Match match = new Match(rules, players, "Replay");
+            Game game = match.createGame();
+            Recorder rec = new Recorder(game, loaded);
+            game.getGameLog().addObserver(rec);
+            game.setNoGUIUser();
+            long t0 = System.currentTimeMillis();
+            Thread th = new Thread(() -> {
+                try {
+                    match.startGame(game);
+                } catch (Throwable t) {
+                    rec.error = t.toString();
+                    t.printStackTrace();
+                }
+            });
+            th.setDaemon(true);
+            th.start();
+            th.join(timeout * 1000L);
+            if (th.isAlive()) {
+                rec.timedOut = true;
+                try {
+                    game.setGameOver(forge.game.GameEndReason.Draw);
+                } catch (Throwable ignored) {
+                }
+                th.join(5000);
+            }
+            long ms = System.currentTimeMillis() - t0;
+            Path file = Path.of(out, String.format("game-%03d.json.gz", g));
+            try (Writer w = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(file)),
+                    StandardCharsets.UTF_8)) {
+                rec.write(w, ms, g, seed);
+            }
+            Integer win = rec.winnerSeat();
+            // 給 Python 端解析的進度行
+            System.out.println("REPLAY\t" + g + "\t" + file.getFileName() + "\t" + (win == null ? "-" : win)
+                    + "\t" + game.getPhaseHandler().getTurn() + "\t" + ms + "\t" + rec.steps.size());
+            System.out.flush();
+        }
+        System.exit(0);
+    }
+
+    static class Recorder implements Observer {
+        final Game game;
+        final List<Deck> decks;
+        final List<Map<String, Object>> steps = new ArrayList<>();
+        boolean timedOut = false;
+        String error = null;
+        int seenLog = 0;
+
+        final List<Player> seats;
+
+        Recorder(Game game, List<Deck> decks) {
+            this.game = game;
+            this.decks = decks;
+            // 輸掉的玩家會從 getPlayers() 移除，所以座位要在開局時固定下來
+            this.seats = new ArrayList<>(game.getPlayers());
+        }
+
+        @Override
+        public void update(Observable o, Object arg) {
+            // GameLog 每 add 一筆就通知一次；getAllEntries 是舊到新。
+        // 在通知當下拍盤面快照，所以每一步的盤面就是「這一筆 log 發生時」的狀態。
+            List<GameLogEntry> all = game.getGameLog().getAllEntries();
+            int n = all.size();
+            for (int i = seenLog; i < n; i++) {
+                GameLogEntry e = all.get(i);
+                Map<String, Object> step = new LinkedHashMap<>();
+                step.put("i", steps.size());
+                step.put("kind", e.type().name());
+                step.put("text", e.message());
+                step.put("state", snapshot());
+                steps.add(step);
+            }
+            seenLog = n;
+        }
+
+        Integer winnerSeat() {
+            if (game.getOutcome() == null || game.getOutcome().isDraw()) return null;
+            String name = game.getOutcome().getWinningLobbyPlayer().getName();
+            for (Player p : seats) if (p.getName().equals(name)) return seat(p);
+            return null;
+        }
+
+        Map<String, Object> snapshot() {
+            Map<String, Object> s = new LinkedHashMap<>();
+            PhaseHandler ph = game.getPhaseHandler();
+            s.put("turn", ph.getTurn());
+            s.put("active", ph.getPlayerTurn() == null ? null : seat(ph.getPlayerTurn()));
+            s.put("phase", ph.getPhase() == null ? null : ph.getPhase().name());
+            List<Map<String, Object>> ps = new ArrayList<>();
+            for (Player p : seats) {
+                Map<String, Object> pm = new LinkedHashMap<>();
+                pm.put("seat", seat(p));
+                pm.put("life", p.getLife());
+                pm.put("poison", p.getPoisonCounters());
+                pm.put("library", p.getCardsIn(ZoneType.Library).size());
+                Map<String, Object> zones = new LinkedHashMap<>();
+                for (ZoneType z : ZONES) {
+                    List<Map<String, Object>> cs = new ArrayList<>();
+                    for (Card c : p.getCardsIn(z)) cs.add(card(c, z == ZoneType.Battlefield));
+                    zones.put(z.name().toLowerCase(), cs);
+                }
+                pm.put("zones", zones);
+                ps.add(pm);
+            }
+            s.put("players", ps);
+            List<Map<String, Object>> stack = new ArrayList<>();
+            for (SpellAbilityStackInstance si : game.getStack()) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                Card src = si.getSourceCard();
+                m.put("source", src == null ? null : src.getId());
+                m.put("name", src == null ? null : src.getName());
+                m.put("controller", si.getActivatingPlayer() == null ? null : seat(si.getActivatingPlayer()));
+                m.put("text", si.getStackDescription());
+                stack.add(m);
+            }
+            s.put("stack", stack);
+            Combat combat = ph.getCombat();
+            if (combat != null) {
+                List<Map<String, Object>> atk = new ArrayList<>();
+                for (Card a : combat.getAttackers()) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("attacker", a.getId());
+                    GameEntity def = combat.getDefenderByAttacker(a);
+                    m.put("defender", def instanceof Player dp ? "p" + seat(dp) : def instanceof Card dc ? dc.getId() : null);
+                    List<Integer> bl = new ArrayList<>();
+                    for (Card b : combat.getBlockers(a)) bl.add(b.getId());
+                    m.put("blockers", bl);
+                    atk.add(m);
+                }
+                s.put("combat", atk);
+            }
+            return s;
+        }
+
+        int seat(Player p) {
+            return seats.indexOf(p);
+        }
+
+        Map<String, Object> card(Card c, boolean onBattlefield) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", c.getId());
+            m.put("name", c.isFaceDown() ? null : c.getName());
+            if (c.isTapped()) m.put("tapped", true);
+            if (c.isToken()) m.put("token", true);
+            if (c.isFaceDown()) m.put("faceDown", true);
+            if (c.isCreature()) {
+                m.put("power", c.getNetPower());
+                m.put("toughness", c.getNetToughness());
+                if (c.getDamage() > 0) m.put("damage", c.getDamage());
+                if (onBattlefield && c.isSick()) m.put("sick", true);
+            }
+            if (c.getOwner() != c.getController()) m.put("controller", seat(c.getController()));
+            Card att = c.getAttachedTo();
+            if (att != null) m.put("attachedTo", att.getId());
+            var counters = c.getCounters();
+            if (counters != null && !counters.isEmpty()) {
+                Map<String, Integer> cm = new LinkedHashMap<>();
+                for (CounterType k : counters.elementSet()) cm.put(k.toString(), counters.count(k));
+                m.put("counters", cm);
+            }
+            return m;
+        }
+
+        void write(Writer w, long ms, int index, Long seed) {
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("schema", "mtgsim-replay/1");
+            root.put("source", "forge-events");
+            root.put("approximate", false);
+            root.put("game", index);
+            root.put("seed", seed);
+            List<Map<String, Object>> players = new ArrayList<>();
+            for (Player p : seats) {
+                Map<String, Object> pm = new LinkedHashMap<>();
+                pm.put("seat", seat(p));
+                pm.put("name", p.getName());
+                pm.put("deck", decks.get(seat(p)).getName());
+                players.add(pm);
+            }
+            root.put("players", players);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("winner", winnerSeat());
+            result.put("turns", game.getPhaseHandler().getTurn());
+            result.put("ms", ms);
+            result.put("timedOut", timedOut);
+            result.put("error", error);
+            root.put("result", result);
+            root.put("steps", steps);
+            Gson gson = new GsonBuilder().serializeNulls().create();
+            gson.toJson(root, w);
+        }
+    }
+}

@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .cards import forge_name
-from .deck import parse_deck, to_dck_text
+from .deck import Deck, parse_deck, to_dck_text
 from .scryfall import CardDB, norm
 from .stats import wilson
 
@@ -161,6 +161,19 @@ def check_deck(names: list[str], index: dict[str, list[str]]) -> tuple[list[str]
     return missing, ai_weak
 
 
+MIN_DECK_SIZE = 40  # 構築 60 張、限制賽 40 張；低於 40 張一定是牌表沒貼好
+
+
+def deck_size_problem(deck: Deck) -> str | None:
+    """主牌（含指揮官）張數不合理時回傳原因；空牌組會讓 Forge 開局就判負，勝率全部失真。"""
+    total = deck.main_count + sum(e.count for e in deck.commander)
+    if total == 0:
+        return "沒有任何主牌（檔案是空的，或牌表沒有 Deck 段落）"
+    if total < MIN_DECK_SIZE:
+        return f"主牌只有 {total} 張（至少要 {MIN_DECK_SIZE} 張）"
+    return None
+
+
 @dataclass
 class Tally:
     wins: int = 0
@@ -242,6 +255,9 @@ def _install_deck(path: Path, env: ForgeEnv, fmt: str, db: CardDB, used: set[str
                   index: dict[str, list[str]]) -> tuple[str, str]:
     """把牌表轉成 Forge 認得的卡名，寫進 forge-user/decks/；回傳（顯示名稱, 檔名）。"""
     deck = parse_deck(path)
+    problem = deck_size_problem(deck)
+    if problem:
+        raise ValueError(f"{path.name}：{problem}")
     db.ensure(e.name for e in deck.main + deck.sideboard + deck.commander)
     missing, ai_weak = check_deck([forge_name(db.get(e.name)) for e in deck.main + deck.commander], index)
     if missing:

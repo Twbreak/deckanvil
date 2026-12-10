@@ -1,0 +1,231 @@
+import gzip
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mtgsim.forge import ForgeEnv
+from mtgsim.scryfall import CardDB, CardNotFound
+from mtgsim.viewer.recorder import parse_progress, recorder_command
+from mtgsim.viewer.runs import list_runs, load_replay
+from mtgsim.viewer.server import create_app
+
+from test_viewer_textlog import LOG
+
+CARDS = {
+    "mountain": {"name": "Mountain", "type_line": "Basic Land — Mountain", "mana_cost": ""},
+    "soul-scar mage": {"name": "Soul-Scar Mage", "type_line": "Creature — Human Wizard", "mana_cost": "{R}",
+                       "oracle_text": "Prowess"},
+    "lightning strike": {"name": "Lightning Strike", "type_line": "Instant", "mana_cost": "{1}{R}",
+                         "oracle_text": "Lightning Strike deals 3 damage to any target."},
+}
+
+ARENA = """About
+Name Test Red
+
+Deck
+20 Mountain
+4 Soul-Scar Mage
+4 Lightning Strike
+
+Sideboard
+2 Lightning Strike
+"""
+
+
+def _replay(seat_winner=0):
+    state = {"turn": 1, "active": 0, "phase": "MAIN1", "players": [], "stack": []}
+    return {"schema": "mtgsim-replay/1", "source": "forge-events", "approximate": False, "game": 0, "seed": 1,
+            "players": [{"seat": 0, "name": "Ai(1)-A", "deck": "A"}, {"seat": 1, "name": "Ai(2)-B", "deck": "B"}],
+            "result": {"winner": seat_winner, "turns": 1, "ms": 10, "timedOut": False, "error": None},
+            "steps": [{"i": 0, "kind": "TURN", "text": "Turn 1 (Ai(1)-A)", "state": state}]}
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    (tmp_path / "decks").mkdir()
+    (tmp_path / "gauntlet").mkdir()
+    (tmp_path / "decks" / "red.txt").write_text(ARENA, encoding="utf-8")
+    rec = tmp_path / "results" / "replay-20261210-120000"
+    (rec / "games").mkdir(parents=True)
+    with gzip.open(rec / "games" / "game-000.json.gz", "wt", encoding="utf-8") as f:
+        json.dump(_replay(), f)
+    (rec / "run.json").write_text(json.dumps({"deck": "A", "opponent": "B", "games": [
+        {"index": 0, "file": "game-000.json.gz", "winner": 0, "turns": 1, "ms": 10, "steps": 1}]}), encoding="utf-8")
+    logs = tmp_path / "results" / "forge-20261210-110000" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "a__vs__b__000.log").write_text(LOG, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def client(project: Path, monkeypatch) -> TestClient:
+    db = CardDB(project / "cards.json")
+    db.cards = dict(CARDS)
+
+    def ensure(names):  # 測試不連網：快取裡沒有就當作 Scryfall 找不到
+        missing = [n for n in names if n not in db]
+        if missing:
+            raise CardNotFound("、".join(missing))
+
+    monkeypatch.setattr(db, "ensure", ensure)
+    env = ForgeEnv(project / "no-forge", project / "forge-user")
+    return TestClient(create_app(project, env, db))
+
+
+def test_list_runs_and_load(project: Path):
+    runs = list_runs(project / "results")
+    assert [r["id"] for r in runs] == ["replay-20261210-120000", "forge-20261210-110000"]
+    rec, log = runs
+    assert rec["kind"] == "replay" and rec["games"] == [{"id": "game-000", "winner": 0, "turns": 1, "steps": 1}]
+    assert log["kind"] == "forge-log" and [g["id"] for g in log["games"]] == ["a__vs__b__000.0", "a__vs__b__000.1"]
+    assert load_replay(project / "results", rec["id"], "game-000")["source"] == "forge-events"
+    assert load_replay(project / "results", log["id"], "a__vs__b__000.0")["source"] == "forge-log"
+    for bad_run, bad_game in [("..", "game-000"), (rec["id"], "../run"), (rec["id"], "game-999"), (log["id"], "a__vs__b__000.5")]:
+        with pytest.raises(FileNotFoundError):
+            load_replay(project / "results", bad_run, bad_game)
+
+
+def test_api_runs_replay_cards(client: TestClient):
+    runs = client.get("/api/runs").json()
+    assert len(runs) == 2
+    r = client.get("/api/replay/forge-20261210-110000/a__vs__b__000.0")
+    assert r.status_code == 200 and r.json()["approximate"] is True
+    assert client.get("/api/replay/forge-20261210-110000/nope.0").status_code == 404
+    cards = client.post("/api/cards", json=["Soul-Scar Mage", "Human Token"]).json()
+    assert cards["Soul-Scar Mage"]["oracle_text"] == "Prowess" and cards["Human Token"] is None
+
+
+def test_api_decks_check_and_save(client: TestClient, project: Path):
+    decks = client.get("/api/decks").json()
+    assert decks == [{"path": "decks/red.txt", "folder": "decks", "name": "Test Red", "main": 28, "side": 2,
+                      "problem": "主牌只有 28 張（至少要 40 張）"}]
+    assert client.get("/api/decks/decks/red.txt").json()["text"] == ARENA
+
+    ok = client.post("/api/decks/check", json={"text": ARENA}).json()
+    assert ok == {"name": "Test Red", "main": 28, "side": 2, "unknown": [], "problem": "主牌只有 28 張（至少要 40 張）",
+                  "forge_checked": False, "forge_missing": [], "ai_weak": []}
+    bad = client.post("/api/decks/check", json={"text": ARENA + "1 Not A Real Card\n"}).json()
+    assert bad["unknown"] == ["Not A Real Card"]
+    assert client.post("/api/decks/check", json={"text": "hello"}).status_code == 400
+
+    saved = client.post("/api/decks", json={"text": ARENA, "folder": "gauntlet"}).json()
+    assert saved["path"] == "gauntlet/Test Red.txt"
+    assert (project / "gauntlet" / "Test Red.txt").read_text(encoding="utf-8") == ARENA
+    assert client.post("/api/decks", json={"text": ARENA, "folder": "gauntlet"}).status_code == 409
+    assert client.post("/api/decks", json={"text": ARENA, "folder": "gauntlet", "overwrite": True}).status_code == 200
+    assert client.post("/api/decks", json={"text": ARENA, "folder": "../x"}).status_code == 400
+    assert client.post("/api/decks", json={"text": ARENA, "filename": "../../evil"}).json()["path"] == "decks/evil.txt"
+
+
+def test_api_battle_rejects_unknown_deck(client: TestClient):
+    r = client.post("/api/battles", json={"mine": "decks/red.txt", "opponent": "../secret.txt", "games": 1})
+    assert r.status_code == 404
+    assert client.post("/api/battles", json={"mine": "decks/red.txt", "opponent": "decks/red.txt", "games": 0}).status_code == 422
+
+
+def test_home_page(client: TestClient):
+    r = client.get("/")
+    assert r.status_code == 200 and "mtgsim" in r.text
+    assert client.get("/static/app.js").status_code == 200
+
+
+def test_recorder_progress_and_command(tmp_path: Path):
+    g = parse_progress("REPLAY\t2\tgame-002.json.gz\t-\t17\t1500\t420\n")
+    assert (g.index, g.file, g.winner, g.turns, g.ms, g.steps) == (2, "game-002.json.gz", None, 17, 1500, 420)
+    assert parse_progress("REPLAY\t0\tgame-000.json.gz\t1\t9\t800\t200").winner == 1
+    assert parse_progress("Read cards: 864 files") is None
+
+    forge = tmp_path / "forge"
+    forge.mkdir()
+    (forge / "forge-gui-desktop-2.0.16-jar-with-dependencies.jar").write_bytes(b"")
+    env = ForgeEnv(forge, tmp_path / "user")
+    cmd = recorder_command(env, tmp_path / "classes", ("a.dck", "b.dck"), tmp_path / "out", 3, 7, 60)
+    assert cmd[cmd.index("--games") + 1] == "3" and cmd[cmd.index("--seed") + 1] == "7"
+    assert "ReplayRecorder" in cmd and cmd[-1].endswith("b.dck")
+
+
+FULL = ARENA.replace("20 Mountain", "52 Mountain")
+
+
+def test_empty_deck_is_flagged_and_rejected(client: TestClient, project: Path):
+    # 實際踩到的狀況：gauntlet 裡有一個 0 位元組的牌組檔，對手開局就因為抽不到牌判負
+    (project / "gauntlet" / "Name Azorius Control-Nov 13, 2026 .txt").write_text("", encoding="utf-8")
+    (project / "decks" / "red.txt").write_text(FULL, encoding="utf-8")
+    decks = {d["path"]: d for d in client.get("/api/decks").json()}
+    assert decks["decks/red.txt"]["problem"] is None
+    empty = decks["gauntlet/Name Azorius Control-Nov 13, 2026 .txt"]
+    assert empty["main"] == 0 and "沒有任何主牌" in empty["problem"]
+
+    r = client.post("/api/battles", json={"mine": "decks/red.txt",
+                                          "opponent": "gauntlet/Name Azorius Control-Nov 13, 2026 .txt", "games": 1})
+    assert r.status_code == 400 and "沒有任何主牌" in r.json()["detail"]
+    assert client.post("/api/decks/check", json={"text": FULL}).json()["problem"] is None
+
+
+def test_save_never_writes_empty_or_odd_filenames(client: TestClient, project: Path):
+    # 使用者的空檔「Name Azorius Control-Nov 13, 2026 .txt」不是 viewer 產生的：
+    # viewer 存檔一定有主牌、檔名會去掉前後空白，而且 Arena 的 Name 行只會變成牌組名稱
+    before = set((project / "gauntlet").iterdir())
+    for text in ["", "About\nName Azorius Control-Nov 13, 2026\n", "Sideboard\n2 Lightning Strike\n"]:
+        assert client.post("/api/decks", json={"text": text, "folder": "gauntlet"}).status_code == 400
+    assert set((project / "gauntlet").iterdir()) == before
+
+    arena = "About\nName Azorius Control-Nov 13, 2026\n\nDeck\n60 Mountain\n"
+    r = client.post("/api/decks", json={"text": arena, "folder": "gauntlet"}).json()
+    assert r == {"path": "gauntlet/Azorius Control-Nov 13, 2026.txt", "name": "Azorius Control-Nov 13, 2026"}
+    assert (project / r["path"]).read_text(encoding="utf-8") == arena
+    r = client.post("/api/decks", json={"text": arena, "folder": "gauntlet", "filename": "  spaced name  "}).json()
+    assert r["path"] == "gauntlet/spaced name.txt"
+
+
+def test_battle_without_seed_gets_a_recorded_seed(client: TestClient, project: Path, monkeypatch):
+    # 沒填種子時伺服器挑一個並回報，使用者才能重跑出同樣的結果
+    from mtgsim.viewer import recorder
+
+    full = ARENA.replace("20 Mountain", "52 Mountain")
+    (project / "decks" / "red.txt").write_text(full, encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(recorder, "record_games", lambda *a, **k: seen.append(k["seed"]) or (_ for _ in ()).throw(RuntimeError("stop")))
+    body = {"mine": "decks/red.txt", "opponent": "decks/red.txt", "games": 1}
+    job = client.post("/api/battles", json=body).json()
+    assert isinstance(job["seed"], int) and job["seed"] > 0
+    assert client.post("/api/battles", json={**body, "seed": 42}).json()["seed"] == 42
+    import time
+    for _ in range(50):
+        if len(seen) == 2:
+            break
+        time.sleep(0.02)
+    assert sorted(seen) == sorted([job["seed"], 42])
+
+
+def test_pages_are_always_revalidated(client: TestClient):
+    # 更新 viewer 後，瀏覽器不能沿用舊的 app.js／logtext.js
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    static = client.get("/static/app.js")
+    assert static.status_code == 200
+    assert static.headers["cache-control"] == "no-cache"
+    assert client.get("/static/logtext.js").headers["cache-control"] == "no-cache"
+    assert client.get("/api/runs").headers["cache-control"] == "no-store"
+
+
+def test_card_image_is_cached_locally(client: TestClient, project: Path, monkeypatch):
+    import io
+    import urllib.request
+
+    calls = []
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        return io.BytesIO(b"\xff\xd8fake-jpeg")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    for _ in range(2):
+        r = client.get("/api/card-image", params={"name": "Lightning Strike", "version": "art_crop"})
+        assert r.status_code == 200 and r.content == b"\xff\xd8fake-jpeg"
+    assert len(calls) == 1 and "version=art_crop" in calls[0] and "exact=Lightning+Strike" in calls[0]
+    # 卡圖不會變，瀏覽器可以長期快取（不被 API 的 no-store 蓋掉）
+    assert r.headers["cache-control"] == "max-age=604800"
+    assert client.get("/api/card-image", params={"name": "Lightning Strike", "version": "png"}).status_code == 400
+    assert client.get("/api/card-image", params={"name": "No Such Card"}).status_code == 404
