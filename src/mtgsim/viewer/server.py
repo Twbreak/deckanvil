@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from ..cards import forge_name
 from ..deck import parse_deck, parse_deck_text
-from ..forge import ForgeEnv, check_deck, forge_card_index
+from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
 from ..scryfall import CardDB, CardNotFound, norm
 from . import recorder
 from .runs import list_runs, load_replay
@@ -128,7 +128,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 try:
                     deck = parse_deck(f)
                     out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": deck.name,
-                                "main": deck.main_count, "side": sum(e.count for e in deck.sideboard)})
+                                "main": deck.main_count, "side": sum(e.count for e in deck.sideboard),
+                                "problem": deck_size_problem(deck)})
                 except (OSError, UnicodeDecodeError) as e:
                     out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": f.stem, "error": str(e)})
         return out
@@ -162,6 +163,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             "main": deck.main_count,
             "side": sum(e.count for e in deck.sideboard),
             "unknown": unknown,
+            "problem": deck_size_problem(deck),
             "forge_checked": idx is not None,
             "forge_missing": missing,
             "ai_weak": weak,
@@ -201,6 +203,10 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:
         mine, opp = deck_path(body.mine), deck_path(body.opponent)
+        for rel, p in ((body.mine, mine), (body.opponent, opp)):
+            problem = deck_size_problem(parse_deck(p))
+            if problem:
+                raise HTTPException(400, f"{rel}：{problem}，請先到「牌組」頁修正")
         job = Job(uuid.uuid4().hex[:8], body.games)
         with lock:
             jobs[job.id] = job

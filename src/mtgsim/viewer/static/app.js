@@ -522,7 +522,7 @@ async function loadDecks() {
     $("#deck-list").replaceChildren(el("li", { text: "讀不到牌組：" + e.message }));
     return;
   }
-  const opt = (d) => el("option", { value: d.path, text: `${d.name}（${d.path}）` });
+  const opt = (d) => el("option", { value: d.path, text: `${d.problem ? "⚠ " : ""}${d.name}（${d.path}）` });
   const mine = $("#battle-mine");
   const opp = $("#battle-opp");
   const keepMine = mine.value || store("mtgsim.mine");
@@ -539,6 +539,7 @@ async function loadDecks() {
         {},
         el("button", { class: "link", text: d.name, onclick: () => loadDeckText(d.path) }),
         el("span", { class: "muted small", text: ` ${d.path}・主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}` }),
+        d.problem ? el("div", { class: "err small", text: `⚠ ${d.problem}，不能用來對打` }) : null,
       ),
     ),
   );
@@ -562,10 +563,10 @@ $("#deck-check").addEventListener("click", async () => {
   out.replaceChildren(el("p", { class: "muted", text: "檢查中（第一次可能要向 Scryfall 下載卡牌資料）…" }));
   try {
     const r = await api("/api/decks/check", { method: "POST", body: { text: $("#deck-text").value } });
-    const ok = !r.unknown.length && !r.forge_missing.length;
+    const ok = !r.problem && !r.unknown.length && !r.forge_missing.length;
     out.replaceChildren(
       el("p", { class: ok ? "ok" : "warn", text: `${r.name || "（沒有牌組名稱）"}：主牌 ${r.main} 張、備牌 ${r.side} 張` + (ok ? "，可以使用" : "") }),
-      r.main !== 60 && r.main !== 40 ? el("p", { class: "warn", text: `注意：主牌 ${r.main} 張` }) : null,
+      r.problem ? el("p", { class: "err", text: `${r.problem}，不能用來對打` }) : r.main !== 60 && r.main !== 40 ? el("p", { class: "warn", text: `注意：主牌 ${r.main} 張` }) : null,
       resultList("Scryfall 找不到：", r.unknown, "err"),
       r.forge_checked ? resultList("Forge 沒有這些牌（對打會失真）：", r.forge_missing, "err") : el("p", { class: "muted", text: "找不到 Forge，略過 Forge 卡牌檢查" }),
       resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak, "warn"),
