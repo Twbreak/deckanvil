@@ -79,16 +79,18 @@ def _write_decks(results: Path, out: Path) -> list[str]:
         meta = json.loads((results / "run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         meta = {}
+    from .viewer.runs import run_deck_paths  # 優先用結果資料夾裡的牌表副本
+
     names = []
-    for i, src in enumerate((meta.get("deck_files") or [])[:2]):
+    for i, src in enumerate(run_deck_paths(results, meta)):
         name = f"deck{i}.dck"
         try:
-            (out / name).write_text(to_dck_text(parse_deck(Path(src))), encoding="utf-8")
+            if src is None:
+                raise OSError("找不到牌表")
+            (out / name).write_text(to_dck_text(parse_deck(src)), encoding="utf-8")
             names.append(name)
         except (OSError, ValueError):
             names.append("")
-    while len(names) < 2:
-        names.append("")
     return names
 
 

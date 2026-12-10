@@ -28,6 +28,7 @@ from ..export import export_markdown
 from .. import report as ai_report
 from ..pilot import settings as pilot_settings
 from . import recorder
+from .covers import DeckCovers
 from .runs import list_runs, load_replay
 from .runs import _safe as safe_run_dir
 
@@ -310,9 +311,15 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
 
+    covers = DeckCovers(db)
+
     @app.get("/api/runs")
     def runs() -> list[dict]:
-        return list_runs(results)
+        out = list_runs(results, user_dir=env.user_dir)
+        for run in out:  # 牌表路徑換成代表牌和顏色，網頁不需要知道檔案在哪
+            for p in run["pairings"]:
+                p["decks"] = [covers.get(path) for path in p.pop("deck_paths")]
+        return out
 
     @app.get("/api/export/{run}")
     def export(run: str, game: list[str] | None = Query(None)) -> Response:

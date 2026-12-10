@@ -26,11 +26,24 @@
 
 <main>
   <!-- 回放 -->
-  <section id="tab-replay" class="tab active">
+  <section id="tab-replay" class="tab active browsing">
+    <!-- 結果列表：進回放頁先看到這裡，點一張卡片進入回放 -->
+    <div id="run-gallery" class="run-gallery">
+      <div class="rg-bar">
+        <input id="rg-search" type="search" placeholder="搜尋牌組名稱" aria-label="搜尋牌組名稱">
+        <div class="rg-filter" role="group" aria-label="結果種類">
+          <button type="button" data-kind="" aria-pressed="true">全部</button>
+          <button type="button" data-kind="replay" aria-pressed="false" title="對打頁錄的回放，含手牌的完整盤面">完整回放</button>
+          <button type="button" data-kind="forge-log" aria-pressed="false" title="mtgsim forge-sim 的文字 log，盤面是近似重建">文字 log</button>
+        </div>
+        <span id="rg-count" class="muted small"></span>
+      </div>
+      <div id="rg-list" class="rg-list"><p class="empty">讀取中…</p></div>
+    </div>
+
     <aside class="runs">
-      <label class="field">結果
-        <select id="run-select"></select>
-      </label>
+      <button id="back-to-runs" type="button" class="back-link">← 所有結果</button>
+      <div id="run-head" class="run-head"></div>
       <div id="run-summary" class="muted small"></div>
       <div class="export-tools" title="下載一份 Markdown：分析指示、雙方牌表、勝負表、每回合的手牌／戰場／動作，有 LLM 駕駛時含每個決策的理由。可以上傳或貼到任何 AI（ChatGPT、Gemini、claude.ai…）請它分析。">
         <span class="muted small">匯出分析檔</span>

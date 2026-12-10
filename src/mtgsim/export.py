@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from .deck import Deck, parse_deck
-from .viewer.runs import _safe, list_runs, load_decisions, load_replay
+from .viewer.runs import _safe, list_runs, load_decisions, load_replay, run_deck_paths
 
 SKIP_KINDS = {"PHASE", "MANA"}
 SIDE = ["我方", "對手"]
@@ -199,10 +199,11 @@ def export_markdown(results: Path, run_id: str, games: list[str] | None = None,
     out.append(f"- 結果資料夾：`{run_id}`" + (f"，亂數種子 {meta['seed']}" if meta.get("seed") is not None else ""))
     for seat in (0, 1):
         out.append(f"- {SIDE[seat]}：{players[seat] or '?'}（駕駛：{pilots[seat]}）")
-    deck_files = meta.get("deck_files") or []
-    for seat, path in enumerate(deck_files[:2]):
+    for seat, path in enumerate(run_deck_paths(run_dir, meta) if meta else []):
+        if path is None:
+            continue
         try:
-            deck = parse_deck(Path(path))
+            deck = parse_deck(path)
         except (OSError, ValueError):
             continue
         out += ["", f"### {SIDE[seat]}牌表", "", "```", _deck_text(deck), "```"]

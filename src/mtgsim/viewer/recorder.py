@@ -140,6 +140,12 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     used: set[str] = set()
     name_a, file_a = _install_deck(mine, env, "Constructed", db, used, index)
     name_b, file_b = _install_deck(opponent, env, "Constructed", db, used, index)
+    # 留一份這次用的牌表在結果資料夾（跟 forge-sim 一樣）：decks/ 裡的原檔之後可能被改，
+    # 匯出、分析、回放頁的代表牌都要用當時的牌表
+    (out_dir / "decks").mkdir(parents=True, exist_ok=True)
+    snapshots = [f"decks/{seat}-{src.name}" for seat, src in enumerate((mine, opponent))]
+    for src, rel in zip((mine, opponent), snapshots):
+        shutil.copyfile(src, out_dir / rel)
     if seed is None:
         seed = new_seed()
     run = RecordRun(out_dir, name_a, name_b, seed=seed)
@@ -206,6 +212,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         "deck": name_a,
         "opponent": name_b,
         "deck_files": [str(mine), str(opponent)],
+        "deck_snapshots": snapshots,  # 相對於結果資料夾；讀的時候用 runs.run_deck_paths
         "seed": seed,
         "pilots": {str(i): (pilots or {}).get(i, "Forge AI") for i in range(2)},
         "decisions": "decisions.jsonl" if agents else None,

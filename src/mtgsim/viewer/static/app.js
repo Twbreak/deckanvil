@@ -81,6 +81,10 @@ for (const [key, box] of Object.entries(opts)) {
     syncImageOpts();
     renderBoard();
     if (selected) showDetail(selected);
+    if (key === "images") {
+      renderGallery(); // 結果封面跟著換成卡圖／文字
+      if (runId) renderRunHead();
+    }
   });
 }
 
@@ -121,6 +125,8 @@ function shortType(t) {
 // ------------------------------------------------------------------ 回放狀態
 
 let runs = [];
+let runId = null; // 回放畫面目前看的結果
+let pairingIdx = 0; // 這個結果裡的第幾組對戰（forge-sim 一批可以有好幾組）
 let replay = null;
 let step = 0;
 let visible = []; // 目前篩選下看得到的步驟索引
@@ -128,53 +134,326 @@ let playing = null;
 let selected = null; // {card, seat, zone}
 let current = null; // {run, game, number}
 
+const replayTab = $("#tab-replay");
+const browsing = () => replayTab.classList.contains("browsing");
+
+// 讀結果清單。selectId：直接進入那個結果的回放（對打頁、分析頁跳過來時用，局由呼叫的人開）
 async function loadRuns(selectId) {
+  let data;
   try {
-    runs = await api("/api/runs");
+    data = await api("/api/runs");
   } catch (e) {
-    $("#run-summary").textContent = "讀不到結果：" + e.message;
+    $("#rg-list").replaceChildren(el("p", { class: "empty", text: "讀不到結果：" + e.message }));
     return;
   }
-  const sel = $("#run-select");
-  const keep = selectId || sel.value || store("mtgsim.run");
-  sel.replaceChildren(
-    ...runs.map((r) =>
-      el("option", { value: r.id, text: `${r.id}${r.kind === "replay" ? "（完整）" : "（文字 log）"}` }),
+  // 依建立時間排序（資料夾名稱 replay-／forge- 開頭不同，照名稱排會把兩種分開）
+  runs = data.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
+  await loadCardInfo(runs.flatMap((r) => r.pairings.flatMap((p) => p.decks.map((d) => d.cover)))).catch(() => {});
+  if (selectId && runs.some((r) => r.id === selectId)) return enterRun(selectId);
+  if (runId && !runs.some((r) => r.id === runId)) {
+    runId = null; // 結果資料夾被刪掉了
+    replayTab.classList.add("browsing");
+  }
+  renderGallery();
+  if (!browsing()) renderRun();
+}
+
+// ---------- 結果列表
+
+const rgFilter = { q: "", kind: "" };
+
+$("#rg-search").addEventListener("input", (e) => {
+  rgFilter.q = e.target.value;
+  renderGallery();
+});
+document.querySelectorAll(".rg-filter button").forEach((b) =>
+  b.addEventListener("click", () => {
+    rgFilter.kind = b.dataset.kind;
+    document.querySelectorAll(".rg-filter button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    renderGallery();
+  }),
+);
+
+function parseTime(iso) {
+  const d = iso ? new Date(iso) : null; // 沒有時區的 ISO 時間會當成本地時間
+  return d && !isNaN(d) ? d : null;
+}
+
+function dayLabel(iso) {
+  const d = parseTime(iso);
+  if (!d) return "時間不明";
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "今天";
+  if (d.toDateString() === yesterday.toDateString()) return "昨天";
+  const md = `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+  return d.getFullYear() === today.getFullYear() ? md : `${d.getFullYear()} 年 ${md}`;
+}
+
+function timeLabel(iso, withDate = false) {
+  const d = parseTime(iso);
+  if (!d) return "";
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return withDate ? `${d.getMonth() + 1}/${d.getDate()} ${hm}` : hm;
+}
+
+const pairingTitle = (p) => p.players.map((n) => n || "?").join(" vs ");
+
+function recordText(p) {
+  const decided = p.wins + p.losses;
+  const pct = p.games > 1 && decided ? `・勝率 ${Math.round((p.wins / decided) * 100)}%` : "";
+  return `${p.wins} 勝 ${p.losses} 敗${p.draws ? ` ${p.draws} 平` : ""}${pct}`;
+}
+
+function colorsClass(colors) {
+  if (!colors) return "c-colorless";
+  return colors.length > 1 ? "c-multi" : `c-${colors.toLowerCase()}`;
+}
+
+// 一副牌的封面：代表牌的插畫（沒開卡圖時用顏色底＋牌名和費用）；滑鼠停留顯示完整卡圖
+function coverTile(deck, seat) {
+  const name = deck?.cover;
+  const info = name ? cardInfo[name] : null;
+  const tile = el("div", { class: `rc-art seat-${seat ? "opp" : "me"} ${info ? colorClass(info, {}) : colorsClass(deck?.colors)}` });
+  if (info && opts.images.checked) {
+    const img = el("img", { alt: "", loading: "lazy", src: imageUrl(info.name, "art_crop", faceOf(info, name)) });
+    img.addEventListener("error", () => {
+      img.remove();
+      tile.classList.remove("has-img");
+    });
+    tile.classList.add("has-img");
+    tile.append(img);
+  } else if (info) {
+    tile.append(manaCost(info.mana_cost));
+  }
+  tile.append(el("span", { class: "rc-art-name", text: name || "找不到牌表" }));
+  if (info) attachPreview(tile, info, name);
+  return tile;
+}
+
+function deckLabel(p, seat) {
+  const colors = p.decks[seat]?.colors || "";
+  return el(
+    "div",
+    { class: `rc-deck seat-${seat ? "opp" : "me"}` },
+    el("span", { class: "rc-deck-name", text: p.players[seat] || "?", title: p.players[seat] || "" }),
+    colors ? manaCost([...colors].map((c) => `{${c}}`).join("")) : null,
+  );
+}
+
+function wlBar(p) {
+  return el(
+    "div",
+    { class: "rc-wl", "aria-hidden": "true" },
+    el("span", { class: "w", style: `flex-grow:${p.wins}` }),
+    el("span", { class: "d", style: `flex-grow:${p.draws}` }),
+    el("span", { class: "l", style: `flex-grow:${p.losses}` }),
+  );
+}
+
+function runTags(run) {
+  const tags = [
+    run.kind === "replay"
+      ? el("span", { class: "rc-tag ok", text: "完整回放", title: "對打頁錄的回放，含手牌的完整盤面" })
+      : el("span", { class: "rc-tag warn", text: "文字 log", title: "mtgsim forge-sim 的文字 log，盤面是近似重建" }),
+  ];
+  const pilots = run.pilots || [];
+  if (pilots.some((x) => x && x !== "Forge AI")) {
+    const short = pilots.map((x) => (x === "Forge AI" ? "Forge AI" : "LLM")).join(" 對 ");
+    tags.push(el("span", { class: "rc-tag llm", text: short, title: `我方駕駛：${pilots[0]}\n對手駕駛：${pilots[1]}` }));
+  }
+  if (run.pairings.length > 1) tags.push(el("span", { class: "rc-tag", text: `同一批 ${run.pairings.length} 組對戰` }));
+  if (run.cancelled) tags.push(el("span", { class: "rc-tag", text: "中途停止" }));
+  return el("div", { class: "rc-tags" }, ...tags);
+}
+
+function runCard({ run, p, i }) {
+  const open = () => enterRun(run.id, i, true);
+  return el(
+    "div",
+    {
+      class: `rc${run.id === store("mtgsim.run") ? " last" : ""}`,
+      role: "button",
+      tabindex: 0,
+      "data-run": run.id,
+      "aria-label": `${pairingTitle(p)}，${recordText(p)}，${dayLabel(run.created)} ${timeLabel(run.created)}`,
+      onclick: open,
+      onkeydown: (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      },
+    },
+    el("div", { class: "rc-cover" }, coverTile(p.decks[0], 0), coverTile(p.decks[1], 1), el("span", { class: "rc-vs", text: "vs" })),
+    el(
+      "div",
+      { class: "rc-body" },
+      el("div", { class: "rc-names" }, deckLabel(p, 0), deckLabel(p, 1)),
+      wlBar(p),
+      el(
+        "div",
+        { class: "rc-meta" },
+        el("span", { class: "rc-record", text: recordText(p) }),
+        el("span", { class: "muted", text: [timeLabel(run.created), `${p.games} 局`].filter(Boolean).join("・"), title: run.id }),
+      ),
+      runTags(run),
     ),
   );
-  if (!runs.length) {
-    $("#run-summary").textContent = "results/ 裡還沒有對局結果。到「對打」頁跑幾局吧。";
-    $("#game-list").replaceChildren();
+}
+
+function renderGallery(scrollToLast = false) {
+  const list = $("#rg-list");
+  const total = runs.reduce((n, r) => n + r.pairings.length, 0);
+  if (!total) {
+    $("#rg-count").textContent = "";
+    list.replaceChildren(
+      el(
+        "div",
+        { class: "rg-empty" },
+        el("p", { text: "results/ 裡還沒有對局結果。" }),
+        el("button", { type: "button", class: "primary", text: "到「對打」頁跑幾局", onclick: () => showTab("battle") }),
+      ),
+    );
     return;
   }
-  if (keep && runs.some((r) => r.id === keep)) sel.value = keep;
-  renderRun();
+  const q = rgFilter.q.trim().toLowerCase();
+  const items = [];
+  for (const run of runs) {
+    if (rgFilter.kind && run.kind !== rgFilter.kind) continue;
+    run.pairings.forEach((p, i) => {
+      if (!q || `${p.players.join(" ")} ${run.id}`.toLowerCase().includes(q)) items.push({ run, p, i });
+    });
+  }
+  $("#rg-count").textContent = items.length === total ? `${total} 組對戰` : `${items.length}／${total} 組對戰`;
+  if (!items.length) {
+    list.replaceChildren(el("p", { class: "empty", text: "沒有符合的結果。" }));
+    return;
+  }
+  const days = [];
+  for (const it of items) {
+    const day = dayLabel(it.run.created);
+    if (days.at(-1)?.day !== day) days.push({ day, items: [] });
+    days.at(-1).items.push(it);
+  }
+  list.replaceChildren(
+    ...days.map((d) =>
+      el("section", { class: "rg-day" }, el("h3", { class: "rg-day-title", text: d.day }), el("div", { class: "rg-grid" }, ...d.items.map(runCard))),
+    ),
+  );
+  if (scrollToLast) list.querySelector(".rc.last")?.scrollIntoView({ block: "nearest" });
 }
-$("#run-select").addEventListener("change", () => {
-  store("mtgsim.run", $("#run-select").value);
+
+// ---------- 進入／離開一個結果
+
+function clearReplay() {
+  stop();
+  replay = null;
+  current = null;
+  selected = null;
+  $("#export-game").disabled = true;
+  $("#approx-banner").hidden = true;
+  $("#board").replaceChildren(el("p", { class: "empty", text: "從左邊選一局開始回放。" }));
+  $("#log").replaceChildren();
+  $("#slider").max = 0;
+  $("#step-label").textContent = "0 / 0";
+  $("#detail").replaceChildren(el("p", { class: "muted small", text: "點一張牌看詳細資料。" }));
+}
+
+function gameInPairing(run, p, gameId) {
+  const g = run.games.find((x) => x.id === gameId);
+  return !!g && (g.players || run.players || []).join("\n") === p.players.join("\n");
+}
+
+// idx：從結果列表點的是第幾組對戰；openFirst：沒有在看這組的局就開第一局
+function enterRun(id, idx = null, openFirst = false) {
+  const run = runs.find((r) => r.id === id);
+  if (!run) return;
+  if (runId !== id) clearReplay();
+  runId = id;
+  pairingIdx = idx ?? (pairingIdx < run.pairings.length ? pairingIdx : 0);
+  store("mtgsim.run", id);
+  hidePreview();
+  replayTab.classList.remove("browsing");
   renderRun();
-});
+  const p = run.pairings[pairingIdx];
+  if (!p) return;
+  if (openFirst && p.first && !(current?.run === id && gameInPairing(run, p, current.game))) openGame(id, p.first);
+  scrollToPairing(p);
+}
+
+function scrollToPairing(p) {
+  if (!p?.first) return;
+  const li = document.querySelector(`#game-list .game[data-id="${CSS.escape(p.first)}"]`);
+  (li?.previousElementSibling?.classList.contains("matchup") ? li.previousElementSibling : li)?.scrollIntoView({ block: "start" });
+}
+
+function backToRuns() {
+  stop();
+  hidePreview();
+  replayTab.classList.add("browsing");
+  renderGallery(true);
+  loadRuns(); // 順便讀新的結果（例如對打頁剛跑完的）
+}
+$("#back-to-runs").addEventListener("click", backToRuns);
+
+// 回放畫面左欄上方：這個結果的封面、牌組、勝負
+function renderRunHead() {
+  const run = runs.find((r) => r.id === runId);
+  if (!run) return;
+  const p = run.pairings[pairingIdx] || run.pairings[0];
+  const head = $("#run-head");
+  if (!p) {
+    head.replaceChildren(el("div", { class: "muted small", text: run.id }));
+    return;
+  }
+  head.replaceChildren(
+    el("div", { class: "rh-cover" }, coverTile(p.decks[0], 0), coverTile(p.decks[1], 1)),
+    el("div", { class: "rh-names" }, deckLabel(p, 0), el("span", { class: "rh-vs muted", text: "vs" }), deckLabel(p, 1)),
+    wlBar(p),
+    el("div", { class: "rh-record", text: recordText(p) }),
+    el("div", { class: "muted small", text: [timeLabel(run.created, true), `${p.games} 局`].filter(Boolean).join("・") }),
+    runTags(run),
+    el("div", { class: "rh-id muted small", text: run.id, title: "結果資料夾（results/ 底下）" }),
+  );
+}
 
 function renderRun() {
-  const run = runs.find((r) => r.id === $("#run-select").value);
+  const run = runs.find((r) => r.id === runId);
   if (!run) return;
+  renderRunHead();
   const sum = $("#run-summary");
   sum.replaceChildren();
-  for (const m of run.matchups || []) {
-    sum.append(el("div", { text: `${m.deck} vs ${m.opponent}：${m.wins} 勝 ${m.losses} 敗${m.draws ? ` ${m.draws} 平` : ""}` }));
+  if (run.pairings.length > 1) {
+    sum.append(el("div", { class: "rh-pairs-title", text: `這一批有 ${run.pairings.length} 組對戰` }));
+    run.pairings.forEach((q, i) =>
+      sum.append(
+        el(
+          "button",
+          {
+            type: "button",
+            class: `rh-pair${i === pairingIdx ? " active" : ""}`,
+            onclick: () => enterRun(run.id, i, true),
+          },
+          el("span", { text: pairingTitle(q) }),
+          el("span", { class: "muted", text: recordText(q) }),
+        ),
+      ),
+    );
   }
   if (run.approximate) sum.append(el("div", { class: "warn", text: "文字 log：盤面為近似重建" }));
   const list = $("#game-list");
+  const multi = run.pairings.length > 1; // 只有一組對戰時，上面的標頭已經寫了雙方牌組
   let lastPlayers = "";
   list.replaceChildren(
     ...run.games.flatMap((g, i) => {
       const players = (g.players || run.players || []).join(" vs ");
-      const header = players && players !== lastPlayers ? el("li", { class: "matchup", text: players }) : null;
+      const header = multi && players && players !== lastPlayers ? el("li", { class: "matchup", text: players }) : null;
       lastPlayers = players;
       const res = g.winner === null || g.winner === undefined ? "平手／未知" : g.winner === 0 ? "我方勝" : "對手勝";
       const li = el(
         "li",
-        { class: "game", tabindex: 0, "data-id": g.id },
+        { class: `game${current?.run === run.id && current.game === g.id ? " active" : ""}`, tabindex: 0, "data-id": g.id },
         el("span", { class: "g-no", text: `#${i + 1}` }),
         el("span", { class: `g-res ${g.winner === 0 ? "win" : g.winner === 1 ? "loss" : ""}`, text: res }),
         el("span", { class: "g-meta muted", text: [g.turns ? `${g.turns} 回合` : "", g.steps ? `${g.steps} 步` : ""].filter(Boolean).join("・") }),
@@ -187,16 +466,15 @@ function renderRun() {
   );
 }
 
-function downloadExport(runId, gameId = null) {
+function downloadExport(id, gameId = null) {
   const q = gameId ? `?game=${encodeURIComponent(gameId)}` : "";
-  const a = el("a", { href: `/api/export/${encodeURIComponent(runId)}${q}`, download: "" });
+  const a = el("a", { href: `/api/export/${encodeURIComponent(id)}${q}`, download: "" });
   document.body.append(a);
   a.click();
   a.remove();
 }
 
 $("#export-run").addEventListener("click", () => {
-  const runId = $("#run-select").value;
   if (runId) downloadExport(runId);
 });
 $("#export-game").addEventListener("click", () => {
@@ -346,7 +624,7 @@ $("#btn-next-turn").addEventListener("click", () => moveTurn(1));
 $("#btn-play").addEventListener("click", play);
 $("#slider").addEventListener("input", (e) => goto(visible[Number(e.target.value)]));
 document.addEventListener("keydown", (e) => {
-  if (!$("#tab-replay").classList.contains("active") || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  if (!replayTab.classList.contains("active") || browsing() || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const keys = { ArrowLeft: () => move(-1), ArrowRight: () => move(1), PageUp: () => moveTurn(-1), PageDown: () => moveTurn(1), " ": play, Home: () => goto(visible[0]), End: () => goto(visible[visible.length - 1]) };
   if (keys[e.key]) {
     e.preventDefault();
