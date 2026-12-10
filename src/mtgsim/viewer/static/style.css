@@ -396,4 +396,10 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .pilot-form .skill-only { display: none; }
 .pilot-form.is-skill .skill-only { display: block; }
 .pilot-form.is-skill .not-skill, .pilot-form.is-skill .ollama-only, .pilot-form.is-claude .ollama-only { display: none; }
+.pf-stops input[type="range"] { width: 100%; accent-color: var(--accent); margin: 4px 0 0; }
+.stops-scale { display: flex; justify-content: space-between; font-size: 12px; }
+.stops-scale button { border: 0; background: none; padding: 0 2px; color: var(--muted); }
+.stops-scale button[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
+.stops-points summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.stops-points ul { margin: 4px 0; padding-left: 20px; font-size: 12px; color: var(--text); }
 @media (max-width: 760px) { .pilot-layout { grid-template-columns: 1fr; } }

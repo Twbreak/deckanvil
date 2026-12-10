@@ -28,10 +28,40 @@ def test_profiles_default_and_roundtrip(tmp_path):
     ({"backend": "ollama", "name": "x", "model": ""}, "模型"),
     ({"backend": "ollama", "name": "x", "model": "m", "effort": "huge"}, "思考強度"),
     ({"backend": "ollama", "name": "x", "model": "m", "ollama_host": "ftp://a"}, "http"),
+    ({"backend": "ollama", "name": "x", "model": "m", "stops": "sometimes"}, "停點"),
 ])
 def test_normalize_rejects(bad, msg):
     with pytest.raises(settings.SettingsError, match=msg):
         settings.normalize(bad)
+
+
+def test_stop_levels():
+    # 舊的設定檔沒有 stops 欄位：當成精簡
+    assert settings.normalize({"backend": "ollama", "name": "x", "model": "m"})["stops"] == "minimal"
+    levels = {x["id"]: x["points"] for x in settings.STOP_LEVELS}
+    assert list(levels) == ["minimal", "standard", "full"]
+    # 加強包含精簡的所有停點；完整就是每次都問
+    assert set(levels["minimal"]) < set(levels["standard"])
+    assert levels["full"] == ["all"]
+    # 每個停點都有給網頁顯示的名稱
+    assert all(p in settings.STOP_POINT_LABELS for pts in levels.values() for p in pts)
+    with pytest.raises(settings.SettingsError):
+        settings.stop_points("sometimes")
+
+
+def test_stops_reach_java_args(tmp_path):
+    from mtgsim.pilot.bridge import stop_args
+
+    profile = settings.normalize({"backend": "skill", "name": "x", "stops": "full"})
+    backend = settings.make_backend(profile, root=tmp_path)
+    assert backend.stops == ["all"]
+    plain = Backend()  # 沒設定停點：不傳，Java 端用預設（精簡）
+    assert stop_args({1: backend, 0: plain}) == ["--stops", "1=all"]
+    bridge = PilotBridge({1: backend}, tmp_path, accept_timeout=1)
+    try:
+        assert bridge.java_args()[-2:] == ["--stops", "1=all"]
+    finally:
+        bridge.close()
 
 
 def test_duplicate_names_rejected(tmp_path):

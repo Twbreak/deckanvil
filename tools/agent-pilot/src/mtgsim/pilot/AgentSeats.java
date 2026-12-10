@@ -11,6 +11,7 @@ import forge.player.GamePlayerUtil;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,13 +25,29 @@ import java.util.TreeSet;
 public final class AgentSeats implements AutoCloseable {
     private final Bridge bridge;
     private final Set<Integer> agents;
+    private final Map<Integer, StopPoints> stops;
     private List<Player> seats = new ArrayList<>();
     private final List<LobbyPlayer> lobby = new ArrayList<>();
 
     public AgentSeats(String bridgeAddr, Set<Integer> agents) throws IOException {
+        this(bridgeAddr, agents, Map.of());
+    }
+
+    /** stops：每個座位的停點；沒列到的座位用 StopPoints.DEFAULT。 */
+    public AgentSeats(String bridgeAddr, Set<Integer> agents, Map<Integer, StopPoints> stops) throws IOException {
         int colon = bridgeAddr.lastIndexOf(':');
         this.bridge = new Bridge(bridgeAddr.substring(0, colon), Integer.parseInt(bridgeAddr.substring(colon + 1)));
         this.agents = new TreeSet<>(agents);
+        this.stops = new HashMap<>(stops);
+    }
+
+    /** 解析命令列的 --stops 參數：「座位=停點,停點,...」，例如 0=all 或 1=own:MAIN1,stack:opp。 */
+    public static void parseStopsArg(String arg, Map<Integer, StopPoints> into) {
+        int eq = arg.indexOf('=');
+        if (eq < 0) {
+            throw new IllegalArgumentException("--stops 的格式是 座位=停點,停點,...，收到：" + arg);
+        }
+        into.put(Integer.parseInt(arg.substring(0, eq).trim()), StopPoints.parse(arg.substring(eq + 1)));
     }
 
     public boolean isAgent(int seat) {
@@ -47,7 +64,7 @@ public final class AgentSeats implements AutoCloseable {
     public LobbyPlayer lobbyPlayer(int seat, String deckName) {
         LobbyPlayer lp;
         if (isAgent(seat)) {
-            LobbyPlayerAgent a = new LobbyPlayerAgent("Pilot(" + (seat + 1) + ")-" + deckName, bridge, seats);
+            LobbyPlayerAgent a = new LobbyPlayerAgent("Pilot(" + (seat + 1) + ")-" + deckName, bridge, seats, stops.get(seat));
             a.setAiProfile("Default");
             lp = a;
         } else {

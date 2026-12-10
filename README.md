@@ -274,6 +274,8 @@ uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.
 
 網頁 viewer 也可以用：對打頁每一方都能選「Forge AI」或一組 LLM 設定（兩邊都選就是 LLM 對 LLM），LLM 設定在「LLM 設定」分頁新增、調整和測試，存在 `data/pilot-settings.json`。
 
+**停點**：拿到優先權時什麼時候要問 LLM。每組 LLM 設定都有一個停點拉桿：精簡（預設，只問主要階段、阻擋之後、對手回合結束、回應對手的咒語）、加強（再加上戰鬥前後和對手的維持步驟）、完整（每次拿到優先權都問）。停點越多，能用到的瞬間時機越多，但決策次數越多、越慢。CLI 用 `--stops minimal|standard|full`。詳細見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 4 節。
+
 **Claude Code 駕駛（skill 模式，選用）**：不用 API key，也不用顯示卡，由開著的 Claude Code 親自答題。網頁的「LLM 設定」新增「Claude Code（skill）」，或 CLI 用 `--pilot skill`，開局後在 Claude Code 說「用 mtg-pilot skill 駕駛」。題目和答案透過 `data/pilot-queue/` 的檔案交換（`mtgsim pilot-wait`／`mtgsim pilot-answer`），沒人答的題目逾時後交給 Forge AI。
 
 Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第一次執行會用 `javac` 編譯 `tools/agent-pilot/`。結果寫到 `results/pilot-*/`：`decisions.jsonl`（每次決策的選擇與理由）、`game-*.log`、`summary.json`。

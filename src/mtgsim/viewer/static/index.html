@@ -174,6 +174,17 @@
               <select id="pf-effort"></select>
               <span id="pf-effort-hint" class="hint"></span>
             </label>
+            <div class="field pf-stops">
+              <label for="pf-stops">停點：拿到優先權時，什麼時候要問 LLM</label>
+              <input type="range" id="pf-stops" min="0" max="2" step="1" value="0">
+              <div id="pf-stops-scale" class="stops-scale"></div>
+              <span id="pf-stops-desc" class="hint"></span>
+              <details class="stops-points">
+                <summary>會在這些時點問</summary>
+                <ul id="pf-stops-points"></ul>
+                <p class="hint">不管哪個等級：調度、宣告攻擊、宣告阻擋每次都會問；除了「讓過」沒有其他能做的事時，不會問。</p>
+              </details>
+            </div>
             <label class="field">名稱
               <input id="pf-name" required maxlength="60">
               <span class="hint">對打頁選單裡顯示的名字，預設跟著模型。</span>

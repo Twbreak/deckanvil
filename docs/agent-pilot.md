@@ -107,17 +107,36 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 ## 4. 什麼時候問 LLM（優先權停點）
 
-每個步驟、每次堆疊有東西時，雙方都會拿到優先權。如果每次都問，一局會有好幾百次呼叫。規則如下：
+每個步驟、每次堆疊有東西時，雙方都會拿到優先權。如果每次都問，一局會有好幾百次呼叫，所以先篩過再問。
+停點可以調整：每組 LLM 設定有一個停點等級（網頁「LLM 設定」的拉桿，存在 `data/pilot-settings.json` 的
+`stops` 欄位；CLI 用 `mtgsim pilot --stops`）。
 
-1. **沒有合法動作就不問**：清單裡只剩「讓過」時，直接讓過。
-2. **自己的回合**：在主要階段 1、主要階段 2 問；宣告攻擊時問一次；進入宣告阻擋步驟後（對手已宣告阻擋）再問一次，給戰鬥技巧用。其他步驟不問。
-3. **對手的回合**，有瞬間類動作時只在這幾個點問：
-   - 對手把咒語或異能放上堆疊之後（回應的時機）
-   - 對手宣告阻擋之後（戰鬥技巧）
-   - 對手的結束步驟
-4. **自己的咒語還在堆疊上時**不問（避免回應自己），除非清單裡有不同的動作。
+不管哪個等級：
 
-停點做成設定檔，之後可以調整。
+- **沒有合法動作就不問**：清單裡只剩「讓過」時，直接讓過。
+- 調度、宣告攻擊、宣告阻擋不是優先權，每次都會問。
+- 同一個優先權時點最多問 15 次，超過交給 Forge AI（避免無限迴圈）。
+
+| 等級 | 停點 |
+|---|---|
+| `minimal` 精簡（預設） | 自己的主要階段 1、2；雙方宣告阻擋之後；對手的結束步驟；對手的咒語或異能在堆疊上時 |
+| `standard` 加強 | 精簡全部，加上：自己的戰鬥開始、自己宣告攻擊之後、對手的維持步驟、對手的戰鬥開始、對手宣告攻擊之後 |
+| `full` 完整 | 每次拿到優先權都問（包括抽牌步驟、戰鬥傷害、自己的咒語還在堆疊上時） |
+
+實作：等級定義在 `src/mtgsim/pilot/settings.py` 的 `STOP_LEVELS`，Python 把停點清單用
+`--stops 座位=停點,停點,...` 傳給 Java；Java 端 `tools/agent-pilot` 的 `StopPoints` 判斷。停點的寫法：
+
+- `own:階段`／`opp:階段`：堆疊是空的、在自己／對手回合的這個步驟。階段是 Forge 的 `PhaseType` 名稱
+  （`UPKEEP`、`DRAW`、`MAIN1`、`COMBAT_BEGIN`、`COMBAT_DECLARE_ATTACKERS`、`COMBAT_DECLARE_BLOCKERS`、
+  `COMBAT_FIRST_STRIKE_DAMAGE`、`COMBAT_DAMAGE`、`COMBAT_END`、`MAIN2`、`END_OF_TURN`）。宣告攻擊之後的
+  戰鬥步驟只有真的進入戰鬥時才算。
+- `stack:opp`／`stack:own`：堆疊最上面是對手／自己的咒語或異能。
+- `all`：每次都問。
+
+實測（不呼叫 LLM、Mono-Blue Towns 對 Azorius Control，每個等級 2 局，換算每回合的提問次數）：精簡 3.1、加強 4.5、完整 8.2，
+也就是加強約 1.5 倍、完整約 2.5～3 倍。
+
+要加新的等級，只要改 `STOP_LEVELS`（和網頁顯示用的 `STOP_POINT_LABELS`），不用改 Java。
 
 ## 5. 盤面與隱藏資訊
 

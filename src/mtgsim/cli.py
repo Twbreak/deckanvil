@@ -308,6 +308,7 @@ def cmd_forge_record(args: argparse.Namespace) -> int:
 def cmd_pilot(args: argparse.Namespace) -> int:
     from .pilot.backends import make_backend
     from .pilot.runner import run_pilot
+    from .pilot.settings import stop_points
 
     env = _env(args)
     _ = env.jar
@@ -319,6 +320,7 @@ def cmd_pilot(args: argparse.Namespace) -> int:
     except RuntimeError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 1
+    backend.stops = stop_points(args.stops)
     run_pilot(env, args.deck, args.opponent, backend, games=args.games, seed=args.seed,
               seat=args.seat, timeout=args.timeout, javac=args.javac)
     return 0
@@ -430,6 +432,9 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--ollama-host", default="http://127.0.0.1:11434", help="Ollama 位址（預設本機 11434）")
     pl.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default="medium",
                     help="思考深度（預設 medium）")
+    pl.add_argument("--stops", choices=["minimal", "standard", "full"], default="minimal",
+                    help="停點：什麼時候拿到優先權要問 LLM。minimal 精簡（預設）、standard 加強（多問戰鬥前後）、"
+                         "full 完整（每次都問）；說明見 docs/agent-pilot.md 第 4 節")
     pl.add_argument("-n", "--games", type=int, default=1, help="局數（預設 1）")
     pl.add_argument("--seed", type=int, help="亂數種子")
     pl.add_argument("--seat", type=int, choices=[0, 1], default=0, help="LLM 駕駛的座位（預設 0）")

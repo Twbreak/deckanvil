@@ -10,17 +10,19 @@ import java.util.List;
 public class LobbyPlayerAgent extends LobbyPlayerAi {
     private final Bridge bridge;
     private final List<Player> seats;
+    private final StopPoints stops;
 
-    public LobbyPlayerAgent(String name, Bridge bridge, List<Player> seats) {
+    public LobbyPlayerAgent(String name, Bridge bridge, List<Player> seats, StopPoints stops) {
         super(name, null);
         this.bridge = bridge;
         this.seats = seats;
+        this.stops = stops;
     }
 
     @Override
     public Player createIngamePlayer(Game game, int id) {
         Player p = new Player(getName(), game, id);
-        p.setFirstController(new PlayerControllerAgent(game, p, this, bridge, seats));
+        p.setFirstController(new PlayerControllerAgent(game, p, this, bridge, seats, stops));
         return p;
     }
 }

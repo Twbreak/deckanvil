@@ -862,6 +862,8 @@ function updatePilotNote() {
     "LLM 駕駛一局大約 10～20 分鐘（每次決策幾秒到一分鐘），一次最多 10 局，可以隨時按「停止」。" +
     (claude ? "Claude API 按用量計費，Sonnet 5.5 一局約 $1。" : "") +
     (ollamaBoth ? "兩邊都用同一台電腦的 Ollama，會輪流使用顯示卡，速度再慢一倍。" : "") +
+    (profs.some((p) => p.stops === "full") ? "停點設成「完整」，決策次數約為精簡的 2.5～3 倍，時間和費用也一樣。"
+      : profs.some((p) => p.stops === "standard") ? "停點設成「加強」，決策次數約為精簡的 1.5 倍。" : "") +
     (skill ? "skill 模式：按「開始對打」後，到 Claude Code（這個專案資料夾）說「用 mtg-pilot skill 駕駛」，它才會開始答題；沒人答的題目逾時後交給 Forge AI。" : "");
 }
 
@@ -998,6 +1000,30 @@ let pilotLoaded = false; // 第一次打開分頁才讀檔，之後切回來只�
 const BACKEND_LABELS = { ollama: "本機模型（Ollama）", claude: "Claude API", skill: "Claude Code（skill）" };
 const DEFAULT_TIMEOUT = { ollama: 300, claude: 120, skill: 600 };
 const DEFAULT_HOST = "http://127.0.0.1:11434";
+// 伺服器讀不到時的備用（正常會用 /api/pilot/models 回傳的 stop_levels，含說明和停點清單）
+const FALLBACK_STOP_LEVELS = [
+  { id: "minimal", label: "精簡", description: "", point_labels: [] },
+  { id: "standard", label: "加強", description: "", point_labels: [] },
+  { id: "full", label: "完整", description: "", point_labels: [] },
+];
+const stopLevels = () => (pilotCatalog?.stop_levels?.length ? pilotCatalog.stop_levels : FALLBACK_STOP_LEVELS);
+
+function showStops(level) {
+  const levels = stopLevels();
+  const i = Math.max(0, levels.findIndex((x) => x.id === level));
+  const lv = levels[i];
+  const slider = $("#pf-stops");
+  slider.max = levels.length - 1;
+  slider.value = i;
+  $("#pf-stops-scale").replaceChildren(
+    ...levels.map((x, j) =>
+      el("button", { type: "button", "aria-pressed": j === i ? "true" : "false", text: x.label + (x.id === "minimal" ? "（預設）" : ""),
+        onclick: () => { slider.value = j; slider.dispatchEvent(new Event("input", { bubbles: true })); } }),
+    ),
+  );
+  $("#pf-stops-desc").textContent = lv.description;
+  $("#pf-stops-points").replaceChildren(...lv.point_labels.map((t) => el("li", { text: t })));
+}
 
 function pilotError(text) {
   const box = $("#pilot-error");
@@ -1065,7 +1091,8 @@ function renderPilotList() {
           { type: "button", "aria-current": p.id === pilotCurrent && !pilotPicking ? "true" : "false", onclick: () => selectPilot(p.id) },
           p.name || "（未命名）",
           p._dirty ? el("span", { class: "dirty", text: "●未儲存" }) : null,
-          el("span", { class: "sub", text: p.backend === "skill" ? BACKEND_LABELS.skill : `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model || "還沒選模型"}` }),
+          el("span", { class: "sub", text: (p.backend === "skill" ? BACKEND_LABELS.skill : `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model || "還沒選模型"}`)
+            + (p.stops && p.stops !== "minimal" ? `・停點${stopLevels().find((x) => x.id === p.stops)?.label || p.stops}` : "") }),
         ),
       ),
     ),
@@ -1150,6 +1177,7 @@ function fillPilotForm() {
     $("#pf-effort").value = p.effort;
     $("#pf-effort-hint").textContent = p.backend === "claude" ? "想得越多越慢、越貴，通常也打得越好。" : "思考會慢一些，通常打得比較好。";
   }
+  showStops(p.stops || "minimal");
   $("#pf-name").value = p.name;
   $("#pf-instructions").value = p.instructions || "";
   $("#pf-host").value = p.ollama_host;
@@ -1196,6 +1224,7 @@ function readPilotForm() {
     num_ctx: Number($("#pf-ctx").value) || 16384,
     timeout: Number($("#pf-timeout").value) || DEFAULT_TIMEOUT[p.backend],
     instructions: $("#pf-instructions").value,
+    stops: stopLevels()[Number($("#pf-stops").value)]?.id || "minimal",
   });
   if (p._autoName) p.name = uniqueName(autoName(p), p);
   if (JSON.stringify(p) !== before) p._dirty = true;
@@ -1204,6 +1233,7 @@ function readPilotForm() {
 $("#pilot-form").addEventListener("input", (e) => {
   if (e.target.id === "pf-model" || e.target.id === "pf-host") return; // change 事件處理
   readPilotForm();
+  if (e.target.id === "pf-stops") showStops(currentPilot().stops);
   updateDirty();
 });
 
@@ -1234,6 +1264,7 @@ function addPilot(backend) {
     timeout: DEFAULT_TIMEOUT[backend],
     ollama_host: DEFAULT_HOST,
     instructions: "",
+    stops: "minimal",
     _new: true,
     _dirty: true,
     _autoName: true,

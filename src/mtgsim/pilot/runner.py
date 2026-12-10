@@ -11,7 +11,7 @@ from pathlib import Path
 from ..forge import _ENCODING_ARGS, ForgeEnv, _install_deck, forge_card_index
 from ..scryfall import CardDB
 from .backends import Backend
-from .bridge import DecisionEvent, GameResult, PilotBridge
+from .bridge import DecisionEvent, GameResult, PilotBridge, stop_args
 
 TOOL_DIR = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot"
 
@@ -98,6 +98,7 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend | dict
            "--bridge", bridge.address, "--games", str(games), "--timeout", str(timeout)]
     for s in sorted(backends):
         cmd += ["--seat", str(s)]
+    cmd += stop_args(backends)
     if seed is not None:
         cmd += ["--seed", str(seed)]
     cmd += files

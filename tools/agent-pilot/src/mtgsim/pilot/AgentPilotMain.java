@@ -23,7 +23,7 @@ import java.util.List;
  *
  * 用法（工作目錄必須是 Forge 安裝資料夾，才會讀到 forge.profile.properties）：
  *   java -cp forge-gui-desktop-...jar;tools/agent-pilot/build mtgsim.pilot.AgentPilotMain \
- *        --bridge 127.0.0.1:PORT [--games N] [--seed S] [--seat 0|1]... [--timeout SEC] deckA.dck deckB.dck
+ *        --bridge 127.0.0.1:PORT [--games N] [--seed S] [--seat 0|1]... [--stops SEAT=SPEC]... [--timeout SEC] deckA.dck deckB.dck
  *
  * --seat 指定哪一副由 agent 駕駛（預設 0，也就是第一副；給兩次 --seat 0 --seat 1 就是雙方都由 agent 駕駛）。決策透過 bridge 問 Python 端。
  */
@@ -33,6 +33,7 @@ public class AgentPilotMain {
         int games = 1;
         Long seed = null;
         java.util.Set<Integer> seats = new java.util.TreeSet<>();
+        java.util.Map<Integer, StopPoints> stops = new java.util.HashMap<>();
         int timeout = 7200;
         List<String> decks = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
@@ -41,6 +42,7 @@ public class AgentPilotMain {
                 case "--games" -> games = Integer.parseInt(args[++i]);
                 case "--seed" -> seed = Long.parseLong(args[++i]);
                 case "--seat" -> seats.add(Integer.parseInt(args[++i]));
+                case "--stops" -> AgentSeats.parseStopsArg(args[++i], stops);
                 case "--timeout" -> timeout = Integer.parseInt(args[++i]);
                 default -> decks.add(args[i]);
             }
@@ -52,7 +54,7 @@ public class AgentPilotMain {
         if (seats.isEmpty()) {
             seats.add(0);
         }
-        AgentSeats agents = new AgentSeats(bridgeAddr, seats);
+        AgentSeats agents = new AgentSeats(bridgeAddr, seats, stops);
         System.setProperty("java.awt.headless", "true");
         GuiBase.setInterface(new GuiDesktop());
         FModel.initialize(null, null);

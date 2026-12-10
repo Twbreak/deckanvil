@@ -44,7 +44,7 @@ import java.util.zip.GZIPOutputStream;
  *
  * 用法（工作目錄必須是 Forge 安裝資料夾，才會讀到 forge.profile.properties）：
  *   java -cp forge-gui-desktop-...jar;tools/forge-events/build ReplayRecorder \
- *        --out out_dir --games N [--seed S] [--timeout SEC] [--bridge host:port --agent 0 [--agent 1]] deckA.dck deckB.dck
+ *        --out out_dir --games N [--seed S] [--timeout SEC] [--bridge host:port --agent 0 [--agent 1] [--stops SEAT=SPEC]...] deckA.dck deckB.dck
  *
  * --agent 指定由外部 agent（LLM）駕駛的座位，決策透過 --bridge 問 Python 端（tools/agent-pilot 的
  * mtgsim.pilot.AgentSeats）；沒給就是雙方都是 Forge AI。
@@ -64,6 +64,7 @@ public class ReplayRecorder {
         List<String> decks = new ArrayList<>();
         String bridgeAddr = null;
         java.util.Set<Integer> agentSeats = new java.util.TreeSet<>();
+        java.util.Map<Integer, mtgsim.pilot.StopPoints> agentStops = new java.util.HashMap<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--out" -> out = args[++i];
@@ -72,6 +73,7 @@ public class ReplayRecorder {
                 case "--timeout" -> timeout = Integer.parseInt(args[++i]);
                 case "--bridge" -> bridgeAddr = args[++i];
                 case "--agent" -> agentSeats.add(Integer.parseInt(args[++i]));
+                case "--stops" -> AgentSeats.parseStopsArg(args[++i], agentStops);
                 default -> decks.add(args[i]);
             }
         }
@@ -95,7 +97,7 @@ public class ReplayRecorder {
             System.err.println("--agent 需要搭配 --bridge");
             System.exit(2);
         }
-        AgentSeats agents = agentSeats.isEmpty() ? null : new AgentSeats(bridgeAddr, agentSeats);
+        AgentSeats agents = agentSeats.isEmpty() ? null : new AgentSeats(bridgeAddr, agentSeats, agentStops);
         for (int g = 0; g < games; g++) {
             List<RegisteredPlayer> players = new ArrayList<>();
             if (agents != null) agents.newGame();

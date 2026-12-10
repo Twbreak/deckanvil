@@ -29,6 +29,43 @@ CLAUDE_MODELS = [
 ]
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 
+# 停點：拿到優先權時要不要問 LLM。格式見 tools/agent-pilot 的 StopPoints.java：
+# own:階段／opp:階段（堆疊是空的、自己／對手回合的這個步驟）、stack:opp／stack:own（回應對手／自己的咒語）、all。
+# 不管哪個等級，除了「讓過」沒有其他合法動作時都不會問；調度、宣告攻擊、宣告阻擋每次都會問。
+_MINIMAL = ["own:MAIN1", "own:MAIN2", "own:COMBAT_DECLARE_BLOCKERS",
+            "opp:COMBAT_DECLARE_BLOCKERS", "opp:END_OF_TURN", "stack:opp"]
+_STANDARD = _MINIMAL + ["own:COMBAT_BEGIN", "own:COMBAT_DECLARE_ATTACKERS",
+                        "opp:UPKEEP", "opp:COMBAT_BEGIN", "opp:COMBAT_DECLARE_ATTACKERS"]
+STOP_LEVELS = [
+    {"id": "minimal", "label": "精簡", "points": _MINIMAL,
+     "description": "只在最常用的時點問：自己的主要階段、雙方阻擋之後、對手回合結束、對手施放咒語或起動異能時。決策最少、最快。"},
+    {"id": "standard", "label": "加強", "points": _STANDARD,
+     "description": "再加上戰鬥前後和對手的維持步驟：可以在對手攻擊前橫置生物、對攻擊中的生物用移除，自己攻擊前先處理阻擋者。決策次數約為精簡的 1.5 倍。"},
+    {"id": "full", "label": "完整", "points": ["all"],
+     "description": "每次拿到優先權都問，包括抽牌步驟、戰鬥傷害、回應自己的咒語。所有合法的時機都用得到，決策次數約為精簡的 2.5～3 倍。"},
+]
+STOP_LEVEL_IDS = tuple(x["id"] for x in STOP_LEVELS)
+DEFAULT_STOPS = "minimal"
+# 給網頁顯示的停點名稱
+STOP_POINT_LABELS = {
+    "own:UPKEEP": "自己的維持步驟", "own:DRAW": "自己的抽牌步驟", "own:MAIN1": "自己的主要階段 1",
+    "own:COMBAT_BEGIN": "自己的戰鬥開始", "own:COMBAT_DECLARE_ATTACKERS": "自己宣告攻擊之後",
+    "own:COMBAT_DECLARE_BLOCKERS": "對手宣告阻擋之後（自己的回合）", "own:COMBAT_DAMAGE": "自己回合的戰鬥傷害",
+    "own:COMBAT_END": "自己的戰鬥結束", "own:MAIN2": "自己的主要階段 2", "own:END_OF_TURN": "自己的結束步驟",
+    "opp:UPKEEP": "對手的維持步驟", "opp:DRAW": "對手的抽牌步驟", "opp:MAIN1": "對手的主要階段",
+    "opp:COMBAT_BEGIN": "對手的戰鬥開始（攻擊前）", "opp:COMBAT_DECLARE_ATTACKERS": "對手宣告攻擊之後",
+    "opp:COMBAT_DECLARE_BLOCKERS": "自己宣告阻擋之後（對手的回合）", "opp:COMBAT_DAMAGE": "對手回合的戰鬥傷害",
+    "opp:END_OF_TURN": "對手的結束步驟", "stack:opp": "對手施放咒語或起動異能時（回應）",
+    "stack:own": "自己的咒語還在堆疊上時", "all": "每次拿到優先權",
+}
+
+
+def stop_points(level: str) -> list[str]:
+    for x in STOP_LEVELS:
+        if x["id"] == level:
+            return list(x["points"])
+    raise SettingsError(f"不認得的停點等級：{level}（可用 {'、'.join(STOP_LEVEL_IDS)}）")
+
 DEFAULT_PROFILES = [
     {"id": "ollama-gemma4-26b", "name": "本機 gemma4:26b", "backend": "ollama", "model": "gemma4:26b",
      "effort": "medium", "num_ctx": 16384, "timeout": 300, "ollama_host": DEFAULT_OLLAMA_HOST, "instructions": ""},
@@ -48,11 +85,11 @@ def settings_path(root: Path) -> Path:
 def load_profiles(root: Path) -> list[dict]:
     p = settings_path(root)
     if not p.exists():
-        return [dict(x) for x in DEFAULT_PROFILES]
+        return [normalize(dict(x)) for x in DEFAULT_PROFILES]
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return [dict(x) for x in DEFAULT_PROFILES]
+        return [normalize(dict(x)) for x in DEFAULT_PROFILES]
     return [normalize(x) for x in data.get("profiles", [])]
 
 
@@ -87,6 +124,9 @@ def normalize(x: dict) -> dict:
     if effort not in EFFORTS:
         raise SettingsError(f"「{name}」的思考強度 {effort} 不正確")
     host = str(x.get("ollama_host") or DEFAULT_OLLAMA_HOST).strip()
+    stops = x.get("stops") or DEFAULT_STOPS
+    if stops not in STOP_LEVEL_IDS:
+        raise SettingsError(f"「{name}」的停點等級 {stops} 不正確（可用 {'、'.join(STOP_LEVEL_IDS)}）")
     if not re.match(r"^https?://", host):
         raise SettingsError(f"「{name}」的 Ollama 位址要以 http:// 或 https:// 開頭")
 
@@ -107,6 +147,7 @@ def normalize(x: dict) -> dict:
         "timeout": num("timeout", {"ollama": 300, "claude": 120, "skill": 600}[backend], 10, 3600),
         "ollama_host": host.rstrip("/"),
         "instructions": str(x.get("instructions") or "")[:4000],
+        "stops": stops,
     }
 
 
@@ -118,6 +159,12 @@ def find_profile(root: Path, profile_id: str) -> dict:
 
 
 def make_backend(profile: dict, keep_prompts: bool = False, root: Path | None = None) -> Backend:
+    backend = _make_backend(profile, keep_prompts, root)
+    backend.stops = stop_points(profile.get("stops") or DEFAULT_STOPS)
+    return backend
+
+
+def _make_backend(profile: dict, keep_prompts: bool, root: Path | None) -> Backend:
     if profile["backend"] == "skill":
         from .skillqueue import DEFAULT_QUEUE, SkillBackend
 
@@ -182,6 +229,7 @@ def model_catalog(host: str = DEFAULT_OLLAMA_HOST) -> dict:
         "claude": {"models": CLAUDE_MODELS, "credentials": claude_credentials(),
                    "prices": {k: {"input": v[0], "output": v[1]} for k, v in PRICES.items()}},
         "efforts": list(EFFORTS),
+        "stop_levels": [{**x, "point_labels": [STOP_POINT_LABELS.get(p, p) for p in x["points"]]} for x in STOP_LEVELS],
     }
 
 

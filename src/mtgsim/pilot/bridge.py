@@ -111,6 +111,16 @@ def _options(req: dict) -> list:
     return []
 
 
+def stop_args(backends: dict[int, Backend]) -> list[str]:
+    """Java 端的 --stops 參數：每個有設定停點的座位一個「座位=停點,停點」。"""
+    args = []
+    for seat in sorted(backends):
+        stops = backends[seat].stops
+        if stops:
+            args += ["--stops", f"{seat}={','.join(stops)}"]
+    return args
+
+
 class PilotBridge:
     """監聽 127.0.0.1 的隨機 port，等 Java 端連進來後處理訊息直到 bye 或斷線。"""
 
@@ -143,11 +153,11 @@ class PilotBridge:
         return f"127.0.0.1:{self.port}"
 
     def java_args(self) -> list[str]:
-        """給 ReplayRecorder 的參數：--bridge 加上每個 agent 座位。"""
+        """給 ReplayRecorder 的參數：--bridge 加上每個 agent 座位和它的停點。"""
         args = ["--bridge", self.address]
         for seat in sorted(self.backends):
             args += ["--agent", str(seat)]
-        return args
+        return args + stop_args(self.backends)
 
     # ------------------------------------------------------------------ 執行
 

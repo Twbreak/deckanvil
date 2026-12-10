@@ -45,16 +45,18 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     private final Bridge bridge;
     private final List<Player> seats;
+    private final StopPoints stops;
     private StateBuilder sb;
 
     private String windowKey = "";
     private int windowCount = 0;
     private String lastFailure = null;
 
-    public PlayerControllerAgent(Game game, Player p, LobbyPlayer lp, Bridge bridge, List<Player> seats) {
+    public PlayerControllerAgent(Game game, Player p, LobbyPlayer lp, Bridge bridge, List<Player> seats, StopPoints stops) {
         super(game, p, lp);
         this.bridge = bridge;
         this.seats = seats;
+        this.stops = stops == null ? StopPoints.defaults() : stops;
     }
 
     private boolean active() {
@@ -222,24 +224,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     // ------------------------------------------------------------------ 主要動作
 
-    /** 這個時點要不要問 agent（見 docs/agent-pilot.md 第 4 節）。 */
+    /** 這個時點要不要問 agent：看停點設定（StopPoints，見 docs/agent-pilot.md 第 4 節）。 */
     private boolean isStopPoint() {
-        Game game = getGame();
-        PhaseHandler ph = game.getPhaseHandler();
-        PhaseType phase = ph.getPhase();
-        Player me = getPlayer();
-        if (!game.getStack().isEmpty()) {
-            SpellAbilityStackInstance top = game.getStack().peek();
-            return top.getActivatingPlayer() != me; // 只在對手的東西上堆疊時回應
-        }
-        if (phase == null) {
-            return false;
-        }
-        if (ph.isPlayerTurn(me)) {
-            return phase == PhaseType.MAIN1 || phase == PhaseType.MAIN2
-                    || (phase == PhaseType.COMBAT_DECLARE_BLOCKERS && ph.inCombat());
-        }
-        return (phase == PhaseType.COMBAT_DECLARE_BLOCKERS && ph.inCombat()) || phase == PhaseType.END_OF_TURN;
+        return stops.shouldAsk(getGame(), getPlayer());
     }
 
     /** 目前所有合法的非法術力動作（照 forge.ai.simulation.SpellAbilityPicker 的列法，但不問 AI 想不想打）。 */

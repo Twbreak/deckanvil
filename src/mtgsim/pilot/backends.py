@@ -32,6 +32,8 @@ class Decision:
 class Backend:
     name = "base"
     model: str | None = None
+    # 停點：什麼時候拿到優先權要問這個後端（見 settings.STOP_LEVELS）；None 用 Java 端的預設（精簡）
+    stops: list[str] | None = None
 
     def start_game(self, hello: dict) -> None:
         pass
