@@ -55,6 +55,7 @@ class Job:
     run_id: str | None = None
     message: str = ""
     wins: list[int] = field(default_factory=lambda: [0, 0, 0])  # 我方勝、對手勝、平手
+    seed: int | None = None  # 實際用的亂數種子（沒填時由伺服器隨機挑）
     output: list[str] = field(default_factory=list)
 
 
@@ -208,7 +209,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             problem = deck_size_problem(parse_deck(p))
             if problem:
                 raise HTTPException(400, f"{rel}：{problem}，請先到「牌組」頁修正")
-        job = Job(uuid.uuid4().hex[:8], body.games)
+        job = Job(uuid.uuid4().hex[:8], body.games, seed=body.seed if body.seed is not None else recorder.new_seed())
         with lock:
             jobs[job.id] = job
 
@@ -230,7 +231,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         def work() -> None:
             try:
                 job.message = "準備牌組、編譯錄製器…"
-                run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=body.seed,
+                run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=job.seed,
                                             on_game=on_game, on_output=on_output,
                                             cache_dir=root / "data" / "cache",
                                             out_dir=results / f"replay-{_stamp()}-{job.id}")

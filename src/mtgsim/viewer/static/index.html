@@ -77,7 +77,7 @@
         <label class="field">我方牌組 <select id="battle-mine"></select></label>
         <label class="field">對手牌組 <select id="battle-opp"></select></label>
         <label class="field">局數 <input id="battle-games" type="number" min="1" max="50" value="5"></label>
-        <label class="field">亂數種子（可留空） <input id="battle-seed" type="number" placeholder="42"></label>
+        <label class="field" title="同一個種子、同樣的牌組和局數，會跑出一模一樣的結果；留空則每次隨機，跑完會顯示這次用的種子">亂數種子 <input id="battle-seed" type="number" min="1" placeholder="留空＝每次隨機"></label>
       </div>
       <button id="battle-start" class="primary">開始對打</button>
       <div id="battle-status" class="job" hidden>
