@@ -1,0 +1,143 @@
+package mtgsim.pilot;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import forge.LobbyPlayer;
+import forge.deck.Deck;
+import forge.game.Game;
+import forge.game.player.Player;
+import forge.item.PaperCard;
+import forge.player.GamePlayerUtil;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * 哪些座位由外部 agent 駕駛，以及跟 bridge 之間的開局／結束訊息。
+ * AgentPilotMain 和 tools/forge-events 的 ReplayRecorder 共用：任何會自己建立 Forge 對局的程式，
+ * 只要用 {@link #lobbyPlayer} 建玩家、開局後呼叫 {@link #startGame}，那些座位就改由 agent 決策。
+ */
+public final class AgentSeats implements AutoCloseable {
+    private final Bridge bridge;
+    private final Set<Integer> agents;
+    private List<Player> seats = new ArrayList<>();
+    private final List<LobbyPlayer> lobby = new ArrayList<>();
+
+    public AgentSeats(String bridgeAddr, Set<Integer> agents) throws IOException {
+        int colon = bridgeAddr.lastIndexOf(':');
+        this.bridge = new Bridge(bridgeAddr.substring(0, colon), Integer.parseInt(bridgeAddr.substring(colon + 1)));
+        this.agents = new TreeSet<>(agents);
+    }
+
+    public boolean isAgent(int seat) {
+        return agents.contains(seat);
+    }
+
+    /** 每局開始前呼叫，清掉上一局的座位。 */
+    public void newGame() {
+        seats = new ArrayList<>();
+        lobby.clear();
+    }
+
+    /** 建立第 seat 個座位的 LobbyPlayer：agent 座位用 LobbyPlayerAgent，其他用 Forge AI。 */
+    public LobbyPlayer lobbyPlayer(int seat, String deckName) {
+        LobbyPlayer lp;
+        if (isAgent(seat)) {
+            LobbyPlayerAgent a = new LobbyPlayerAgent("Pilot(" + (seat + 1) + ")-" + deckName, bridge, seats);
+            a.setAiProfile("Default");
+            lp = a;
+        } else {
+            lp = GamePlayerUtil.createAiPlayer("Ai(" + (seat + 1) + ")-" + deckName, seat);
+        }
+        while (lobby.size() <= seat) {
+            lobby.add(null);
+        }
+        lobby.set(seat, lp);
+        return lp;
+    }
+
+    /** match.createGame() 之後、startGame 之前呼叫：固定座位，並對每個 agent 座位送 hello。 */
+    public void startGame(Game game, int gameIndex, Long seed, List<Deck> decks) {
+        seats.addAll(game.getRegisteredPlayers());
+        for (int seat : agents) {
+            JsonObject hello = new JsonObject();
+            hello.addProperty("type", "hello");
+            hello.addProperty("game", gameIndex);
+            hello.addProperty("seat", seat);
+            hello.addProperty("seed", seed);
+            JsonArray ps = new JsonArray();
+            for (int i = 0; i < seats.size(); i++) {
+                JsonObject pm = new JsonObject();
+                pm.addProperty("ref", "p" + i);
+                pm.addProperty("name", seats.get(i).getName());
+                pm.addProperty("deck", decks.get(i).getName());
+                pm.addProperty("pilot", isAgent(i) ? "agent" : "forge");
+                ps.add(pm);
+            }
+            hello.add("players", ps);
+            hello.add("deck", deckList(decks.get(seat)));
+            bridge.send(hello);
+        }
+    }
+
+    /** 勝方座位；平手或沒有結果時回傳 null。 */
+    public Integer winnerSeat(Game game) {
+        if (game.getOutcome() == null || game.getOutcome().isDraw()) {
+            return null;
+        }
+        int i = lobby.indexOf(game.getOutcome().getWinningLobbyPlayer());
+        return i < 0 ? null : i;
+    }
+
+    /** 一局結束時呼叫。log 可以是 null（例如錄製器已經另外存了完整紀錄）。 */
+    public void gameOver(Game game, int gameIndex, long ms, boolean timedOut, String error, JsonArray log) {
+        Integer winner = winnerSeat(game);
+        JsonObject over = new JsonObject();
+        over.addProperty("type", "game_over");
+        over.addProperty("game", gameIndex);
+        if (winner != null) {
+            over.addProperty("winner", winner);
+        }
+        over.addProperty("draw", winner == null);
+        over.addProperty("turns", game.getPhaseHandler().getTurn());
+        over.addProperty("ms", ms);
+        over.addProperty("timed_out", timedOut);
+        if (error != null) {
+            over.addProperty("error", error);
+        }
+        if (log != null) {
+            over.add("log", log);
+        }
+        bridge.send(over);
+    }
+
+    @Override
+    public void close() {
+        JsonObject bye = new JsonObject();
+        bye.addProperty("type", "bye");
+        bridge.send(bye);
+        bridge.close();
+    }
+
+    static JsonArray deckList(Deck deck) {
+        JsonArray a = new JsonArray();
+        for (Map.Entry<PaperCard, Integer> e : deck.getMain()) {
+            PaperCard pc = e.getKey();
+            JsonObject m = new JsonObject();
+            m.addProperty("name", pc.getName());
+            m.addProperty("count", e.getValue());
+            try {
+                m.addProperty("cost", pc.getRules().getManaCost().toString());
+                m.addProperty("type", pc.getRules().getType().toString());
+                m.addProperty("text", pc.getRules().getOracleText().replace("\\n", "\n"));
+            } catch (RuntimeException ignored) {
+            }
+            a.add(m);
+        }
+        return a;
+    }
+}
