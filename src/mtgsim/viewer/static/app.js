@@ -292,7 +292,7 @@ function replayText() {
   const decks = replay.players.map((p) => `${p.deck}（${LABELS[p.seat]}）`).join(" vs ");
   const lines = [
     `mtgsim 回放：${current?.run ?? "?"} 第 ${current?.number || "?"} 局（${current?.game ?? "?"}）`,
-    `${decks}；結果：${outcome}，${res.turns ?? "?"} 回合${res.timedOut ? "（逾時）" : ""}${res.error ? `，錯誤：${res.error}` : ""}`,
+    `${decks}；結果：${outcome}，${res.turns ?? "?"} 回合${res.timedOut ? "（逾時）" : ""}${res.error ? `，錯誤：${res.error}` : ""}${replay.seed != null ? `；亂數種子 ${replay.seed}` : ""}`,
     `來源：${replay.approximate ? "文字 log（盤面為近似重建）" : "錄製器（完整盤面）"}；目前步驟 #${step}${opts.skipPhase.checked ? "；已略過階段行" : ""}`,
     "",
   ];
@@ -660,8 +660,8 @@ $("#battle-start").addEventListener("click", async () => {
   store("mtgsim.opp", opponent);
   const games = Number($("#battle-games").value) || 5;
   const seedText = $("#battle-seed").value.trim();
-  const box = $("#battle-status");
-  box.hidden = false;
+  $("#battle-msg").classList.remove("muted");
+  $("#battle-msg").textContent = "送出中…";
   $("#battle-view").hidden = true;
   battleOutput = [];
   renderBattleOutput();
@@ -681,7 +681,7 @@ $("#battle-start").addEventListener("click", async () => {
     $("#battle-bar").style.width = "100%";
     const [w, l, d] = job.wins;
     $("#battle-msg").textContent =
-      job.status === "done" ? `完成：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}）` : `失敗：${job.message}`;
+      job.status === "done" ? `完成：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；填同一個種子可重跑出相同結果）` : `失敗：${job.message}`;
     battleOutput = job.output;
     renderBattleOutput();
     if (job.status === "done") {

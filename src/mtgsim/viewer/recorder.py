@@ -11,6 +11,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import random
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -41,6 +42,12 @@ class RecordRun:
     deck: str
     opponent: str
     games: list[RecordedGame] = field(default_factory=list)
+    seed: int | None = None
+
+
+def new_seed() -> int:
+    """沒指定亂數種子時隨機挑一個並記下來：結果每次不同，但任何一次都能用同一個種子重現。"""
+    return random.randrange(1, 2**31 - 1)
 
 
 def parse_progress(line: str) -> RecordedGame | None:
@@ -116,7 +123,9 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     used: set[str] = set()
     name_a, file_a = _install_deck(mine, env, "Constructed", db, used, index)
     name_b, file_b = _install_deck(opponent, env, "Constructed", db, used, index)
-    run = RecordRun(out_dir, name_a, name_b)
+    if seed is None:
+        seed = new_seed()
+    run = RecordRun(out_dir, name_a, name_b, seed=seed)
 
     cmd = recorder_command(env, classes, (file_a, file_b), games_dir, games, seed, timeout)
     log_lines: list[str] = ["$ " + " ".join(cmd), ""]

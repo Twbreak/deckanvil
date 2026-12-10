@@ -178,3 +178,23 @@ def test_save_never_writes_empty_or_odd_filenames(client: TestClient, project: P
     assert (project / r["path"]).read_text(encoding="utf-8") == arena
     r = client.post("/api/decks", json={"text": arena, "folder": "gauntlet", "filename": "  spaced name  "}).json()
     assert r["path"] == "gauntlet/spaced name.txt"
+
+
+def test_battle_without_seed_gets_a_recorded_seed(client: TestClient, project: Path, monkeypatch):
+    # 沒填種子時伺服器挑一個並回報，使用者才能重跑出同樣的結果
+    from mtgsim.viewer import recorder
+
+    full = ARENA.replace("20 Mountain", "52 Mountain")
+    (project / "decks" / "red.txt").write_text(full, encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(recorder, "record_games", lambda *a, **k: seen.append(k["seed"]) or (_ for _ in ()).throw(RuntimeError("stop")))
+    body = {"mine": "decks/red.txt", "opponent": "decks/red.txt", "games": 1}
+    job = client.post("/api/battles", json=body).json()
+    assert isinstance(job["seed"], int) and job["seed"] > 0
+    assert client.post("/api/battles", json={**body, "seed": 42}).json()["seed"] == 42
+    import time
+    for _ in range(50):
+        if len(seen) == 2:
+            break
+        time.sleep(0.02)
+    assert sorted(seen) == sorted([job["seed"], 42])

@@ -301,6 +301,7 @@ def cmd_forge_record(args: argparse.Namespace) -> int:
                                                + ("平手" if g.winner is None else ("我方勝" if g.winner == 0 else "對手勝"))
                                                + f"，{g.turns} 回合，{g.steps} 步", flush=True))
     print(f"回放：{run.out_dir}（用 mtgsim viewer 觀看）")
+    print(f"亂數種子：{run.seed}（加上 --seed {run.seed} 可以重跑出一模一樣的結果）")
     return 0
 
 
