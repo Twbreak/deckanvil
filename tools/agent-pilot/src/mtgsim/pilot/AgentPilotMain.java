@@ -72,6 +72,10 @@ public class AgentPilotMain {
         }
 
         for (int g = 0; g < games; g++) {
+            if (!agents.readyForGame(g, games)) {
+                agents.close();
+                System.exit(AgentSeats.EXIT_DISCONNECTED);
+            }
             agents.newGame();
             List<RegisteredPlayer> players = new ArrayList<>();
             for (int i = 0; i < loaded.size(); i++) {

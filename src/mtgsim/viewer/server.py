@@ -123,6 +123,7 @@ class Job:
     pilots: list[str] = field(default_factory=lambda: ["Forge AI", "Forge AI"])  # 我方、對手的駕駛
     llm: bool = False  # 有任何一方是 LLM
     decisions: list = field(default_factory=list)  # LLM 決策（mtgsim.pilot.bridge.DecisionEvent），最新的在後面
+    warning: str | None = None  # 完成了但有狀況，例如 LLM 連線中斷、提早結束
 
 
 def card_info(db: CardDB, name: str) -> dict | None:
@@ -445,6 +446,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 job.status = "done"
                 job.message = (f"已停止，保留 {len(run.games)} 局" if cancel.is_set()
                                else f"完成 {len(run.games)} 局")
+                job.warning = run.warning
             except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
                 job.status = "error"
                 job.message = str(e)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ..forge import _ENCODING_ARGS, ForgeEnv, _install_deck, forge_card_index
 from ..scryfall import CardDB
+from ..viewer.recorder import EXIT_DISCONNECTED
 from .backends import Backend
 from .bridge import DecisionEvent, GameResult, PilotBridge, stop_args
 
@@ -118,6 +119,9 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend | dict
         forge_log.close()
     if bridge.error:
         raise RuntimeError(f"{bridge.error}（Java 輸出：{out_dir / 'forge-stdout.log'}）")
+    if proc.returncode == EXIT_DISCONNECTED:  # Java 端發現 bridge 斷線，不再開新的一局
+        print(f"注意：LLM 連線中斷，只完成 {len(bridge.results)}／{games} 局（Java 輸出：{out_dir / 'forge-stdout.log'}）",
+              flush=True)
 
     results = []
     for r in bridge.results:

@@ -99,6 +99,10 @@ public class ReplayRecorder {
         }
         AgentSeats agents = agentSeats.isEmpty() ? null : new AgentSeats(bridgeAddr, agentSeats, agentStops);
         for (int g = 0; g < games; g++) {
+            if (agents != null && !agents.readyForGame(g, games)) {
+                agents.close();
+                System.exit(AgentSeats.EXIT_DISCONNECTED);
+            }
             List<RegisteredPlayer> players = new ArrayList<>();
             if (agents != null) agents.newGame();
             for (int i = 0; i < loaded.size(); i++) {

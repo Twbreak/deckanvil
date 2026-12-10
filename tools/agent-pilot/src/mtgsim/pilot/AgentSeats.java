@@ -132,6 +132,26 @@ public final class AgentSeats implements AutoCloseable {
         bridge.send(over);
     }
 
+    /** bridge 還連著嗎？斷線後 agent 座位的決策都會交給 Forge AI，主程式不該再開新的一局。 */
+    public boolean isConnected() {
+        return bridge.isConnected();
+    }
+
+    /**
+     * 每局開始前呼叫：bridge 斷線就印出原因並回傳 false，主程式應該停止、用 {@link #EXIT_DISCONNECTED} 結束。
+     * 不然後面幾局會變成 Forge AI 對 Forge AI，卻還標成 LLM 駕駛。
+     */
+    public boolean readyForGame(int gameIndex, int games) {
+        if (bridge.isConnected()) {
+            return true;
+        }
+        System.err.println("[agent] bridge 已經斷線，停止對打：已完成 " + gameIndex + "／" + games + " 局");
+        return false;
+    }
+
+    /** bridge 斷線而提早結束時的 exit code。 */
+    public static final int EXIT_DISCONNECTED = 3;
+
     @Override
     public void close() {
         JsonObject bye = new JsonObject();

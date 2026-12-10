@@ -27,6 +27,7 @@ JAVA_SOURCE = Path(__file__).resolve().parents[3] / "tools" / "forge-events" / "
 PILOT_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot" / "src"
 DEFAULT_CACHE = Path("data/cache")
 MAIN_CLASS = "ReplayRecorder"
+EXIT_DISCONNECTED = 3  # 跟 AgentSeats.EXIT_DISCONNECTED 一樣：LLM bridge 斷線，提早結束
 
 
 @dataclass
@@ -46,6 +47,7 @@ class RecordRun:
     opponent: str
     games: list[RecordedGame] = field(default_factory=list)
     seed: int | None = None
+    warning: str | None = None  # 例如 LLM 連線中斷、提早結束；網頁會附在完成訊息後面
 
 
 def new_seed() -> int:
@@ -180,6 +182,10 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         bridge.close()
         if bridge.error and not cancelled.is_set():
             log_lines.append(f"[bridge] {bridge.error}")
+        if code == EXIT_DISCONNECTED and not cancelled.is_set():
+            # Java 端發現 bridge 斷線就不再開新的一局（見 AgentSeats.readyForGame）
+            run.warning = (f"LLM 連線中斷，只完成 {len(run.games)}／{games} 局"
+                           + (f"：{bridge.error}" if bridge.error else "，詳情見 recorder.log"))
     (out_dir / "recorder.log").write_text("\n".join(log_lines) + f"\n\n(exit code {code})\n", encoding="utf-8")
 
     mu = Matchup(name_a, name_b)

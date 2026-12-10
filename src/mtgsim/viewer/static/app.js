@@ -965,7 +965,7 @@ $("#battle-start").addEventListener("click", async () => {
     $("#battle-bar").style.width = "100%";
     const [w, l, d] = job.wins;
     $("#battle-msg").textContent =
-      job.status === "done" ? `完成：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；填同一個種子可重跑出相同結果）` : `失敗：${job.message}`;
+      job.status === "done" ? `完成：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；填同一個種子可重跑出相同結果）${job.warning ? `　⚠ ${job.warning}` : ""}` : `失敗：${job.message}`;
     battleOutput = job.output;
     renderBattleOutput();
     if (job.status === "done" && job.run_id) {
