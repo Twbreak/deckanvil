@@ -10,7 +10,7 @@ from mtgsim.pilot.bridge import PilotBridge, describe_choice
 from mtgsim.pilot.prompt import answer_problem
 from mtgsim.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
 from mtgsim.pilot.skillqueue import submit_answer, _write_json
-from tests.test_pilot import REQ
+from test_pilot import REQ
 
 
 @pytest.mark.parametrize("kind,answer", [
