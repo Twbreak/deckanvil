@@ -16,9 +16,11 @@
   </nav>
   <div class="settings">
     <label title="顯示雙方手牌；關閉時只看得到我方手牌"><input type="checkbox" id="opt-hands" checked> 公開對手手牌</label>
-    <label title="在卡牌詳細資料裡從 Scryfall 即時載入卡圖（不存檔、保留畫家與版權資訊）"><input type="checkbox" id="opt-images"> 顯示 Scryfall 卡圖</label>
+    <label title="滑鼠停在牌上時顯示完整卡圖，詳細資料裡也會顯示；卡圖從 Scryfall 下載後存在本機 data/cache/images/，完整卡圖保留畫家與版權資訊"><input type="checkbox" id="opt-images"> 顯示 Scryfall 卡圖</label>
+    <label title="牌桌上的格子直接顯示卡圖插畫，不顯示牌名；牌名和完整卡圖用滑鼠停留或點一下看（需要先開「顯示 Scryfall 卡圖」）"><input type="checkbox" id="opt-table-art"> 牌桌顯示卡圖</label>
   </div>
 </header>
+<img id="card-preview" alt="" hidden>
 
 <main>
   <!-- 回放 -->
@@ -62,6 +64,7 @@
       </div>
       <div class="log-tools">
         <span class="muted small">步驟 log</span>
+        <span class="small legend"><span class="swatch seat-me"></span>我方 <span class="swatch seat-opp"></span>對手</span>
         <button id="log-copy" class="small-btn" title="複製這一局的結果名稱、局號和目前顯示的所有步驟">複製</button>
       </div>
       <ol id="log" class="log"></ol>

@@ -67,6 +67,7 @@ document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("cli
 const opts = {
   hands: $("#opt-hands"),
   images: $("#opt-images"),
+  tableArt: $("#opt-table-art"),
   skipPhase: $("#opt-skip-phase"),
 };
 for (const [key, box] of Object.entries(opts)) {
@@ -75,6 +76,7 @@ for (const [key, box] of Object.entries(opts)) {
   box.addEventListener("change", () => {
     store(`mtgsim.${key}`, box.checked ? "1" : "0");
     if (key === "skipPhase") renderLog();
+    syncImageOpts();
     renderBoard();
     if (selected) showDetail(selected);
   });
@@ -214,6 +216,8 @@ function isVisible(s) {
   return !(opts.skipPhase.checked && s.kind === "PHASE");
 }
 
+const seatClass = (seat) => (seat === 0 ? "seat-me" : seat === 1 ? "seat-opp" : "");
+
 function renderLog() {
   if (!replay) return;
   visible = replay.steps.filter(isVisible).map((s) => s.i);
@@ -222,7 +226,10 @@ function renderLog() {
     ...replay.steps.filter(isVisible).map((s) =>
       el(
         "li",
-        { class: `log-${s.kind.toLowerCase()}`, "data-i": s.i, title: s.text, onclick: () => goto(s.i) },
+        {
+          class: `log-${s.kind.toLowerCase()} ${seatClass(LogText.stepActor(s, replay.steps[s.i - 1], replay.players))}`,
+          "data-i": s.i, title: s.text, onclick: () => goto(s.i),
+        },
         el("span", { class: "kind", text: LogText.KIND_ZH[s.kind] || s.kind }),
         el("span", { text: LogText.translateLog(s.kind, s.text, replay.players) }),
       ),
@@ -298,7 +305,8 @@ function replayText() {
   ];
   for (const s of replay.steps.filter(isVisible)) {
     const zh = LogText.translateLog(s.kind, s.text, replay.players);
-    lines.push(`#${s.i}\t${LogText.KIND_ZH[s.kind] || s.kind}\t${zh}${s.i === step ? "\t◀ 目前步驟" : ""}`);
+    const who = LABELS[LogText.stepActor(s, replay.steps[s.i - 1], replay.players)] ?? "";
+    lines.push(`#${s.i}\t${who}\t${LogText.KIND_ZH[s.kind] || s.kind}\t${zh}${s.i === step ? "\t◀ 目前步驟" : ""}`);
   }
   return lines.join("\n");
 }
@@ -343,6 +351,7 @@ function changes() {
 }
 
 function renderBoard() {
+  if (typeof hidePreview === "function") hidePreview(); // 牌可能已經不在畫面上
   const board = $("#board");
   if (!replay) return;
   const st = replay.steps[step].state;
@@ -444,6 +453,50 @@ function cardStack(c, attached, seat, ctx) {
   return el("div", { class: "stack-group" }, main, kids.map((k) => cardEl(k, seat, "battlefield", ctx, "attached")));
 }
 
+// ------------------------------------------------------------------ 卡圖
+
+function imageUrl(name, version = "normal") {
+  return `/api/card-image?version=${version}&name=${encodeURIComponent(name)}`;
+}
+
+function syncImageOpts() {
+  opts.tableArt.disabled = !opts.images.checked;
+  opts.tableArt.parentElement.classList.toggle("disabled", !opts.images.checked);
+}
+syncImageOpts();
+
+const preview = $("#card-preview");
+let previewTimer = null;
+
+function hidePreview() {
+  clearTimeout(previewTimer);
+  preview.hidden = true;
+}
+
+// 滑鼠停在牌上 0.25 秒就在旁邊顯示完整卡圖；靠近畫面邊緣時換到另一側
+function attachPreview(node, name) {
+  node.addEventListener("mouseenter", () => {
+    if (!opts.images.checked) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => {
+      const r = node.getBoundingClientRect();
+      const w = 244, h = 340, gap = 10;
+      let left = r.right + gap;
+      if (left + w > window.innerWidth - 8) left = r.left - w - gap;
+      if (left < 8) left = Math.min(window.innerWidth - w - 8, Math.max(8, r.left));
+      const top = Math.min(window.innerHeight - h - 8, Math.max(8, r.top + r.height / 2 - h / 2));
+      preview.style.left = `${left}px`;
+      preview.style.top = `${top}px`;
+      preview.alt = name;
+      preview.onerror = () => (preview.hidden = true);
+      preview.src = imageUrl(name);
+      preview.hidden = false;
+    }, 250);
+  });
+  node.addEventListener("mouseleave", hidePreview);
+}
+window.addEventListener("scroll", hidePreview, true);
+
 function cardEl(c, seat, zone, ctx, extra = "") {
   const info = cardInfo[c.name];
   const cls = ["card", colorClass(info, c), extra];
@@ -454,6 +507,8 @@ function cardEl(c, seat, zone, ctx, extra = "") {
   if (ctx.attackers?.has(c.id)) cls.push("attacking");
   if (ctx.blockers?.has(c.id)) cls.push("blocking");
   if (selected && selected.card.id === c.id) cls.push("selected");
+  const art = opts.images.checked && opts.tableArt.checked && info && !c.faceDown && !c.token;
+  if (art) cls.push("has-art");
   const pt = c.power !== undefined ? `${c.power}/${c.toughness}` : "";
   const flags = [];
   if (c.sick) flags.push("召喚失調");
@@ -465,7 +520,9 @@ function cardEl(c, seat, zone, ctx, extra = "") {
       class: cls.join(" "),
       tabindex: 0,
       title: [c.name, c.tapped ? "橫置" : "", ...flags].filter(Boolean).join("・"),
+      style: art ? `--art: url("${imageUrl(info.name, "art_crop")}")` : null,
       onclick: () => {
+        hidePreview();
         selected = { card: c, seat, zone };
         showDetail(selected);
         renderBoard();
@@ -478,6 +535,7 @@ function cardEl(c, seat, zone, ctx, extra = "") {
     c.damage ? el("span", { class: "c-damage", title: "已受傷害", text: `-${c.damage}` }) : null,
     pt ? el("span", { class: "c-pt", text: pt }) : null,
   );
+  if (info && !c.faceDown && !c.token) attachPreview(node, info.name);
   return node;
 }
 
@@ -525,10 +583,9 @@ function showDetail({ card, zone }) {
   facts.push(`區域：${{ battlefield: "戰場", hand: "手牌", graveyard: "墳墓場", exile: "放逐區", command: "指揮區" }[zone] || zone}`);
   body.push(el("div", { class: "facts small", text: facts.join("・") }));
   if (opts.images.checked && card.name && !card.token && info) {
-    const url = `https://api.scryfall.com/cards/named?format=image&version=normal&exact=${encodeURIComponent(info.name)}`;
     body.push(
-      el("img", { class: "card-image", src: url, alt: card.name, loading: "lazy", referrerpolicy: "no-referrer" }),
-      el("p", { class: "muted small", text: "卡圖由 Scryfall 即時提供，版權屬 Wizards of the Coast 與畫家。" }),
+      el("img", { class: "card-image", src: imageUrl(info.name), alt: card.name, loading: "lazy" }),
+      el("p", { class: "muted small", text: "卡圖來自 Scryfall（存在本機快取），版權屬 Wizards of the Coast 與畫家。" }),
     );
   }
   d.replaceChildren(...body);
@@ -544,7 +601,11 @@ function showPile(seat, zone, label) {
       ? el(
           "ol",
           { class: "pile-list" },
-          cards.map((c) => el("li", { onclick: () => showDetail({ card: c, seat, zone }) }, el("span", { text: c.name }), cardInfo[c.name] ? manaCost(cardInfo[c.name].mana_cost) : null)),
+          cards.map((c) => {
+            const li = el("li", { onclick: () => showDetail({ card: c, seat, zone }) }, el("span", { text: c.name }), cardInfo[c.name] ? manaCost(cardInfo[c.name].mana_cost) : null);
+            if (cardInfo[c.name] && !c.token) attachPreview(li, cardInfo[c.name].name);
+            return li;
+          }),
         )
       : el("p", { class: "muted", text: "沒有牌" }),
   );
