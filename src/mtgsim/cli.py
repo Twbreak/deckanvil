@@ -247,6 +247,28 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- viewer / forge-record
+
+
+def cmd_viewer(args: argparse.Namespace) -> int:
+    from .viewer.server import serve
+
+    serve(Path("."), _env(args), host=args.host, port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
+def cmd_forge_record(args: argparse.Namespace) -> int:
+    from .viewer.recorder import record_games
+
+    run = record_games(_env(args), args.deck, args.vs, games=args.games, db=CardDB(), seed=args.seed,
+                       timeout=args.timeout,
+                       on_game=lambda g: print(f"第 {g.index + 1} 局："
+                                               + ("平手" if g.winner is None else ("我方勝" if g.winner == 0 else "對手勝"))
+                                               + f"，{g.turns} 回合，{g.steps} 步", flush=True))
+    print(f"回放：{run.out_dir}（用 mtgsim viewer 觀看）")
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -292,6 +314,24 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--quiet", action="store_true", help="不保留完整對局紀錄（只留結果）")
     forge_args(f)
     f.set_defaults(func=cmd_forge_sim)
+
+    r = sub.add_parser("forge-record", help="用 Forge AI 對打少量局數，錄製可逐步回放的完整盤面")
+    r.add_argument("deck", type=Path, help="我方牌組")
+    r.add_argument("--vs", type=Path, required=True, help="對手牌組")
+    r.add_argument("-n", "--games", type=int, default=3, help="局數（預設 3）")
+    r.add_argument("--seed", type=int, help="亂數種子")
+    r.add_argument("--timeout", type=int, default=120, help="每局逾時秒數（預設 120）")
+    r.add_argument("--xmx", default="3g", help="Java 記憶體上限（預設 3g）")
+    forge_args(r)
+    r.set_defaults(func=cmd_forge_record)
+
+    v = sub.add_parser("viewer", help="開啟本機網頁：牌組輸入、對打、逐步回放")
+    v.add_argument("--host", default="127.0.0.1")
+    v.add_argument("--port", type=int, default=8765)
+    v.add_argument("--no-browser", action="store_true", help="不要自動開瀏覽器")
+    v.add_argument("--xmx", default="3g", help="對打時 Java 記憶體上限（預設 3g）")
+    forge_args(v)
+    v.set_defaults(func=cmd_viewer)
     return parser
 
 

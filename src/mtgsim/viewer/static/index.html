@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mtgsim 對局回放</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>mtgsim</h1>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="replay" aria-selected="true">回放</button>
+    <button role="tab" data-tab="battle" aria-selected="false">對打</button>
+    <button role="tab" data-tab="decks" aria-selected="false">牌組</button>
+  </nav>
+  <div class="settings">
+    <label title="顯示雙方手牌；關閉時只看得到我方手牌"><input type="checkbox" id="opt-hands" checked> 公開對手手牌</label>
+    <label title="在卡牌詳細資料裡從 Scryfall 即時載入卡圖（不存檔、保留畫家與版權資訊）"><input type="checkbox" id="opt-images"> 顯示 Scryfall 卡圖</label>
+  </div>
+</header>
+
+<main>
+  <!-- 回放 -->
+  <section id="tab-replay" class="tab active">
+    <aside class="runs">
+      <label class="field">結果
+        <select id="run-select"></select>
+      </label>
+      <div id="run-summary" class="muted small"></div>
+      <ol id="game-list" class="game-list"></ol>
+    </aside>
+
+    <div class="table-wrap">
+      <div id="approx-banner" class="banner" hidden>
+        這局來自 Forge 的文字 log，盤面是近似重建：看不到手牌和牌庫，有些離場的牌可能沒有記錄。要看完整盤面，請在「對打」頁錄製對局。
+      </div>
+      <div id="board" class="board">
+        <p class="empty">從左邊選一局開始回放。</p>
+      </div>
+      <div class="controls">
+        <button id="btn-prev-turn" title="上一回合（PageUp）" aria-label="上一回合">⏮</button>
+        <button id="btn-prev" title="上一步（←）" aria-label="上一步">◀</button>
+        <button id="btn-play" title="自動播放（空白鍵）" aria-label="自動播放">▶</button>
+        <button id="btn-next" title="下一步（→）" aria-label="下一步">▶|</button>
+        <button id="btn-next-turn" title="下一回合（PageDown）" aria-label="下一回合">⏭</button>
+        <input id="slider" type="range" min="0" max="0" value="0" aria-label="步驟">
+        <span id="step-label" class="mono">0 / 0</span>
+        <select id="speed" aria-label="播放速度">
+          <option value="1200">0.5×</option>
+          <option value="600" selected>1×</option>
+          <option value="300">2×</option>
+          <option value="120">5×</option>
+        </select>
+        <label class="small"><input type="checkbox" id="opt-skip-phase" checked> 略過階段</label>
+      </div>
+    </div>
+
+    <aside class="side">
+      <div id="detail" class="detail">
+        <p class="muted small">點一張牌看詳細資料。</p>
+      </div>
+      <ol id="log" class="log"></ol>
+    </aside>
+  </section>
+
+  <!-- 對打 -->
+  <section id="tab-battle" class="tab">
+    <div class="panel narrow">
+      <h2>對打並錄製回放</h2>
+      <p class="muted">用 Forge AI 跑少量局數，每局都錄下完整盤面（含手牌），跑完可以逐步回放。大量勝率統計請用 <code>mtgsim forge-sim</code>。</p>
+      <div class="form-grid">
+        <label class="field">我方牌組 <select id="battle-mine"></select></label>
+        <label class="field">對手牌組 <select id="battle-opp"></select></label>
+        <label class="field">局數 <input id="battle-games" type="number" min="1" max="50" value="5"></label>
+        <label class="field">亂數種子（可留空） <input id="battle-seed" type="number" placeholder="42"></label>
+      </div>
+      <button id="battle-start" class="primary">開始對打</button>
+      <div id="battle-status" class="job" hidden>
+        <div class="progress"><div id="battle-bar"></div></div>
+        <p id="battle-msg"></p>
+        <pre id="battle-output" class="output"></pre>
+        <button id="battle-view" hidden>觀看回放</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 牌組 -->
+  <section id="tab-decks" class="tab">
+    <div class="panel deck-editor">
+      <h2>貼上牌表</h2>
+      <p class="muted small">Arena 匯出格式：About／Name、Deck、Sideboard 三段，卡名後面不用系列代碼。</p>
+      <textarea id="deck-text" spellcheck="false" placeholder="About
+Name Mono Red Aggro
+
+Deck
+4 Monastery Swiftspear
+20 Mountain
+
+Sideboard
+2 Roiling Vortex"></textarea>
+      <div class="row">
+        <button id="deck-check">檢查</button>
+        <label class="field inline">存到
+          <select id="deck-folder"><option value="decks">decks/（我方）</option><option value="gauntlet">gauntlet/（對手）</option></select>
+        </label>
+        <label class="field inline">檔名 <input id="deck-filename" placeholder="自動用牌組名稱"></label>
+        <button id="deck-save" class="primary">儲存</button>
+      </div>
+      <div id="deck-result" class="result"></div>
+    </div>
+    <div class="panel deck-list">
+      <h2>現有牌組</h2>
+      <ul id="deck-list"></ul>
+    </div>
+  </section>
+</main>
+
+<script src="/static/logtext.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,644 @@
+"use strict";
+
+const $ = (sel) => document.querySelector(sel);
+const LABELS = ["我方", "對手"];
+
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) e.append(c);
+  return e;
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `${res.status} ${res.statusText}`);
+  return data;
+}
+
+function store(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch {
+    return null;
+  }
+}
+
+// ------------------------------------------------------------------ 分頁
+
+function showTab(name) {
+  document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
+  document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
+  if (name === "battle" || name === "decks") loadDecks();
+  if (name === "replay") loadRuns();
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+// ------------------------------------------------------------------ 設定
+
+const opts = {
+  hands: $("#opt-hands"),
+  images: $("#opt-images"),
+  skipPhase: $("#opt-skip-phase"),
+};
+for (const [key, box] of Object.entries(opts)) {
+  const saved = store(`mtgsim.${key}`);
+  if (saved !== null) box.checked = saved === "1";
+  box.addEventListener("change", () => {
+    store(`mtgsim.${key}`, box.checked ? "1" : "0");
+    if (key === "skipPhase") renderLog();
+    renderBoard();
+    if (selected) showDetail(selected);
+  });
+}
+
+// ------------------------------------------------------------------ 卡牌資料
+
+const cardInfo = {};
+
+async function loadCardInfo(names) {
+  const need = [...new Set(names)].filter((n) => n && !(n in cardInfo));
+  if (!need.length) return;
+  Object.assign(cardInfo, await api("/api/cards", { method: "POST", body: need }));
+}
+
+function colorClass(info, card) {
+  if (!info) return card.token ? "c-token" : "c-none";
+  const t = info.type_line || "";
+  if (/\bLand\b/.test(t) && !/Creature/.test(t)) return "c-land";
+  const colors = new Set((info.mana_cost || "").match(/[WUBRG]/g) || []);
+  if (colors.size > 1) return "c-multi";
+  if (colors.size === 1) return "c-" + [...colors][0].toLowerCase();
+  return "c-colorless";
+}
+
+function manaCost(cost) {
+  const span = el("span", { class: "cost" });
+  for (const m of (cost || "").matchAll(/\{([^}]+)\}/g)) {
+    const sym = m[1];
+    const cls = /^[WUBRGC]$/.test(sym) ? `pip pip-${sym.toLowerCase()}` : sym.includes("/") ? "pip pip-hybrid" : "pip";
+    span.append(el("span", { class: cls, text: sym }));
+  }
+  return span;
+}
+
+function shortType(t) {
+  return (t || "").replace(/^Legendary /, "傳奇 ").split(" // ")[0];
+}
+
+// ------------------------------------------------------------------ 回放狀態
+
+let runs = [];
+let replay = null;
+let step = 0;
+let visible = []; // 目前篩選下看得到的步驟索引
+let playing = null;
+let selected = null; // {card, seat, zone}
+
+async function loadRuns(selectId) {
+  try {
+    runs = await api("/api/runs");
+  } catch (e) {
+    $("#run-summary").textContent = "讀不到結果：" + e.message;
+    return;
+  }
+  const sel = $("#run-select");
+  const keep = selectId || sel.value || store("mtgsim.run");
+  sel.replaceChildren(
+    ...runs.map((r) =>
+      el("option", { value: r.id, text: `${r.id}${r.kind === "replay" ? "（完整）" : "（文字 log）"}` }),
+    ),
+  );
+  if (!runs.length) {
+    $("#run-summary").textContent = "results/ 裡還沒有對局結果。到「對打」頁跑幾局吧。";
+    $("#game-list").replaceChildren();
+    return;
+  }
+  if (keep && runs.some((r) => r.id === keep)) sel.value = keep;
+  renderRun();
+}
+$("#run-select").addEventListener("change", () => {
+  store("mtgsim.run", $("#run-select").value);
+  renderRun();
+});
+
+function renderRun() {
+  const run = runs.find((r) => r.id === $("#run-select").value);
+  if (!run) return;
+  const sum = $("#run-summary");
+  sum.replaceChildren();
+  for (const m of run.matchups || []) {
+    sum.append(el("div", { text: `${m.deck} vs ${m.opponent}：${m.wins} 勝 ${m.losses} 敗${m.draws ? ` ${m.draws} 平` : ""}` }));
+  }
+  if (run.approximate) sum.append(el("div", { class: "warn", text: "文字 log：盤面為近似重建" }));
+  const list = $("#game-list");
+  let lastPlayers = "";
+  list.replaceChildren(
+    ...run.games.flatMap((g, i) => {
+      const players = (g.players || run.players || []).join(" vs ");
+      const header = players && players !== lastPlayers ? el("li", { class: "matchup", text: players }) : null;
+      lastPlayers = players;
+      const res = g.winner === null || g.winner === undefined ? "平手／未知" : g.winner === 0 ? "我方勝" : "對手勝";
+      const li = el(
+        "li",
+        { class: "game", tabindex: 0, "data-id": g.id },
+        el("span", { class: "g-no", text: `#${i + 1}` }),
+        el("span", { class: `g-res ${g.winner === 0 ? "win" : g.winner === 1 ? "loss" : ""}`, text: res }),
+        el("span", { class: "g-meta muted", text: [g.turns ? `${g.turns} 回合` : "", g.steps ? `${g.steps} 步` : ""].filter(Boolean).join("・") }),
+      );
+      const open = () => openGame(run.id, g.id);
+      li.addEventListener("click", open);
+      li.addEventListener("keydown", (e) => e.key === "Enter" && open());
+      return header ? [header, li] : [li];
+    }),
+  );
+}
+
+async function openGame(runId, gameId) {
+  stop();
+  document.querySelectorAll(".game").forEach((li) => li.classList.toggle("active", li.dataset.id === gameId));
+  $("#board").replaceChildren(el("p", { class: "empty", text: "讀取中…" }));
+  try {
+    replay = await api(`/api/replay/${encodeURIComponent(runId)}/${encodeURIComponent(gameId)}`);
+  } catch (e) {
+    $("#board").replaceChildren(el("p", { class: "empty", text: "讀不到這一局：" + e.message }));
+    return;
+  }
+  const names = [];
+  for (const s of replay.steps)
+    for (const p of s.state.players)
+      for (const z of Object.values(p.zones)) for (const c of z || []) names.push(c.name);
+  await loadCardInfo(names).catch(() => {});
+  $("#approx-banner").hidden = !replay.approximate;
+  selected = null;
+  $("#detail").replaceChildren(el("p", { class: "muted small", text: "點一張牌看詳細資料。" }));
+  step = 0;
+  renderLog();
+  goto(visible[0] ?? 0);
+}
+
+// ------------------------------------------------------------------ log
+
+function isVisible(s) {
+  return !(opts.skipPhase.checked && s.kind === "PHASE");
+}
+
+function renderLog() {
+  if (!replay) return;
+  visible = replay.steps.filter(isVisible).map((s) => s.i);
+  const ol = $("#log");
+  ol.replaceChildren(
+    ...replay.steps.filter(isVisible).map((s) =>
+      el(
+        "li",
+        { class: `log-${s.kind.toLowerCase()}`, "data-i": s.i, title: s.text, onclick: () => goto(s.i) },
+        el("span", { class: "kind", text: LogText.KIND_ZH[s.kind] || s.kind }),
+        el("span", { text: LogText.translateLog(s.kind, s.text, replay.players) }),
+      ),
+    ),
+  );
+  const slider = $("#slider");
+  slider.max = Math.max(0, visible.length - 1);
+  if (!isVisible(replay.steps[step])) goto(visible.find((i) => i >= step) ?? visible[visible.length - 1] ?? 0);
+  else syncControls();
+}
+
+function syncControls() {
+  const pos = visible.indexOf(step);
+  $("#slider").value = Math.max(0, pos);
+  $("#step-label").textContent = `${pos + 1} / ${visible.length}`;
+  document.querySelectorAll("#log li").forEach((li) => li.classList.toggle("current", Number(li.dataset.i) === step));
+  const cur = document.querySelector(`#log li[data-i="${step}"]`);
+  if (cur) cur.scrollIntoView({ block: "nearest" });
+}
+
+function goto(i) {
+  if (!replay) return;
+  step = Math.max(0, Math.min(replay.steps.length - 1, i));
+  renderBoard();
+  syncControls();
+}
+
+function move(delta) {
+  const pos = visible.indexOf(step);
+  const next = visible[Math.max(0, Math.min(visible.length - 1, pos + delta))];
+  if (next !== undefined) goto(next);
+}
+
+function moveTurn(delta) {
+  if (!replay) return;
+  const turnStarts = replay.steps.filter((s) => s.kind === "TURN").map((s) => s.i);
+  if (delta > 0) {
+    const n = turnStarts.find((i) => i > step);
+    goto(n ?? replay.steps.length - 1);
+  } else {
+    const before = turnStarts.filter((i) => i < step);
+    goto(before.length >= 2 && step - before[before.length - 1] <= 1 ? before[before.length - 2] : before[before.length - 1] ?? 0);
+  }
+}
+
+function play() {
+  if (playing) return stop();
+  $("#btn-play").textContent = "⏸";
+  const tick = () => {
+    const pos = visible.indexOf(step);
+    if (pos >= visible.length - 1) return stop();
+    goto(visible[pos + 1]);
+    playing = setTimeout(tick, Number($("#speed").value));
+  };
+  playing = setTimeout(tick, 0);
+}
+
+function stop() {
+  clearTimeout(playing);
+  playing = null;
+  $("#btn-play").textContent = "▶";
+}
+
+$("#btn-prev").addEventListener("click", () => move(-1));
+$("#btn-next").addEventListener("click", () => move(1));
+$("#btn-prev-turn").addEventListener("click", () => moveTurn(-1));
+$("#btn-next-turn").addEventListener("click", () => moveTurn(1));
+$("#btn-play").addEventListener("click", play);
+$("#slider").addEventListener("input", (e) => goto(visible[Number(e.target.value)]));
+document.addEventListener("keydown", (e) => {
+  if (!$("#tab-replay").classList.contains("active") || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const keys = { ArrowLeft: () => move(-1), ArrowRight: () => move(1), PageUp: () => moveTurn(-1), PageDown: () => moveTurn(1), " ": play, Home: () => goto(visible[0]), End: () => goto(visible[visible.length - 1]) };
+  if (keys[e.key]) {
+    e.preventDefault();
+    keys[e.key]();
+  }
+});
+
+// ------------------------------------------------------------------ 牌桌
+
+function cardKey(c) {
+  return JSON.stringify([c.tapped, c.power, c.toughness, c.damage, c.counters, c.attachedTo, c.controller]);
+}
+
+// 跟上一步比，找出這一步新出現或變動的牌
+function changes() {
+  const changed = new Set();
+  if (!replay || step === 0) return changed;
+  const index = (state) => {
+    const m = new Map();
+    for (const p of state.players)
+      for (const [zone, cards] of Object.entries(p.zones)) for (const c of cards || []) m.set(c.id, `${p.seat}|${zone}|${cardKey(c)}`);
+    return m;
+  };
+  const prev = index(replay.steps[step - 1].state);
+  for (const [id, v] of index(replay.steps[step].state)) if (prev.get(id) !== v) changed.add(id);
+  return changed;
+}
+
+function renderBoard() {
+  const board = $("#board");
+  if (!replay) return;
+  const st = replay.steps[step].state;
+  const changed = changes();
+  const combat = st.combat || [];
+  const attackers = new Set(combat.map((a) => a.attacker));
+  const blockers = new Set(combat.flatMap((a) => a.blockers));
+  const ctx = { changed, attackers, blockers };
+  const seats = st.players.map((p) => p.seat);
+  const order = [...seats].sort((a, b) => b - a); // 對手（seat 1）在上
+  const parts = [];
+  order.forEach((seat, idx) => {
+    const p = st.players.find((x) => x.seat === seat);
+    parts.push(playerArea(p, idx === 0, st, ctx));
+    if (idx === 0) parts.push(middleStrip(st));
+  });
+  board.replaceChildren(...parts);
+}
+
+function playerArea(p, top, st, ctx) {
+  const info = replay.players.find((x) => x.seat === p.seat) || {};
+  const label = LABELS[p.seat] || `玩家 ${p.seat + 1}`;
+  const active = st.active === p.seat;
+  const bf = p.zones.battlefield || [];
+  const attached = new Map();
+  for (const c of bf) if (c.attachedTo !== undefined) attached.set(c.attachedTo, [...(attached.get(c.attachedTo) || []), c]);
+  const isLand = (c) => /\bLand\b/.test(cardInfo[c.name]?.type_line || "") && !/Creature/.test(cardInfo[c.name]?.type_line || "") && c.power === undefined;
+  const roots = bf.filter((c) => c.attachedTo === undefined || !bf.some((h) => h.id === c.attachedTo));
+  const lands = roots.filter(isLand);
+  const others = roots.filter((c) => !isLand(c));
+
+  const bar = el(
+    "div",
+    { class: `pbar ${active ? "active" : ""}` },
+    el("span", { class: "pname" }, el("b", { text: label }), " ", info.deck || ""),
+    el("span", { class: `life ${p.life <= 5 ? "low" : ""}`, title: "生命", text: `♥ ${p.life}` }),
+    p.poison ? el("span", { class: "poison", text: `毒 ${p.poison}` }) : null,
+    el("span", { class: "muted", text: `牌庫 ${p.library ?? "?"}` }),
+    pileButton(p, "graveyard", "墳墓場"),
+    pileButton(p, "exile", "放逐"),
+    (p.zones.command || []).length ? pileButton(p, "command", "指揮區") : null,
+  );
+
+  const handRow = handZone(p);
+  const othersRow = el("div", { class: "zone row-perm" }, others.map((c) => cardStack(c, attached, p.seat, ctx)));
+  const landsRow = el("div", { class: "zone row-lands" }, groupLands(lands, attached).map((g) => landPile(g, p.seat, ctx, attached)));
+  const rows = top ? [bar, handRow, landsRow, othersRow] : [othersRow, landsRow, handRow, bar];
+  return el("section", { class: `player ${top ? "top" : "bottom"}` }, rows);
+}
+
+function handZone(p) {
+  const hand = p.zones.hand;
+  const row = el("div", { class: "zone row-hand" });
+  if (hand === null || hand === undefined) {
+    row.append(el("span", { class: "muted small", text: "手牌：文字 log 沒有資料" }));
+    return row;
+  }
+  row.append(el("span", { class: "zone-label", text: `手牌 ${hand.length}` }));
+  if (p.seat !== 0 && !opts.hands.checked) {
+    hand.forEach(() => row.append(el("div", { class: "card back", "aria-label": "手牌（隱藏）" })));
+    return row;
+  }
+  hand.forEach((c) => row.append(cardEl(c, p.seat, "hand", {})));
+  return row;
+}
+
+function pileButton(p, zone, label) {
+  const cards = p.zones[zone] || [];
+  return el("button", {
+    class: "pile",
+    text: `${label} ${cards.length}`,
+    onclick: () => showPile(p.seat, zone, label),
+  });
+}
+
+function groupLands(lands, attached) {
+  const groups = [];
+  for (const c of lands) {
+    const simple = !attached.has(c.id) && !c.counters && !c.attachedTo;
+    const g = simple && groups.find((x) => x.simple && x.name === c.name && !!x.tapped === !!c.tapped);
+    if (g) g.cards.push(c);
+    else groups.push({ name: c.name, tapped: c.tapped, simple, cards: [c] });
+  }
+  return groups;
+}
+
+function landPile(g, seat, ctx, attached) {
+  if (g.cards.length === 1) return cardStack(g.cards[0], attached, seat, ctx);
+  const top = cardEl(g.cards[0], seat, "battlefield", ctx);
+  top.append(el("span", { class: "count", text: `×${g.cards.length}` }));
+  if (g.cards.some((c) => ctx.changed.has(c.id))) top.classList.add("changed");
+  return top;
+}
+
+function cardStack(c, attached, seat, ctx) {
+  const kids = attached.get(c.id) || [];
+  const main = cardEl(c, seat, "battlefield", ctx);
+  if (!kids.length) return main;
+  return el("div", { class: "stack-group" }, main, kids.map((k) => cardEl(k, seat, "battlefield", ctx, "attached")));
+}
+
+function cardEl(c, seat, zone, ctx, extra = "") {
+  const info = cardInfo[c.name];
+  const cls = ["card", colorClass(info, c), extra];
+  if (c.tapped) cls.push("tapped");
+  if (c.sick) cls.push("sick");
+  if (c.token) cls.push("token");
+  if (ctx.changed?.has(c.id)) cls.push("changed");
+  if (ctx.attackers?.has(c.id)) cls.push("attacking");
+  if (ctx.blockers?.has(c.id)) cls.push("blocking");
+  if (selected && selected.card.id === c.id) cls.push("selected");
+  const pt = c.power !== undefined ? `${c.power}/${c.toughness}` : "";
+  const flags = [];
+  if (c.sick) flags.push("召喚失調");
+  if (ctx.attackers?.has(c.id)) flags.push("攻擊中");
+  if (ctx.blockers?.has(c.id)) flags.push("阻擋中");
+  const node = el(
+    "div",
+    {
+      class: cls.join(" "),
+      tabindex: 0,
+      title: [c.name, c.tapped ? "橫置" : "", ...flags].filter(Boolean).join("・"),
+      onclick: () => {
+        selected = { card: c, seat, zone };
+        showDetail(selected);
+        renderBoard();
+      },
+    },
+    el("div", { class: "c-head" }, el("span", { class: "c-name", text: c.faceDown ? "（牌面朝下）" : c.name || "?" }), info ? manaCost(info.mana_cost) : null),
+    el("div", { class: "c-type", text: info ? shortType(info.type_line) : c.token ? "衍生物" : "" }),
+    c.counters ? el("div", { class: "c-counters", text: Object.entries(c.counters).map(([k, v]) => `${k}×${v}`).join(" ") }) : null,
+    flags.length ? el("div", { class: "c-flags", text: flags.join(" ") }) : null,
+    c.damage ? el("span", { class: "c-damage", title: "已受傷害", text: `-${c.damage}` }) : null,
+    pt ? el("span", { class: "c-pt", text: pt }) : null,
+  );
+  return node;
+}
+
+function middleStrip(st) {
+  const phase = LogText.PHASE_ZH[st.phase] || st.phase || "";
+  const who = st.active === null || st.active === undefined ? "" : LABELS[st.active];
+  const cur = replay.steps[step];
+  const stack = (st.stack || []).slice().reverse();
+  return el(
+    "div",
+    { class: "middle" },
+    el("div", { class: "turn" }, el("b", { text: st.turn ? `第 ${st.turn} 回合` : "開局" }), " " + [who, phase].filter(Boolean).join("・")),
+    el(
+      "div",
+      { class: "stack" },
+      el("span", { class: "zone-label", text: `堆疊 ${stack.length}` }),
+      stack.map((s) =>
+        el("div", { class: "stack-item", title: s.text }, el("b", { text: s.name || "?" }), el("span", { class: "muted", text: ` ${LABELS[s.controller] ?? ""}` })),
+      ),
+    ),
+    el("div", { class: "now" }, el("span", { class: "kind", text: LogText.KIND_ZH[cur.kind] || cur.kind }), " ", LogText.translateLog(cur.kind, cur.text, replay.players)),
+  );
+}
+
+// ------------------------------------------------------------------ 詳細資料
+
+function showDetail({ card, zone }) {
+  const info = cardInfo[card.name];
+  const d = $("#detail");
+  const body = [
+    el("div", { class: "d-head" }, el("h3", { text: card.name || "（牌面朝下）" }), info ? manaCost(info.mana_cost) : null),
+    el("div", { class: "muted", text: info ? info.type_line : card.token ? "衍生物" : "沒有卡牌資料" }),
+  ];
+  const faces = info?.faces?.length ? info.faces : info ? [info] : [];
+  for (const f of faces) {
+    if (faces.length > 1) body.push(el("div", { class: "face-name" }, el("b", { text: f.name }), " ", manaCost(f.mana_cost), el("span", { class: "muted", text: ` ${f.type_line}` })));
+    if (f.oracle_text) body.push(el("p", { class: "oracle", text: f.oracle_text }));
+  }
+  const facts = [];
+  if (card.power !== undefined) facts.push(`力量/防禦力 ${card.power}/${card.toughness}`);
+  if (card.damage) facts.push(`已受 ${card.damage} 點傷害`);
+  if (card.tapped) facts.push("橫置");
+  if (card.sick) facts.push("召喚失調");
+  if (card.counters) facts.push("指示物：" + Object.entries(card.counters).map(([k, v]) => `${k} ×${v}`).join("、"));
+  facts.push(`區域：${{ battlefield: "戰場", hand: "手牌", graveyard: "墳墓場", exile: "放逐區", command: "指揮區" }[zone] || zone}`);
+  body.push(el("div", { class: "facts small", text: facts.join("・") }));
+  if (opts.images.checked && card.name && !card.token && info) {
+    const url = `https://api.scryfall.com/cards/named?format=image&version=normal&exact=${encodeURIComponent(info.name)}`;
+    body.push(
+      el("img", { class: "card-image", src: url, alt: card.name, loading: "lazy", referrerpolicy: "no-referrer" }),
+      el("p", { class: "muted small", text: "卡圖由 Scryfall 即時提供，版權屬 Wizards of the Coast 與畫家。" }),
+    );
+  }
+  d.replaceChildren(...body);
+}
+
+function showPile(seat, zone, label) {
+  if (!replay) return;
+  const p = replay.steps[step].state.players.find((x) => x.seat === seat);
+  const cards = p.zones[zone] || [];
+  $("#detail").replaceChildren(
+    el("h3", { text: `${LABELS[seat]} ${label}（${cards.length}）` }),
+    cards.length
+      ? el(
+          "ol",
+          { class: "pile-list" },
+          cards.map((c) => el("li", { onclick: () => showDetail({ card: c, seat, zone }) }, el("span", { text: c.name }), cardInfo[c.name] ? manaCost(cardInfo[c.name].mana_cost) : null)),
+        )
+      : el("p", { class: "muted", text: "沒有牌" }),
+  );
+}
+
+// ------------------------------------------------------------------ 牌組
+
+let decks = [];
+
+async function loadDecks() {
+  try {
+    decks = await api("/api/decks");
+  } catch (e) {
+    $("#deck-list").replaceChildren(el("li", { text: "讀不到牌組：" + e.message }));
+    return;
+  }
+  const opt = (d) => el("option", { value: d.path, text: `${d.name}（${d.path}）` });
+  const mine = $("#battle-mine");
+  const opp = $("#battle-opp");
+  const keepMine = mine.value || store("mtgsim.mine");
+  const keepOpp = opp.value || store("mtgsim.opp");
+  mine.replaceChildren(...decks.map(opt));
+  opp.replaceChildren(...decks.map(opt));
+  const first = (folder) => decks.find((d) => d.folder === folder)?.path;
+  mine.value = decks.some((d) => d.path === keepMine) ? keepMine : first("decks") || decks[0]?.path || "";
+  opp.value = decks.some((d) => d.path === keepOpp) ? keepOpp : first("gauntlet") || decks[0]?.path || "";
+  $("#deck-list").replaceChildren(
+    ...decks.map((d) =>
+      el(
+        "li",
+        {},
+        el("button", { class: "link", text: d.name, onclick: () => loadDeckText(d.path) }),
+        el("span", { class: "muted small", text: ` ${d.path}・主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}` }),
+      ),
+    ),
+  );
+}
+
+async function loadDeckText(path) {
+  const d = await api(`/api/decks/${path}`);
+  $("#deck-text").value = d.text;
+  const [folder, file] = path.split("/");
+  $("#deck-folder").value = folder;
+  $("#deck-filename").value = file.replace(/\.[^.]+$/, "");
+  $("#deck-result").replaceChildren();
+}
+
+function resultList(title, items, cls) {
+  return items.length ? el("div", { class: cls }, el("b", { text: title }), " ", items.join("、")) : null;
+}
+
+$("#deck-check").addEventListener("click", async () => {
+  const out = $("#deck-result");
+  out.replaceChildren(el("p", { class: "muted", text: "檢查中（第一次可能要向 Scryfall 下載卡牌資料）…" }));
+  try {
+    const r = await api("/api/decks/check", { method: "POST", body: { text: $("#deck-text").value } });
+    const ok = !r.unknown.length && !r.forge_missing.length;
+    out.replaceChildren(
+      el("p", { class: ok ? "ok" : "warn", text: `${r.name || "（沒有牌組名稱）"}：主牌 ${r.main} 張、備牌 ${r.side} 張` + (ok ? "，可以使用" : "") }),
+      r.main !== 60 && r.main !== 40 ? el("p", { class: "warn", text: `注意：主牌 ${r.main} 張` }) : null,
+      resultList("Scryfall 找不到：", r.unknown, "err"),
+      r.forge_checked ? resultList("Forge 沒有這些牌（對打會失真）：", r.forge_missing, "err") : el("p", { class: "muted", text: "找不到 Forge，略過 Forge 卡牌檢查" }),
+      resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak, "warn"),
+    );
+  } catch (e) {
+    out.replaceChildren(el("p", { class: "err", text: e.message }));
+  }
+});
+
+async function saveDeck(overwrite = false) {
+  const out = $("#deck-result");
+  try {
+    const r = await api("/api/decks", {
+      method: "POST",
+      body: { text: $("#deck-text").value, folder: $("#deck-folder").value, filename: $("#deck-filename").value || null, overwrite },
+    });
+    out.replaceChildren(el("p", { class: "ok", text: `已儲存 ${r.path}` }));
+    loadDecks();
+  } catch (e) {
+    if (/已經存在/.test(e.message) && confirm(`${e.message}，要覆蓋嗎？`)) return saveDeck(true);
+    out.replaceChildren(el("p", { class: "err", text: e.message }));
+  }
+}
+$("#deck-save").addEventListener("click", () => saveDeck());
+
+// ------------------------------------------------------------------ 對打
+
+let lastRun = null;
+
+$("#battle-start").addEventListener("click", async () => {
+  const mine = $("#battle-mine").value;
+  const opponent = $("#battle-opp").value;
+  store("mtgsim.mine", mine);
+  store("mtgsim.opp", opponent);
+  const games = Number($("#battle-games").value) || 5;
+  const seedText = $("#battle-seed").value.trim();
+  const box = $("#battle-status");
+  box.hidden = false;
+  $("#battle-view").hidden = true;
+  $("#battle-output").textContent = "";
+  $("#battle-bar").style.width = "0%";
+  $("#battle-start").disabled = true;
+  try {
+    let job = await api("/api/battles", { method: "POST", body: { mine, opponent, games, seed: seedText ? Number(seedText) : null } });
+    while (job.status === "running") {
+      const [w, l, d] = job.wins;
+      $("#battle-msg").textContent = `${job.done} / ${job.total} 局　我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}　${job.message}`;
+      $("#battle-bar").style.width = `${(100 * job.done) / job.total}%`;
+      $("#battle-output").textContent = job.output.slice(-8).join("\n");
+      await new Promise((r) => setTimeout(r, 1000));
+      job = await api(`/api/jobs/${job.id}`);
+    }
+    $("#battle-bar").style.width = "100%";
+    const [w, l, d] = job.wins;
+    $("#battle-msg").textContent =
+      job.status === "done" ? `完成：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}）` : `失敗：${job.message}`;
+    $("#battle-output").textContent = job.status === "done" ? "" : job.output.join("\n");
+    if (job.status === "done") {
+      lastRun = job.run_id;
+      $("#battle-view").hidden = false;
+    }
+  } catch (e) {
+    $("#battle-msg").textContent = "失敗：" + e.message;
+  } finally {
+    $("#battle-start").disabled = false;
+  }
+});
+
+$("#battle-view").addEventListener("click", async () => {
+  showTab("replay");
+  await loadRuns(lastRun);
+  const run = runs.find((r) => r.id === lastRun);
+  if (run?.games.length) openGame(run.id, run.games[0].id);
+});
+
+loadRuns();

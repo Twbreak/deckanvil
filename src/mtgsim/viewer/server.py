@@ -1,0 +1,265 @@
+"""本機網頁 viewer：牌組輸入、少量局數對打（錄製回放）、逐步回放。"""
+
+from __future__ import annotations
+
+import re
+import threading
+import traceback
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from ..cards import forge_name
+from ..deck import parse_deck, parse_deck_text
+from ..forge import ForgeEnv, check_deck, forge_card_index
+from ..scryfall import CardDB, CardNotFound, norm
+from . import recorder
+from .runs import list_runs, load_replay
+
+STATIC = Path(__file__).parent / "static"
+DECK_FOLDERS = ("decks", "gauntlet")
+DECK_SUFFIXES = {".dck", ".txt", ".dec"}
+MAX_GAMES = 50
+
+
+class DeckText(BaseModel):
+    text: str
+
+
+class SaveDeck(BaseModel):
+    text: str
+    folder: str = "decks"
+    filename: str | None = None
+    overwrite: bool = False
+
+
+class BattleRequest(BaseModel):
+    mine: str
+    opponent: str
+    games: int = Field(5, ge=1, le=MAX_GAMES)
+    seed: int | None = None
+
+
+@dataclass
+class Job:
+    id: str
+    total: int
+    status: str = "running"  # running / done / error
+    done: int = 0
+    run_id: str | None = None
+    message: str = ""
+    wins: list[int] = field(default_factory=lambda: [0, 0, 0])  # 我方勝、對手勝、平手
+    output: list[str] = field(default_factory=list)
+
+
+def card_info(db: CardDB, name: str) -> dict | None:
+    """卡框需要的文字資料（不含卡圖）。"""
+    if name not in db:
+        return None
+    data = db.get(name)
+    faces = data.get("card_faces") or []
+    face = next((f for f in faces if norm(f.get("name", "")) == norm(name)), faces[0] if faces else data)
+    return {
+        "name": data["name"],
+        "mana_cost": face.get("mana_cost") or data.get("mana_cost", ""),
+        "type_line": face.get("type_line") or data.get("type_line", ""),
+        "oracle_text": face.get("oracle_text") or data.get("oracle_text", ""),
+        "faces": [{"name": f.get("name"), "mana_cost": f.get("mana_cost", ""), "type_line": f.get("type_line", ""),
+                   "oracle_text": f.get("oracle_text", "")} for f in faces],
+    }
+
+
+def _safe_filename(name: str) -> str:
+    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "-", name).strip(" .-") or "deck"
+    return stem[:80]
+
+
+def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB | None = None) -> FastAPI:
+    root = root.resolve()
+    results = root / "results"
+    env = env or ForgeEnv(root / "forge", root / "forge-user")
+    db = db or CardDB(root / "data" / "cache" / "cards.json")
+    jobs: dict[str, Job] = {}
+    lock = threading.Lock()
+    forge_index: dict[str, list[str]] = {}
+
+    app = FastAPI(title="mtgsim viewer")
+
+    def type_of(name: str) -> str | None:
+        return db.get(name).get("type_line") if name in db else None
+
+    def index() -> dict[str, list[str]] | None:
+        try:
+            if not forge_index:
+                forge_index.update(forge_card_index(env, cache_dir=root / "data" / "cache"))
+            return forge_index
+        except (FileNotFoundError, OSError):
+            return None
+
+    def deck_path(rel: str) -> Path:
+        p = (root / rel).resolve()
+        if p.parent.name not in DECK_FOLDERS or p.parent.parent != root or not p.is_file():
+            raise HTTPException(404, f"找不到牌組：{rel}")
+        return p
+
+    @app.get("/api/status")
+    def status() -> dict:
+        try:
+            jar = env.jar.name
+        except FileNotFoundError:
+            jar = None
+        return {"forge_jar": jar, "forge_dir": str(env.forge_dir), "root": str(root)}
+
+    @app.get("/api/decks")
+    def decks() -> list[dict]:
+        out = []
+        for folder in DECK_FOLDERS:
+            d = root / folder
+            if not d.is_dir():
+                continue
+            for f in sorted(d.iterdir()):
+                if f.suffix.lower() not in DECK_SUFFIXES:
+                    continue
+                try:
+                    deck = parse_deck(f)
+                    out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": deck.name,
+                                "main": deck.main_count, "side": sum(e.count for e in deck.sideboard)})
+                except (OSError, UnicodeDecodeError) as e:
+                    out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": f.stem, "error": str(e)})
+        return out
+
+    @app.get("/api/decks/{folder}/{filename}")
+    def deck_text(folder: str, filename: str) -> dict:
+        p = deck_path(f"{folder}/{filename}")
+        return {"path": f"{folder}/{filename}", "text": p.read_text(encoding="utf-8-sig")}
+
+    @app.post("/api/decks/check")
+    def check(body: DeckText) -> dict:
+        deck = parse_deck_text(body.text, default_name="")
+        entries = deck.main + deck.sideboard + deck.commander
+        if not entries:
+            raise HTTPException(400, "沒有讀到任何卡牌，請貼上 Arena 格式的牌表（Deck／Sideboard 段落）")
+        unknown: list[str] = []
+        try:
+            db.ensure(e.name for e in entries)
+        except CardNotFound:
+            unknown = [e.name for e in entries if e.name not in db]
+        except OSError as e:
+            unknown = [e.name for e in entries if e.name not in db]
+            if not unknown:
+                raise HTTPException(502, f"連不上 Scryfall：{e}") from None
+        known = [e for e in deck.main + deck.commander if e.name not in unknown]
+        idx = index()
+        missing, weak = (check_deck([forge_name(db.get(e.name)) for e in known], idx) if idx is not None
+                         else ([], []))
+        return {
+            "name": deck.name,
+            "main": deck.main_count,
+            "side": sum(e.count for e in deck.sideboard),
+            "unknown": unknown,
+            "forge_checked": idx is not None,
+            "forge_missing": missing,
+            "ai_weak": weak,
+        }
+
+    @app.post("/api/decks")
+    def save(body: SaveDeck) -> dict:
+        if body.folder not in DECK_FOLDERS:
+            raise HTTPException(400, "資料夾只能是 decks 或 gauntlet")
+        deck = parse_deck_text(body.text, default_name="")
+        if not deck.main:
+            raise HTTPException(400, "牌表沒有主牌")
+        stem = _safe_filename(body.filename or deck.name or "deck").removesuffix(".txt")
+        path = root / body.folder / f"{stem}.txt"
+        if path.exists() and not body.overwrite:
+            raise HTTPException(409, f"{body.folder}/{path.name} 已經存在")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = body.text.replace("\r\n", "\n").strip() + "\n"
+        path.write_text(text, encoding="utf-8")
+        return {"path": f"{body.folder}/{path.name}", "name": deck.name or stem}
+
+    @app.post("/api/cards")
+    def cards(names: list[str]) -> dict:
+        return {n: card_info(db, n) for n in names[:500]}
+
+    @app.get("/api/runs")
+    def runs() -> list[dict]:
+        return list_runs(results)
+
+    @app.get("/api/replay/{run}/{game}")
+    def replay(run: str, game: str) -> dict:
+        try:
+            return load_replay(results, run, game, type_of=type_of)
+        except FileNotFoundError:
+            raise HTTPException(404, "找不到這一局") from None
+
+    @app.post("/api/battles")
+    def battle(body: BattleRequest) -> dict:
+        mine, opp = deck_path(body.mine), deck_path(body.opponent)
+        job = Job(uuid.uuid4().hex[:8], body.games)
+        with lock:
+            jobs[job.id] = job
+
+        def on_game(g: recorder.RecordedGame) -> None:
+            job.done += 1
+            job.wins[2 if g.winner is None else g.winner] += 1
+
+        def on_output(line: str) -> None:
+            job.output = (job.output + [line])[-30:]
+
+        def work() -> None:
+            try:
+                job.message = "準備牌組、編譯錄製器…"
+                run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=body.seed,
+                                            on_game=on_game, on_output=on_output,
+                                            cache_dir=root / "data" / "cache",
+                                            out_dir=results / f"replay-{_stamp()}-{job.id}")
+                job.run_id = run.out_dir.name
+                job.status = "done"
+                job.message = f"完成 {len(run.games)} 局"
+            except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
+                job.status = "error"
+                job.message = str(e)
+                job.output = (job.output + traceback.format_exc().splitlines())[-30:]
+
+        threading.Thread(target=work, daemon=True).start()
+        return asdict(job)
+
+    @app.get("/api/jobs/{job_id}")
+    def job_status(job_id: str) -> dict:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "找不到這個工作")
+        return asdict(job)
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.get("/")
+    def home() -> FileResponse:
+        return FileResponse(STATIC / "index.html")
+
+    return app
+
+
+def _stamp() -> str:
+    import datetime as dt
+
+    return f"{dt.datetime.now():%Y%m%d-%H%M%S}"
+
+
+def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+    import webbrowser
+
+    import uvicorn
+
+    app = create_app(root, env)
+    url = f"http://{host}:{port}/"
+    print(f"mtgsim viewer：{url}（Ctrl+C 結束）")
+    if open_browser:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=host, port=port, log_level="warning")
