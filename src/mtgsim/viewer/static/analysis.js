@@ -1,0 +1,586 @@
+"use strict";
+// 對局分析分頁：讀 /api/analysis/{結果}（mtgsim analyze 的 analysis.json），畫成表格和圖表。
+// 依賴 app.js 的 $、el、api、store、loadRuns、openGame。
+
+const Ana = { runs: [], data: null, deck: 0, sort: { key: "games_used", dir: -1 }, gameFilter: "losses" };
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// ------------------------------------------------------------------ 小工具
+
+const fmtPct = (x, digits = 0) => (x === null || x === undefined ? "—" : `${(x * 100).toFixed(digits)}%`);
+const fmtNum = (x, digits = 1) => (x === null || x === undefined ? "—" : Number(x).toFixed(digits).replace(/\.0+$/, ""));
+
+function wrText(r) {
+  if (!r || !r.decided) return "—";
+  return `${fmtPct(r.winrate)}（${fmtPct(r.ci[0])}–${fmtPct(r.ci[1])}，${r.wins}/${r.decided}）`;
+}
+
+function svg(tag, attrs = {}, ...children) {
+  const e = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== null && v !== undefined) e.setAttribute(k, v);
+  for (const c of children.flat()) if (c) e.append(c);
+  return e;
+}
+
+function svgText(x, y, text, attrs = {}) {
+  const t = svg("text", { x, y, ...attrs });
+  t.textContent = text;
+  return t;
+}
+
+// 共用的提示框：數值在前、說明在後
+const tip = el("div", { class: "ana-tip", role: "tooltip", hidden: true });
+document.body.append(tip);
+
+function showTip(evt, title, rows) {
+  tip.replaceChildren(
+    el("div", { class: "ana-tip-title", text: title }),
+    ...rows.map(([cls, value, label]) =>
+      el("div", { class: "ana-tip-row" }, cls ? el("span", { class: `ana-key ${cls}` }) : null,
+        el("strong", { text: value }), el("span", { class: "muted", text: label })),
+    ),
+  );
+  tip.hidden = false;
+  const pad = 14;
+  const { innerWidth: w, innerHeight: h } = window;
+  const r = tip.getBoundingClientRect();
+  tip.style.left = `${Math.min(evt.clientX + pad, w - r.width - 8)}px`;
+  tip.style.top = `${Math.min(evt.clientY + pad, h - r.height - 8)}px`;
+}
+const hideTip = () => (tip.hidden = true);
+
+function legend(items) {
+  return el("div", { class: "ana-legend" },
+    ...items.map(([cls, label, shape]) => el("span", {}, el("span", { class: `ana-key ${cls} ${shape || ""}` }), label)));
+}
+
+function table(headers, rows, { numeric = [], onSort = null, sortKey = null, sortDir = -1, keys = [] } = {}) {
+  const head = el("tr", {}, ...headers.map((h, i) => {
+    const th = el("th", { class: numeric.includes(i) ? "num" : "" }, h);
+    if (onSort && keys[i]) {
+      th.classList.add("sortable");
+      th.tabIndex = 0;
+      if (keys[i] === sortKey) th.append(el("span", { class: "sort-mark", text: sortDir < 0 ? " ▼" : " ▲" }));
+      const go = () => onSort(keys[i]);
+      th.addEventListener("click", go);
+      th.addEventListener("keydown", (e) => e.key === "Enter" && go());
+    }
+    return th;
+  }));
+  return el("div", { class: "ana-table-wrap" },
+    el("table", { class: "ana-table" }, el("thead", {}, head),
+      el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map((v, i) =>
+        el("td", { class: numeric.includes(i) ? "num" : "" }, v === null || v === undefined ? "—" : v)))))));
+}
+
+// 勝率與 95% 區間的小圖：橫軸 0–100%，虛線是整體勝率
+function ciBar(r, overall) {
+  const W = 110, H = 14;
+  const x = (p) => 4 + p * (W - 8);
+  const g = svg("svg", { width: W, height: H, class: "ci-bar", "aria-hidden": "true" },
+    svg("line", { x1: x(0), x2: x(1), y1: H / 2, y2: H / 2, class: "ci-axis" }));
+  if (overall !== null && overall !== undefined)
+    g.append(svg("line", { x1: x(overall), x2: x(overall), y1: 1, y2: H - 1, class: "ci-overall" }));
+  if (r && r.decided) {
+    g.append(svg("line", { x1: x(r.ci[0]), x2: x(r.ci[1]), y1: H / 2, y2: H / 2, class: "ci-range" }));
+    g.append(svg("circle", { cx: x(r.winrate), cy: H / 2, r: 4, class: "ci-dot" }));
+  }
+  return g;
+}
+
+function wrCell(r, overall) {
+  return el("span", { class: "wr-cell" }, ciBar(r, overall), el("span", { text: wrText(r) }));
+}
+
+// ------------------------------------------------------------------ 圖表
+
+const CHART = { w: 560, h: 220, l: 40, r: 64, t: 12, b: 30 };
+
+function axes(g, { xs, xLabel, yMax, yFmt, ticks = 4, xLabelGap = 4 }) {
+  const { w, h, l, r, t, b } = CHART;
+  const ih = h - t - b;
+  for (let i = 0; i <= ticks; i++) {
+    const v = (yMax * i) / ticks;
+    const y = t + ih - (ih * i) / ticks;
+    g.append(svg("line", { x1: l, x2: w - r, y1: y, y2: y, class: i ? "grid" : "baseline" }));
+    g.append(svgText(l - 6, y + 4, yFmt(v), { class: "tick", "text-anchor": "end" }));
+  }
+  xs.forEach(({ x, label }) => g.append(svgText(x, h - b + 16, label, { class: "tick", "text-anchor": "middle" })));
+  if (xLabel) g.append(svgText(w - r + xLabelGap, h - b + 16, xLabel, { class: "tick", "text-anchor": "start" }));
+}
+
+/** 分組長條圖。series: [{name, cls, values}]；每個類別一組。 */
+function barChart({ title, categories, series, yFmt = (v) => fmtNum(v, 0), xLabel = "", yMax = null, tipTitle, tipValue }) {
+  const { w, h, l, r, t, b } = CHART;
+  const ih = h - t - b, iw = w - l - r;
+  // 沒指定上限時是計數資料：取 4 的倍數，刻度才會是整數
+  const max = yMax ?? Math.ceil(Math.max(1, ...series.flatMap((s) => s.values)) / 4) * 4;
+  const band = iw / categories.length;
+  const gap = 2;
+  const bw = Math.max(3, Math.min(28, (band - 8) / series.length - gap));
+  const root = svg("svg", { viewBox: `0 0 ${w} ${h}`, class: "ana-chart", role: "img", "aria-label": title });
+  axes(root, { xs: categories.map((c, i) => ({ x: l + band * (i + 0.5), label: String(c) })), xLabel, yMax: max, yFmt });
+  categories.forEach((c, i) => {
+    const groupW = series.length * (bw + gap) - gap;
+    const x0 = l + band * (i + 0.5) - groupW / 2;
+    series.forEach((s, j) => {
+      const v = s.values[i] || 0;
+      const bh = (ih * v) / max;
+      const x = x0 + j * (bw + gap), y = t + ih - bh;
+      if (bh > 0) {
+        const rr = Math.min(4, bw / 2, bh);
+        // 只有頂端圓角，底部貼齊基線
+        root.append(svg("path", {
+          class: `bar ${s.cls}`,
+          d: `M${x},${t + ih} V${y + rr} Q${x},${y} ${x + rr},${y} H${x + bw - rr} Q${x + bw},${y} ${x + bw},${y + rr} V${t + ih} Z`,
+        }));
+      }
+    });
+    // 整組的感應區比長條大
+    const hit = svg("rect", { x: l + band * i, y: t, width: band, height: ih, class: "hit", tabindex: 0 });
+    const show = (e) => showTip(e, tipTitle(c), series.map((s) => [s.cls, tipValue(s.values[i] || 0, s, i), s.name]));
+    hit.addEventListener("pointermove", show);
+    hit.addEventListener("focus", (e) => {
+      const rc = hit.getBoundingClientRect();
+      show({ clientX: rc.left + rc.width / 2, clientY: rc.top });
+    });
+    hit.addEventListener("pointerleave", hideTip);
+    hit.addEventListener("blur", hideTip);
+    root.append(hit);
+  });
+  return el("figure", { class: "ana-figure" }, el("figcaption", { text: title }),
+    series.length > 1 ? legend(series.map((s) => [s.cls, s.name, "rect"])) : null, root);
+}
+
+/** 折線圖（附十字線提示）。series: [{name, cls, values}]，values 可有 null。 */
+function lineChart({ title, xs, series, yMax, yFmt = (v) => fmtNum(v, 0), xLabel = "", note = "", ticks = 4 }) {
+  const { w, h, l, r, t, b } = CHART;
+  const ih = h - t - b, iw = w - l - r;
+  const step = xs.length > 1 ? iw / (xs.length - 1) : 0;
+  const X = (i) => l + i * step;
+  const Y = (v) => t + ih - (ih * v) / yMax;
+  const root = svg("svg", { viewBox: `0 0 ${w} ${h}`, class: "ana-chart", role: "img", "aria-label": title });
+  axes(root, { xs: xs.map((x, i) => ({ x: X(i), label: String(x) })), xLabel, yMax, yFmt, ticks, xLabelGap: 16 });
+  const ends = [];
+  for (const s of series) {
+    const pts = s.values.map((v, i) => (v === null || v === undefined ? null : [X(i), Y(v)]));
+    const d = pts.reduce((acc, p, i) => (p ? acc + `${acc && pts[i - 1] ? "L" : "M"}${p[0]},${p[1]}` : acc), "");
+    root.append(svg("path", { d, class: `line ${s.cls}` }));
+    const last = pts.map((p, i) => [p, i]).filter(([p]) => p).pop();
+    if (last) ends.push({ y: last[0][1], x: last[0][0], s });
+  }
+  // 線尾直接標名稱；太近就錯開
+  ends.sort((a, b2) => a.y - b2.y);
+  for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 14) ends[i].y = ends[i - 1].y + 14;
+  ends.forEach(({ x, y, s }) => root.append(svgText(x + 6, y + 4, s.name, { class: "end-label" })));
+
+  const cross = svg("line", { y1: t, y2: t + ih, class: "crosshair", visibility: "hidden" });
+  root.append(cross);
+  const dots = series.map((s) => svg("circle", { r: 4, class: `dot ${s.cls}`, visibility: "hidden" }));
+  root.append(...dots);
+  const hit = svg("rect", { x: l - step / 2, y: t, width: iw + step, height: ih, class: "hit" });
+  hit.addEventListener("pointermove", (e) => {
+    const box = root.getBoundingClientRect();
+    const px = ((e.clientX - box.left) / box.width) * w;
+    const i = Math.max(0, Math.min(xs.length - 1, Math.round((px - l) / (step || 1))));
+    cross.setAttribute("x1", X(i));
+    cross.setAttribute("x2", X(i));
+    cross.setAttribute("visibility", "visible");
+    series.forEach((s, j) => {
+      const v = s.values[i];
+      dots[j].setAttribute("visibility", v === null || v === undefined ? "hidden" : "visible");
+      if (v !== null && v !== undefined) {
+        dots[j].setAttribute("cx", X(i));
+        dots[j].setAttribute("cy", Y(v));
+      }
+    });
+    showTip(e, `第 ${xs[i]} 輪`, series.map((s) => [s.cls, fmtNum(s.values[i]), s.name]));
+  });
+  hit.addEventListener("pointerleave", () => {
+    hideTip();
+    cross.setAttribute("visibility", "hidden");
+    dots.forEach((d) => d.setAttribute("visibility", "hidden"));
+  });
+  root.append(hit);
+  return el("figure", { class: "ana-figure" }, el("figcaption", { text: title }),
+    legend(series.map((s) => [s.cls, s.name, "line"])), root, note ? el("p", { class: "muted small", text: note }) : null);
+}
+
+// ------------------------------------------------------------------ 簡易 Markdown（Claude 報告用；全部用 textContent）
+
+function mdInline(text) {
+  const out = [];
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) out.push(document.createTextNode(text.slice(last, m.index)));
+    const tok = m[0];
+    if (tok.startsWith("**")) out.push(el("strong", { text: tok.slice(2, -2) }));
+    else if (tok.startsWith("`")) out.push(el("code", { text: tok.slice(1, -1) }));
+    else out.push(el("span", { class: "md-link", text: tok.slice(1, tok.indexOf("]")) }));
+    last = m.index + tok.length;
+  }
+  if (last < text.length) out.push(document.createTextNode(text.slice(last)));
+  return out;
+}
+
+function renderMarkdown(src) {
+  const root = el("div", { class: "md" });
+  const lines = src.replace(/\r\n/g, "\n").split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    if (line.startsWith("```")) {
+      const buf = [];
+      for (i++; i < lines.length && !lines[i].startsWith("```"); i++) buf.push(lines[i]);
+      i++;
+      root.append(el("pre", {}, el("code", { text: buf.join("\n") })));
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h) {
+      root.append(el(`h${Math.min(h[1].length + 2, 6)}`, {}, ...mdInline(h[2])));
+      i++;
+      continue;
+    }
+    if (line.trim().startsWith("|")) {
+      const rows = [];
+      for (; i < lines.length && lines[i].trim().startsWith("|"); i++) {
+        if (/^\s*\|[\s:|-]+\|\s*$/.test(lines[i])) continue;
+        rows.push(lines[i].trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+      }
+      const [head, ...body] = rows;
+      root.append(el("div", { class: "ana-table-wrap" }, el("table", { class: "ana-table" },
+        el("thead", {}, el("tr", {}, ...head.map((c) => el("th", {}, ...mdInline(c))))),
+        el("tbody", {}, ...body.map((r) => el("tr", {}, ...r.map((c) => el("td", {}, ...mdInline(c)))))))));
+      continue;
+    }
+    const li = line.match(/^(\s*)([-*]|\d+\.)\s+(.*)$/);
+    if (li) {
+      const ordered = /\d/.test(li[2]);
+      const list = el(ordered ? "ol" : "ul");
+      for (; i < lines.length; i++) {
+        const m = lines[i].match(/^(\s*)([-*]|\d+\.)\s+(.*)$/);
+        if (!m) break;
+        list.append(el("li", { class: m[1].length ? "nested" : "" }, ...mdInline(m[3])));
+      }
+      root.append(list);
+      continue;
+    }
+    const buf = [];
+    for (; i < lines.length && lines[i].trim() && !/^(#|\||```|\s*([-*]|\d+\.)\s)/.test(lines[i]); i++) buf.push(lines[i]);
+    root.append(el("p", {}, ...mdInline(buf.join(" "))));
+  }
+  return root;
+}
+
+// ------------------------------------------------------------------ 載入
+
+async function anaLoadRuns() {
+  let all;
+  try {
+    all = await api("/api/runs");
+  } catch (e) {
+    $("#ana-body").replaceChildren(el("p", { class: "empty", text: "讀不到結果：" + e.message }));
+    return;
+  }
+  Ana.runs = all.filter((r) => r.kind === "forge-log");
+  const sel = $("#ana-run");
+  const keep = sel.value || store("mtgsim.anaRun");
+  sel.replaceChildren(...Ana.runs.map((r) => el("option", { value: r.id, text: r.id })));
+  if (!Ana.runs.length) {
+    $("#ana-body").replaceChildren(el("p", { class: "empty",
+      text: "results/ 裡還沒有 forge-sim 的結果。對局分析需要 forge-sim 的文字 log（用 mtgsim forge-sim 跑對打，不要加 --quiet）。" }));
+    return;
+  }
+  if (keep && Ana.runs.some((r) => r.id === keep)) sel.value = keep;
+  await anaLoad();
+}
+
+async function anaLoad(refresh = false) {
+  const run = $("#ana-run").value;
+  if (!run) return;
+  const body = $("#ana-body");
+  body.classList.add("loading");
+  if (!Ana.data || Ana.data.run !== run) body.replaceChildren(el("p", { class: "empty", text: "分析中…（第一次需要幾秒）" }));
+  $("#ana-refresh").disabled = true;
+  try {
+    const data = await api(`/api/analysis/${encodeURIComponent(run)}${refresh ? "?refresh=true" : ""}`);
+    if (!Ana.data || Ana.data.run !== run) Ana.deck = 0;
+    Ana.data = data;
+    renderAnalysis();
+  } catch (e) {
+    body.replaceChildren(el("p", { class: "empty", text: "分析失敗：" + e.message }));
+  } finally {
+    body.classList.remove("loading");
+    $("#ana-refresh").disabled = false;
+  }
+}
+
+$("#ana-run").addEventListener("change", () => {
+  store("mtgsim.anaRun", $("#ana-run").value);
+  anaLoad();
+});
+$("#ana-refresh").addEventListener("click", () => anaLoad(true));
+document.querySelector('.tabs button[data-tab="analysis"]').addEventListener("click", anaLoadRuns);
+
+async function openReplay(gameId) {
+  const run = Ana.data.run;
+  document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === "replay"));
+  document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-replay"));
+  await loadRuns(run);
+  await openGame(run, gameId);
+  // 左邊列表捲到這一局；整頁捲回頂端（分析頁捲動過的話）
+  document.querySelector(".game.active")?.scrollIntoView({ block: "center" });
+  window.scrollTo(0, 0);
+}
+
+function replayButton(gameId, label = "看回放") {
+  return el("button", { class: "small-btn", onclick: () => openReplay(gameId), title: "到「回放」頁看這一局" }, label);
+}
+
+// ------------------------------------------------------------------ 畫面
+
+function renderAnalysis() {
+  const data = Ana.data;
+  const deck = data.decks[Ana.deck];
+  const nav = $("#ana-nav");
+  nav.replaceChildren();
+  $("#ana-decks").replaceChildren(...(data.decks.length > 1 ? data.decks.map((d, i) =>
+    el("button", { class: i === Ana.deck ? "active" : "", onclick: () => { Ana.deck = i; renderAnalysis(); } }, d.deck)) : []));
+
+  const sections = [];
+  const section = (id, title, ...children) => {
+    sections.push(el("section", { class: "ana-section", id: `ana-${id}` }, el("h2", { text: title }), ...children));
+    nav.append(el("a", { href: `#ana-${id}`, text: title, onclick: (e) => {
+      e.preventDefault();
+      // 只捲動分析內容區，不捲整頁
+      const box = $("#ana-body");
+      box.scrollTo({ top: $(`#ana-${id}`).offsetTop - 8, behavior: "smooth" });
+    } }));
+  };
+
+  section("overview", "總覽", ...overview(data, deck));
+  section("tempo", "先後手、調度、對局長度", ...tempo(deck));
+  section("mana", "法術力與節奏", ...mana(deck));
+  section("cards", "每張牌", ...cards(data, deck));
+  section("losses", "輸局模式", ...losses(deck));
+  section("damage", "傷害來源", ...damage(deck));
+  section("opponent", "對手的互動與威脅", ...opponent(deck));
+  section("games", "關鍵局與對局列表", ...games(deck));
+  section("claude", "Claude 分析報告", ...claude(data));
+
+  $("#ana-body").replaceChildren(...sections);
+}
+
+function overview(data, deck) {
+  const out = [el("p", { class: "muted small", text: `視角：Ai(1)＝我方（${deck.deck}）。資料：${data.run}/analysis/` })];
+  out.push(el("div", { class: "ana-tiles" }, ...deck.matchups.map((m) =>
+    el("div", { class: "ana-tile" },
+      el("div", { class: "muted small", text: `對 ${m.opponent}` }),
+      el("div", { class: "ana-hero", text: fmtPct(m.winrate) }),
+      el("div", { class: "small", text: `95% 區間 ${fmtPct(m.ci[0])}–${fmtPct(m.ci[1])}` }),
+      el("div", { class: "muted small", text: `${m.wins} 勝 ${m.decided - m.wins} 敗・平均 ${fmtNum(m.avg_rounds)} 輪・先手 ${fmtPct(m.on_play_rate)}` }),
+    ))));
+  const warn = [];
+  if (deck.ai_weak_cards?.length)
+    warn.push(el("li", {}, el("strong", { text: "Forge 標記為 AI 不會用的牌：" }), deck.ai_weak_cards.join("、"), "。這些牌的數據和整體勝率都會偏低。"));
+  if (deck.never_used?.length)
+    warn.push(el("li", {}, el("strong", { text: "整批對局從沒施放／打出過：" }), deck.never_used.join("、"), "。"));
+  if ((data.owner_mode || []).includes("evidence"))
+    warn.push(el("li", { text: "有些 log 找不到對應的 .dck，牌的歸屬改用 log 內的線索推斷，鏡像對局時可能不準。" }));
+  if (warn.length) out.push(el("ul", { class: "banner ana-warn" }, ...warn));
+  out.push(el("details", { class: "ana-limits" }, el("summary", { text: "解讀限制（必讀）" }), el("ul", {},
+    el("li", { text: "結果是「牌組＋Forge AI 駕駛能力」的表現；AI 打控制、組合技明顯偏弱。" }),
+    el("li", { text: "樣本小時信賴區間很寬，區間重疊很多的差異不要當真。" }),
+    el("li", { text: "log 沒有抽牌紀錄，看不到手牌。每張牌的勝率是「這局有施放／打出」，不是 17lands 的「在手上」；長局施放的牌較多，有偏誤。" }),
+    el("li", { text: "卡地、爆地是從打出的地和施放紀錄推估的；「爆地跡象」和長局高度相關。" }),
+    el("li", { text: "Forge 讓上一局的輸家選先手，先後手勝率有選擇偏誤。" }),
+  )));
+  return out;
+}
+
+function tempo(deck) {
+  const t = deck.tempo, o = deck.overall.winrate;
+  const rows = [["先手", t.play], ["後手", t.draw], ["留 7 張", t.hands["7"]], ["留 6 張", t.hands["6"]], ["留 5 張以下", t.hands["5-"]]];
+  const out = [table(["", "局數", "勝率（95% 區間，虛線＝整體）"], rows.map(([k, r]) => [k, r.games, wrCell(r, o)]), { numeric: [1] })];
+  if (t.loser_on_play !== null) out.push(el("p", { class: "muted small", text: `上一局輸家拿到先手的比例：${fmtPct(t.loser_on_play)}。` }));
+  const rd = t.rounds;
+  const keys = Object.keys(rd.all).map(Number).sort((a, b) => a - b);
+  const cats = [];
+  for (let k = keys[0]; k <= keys[keys.length - 1]; k++) cats.push(k);
+  out.push(barChart({
+    title: "對局在第幾輪結束（輪＝雙方各一個回合）",
+    categories: cats,
+    series: [{ name: "我方贏", cls: "s-me", values: cats.map((k) => rd.wins[k] || 0) },
+             { name: "我方輸", cls: "s-opp", values: cats.map((k) => rd.losses[k] || 0) }],
+    xLabel: "輪",
+    tipTitle: (c) => `第 ${c} 輪結束`,
+    tipValue: (v) => `${v} 局`,
+  }));
+  out.push(el("p", { class: "small", text: `贏局平均 ${fmtNum(rd.avg_win)} 輪（中位數 ${fmtNum(rd.median_win)}），輸局平均 ${fmtNum(rd.avg_loss)} 輪（中位數 ${fmtNum(rd.median_loss)}）。` }));
+  return out;
+}
+
+function mana(deck) {
+  const m = deck.mana;
+  const bt = m.by_turn.filter((r) => r.games);
+  return [
+    barChart({
+      title: "漏地比例：自己第 T 回合結束時，打出的地少於 T 張的局",
+      categories: bt.map((r) => `T${r.turn}`),
+      series: [{ name: "漏地比例", cls: "s-me", values: bt.map((r) => r.missed_drop || 0) }],
+      yMax: 1, yFmt: (v) => fmtPct(v),
+      tipTitle: (c) => `自己的第 ${c.slice(1)} 回合`,
+      tipValue: (v, s, i) => `${fmtPct(v)}（平均 ${fmtNum(bt[i].avg_lands, 2)} 張地，${bt[i].games} 局）`,
+    }),
+    table(["自己的回合", ...bt.map((r) => `T${r.turn}`)], [
+      ["還在進行的局數", ...bt.map((r) => r.games)],
+      ["平均累計地數", ...bt.map((r) => fmtNum(r.avg_lands, 2))],
+      ["漏地比例", ...bt.map((r) => fmtPct(r.missed_drop))],
+      ["平均橫置法術力來源次數", ...bt.map((r) => fmtNum(r.avg_mana_tapped, 2))],
+    ], { numeric: bt.map((_, i) => i + 1) }),
+    el("ul", { class: "ana-facts" },
+      el("li", {}, el("strong", { text: "卡地" }), `（${m.screw.definition}）：${fmtPct(m.screw.rate)} 的局。卡地時勝率 ${wrText(m.screw.with)}，沒卡地 ${wrText(m.screw.without)}。`),
+      el("li", {}, el("strong", { text: "爆地跡象" }), `（${m.flood.definition}）：${fmtPct(m.flood.rate)} 的局。有跡象時勝率 ${wrText(m.flood.with)}，沒有 ${wrText(m.flood.without)}。`),
+      m.cleanup_discards.games ? el("li", { text: `因手牌超過上限而棄牌：${m.cleanup_discards.games} 局，棄掉地 ${m.cleanup_discards.lands} 張、咒語 ${m.cleanup_discards.spells} 張。` }) : null,
+    ),
+  ];
+}
+
+function cards(data, deck) {
+  const minGames = data.parameters?.min_games ?? 5;
+  const o = deck.overall.winrate;
+  const val = {
+    card: (c) => c.card, copies: (c) => c.copies ?? -1, games_used: (c) => c.games_used, total: (c) => c.total,
+    avg_first_turn: (c) => c.avg_first_turn ?? 99, activations: (c) => c.activations,
+    wr: (c) => (enough(c) ? c.wr_used.winrate : -1), delta: (c) => (enough(c) && c.wr_delta !== null ? c.wr_delta : -9),
+  };
+  const enough = (c) => c.games_used >= minGames && c.wr_unused.decided >= minGames;
+  const { key, dir } = Ana.sort;
+  const list = [...deck.cards].sort((a, b) => {
+    const va = val[key](a), vb = val[key](b);
+    return (typeof va === "string" ? va.localeCompare(vb) : va - vb) * dir || a.card.localeCompare(b.card);
+  });
+  const onSort = (k) => {
+    Ana.sort = { key: k, dir: Ana.sort.key === k ? -Ana.sort.dir : k === "card" ? 1 : -1 };
+    const wrap = $("#ana-cards .ana-table-wrap");
+    wrap.replaceWith(cards(data, deck)[1]);
+  };
+  const rows = list.map((c) => [
+    el("span", {}, c.card, c.in_deck ? null : el("span", { class: "muted small", text: "（牌表外）" }),
+      c.in_deck && c.games_used === 0 ? el("span", { class: "tag-warn", text: "沒用過" }) : null),
+    c.copies, `${c.games_used}（${fmtPct(c.used_rate)}）`, c.total, fmtNum(c.avg_first_turn), c.earliest_turn,
+    c.activations || "", enough(c) ? wrCell(c.wr_used, o) : "—",
+    enough(c) && c.wr_delta !== null ? `${c.wr_delta >= 0 ? "+" : ""}${(c.wr_delta * 100).toFixed(0)}%` : "—",
+  ]);
+  return [
+    el("p", { class: "muted small", text: `「使用」＝施放（地則是打出）。勝率差＝使用局勝率減未使用局勝率；使用局數少於 ${minGames} 局的不列勝率。點欄位標題排序。` }),
+    table(["牌", "張數", "使用局數", "總次數", "平均首次回合", "最早", "起動", "使用局勝率（虛線＝整體）", "勝率差"], rows, {
+      numeric: [1, 2, 3, 4, 5, 6, 8], onSort, sortKey: key, sortDir: dir,
+      keys: ["card", "copies", "games_used", "total", "avg_first_turn", null, "activations", "wr", "delta"],
+    }),
+  ];
+}
+
+function pairBar(a, b) {
+  const W = 120;
+  return el("span", { class: "pair-bar" },
+    svg("svg", { width: W, height: 14, "aria-hidden": "true" },
+      svg("rect", { x: 0, y: 1, width: Math.max(1, W * (a || 0)), height: 5, rx: 2, class: "s-opp-fill" }),
+      svg("rect", { x: 0, y: 8, width: Math.max(1, W * (b || 0)), height: 5, rx: 2, class: "s-me-fill" })));
+}
+
+function losses(deck) {
+  const ls = deck.losses;
+  if (!ls.losses) return [el("p", { text: "沒有輸局。" })];
+  const out = [
+    el("p", { class: "small", text: `共 ${ls.losses} 場輸局。輸的原因：${ls.reasons_lost.map(([k, v]) => `${k}（${v}）`).join("、")}。下表比較各情況在輸局和贏局的出現比例；輸局比例明顯較高的，才是輸的常見模式。` }),
+    legend([["s-opp", "輸局", "rect"], ["s-me", "贏局", "rect"]]),
+    table(["情況", "輸局", "贏局", ""], ls.tags.map((x) => [x.tag, `${x.losses}（${fmtPct(x.loss_rate)}）`, `${x.wins}（${fmtPct(x.win_rate)}）`, pairBar(x.loss_rate, x.win_rate)]), { numeric: [1, 2] }),
+    el("ul", { class: "ana-facts" },
+      el("li", { text: `輸局時對手平均還剩 ${fmtNum(ls.opp_life_left_in_losses)} 點生命；贏局時我方平均還剩 ${fmtNum(ls.my_life_left_in_wins)} 點。` }),
+      el("li", { text: `輸局中，生命從第 ${fmtNum(ls.fell_behind_for_good_round.avg)} 輪（中位數 ${fmtNum(ls.fell_behind_for_good_round.median)}）起落後對手並且再也沒追上。` })),
+  ];
+  const charts = el("div", { class: "ana-chart-row" });
+  for (const [title, curve] of [["贏局的平均生命", ls.life_curve_wins], ["輸局的平均生命", ls.life_curve_losses]]) {
+    if (!curve.length) continue;
+    const max = Math.max(20, ...curve.flatMap((c) => [c.me, c.opp]));
+    charts.append(lineChart({
+      title, xs: curve.map((c) => c.round), yMax: Math.ceil(max / 5) * 5, ticks: Math.ceil(max / 5), xLabel: "輪",
+      series: [{ name: "我方", cls: "s-me", values: curve.map((c) => c.me) }, { name: "對手", cls: "s-opp", values: curve.map((c) => c.opp) }],
+      note: `只算還沒結束的局（第 ${curve[curve.length - 1].round} 輪還剩 ${curve[curve.length - 1].games} 局）。`,
+    }));
+  }
+  out.push(charts);
+  if (ls.damage_sources.length) {
+    out.push(el("h3", { text: "輸局中對我方造成傷害的來源" }));
+    out.push(table(["來源", "屬於", "總傷害", "占比", "出現局數"],
+      ls.damage_sources.map((d) => [d.source, d.owner, d.amount, fmtPct(d.share), d.games]), { numeric: [2, 3, 4] }));
+  }
+  return out;
+}
+
+function damage(deck) {
+  if (!deck.damage_dealt?.length) return [el("p", { class: "muted", text: "沒有記錄到我方對對手造成的傷害。" })];
+  return [
+    el("p", { class: "muted small", text: "所有局中我方對對手造成的傷害。" }),
+    table(["來源", "總傷害", "占比", "其中戰鬥傷害", "每局平均", "出現局數"],
+      deck.damage_dealt.map((d) => [d.source, d.amount, fmtPct(d.share), fmtPct(d.combat_share), fmtNum(d.per_game, 2), d.games]),
+      { numeric: [1, 2, 3, 4, 5] }),
+  ];
+}
+
+function opponent(deck) {
+  const ls = deck.losses;
+  const kv = (pairs) => (pairs.length ? pairs.map(([k, v]) => `${k} ×${v}`).join("、") : "無");
+  return [
+    el("ul", { class: "ana-facts" },
+      el("li", {}, el("strong", { text: "我方被反擊的牌：" }), kv(ls.countered)),
+      el("li", {}, el("strong", { text: "對手用來反擊的牌：" }), kv(ls.counter_spells)),
+      el("li", {}, el("strong", { text: "對手指定我方目標的咒語：" }), kv(ls.opp_targeting_spells)),
+      el("li", {}, el("strong", { text: "最常被對手指定的我方牌：" }), kv(ls.my_cards_targeted)),
+      el("li", {}, el("strong", { text: "我方離開戰場最多的牌：" }), kv(ls.my_cards_left_battlefield), el("span", { class: "muted", text: "（被移除、陣亡、被彈回都算）" }))),
+    el("h3", { text: "對手施放的牌：在我方輸局和贏局的出現比例" }),
+    el("p", { class: "muted small", text: "差距大的是對手的關鍵牌；但對手的貴牌只在長局出現，而我方輸局通常比較長，要一起考慮。" }),
+    legend([["s-opp", "輸局出現", "rect"], ["s-me", "贏局出現", "rect"]]),
+    table(["對手的牌", "輸局出現", "贏局出現", "", "差距", "平均首次回合"],
+      deck.opponent_cards.map((c) => [c.card, fmtPct(c.in_losses), fmtPct(c.in_wins), pairBar(c.in_losses, c.in_wins),
+        `${c.gap >= 0 ? "+" : ""}${(c.gap * 100).toFixed(0)}%`, fmtNum(c.avg_first_turn)]), { numeric: [1, 2, 4, 5] }),
+  ];
+}
+
+function games(deck) {
+  const out = [];
+  if (deck.key_games?.length) {
+    out.push(el("ul", { class: "ana-key-games" }, ...deck.key_games.map((k) =>
+      el("li", {}, replayButton(k.replay), el("strong", { text: k.tag }),
+        el("span", { class: "muted small", text: `${k.rounds} 輪・${k.game}` })))));
+  }
+  const tags = [...new Set(deck.games.flatMap((g) => g.tags))];
+  const filterSel = el("select", { "aria-label": "篩選對局" },
+    el("option", { value: "losses", text: "只看輸局" }), el("option", { value: "wins", text: "只看贏局" }), el("option", { value: "all", text: "全部" }),
+    ...tags.map((t) => el("option", { value: `tag:${t}`, text: `輸局：${t}` })));
+  filterSel.value = Ana.gameFilter;
+  const holder = el("div");
+  const draw = () => {
+    const f = Ana.gameFilter;
+    const list = deck.games.filter((g) =>
+      f === "all" ? true : f === "wins" ? g.winner === 1 : f === "losses" ? g.winner === 2 : g.winner === 2 && g.tags.includes(f.slice(4)));
+    holder.replaceChildren(table(["", "結果", "對手", "輪數", "先後手", "留牌", "終局生命（我／對手）", "情況"],
+      list.map((g) => [replayButton(g.replay, "回放"),
+        el("span", { class: g.winner === 1 ? "g-res win" : g.winner === 2 ? "g-res loss" : "", text: g.winner === 1 ? "勝" : g.winner === 2 ? "敗" : "平" }),
+        g.opponent, g.rounds, g.on_play === 1 ? "先手" : "後手", g.hand, `${g.my_life} / ${g.opp_life}`, g.tags.join("、")]),
+      { numeric: [3, 5] }), el("p", { class: "muted small", text: `${list.length} 局` }));
+  };
+  filterSel.addEventListener("change", () => { Ana.gameFilter = filterSel.value; draw(); });
+  draw();
+  out.push(el("div", { class: "row" }, el("label", { class: "field inline" }, "篩選 ", filterSel)), holder);
+  return out;
+}
+
+function claude(data) {
+  if (data.claude_report) return [el("p", { class: "muted small", text: "來自 analysis/claude-report.md（由 Claude Code 的 deck-analysis skill 產生）。" }), renderMarkdown(data.claude_report)];
+  return [el("p", { class: "muted", text: "還沒有 Claude 寫的分析報告。在 Claude Code 裡輸入 /deck-analysis（或說「分析最新的對局結果」），報告會存成 analysis/claude-report.md，之後按「重新分析」或重新整理就會顯示在這裡。" })];
+}

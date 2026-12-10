@@ -18,6 +18,7 @@ from .forgelog import Game, LogFile, condensed_game, find_dck, parse_log
 from .stats import wilson
 
 ME, OPP = 1, 2
+FORMAT = "mtgsim-analysis/1"  # analysis.json 的格式；欄位有變動時改版號，舊快取就會重算
 MAX_TURN = 8  # 法術力與節奏表格看到自己的第幾回合
 SCREW_TURN = 3  # 自己第 3 回合結束時地少於 3 張算卡地
 FLOOD_FROM = 4  # 自己第 4 回合起「有上地卻整輪沒施放咒語」算一次空轉
@@ -433,12 +434,13 @@ class DeckReport:
     key_games: list[dict] = field(default_factory=list)
 
 
-def _forge_ai_weak(forge_dir: Path | None, user_dir: Path | None, deck: Deck | None) -> list[str]:
+def _forge_ai_weak(forge_dir: Path | None, user_dir: Path | None, deck: Deck | None,
+                   cache_dir: Path = Path("data/cache")) -> list[str]:
     if not (forge_dir and deck and forge_dir.exists()):
         return []
     from .forge import ForgeEnv, check_deck, forge_card_index
     try:
-        index = forge_card_index(ForgeEnv(forge_dir, user_dir or Path("forge-user")))
+        index = forge_card_index(ForgeEnv(forge_dir, user_dir or Path("forge-user")), cache_dir=cache_dir)
     except (FileNotFoundError, OSError):
         return []
     return check_deck([e.name for e in deck.main + deck.commander], index)[1]
@@ -479,7 +481,8 @@ def analyze_results(results: Path, *, user_dir: Path | None = None, forge_dir: P
                       "avg_rounds": _mean(g.rounds for g in sub),
                       "on_play_rate": round(sum(g.on_play == ME for g in sub) / len(sub), 4)})
             matchups.append(r)
-        rep = DeckReport(name, deck, games, stats, matchups, _forge_ai_weak(forge_dir, user_dir, deck))
+        rep = DeckReport(name, deck, games, stats, matchups, _forge_ai_weak(forge_dir, user_dir, deck,
+                                                                   cards_cache.parent if cards_cache else Path("data/cache")))
         reports.append(rep)
     return reports, files
 
@@ -664,6 +667,13 @@ def render_report(results: Path, reports: list[DeckReport], files: list[LogFile]
     return "\n".join(out).rstrip() + "\n"
 
 
+def game_summary(g: Game) -> dict:
+    """每局的精簡摘要（給網頁列表用）。"""
+    return {"id": g.id, "opponent": g.players[1], "winner": g.winner, "rounds": g.rounds,
+            "on_play": g.on_play, "hand": g.hands[ME - 1], "my_life": g.final_life(ME),
+            "opp_life": g.final_life(OPP), "tags": loss_tags(g)}
+
+
 def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files: list[LogFile],
                   min_games: int) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -689,6 +699,7 @@ def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files
                 f.write(json.dumps(g.to_dict(), ensure_ascii=False) + "\n")
 
     data = {
+        "format": FORMAT,
         "source": str(results),
         "perspective": "Ai(1)",
         "parameters": {"screw_turn": SCREW_TURN, "flood_from": FLOOD_FROM, "fast_loss": FAST_LOSS,
@@ -700,6 +711,7 @@ def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files
             "ai_weak_cards": rep.ai_weak,
             "matchups": rep.matchups,
             "key_games": rep.key_games,
+            "games": [game_summary(g) for g in rep.games],
             **rep.stats,
         } for rep in reports],
     }
@@ -723,3 +735,21 @@ def find_game(results: Path, ref: str, user_dir: Path | None = None) -> str:
         if g.number == int(num):
             return condensed_game(path, g)
     raise ValueError(f"{name} 裡沒有第 {num} 局（共 {len(lf.games)} 局）")
+
+
+def cached_analysis(results: Path, *, user_dir: Path | None = None, forge_dir: Path | None = None,
+                    cards_cache: Path | None = None, refresh: bool = False, min_games: int = 5) -> dict:
+    """讀 <結果>/analysis/analysis.json；不存在、格式舊了或 log 比它新，就重新分析並寫出所有檔案。"""
+    out = results / "analysis" / "analysis.json"
+    logs_dir = results / "logs" if (results / "logs").is_dir() else results
+    newest = max((p.stat().st_mtime for p in logs_dir.glob("*.log")), default=0)
+    if not refresh and out.exists() and out.stat().st_mtime >= newest:
+        try:
+            data = json.loads(out.read_text(encoding="utf-8"))
+            if data.get("format") == FORMAT:
+                return data
+        except (OSError, ValueError):
+            pass
+    reports, files = analyze_results(results, user_dir=user_dir, forge_dir=forge_dir, cards_cache=cards_cache)
+    write_outputs(results, out.parent, reports, files, min_games)
+    return json.loads(out.read_text(encoding="utf-8"))
