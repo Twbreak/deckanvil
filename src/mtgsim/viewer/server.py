@@ -92,6 +92,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     app = FastAPI(title="mtgsim viewer")
 
+    @app.middleware("http")
+    async def no_stale_cache(request, call_next):
+        # 網頁檔每次都向伺服器確認有沒有新版（沒變就回 304，很快），
+        # 避免更新 viewer 後瀏覽器還在用舊的 app.js；API 結果一律不快取
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     def type_of(name: str) -> str | None:
         return db.get(name).get("type_line") if name in db else None
 

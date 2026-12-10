@@ -198,3 +198,13 @@ def test_battle_without_seed_gets_a_recorded_seed(client: TestClient, project: P
             break
         time.sleep(0.02)
     assert sorted(seen) == sorted([job["seed"], 42])
+
+
+def test_pages_are_always_revalidated(client: TestClient):
+    # 更新 viewer 後，瀏覽器不能沿用舊的 app.js／logtext.js
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    static = client.get("/static/app.js")
+    assert static.status_code == 200
+    assert static.headers["cache-control"] == "no-cache"
+    assert client.get("/static/logtext.js").headers["cache-control"] == "no-cache"
+    assert client.get("/api/runs").headers["cache-control"] == "no-store"
