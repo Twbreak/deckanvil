@@ -399,7 +399,8 @@ function playerArea(p, top, st, ctx) {
   const othersRow = el("div", { class: "zone row-perm" }, others.map((c) => cardStack(c, attached, p.seat, ctx)));
   const landsRow = el("div", { class: "zone row-lands" }, groupLands(lands, attached).map((g) => landPile(g, p.seat, ctx, attached)));
   const rows = top ? [bar, handRow, landsRow, othersRow] : [othersRow, landsRow, handRow, bar];
-  return el("section", { class: `player ${top ? "top" : "bottom"}` }, rows);
+  // 注意：不要用 "top" 當 class，會跟頁首的 .top 樣式撞名
+  return el("section", { class: `player ${top ? "side-opp" : "side-me"}` }, rows);
 }
 
 function handZone(p) {
@@ -467,9 +468,35 @@ syncImageOpts();
 
 const preview = $("#card-preview");
 let previewTimer = null;
+let frameSeq = 0; // 每個框記住最後一次要的是哪張圖，晚到的舊圖不會蓋掉新的
+
+// 卡圖框：先顯示卡牌大小的框、牌名和「載入中…」，圖下載完才換上去
+function loadIntoFrame(frame, name) {
+  const img = frame.querySelector("img");
+  frame.querySelector(".frame-name").textContent = name;
+  frame.querySelector(".frame-status").textContent = "載入中…";
+  frame.classList.remove("loaded", "failed");
+  img.removeAttribute("src");
+  img.alt = name;
+  const token = String(++frameSeq);
+  frame.dataset.token = token;
+  const loader = new Image();
+  loader.onload = () => {
+    if (frame.dataset.token !== token) return;
+    img.src = loader.src;
+    frame.classList.add("loaded");
+  };
+  loader.onerror = () => {
+    if (frame.dataset.token !== token) return;
+    frame.querySelector(".frame-status").textContent = "找不到卡圖";
+    frame.classList.add("failed");
+  };
+  loader.src = imageUrl(name);
+}
 
 function hidePreview() {
   clearTimeout(previewTimer);
+  preview.dataset.token = "";
   preview.hidden = true;
 }
 
@@ -487,9 +514,7 @@ function attachPreview(node, name) {
       const top = Math.min(window.innerHeight - h - 8, Math.max(8, r.top + r.height / 2 - h / 2));
       preview.style.left = `${left}px`;
       preview.style.top = `${top}px`;
-      preview.alt = name;
-      preview.onerror = () => (preview.hidden = true);
-      preview.src = imageUrl(name);
+      loadIntoFrame(preview, name);
       preview.hidden = false;
     }, 250);
   });
@@ -583,8 +608,15 @@ function showDetail({ card, zone }) {
   facts.push(`區域：${{ battlefield: "戰場", hand: "手牌", graveyard: "墳墓場", exile: "放逐區", command: "指揮區" }[zone] || zone}`);
   body.push(el("div", { class: "facts small", text: facts.join("・") }));
   if (opts.images.checked && card.name && !card.token && info) {
+    const frame = el(
+      "div",
+      { class: "card-frame detail-frame" },
+      el("div", { class: "frame-msg" }, el("b", { class: "frame-name" }), el("span", { class: "frame-status" })),
+      el("img", { alt: "" }),
+    );
+    loadIntoFrame(frame, info.name);
     body.push(
-      el("img", { class: "card-image", src: imageUrl(info.name), alt: card.name, loading: "lazy" }),
+      frame,
       el("p", { class: "muted small", text: "卡圖來自 Scryfall（存在本機快取），版權屬 Wizards of the Coast 與畫家。" }),
     );
   }

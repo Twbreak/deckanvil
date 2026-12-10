@@ -92,8 +92,14 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .board { flex: 1; overflow: auto; background: var(--felt); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
 .empty { color: var(--muted); margin: auto; }
 .player { display: flex; flex-direction: column; gap: 4px; }
-.player.top { flex: 1; justify-content: flex-start; }
-.player.bottom { flex: 1; justify-content: flex-end; }
+.player.side-opp { flex: 1; justify-content: flex-start; }
+.player.side-me { flex: 1; justify-content: flex-end; }
+.player .zone { justify-content: center; }
+/* 手牌區：獨立的托盤，跟戰場分開；牌數標籤固定在左邊 */
+.player .row-hand { position: relative; padding: 6px 8px 6px 72px; border-radius: var(--radius); border: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 55%, transparent); min-height: calc(var(--card-h) + 14px); align-items: center; }
+.player .row-hand .zone-label { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); margin: 0; font-weight: 600; }
+.player.side-opp .row-hand { margin-bottom: 6px; }
+.player.side-me .row-hand { margin-top: 6px; }
 .pbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 4px 8px; border-radius: var(--radius); background: color-mix(in srgb, var(--surface) 70%, transparent); }
 .pbar.active { box-shadow: inset 3px 0 0 var(--accent); }
 .life { font-weight: 700; font-size: 15px; }
@@ -153,9 +159,18 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .card.has-art .c-pt, .card.has-art .c-counters, .card.has-art .c-flags { background: rgba(0,0,0,0.7); color: #fff; border-radius: 3px; padding: 0 3px; }
 .card.has-art .c-counters { position: absolute; left: 2px; top: 2px; color: #bfe0ff; }
 .card.has-art .c-flags { position: absolute; right: 2px; top: 2px; color: #ffcf9e; }
-#card-preview { position: fixed; z-index: 50; width: 244px; height: 340px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); pointer-events: none; background: var(--surface); }
+/* 卡圖框：固定卡牌比例（63×88），圖還沒到時顯示牌名和「載入中…」 */
+.card-frame { position: relative; aspect-ratio: 488 / 680; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
+.card-frame .frame-msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px; text-align: center; color: var(--muted); font-size: 13px; }
+.card-frame .frame-name { color: var(--text); font-size: 14px; }
+.card-frame:not(.loaded):not(.failed) .frame-status { animation: frame-pulse 1.2s ease-in-out infinite; }
+@keyframes frame-pulse { 50% { opacity: 0.35; } }
+.card-frame img { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+.card-frame.loaded img { display: block; }
+.card-frame.loaded .frame-msg { display: none; }
+#card-preview { position: fixed; z-index: 50; width: 244px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); pointer-events: none; }
+.detail-frame { width: 100%; max-width: 260px; margin-top: 8px; }
 .settings label.disabled { opacity: 0.5; }
-.card-image { width: 100%; max-width: 260px; border-radius: 10px; margin-top: 8px; display: block; }
 .pile-list { padding-left: 20px; margin: 6px 0; font-size: 13px; }
 .pile-list li { cursor: pointer; display: flex; gap: 6px; justify-content: space-between; }
 .log { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; font-size: 12px; }
