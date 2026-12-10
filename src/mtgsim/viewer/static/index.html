@@ -20,7 +20,10 @@
     <label title="牌桌上的格子直接顯示卡圖插畫，不顯示牌名；牌名和完整卡圖用滑鼠停留或點一下看（需要先開「顯示 Scryfall 卡圖」）"><input type="checkbox" id="opt-table-art"> 牌桌顯示卡圖</label>
   </div>
 </header>
-<img id="card-preview" alt="" hidden>
+<div id="card-preview" class="card-frame" hidden>
+  <div class="frame-msg"><b class="frame-name"></b><span class="frame-status">載入中…</span></div>
+  <img alt="">
+</div>
 
 <main>
   <!-- 回放 -->
