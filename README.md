@@ -159,12 +159,111 @@ uv run mtgsim forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
 - **局數要夠。** 勝率在 50% 左右時，100 局的誤差大約 ±10%，400 局約 ±5%。要分辨兩個版本差 5% 勝率，每個版本大約要 1,500 局。
 - **先檢查有沒有 AI 不會用的牌。** Forge 的卡片腳本會用 `AI:RemoveDeck` 標記 AI 打不好的牌，牌組裡有這類牌的話，結果要打折扣。
 
-  forgelog.py   逐局解析 Forge 完整對局紀錄
-  analyze.py    對局分析：統計與報告
-  pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／forge）
-  cli.py        命令列
-  viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
-tools/agent-pilot/  LLM 駕駛的 Java 控制器（Forge PlayerController）
+## 視覺化
+
+本機網頁，可以貼上牌表、讓兩副牌組對打，再逐步回放每一局：
+
+```powershell
+uv run mtgsim viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
+```
+
+會自動開啟 <http://127.0.0.1:8765/>。加上 `--no-browser` 就不會自動開瀏覽器，`--port` 可以換連接埠。網頁有三個分頁：
+
+- **牌組**：貼上 Arena 格式的牌表，按「檢查」會用 Scryfall 和 Forge 卡牌索引檢查。檢查項目有：Scryfall 找不到的牌、Forge 沒有的牌，以及 Forge 標記 AI 不會用的牌。檢查完可以存到 `decks/`（我方）或 `gauntlet/`（對手）。
+- **對打**：選我方牌組、對手牌組和局數（1–50），用 Forge AI 對打並錄下每一局，結果存到 `results/replay-<時間>/`。大量勝率統計還是請用 `mtgsim forge-sim`。
+- **回放**：從左邊選結果和局，牌桌分成上下兩區，上方是對手、下方是我方，各自顯示手牌、戰場（地另外一列）、生命、牌庫張數、墳墓場和放逐區。中間一列是回合、階段和堆疊。
+  - 橫置的牌會轉 90°。召喚失調的牌用虛線框。攻擊者和阻擋者用不同顏色的框標示，跟上一步比有變動的牌會用黃框標示。
+  - 一模一樣的牌（名稱、橫置、召喚失調、力量/防禦力、傷害、指示物都相同）會疊成一疊，右上角標 ×N；正在攻擊／阻擋、有貼附或剛變動的牌會單獨放。手牌裡重複的牌也會疊。
+  - 中間列的回合文字旁有一排階段點，目前階段放大並用回合玩家的顏色。
+  - 右邊的 log 會同步高亮目前步驟，點任何一行都可以跳過去。我方的行是藍色、對手的行是紅色；「複製」會把整局 log 連同結果名稱、局號和亂數種子複製下來。
+  - 可以用 ← →（一步）、PageUp／PageDown（一回合）、空白鍵（自動播放）操作；「略過階段」會把只有階段變化的步驟藏起來。
+  - 點一張牌，右上角會顯示它的費用、類型和規則敘述。
+
+### 回放資料從哪來
+
+| 來源 | 怎麼產生 | 盤面 |
+| --- | --- | --- |
+| 錄製器（`results/replay-*`） | 網頁的「對打」，或 `mtgsim forge-record` | 完整：雙方手牌、戰場、橫置、召喚失調、力量/防禦力、傷害、指示物、貼附、墳墓場、放逐區、堆疊、戰鬥配對、牌庫張數 |
+| 文字 log（`results/forge-*`） | `mtgsim forge-sim` 的 `logs/*.log` | 近似：看不到手牌和牌庫，有些離場的牌沒有記錄，網頁上會標示 |
+
+錄製器是 `tools/forge-events/src/ReplayRecorder.java`。它直接呼叫 Forge 的內部 API，在每一筆 log 出現時拍下整個盤面的快照。第一次對打時會用 `javac` 自動編譯，結果放在 `data/cache/forge-events/`，所以需要 **JDK 17 以上**，只有 JRE 不夠。Forge 換版本後，如果內部 API 有改，編譯會失敗，這時要調整 `ReplayRecorder.java`。
+
+不開網頁也可以錄製：
+
+```powershell
+uv run mtgsim forge-record decks\example-mono-red.txt --vs gauntlet\example-azorius-control.txt -n 5 --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mtg-test\forge-user
+```
+
+每局大約 1–3 秒。每局存成一個 `games/game-XXX.json.gz`，大小約 10–30 KB，格式見 [docs/replay-schema.md](docs/replay-schema.md)。
+
+### 卡圖與版權
+
+- 預設只用**純文字卡框**，顯示名稱、費用、類型和力量/防禦力。點一張牌可以看規則敘述，這些文字資料來自本機的 Scryfall 快取，完全不使用卡圖。
+- 勾選右上角「顯示 Scryfall 卡圖」後，滑鼠停在牌上會跳出完整卡圖，卡牌詳細資料裡也會顯示。完整卡面保留畫家與版權列，屬於 Wizards of the Coast 粉絲內容政策允許的非商業個人用途。
+- 再勾「牌桌顯示卡圖」，牌桌上的牌會變成依顏色上色的外框，上方一條牌名、中間是插畫（Scryfall 的 art crop），力量/防禦力在右下角。
+- 雙面牌在滑鼠停留和詳細資料裡會兩面並排，朝上的那面加藍框，詳細資料也會列出兩面的規則敘述。
+- 卡圖由 viewer 從 Scryfall 下載，存在本機 `data/cache/images/`（不進 repo），同一張圖只下載一次，下載時依 Scryfall 的規範每次間隔 0.1 秒。第一次打開一局時圖會陸續出現。
+
+## 對局分析
+
+`forge-sim` 留下的完整對局紀錄（`logs/*.log`）可以進一步分析：每張牌用了幾次、什麼時候用、卡地／爆地、輸局的常見模式、對手用什麼打敗你。
+
+```powershell
+uv run mtgsim analyze results/forge-20261210-211013
+```
+
+不給資料夾就分析 `results/` 裡最新的一次。視角固定是 Ai(1)，也就是 `forge-sim` 第一個參數的牌組。
+
+| 參數 | 說明 |
+|---|---|
+| `-o` | 輸出資料夾，預設 `<結果資料夾>/analysis/` |
+| `--forge-dir`、`--user-dir` | Forge 和使用者資料的位置。用來找 `.dck`（判斷每張牌屬於哪一方、列出沒用過的牌），以及檢查 AI 不會用的牌 |
+| `--top 10` | 排行榜列幾名 |
+| `--min-games 5` | 使用局數少於這個數字的牌不列勝率 |
+| `--show-game "<log 檔名>#3"` | 只印出某一局的精簡紀錄 |
+
+輸出：
+
+- `report.md`：可讀的統計報告
+- `analysis.json`：完整數字，給視覺化或 LLM 使用
+- `games.jsonl`：逐局的結構化資料（先後手、調度、每回合上地、施放、傷害、生命變化、勝因）
+- `key-games/`：幾局代表性對局的精簡紀錄（最快／最長的輸局、差一點贏的輸局、卡地、爆地、最快的贏局），去掉了階段、法術力等雜訊行
+
+### 報告內容
+
+- **總覽**：每組對局的勝率、95% 信賴區間、平均輪數。
+- **先後手、調度、對局長度**：先手／後手、留 7／6／5 張的勝率，以及贏局和輸局各在第幾輪結束。
+- **法術力與節奏**：自己每個回合的平均累計地數、漏地比例、卡地和爆地跡象的比例與勝率。
+- **每張牌**：使用局數、總次數、平均首次回合、起動次數，以及「有使用」和「沒使用」的勝率差。整批對局從沒用過的牌會另外列出。
+- **輸局模式**：調度、後手、卡地、爆地、速敗、長局等情況在輸局和贏局各占多少；每輪的平均生命曲線；對我方造成傷害的來源。
+- **我方的傷害來源**：哪些牌造成了多少傷害、其中多少是戰鬥傷害。
+- **對手的互動與威脅**：被反擊、被指定的牌，以及在我方輸局中出現比例特別高的對手牌。
+
+### 解讀限制
+
+- log 沒有抽牌紀錄，看不到手牌。每張牌的勝率是「這局有施放／打出」，不是 17lands 的「在手上」，而且長局施放的牌比較多，有偏誤。
+- 卡地、爆地是從打出的地和施放紀錄推估的，用效果放進場的地不算。「爆地跡象」和長局高度相關。
+- Forge 讓上一局的輸家選先手，先後手勝率有選擇偏誤。
+- 和對打勝率一樣，結果反映的是「牌組＋Forge AI 的駕駛能力」。
+
+### 讓 Claude 寫分析報告
+
+專案附了一個 Claude Code skill（`.claude/skills/deck-analysis/`）。在 Claude Code 裡說「分析最新的對局結果」或輸入 `/deck-analysis`，Claude 會跑 `mtgsim analyze`、讀統計和關鍵局，寫出 `analysis/claude-report.md`，內容包括輸贏原因、每張牌的評價、換牌建議和驗證用的 `forge-sim` 指令。不需要 API key。
+
+## LLM 駕駛（原型）
+
+讓 LLM 駕駛其中一方，對手由 Forge AI 操作。調度、主要動作（含目標）、攻擊、阻擋問 LLM，其他決策交給 Forge AI。設計與實測紀錄見 [docs/agent-pilot.md](docs/agent-pilot.md)。
+
+```powershell
+# 本機模型（Ollama，免費，每次決策約 30 秒）
+uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama
+# Claude API（先 ant auth login 或設定 ANTHROPIC_API_KEY；預設 claude-sonnet-5-5、effort medium）
+uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot claude
+# 不呼叫 LLM，只測流程；加 --keep-prompts 可以看 LLM 會收到的 prompt
+uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot forge --keep-prompts
+```
+
+Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第一次執行會用 `javac` 編譯 `tools/agent-pilot/`。結果寫到 `results/pilot-*/`：`decisions.jsonl`（每次決策的選擇與理由）、`game-*.log`、`summary.json`。
 
 ## 專案結構
 

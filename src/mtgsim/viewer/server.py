@@ -32,6 +32,7 @@ DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 MAX_GAMES = 50
 MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前端過濾
 IMAGE_VERSIONS = {"normal", "art_crop"}  # normal：完整卡圖（含畫家與版權行）；art_crop：牌桌縮圖
+DFC_LAYOUTS = {"transform", "modal_dfc", "reversible_card", "double_faced_token"}  # 兩面各有一張卡圖
 
 
 class CardImages:
@@ -41,12 +42,12 @@ class CardImages:
         self.cache_dir = cache_dir
         self.lock = threading.Lock()
 
-    def path(self, name: str, version: str) -> Path:
+    def path(self, name: str, version: str, face: str = "front") -> Path:
         key = hashlib.sha1(norm(name).encode("utf-8")).hexdigest()[:16]
-        return self.cache_dir / version / f"{key}.jpg"
+        return self.cache_dir / version / (f"{key}.jpg" if face == "front" else f"{key}-{face}.jpg")
 
-    def get(self, name: str, version: str) -> Path | None:
-        target = self.path(name, version)
+    def get(self, name: str, version: str, face: str = "front") -> Path | None:
+        target = self.path(name, version, face)
         missing = target.with_suffix(".missing")
         if target.exists():
             return target
@@ -55,7 +56,10 @@ class CardImages:
         with self.lock:
             if target.exists():
                 return target
-            url = f"{API}/cards/named?" + urllib.parse.urlencode({"format": "image", "version": version, "exact": name})
+            params = {"format": "image", "version": version, "exact": name}
+            if face != "front":
+                params["face"] = face
+            url = f"{API}/cards/named?" + urllib.parse.urlencode(params)
             req = urllib.request.Request(url, headers={"User-Agent": "mtgsim/0.1", "Accept": "image/*"})
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
@@ -121,6 +125,7 @@ def card_info(db: CardDB, name: str) -> dict | None:
         "oracle_text": face.get("oracle_text") or data.get("oracle_text", ""),
         "faces": [{"name": f.get("name"), "mana_cost": f.get("mana_cost", ""), "type_line": f.get("type_line", ""),
                    "oracle_text": f.get("oracle_text", "")} for f in faces],
+        "dfc": data.get("layout") in DFC_LAYOUTS and len(faces) >= 2,
     }
 
 
@@ -255,13 +260,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     images = CardImages(root / "data" / "cache" / "images")
 
     @app.get("/api/card-image")
-    def card_image(name: str, version: str = "normal") -> FileResponse:
+    def card_image(name: str, version: str = "normal", face: str = "front") -> FileResponse:
         if version not in IMAGE_VERSIONS:
             raise HTTPException(400, "version 只能是 normal 或 art_crop")
+        if face not in ("front", "back"):
+            raise HTTPException(400, "face 只能是 front 或 back")
         info = card_info(db, name)
         if info is None:
             raise HTTPException(404, f"找不到卡牌資料：{name}")
-        path = images.get(info["name"], version)
+        if face == "back" and not info["dfc"]:
+            raise HTTPException(404, f"{name} 不是雙面牌")
+        path = images.get(info["name"], version, face)
         if path is None:
             raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
