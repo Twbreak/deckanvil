@@ -13,6 +13,7 @@
     <button role="tab" data-tab="replay" aria-selected="true">回放</button>
     <button role="tab" data-tab="battle" aria-selected="false">對打</button>
     <button role="tab" data-tab="decks" aria-selected="false">牌組</button>
+    <button role="tab" data-tab="analysis" aria-selected="false">分析</button>
   </nav>
   <div class="settings">
     <label title="顯示雙方手牌；關閉時只看得到我方手牌"><input type="checkbox" id="opt-hands" checked> 公開對手手牌</label>
@@ -127,9 +128,26 @@ Sideboard
       <ul id="deck-list"></ul>
     </div>
   </section>
+
+  <!-- 分析 -->
+  <section id="tab-analysis" class="tab">
+    <aside class="runs ana-side">
+      <label class="field">結果（forge-sim）
+        <select id="ana-run"></select>
+      </label>
+      <div id="ana-decks" class="ana-decks"></div>
+      <button id="ana-refresh" class="small-btn" title="忽略快取，重新解析 log（新增 claude-report.md 不需要重新分析）">重新分析</button>
+      <nav id="ana-nav" class="ana-nav" aria-label="分析章節"></nav>
+      <p class="muted small">和 <code>mtgsim analyze</code> 相同的統計，結果存在該資料夾的 <code>analysis/</code>。</p>
+    </aside>
+    <div id="ana-body" class="ana-body">
+      <p class="empty">讀取中…</p>
+    </div>
+  </section>
 </main>
 
 <script src="/static/logtext.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/analysis.js"></script>
 </body>
 </html>
