@@ -19,3 +19,6 @@ data/pilot-settings.json
 data/report-settings.json
 # 牌組頁手動指定的代表牌
 data/deck-covers.json
+# 自己的牌組不進 repo，只保留範例牌組
+decks/*
+!decks/example-*
