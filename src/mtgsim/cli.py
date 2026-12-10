@@ -247,6 +247,24 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pilot(args: argparse.Namespace) -> int:
+    from .pilot.backends import make_backend
+    from .pilot.runner import run_pilot
+
+    env = _env(args)
+    _ = env.jar
+    if not (env.forge_dir / "forge.profile.properties").exists():
+        raise FileNotFoundError(f"{env.forge_dir} 沒有 forge.profile.properties，請先執行 mtgsim forge-setup")
+    backend = make_backend(args.pilot, args.model, args.effort, keep_prompts=args.keep_prompts)
+    summary = run_pilot(env, args.deck, args.opponent, backend, games=args.games, seed=args.seed,
+                        seat=args.seat, timeout=args.timeout, javac=args.javac)
+    t = summary["totals"]
+    won = sum(1 for g in summary["games"] if g.get("agent_won"))
+    print(f"LLM 駕駛 {won}／{len(summary['games'])} 勝，決策 {t['decisions']} 次，"
+          f"退回 Forge AI {t['fallbacks'] + t['delegated']} 次，總費用 ${t['cost']:.3f}")
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -292,6 +310,24 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--quiet", action="store_true", help="不保留完整對局紀錄（只留結果）")
     forge_args(f)
     f.set_defaults(func=cmd_forge_sim)
+
+    pl = sub.add_parser("pilot", help="讓 LLM 駕駛一方，對 Forge AI 打（原型，見 docs/agent-pilot.md）")
+    pl.add_argument("deck", type=Path, help="LLM 駕駛的牌組")
+    pl.add_argument("opponent", type=Path, help="Forge AI 駕駛的對手牌組")
+    pl.add_argument("--pilot", choices=["claude", "forge"], default="claude",
+                    help="決策後端：claude（Claude API）或 forge（全部交給 Forge AI，測流程用）")
+    pl.add_argument("--model", default="claude-sonnet-5-5", help="Claude 模型（預設 claude-sonnet-5-5）")
+    pl.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default="medium",
+                    help="思考深度（預設 medium）")
+    pl.add_argument("-n", "--games", type=int, default=1, help="局數（預設 1）")
+    pl.add_argument("--seed", type=int, help="亂數種子")
+    pl.add_argument("--seat", type=int, choices=[0, 1], default=0, help="LLM 駕駛的座位（預設 0）")
+    pl.add_argument("--timeout", type=int, default=7200, help="每局上限秒數（預設 7200）")
+    pl.add_argument("--xmx", default="3g", help="Java 記憶體上限（預設 3g）")
+    pl.add_argument("--javac", default="javac", help="javac 執行檔（需要 JDK 17 以上）")
+    pl.add_argument("--keep-prompts", action="store_true", help="把每次送給模型的完整 prompt 寫進 decisions.jsonl")
+    forge_args(pl)
+    pl.set_defaults(func=cmd_pilot)
     return parser
 
 

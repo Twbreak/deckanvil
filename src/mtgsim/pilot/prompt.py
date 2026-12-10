@@ -1,0 +1,295 @@
+"""把 Java 端送來的決策請求轉成給模型看的文字。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+PHASES = {
+    "UNTAP": "重置步驟",
+    "UPKEEP": "維持步驟",
+    "DRAW": "抓牌步驟",
+    "MAIN1": "戰鬥前主要階段",
+    "COMBAT_BEGIN": "戰鬥開始步驟",
+    "COMBAT_DECLARE_ATTACKERS": "宣告攻擊者步驟",
+    "COMBAT_DECLARE_BLOCKERS": "宣告阻擋者步驟",
+    "COMBAT_FIRST_STRIKE_DAMAGE": "先攻傷害步驟",
+    "COMBAT_DAMAGE": "戰鬥傷害步驟",
+    "COMBAT_END": "戰鬥結束步驟",
+    "MAIN2": "戰鬥後主要階段",
+    "END_OF_TURN": "結束步驟",
+    "CLEANUP": "清除步驟",
+}
+
+KINDS = {
+    "mulligan": "調度：要不要留這手牌",
+    "tuck": "調度：選要放到牌庫底的牌",
+    "priority": "你有優先權：選一個動作，或讓過",
+    "attack": "宣告攻擊",
+    "block": "宣告阻擋",
+}
+
+SYSTEM_PROMPT = """\
+你是一位很強的萬智牌（Magic: The Gathering）玩家，正在 Forge 規則引擎裡駕駛一副牌，對手由 Forge 內建 AI 操作。
+規則、合法性、法術力支付、結算都由引擎處理；你只負責做選擇。
+
+每次決策你會看到：
+- 目前盤面（只有你看得到的資訊：對手手牌只有張數）
+- 上次決策之後發生的事
+- 你上次留給自己的筆記
+- 這次可以做的合法動作清單
+
+規則：
+- 只能從清單裡選。卡牌用方括號裡的數字 id 指定，玩家用 p0、p1 指定。
+- 一次只做一個動作。做完之後如果你還有優先權，會再問你一次，所以想連續打好幾張牌就一張一張選。
+- 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
+- 標示「Forge 決定細節」的動作，X 值、模式或目標由引擎替你選，你只決定要不要打。
+- 法術力由引擎自動支付，你不用指定橫置哪些地；但要自己判斷打完這張之後還剩多少法術力。
+- 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
+
+打牌原則：
+- 先想清楚雙方的時鐘：誰在追誰、還剩幾回合。
+- 法術力效率：盡量用完每回合的法術力，但也要考慮保留瞬間或反制的價值。
+- 想想對手手牌可能有什麼（例如對手留著未橫置的地不動作，可能有瞬間或反制）。
+- 攻擊前算清楚對手可能的阻擋和交換；阻擋時算清楚自己會不會被打死。
+
+回答格式（JSON，所有欄位都要有；用不到的欄位給空值：字串給 ""、陣列給 []、布林給 false）：
+- reason：用繁體中文一兩句說明為什麼這樣選。
+- notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
+- action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
+- targets：選的動作有目標組時，每組一個陣列，依 slot 順序，元素是候選清單裡的 ref（字串），例如 [["p1"]] 或 [["45"]]。
+- keep：mulligan 決策，true 代表留下這手牌。
+- cards：tuck 決策，要放到牌庫底的卡牌 id。
+- attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
+- blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
+"""
+
+ANSWER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "reason": {"type": "string"},
+        "notes": {"type": "string"},
+        "action": {"type": "string"},
+        "targets": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+        "keep": {"type": "boolean"},
+        "cards": {"type": "array", "items": {"type": "integer"}},
+        "attacks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"attacker": {"type": "integer"}, "defender": {"type": "string"}},
+                "required": ["attacker", "defender"],
+                "additionalProperties": False,
+            },
+        },
+        "blocks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"blocker": {"type": "integer"}, "attacker": {"type": "integer"}},
+                "required": ["blocker", "attacker"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["reason", "notes", "action", "targets", "keep", "cards", "attacks", "blocks"],
+    "additionalProperties": False,
+}
+
+# 每種決策要送回 Java 的欄位
+ANSWER_FIELDS = {
+    "mulligan": ("keep",),
+    "tuck": ("cards",),
+    "priority": ("action", "targets"),
+    "attack": ("attacks",),
+    "block": ("blocks",),
+}
+
+
+def deck_block(hello: dict) -> str:
+    me = next(p for p in hello["players"] if p["pilot"] == "agent")
+    opp = next((p for p in hello["players"] if p["pilot"] != "agent"), None)
+    lines = [f"你是 {me['ref']}（{me['name']}），牌組：{me['deck']}。"]
+    if opp:
+        lines.append(f"對手是 {opp['ref']}（{opp['name']}），牌組名稱：{opp['deck']}（內容未知）。")
+    lines.append("")
+    lines.append("你的主牌（張數、名稱、費用、類別、規則敘述）：")
+    for c in sorted(hello.get("deck", []), key=lambda c: (c.get("type", "").startswith("Basic"), c["name"])):
+        text = (c.get("text") or "").replace("\n", " / ")
+        lines.append(f"- {c['count']} {c['name']} {c.get('cost', '')} — {c.get('type', '')} — {text}")
+    return "\n".join(lines)
+
+
+def _card(c: dict) -> str:
+    if c.get("face_down") and not c.get("name"):
+        s = f"[{c['id']}] （面朝下的牌）"
+    else:
+        s = f"[{c['id']}] {c.get('name')}"
+        if c.get("face_down"):
+            s += "（面朝下）"
+    if "power" in c:
+        s += f" {c['power']}/{c['toughness']}"
+    tags = []
+    if c.get("tapped"):
+        tags.append("橫置")
+    if c.get("sick"):
+        tags.append("召喚失調")
+    if c.get("damage"):
+        tags.append(f"已受 {c['damage']} 點傷害")
+    if "loyalty" in c:
+        tags.append(f"忠誠 {c['loyalty']}")
+    if c.get("token"):
+        tags.append("衍生物")
+    if c.get("counters"):
+        tags.append("指示物 " + "、".join(f"{k}×{v}" for k, v in c["counters"].items()))
+    if c.get("attached_to") is not None:
+        tags.append(f"貼附於 [{c['attached_to']}]")
+    if c.get("owner"):
+        tags.append("擁有者是對手" if c["owner"] == "opponent" else "擁有者是你")
+    if tags:
+        s += "（" + "，".join(tags) + "）"
+    return s
+
+
+def _cards(title: str, cards: list[dict], empty: str = "無") -> list[str]:
+    if not cards:
+        return [f"{title}：{empty}"]
+    return [f"{title}："] + [f"  - {_card(c)}" for c in cards]
+
+
+def render_state(state: dict) -> list[str]:
+    out: list[str] = []
+    you, opp = state.get("you", {}), state.get("opponent", {})
+    out.append(f"你（{you.get('ref')}）：生命 {you.get('life')}"
+               + (f"，毒性 {you['poison']}" if you.get("poison") else "")
+               + f"，牌庫 {you.get('library')} 張，本回合已上地 {you.get('lands_played_this_turn', 0)} 次"
+               + (f"，法術力池 {you['mana_pool']}" if you.get("mana_pool") else ""))
+    out += _cards("你的手牌", you.get("hand", []))
+    out += _cards("你的戰場", state.get("battlefield", {}).get("you", []))
+    out += _cards("你的墳墓場", you.get("graveyard", []))
+    if you.get("exile"):
+        out += _cards("你的放逐區", you["exile"])
+    out.append("")
+    if opp:
+        out.append(f"對手（{opp.get('ref')}）：生命 {opp.get('life')}"
+                   + (f"，毒性 {opp['poison']}" if opp.get("poison") else "")
+                   + f"，手牌 {opp.get('hand_count')} 張，牌庫 {opp.get('library')} 張")
+        if opp.get("revealed_hand"):
+            out += _cards("對手已公開的手牌", opp["revealed_hand"])
+        out += _cards("對手的戰場", state.get("battlefield", {}).get("opponent", []))
+        out += _cards("對手的墳墓場", opp.get("graveyard", []))
+        if opp.get("exile"):
+            out += _cards("對手的放逐區", opp["exile"])
+        out.append("")
+    stack = state.get("stack", [])
+    if stack:
+        out.append("堆疊（第一個最先結算）：")
+        for s in stack:
+            who = "你" if s.get("controller") == "you" else "對手"
+            out.append(f"  - [{s.get('source')}] {s.get('name') or '?'}（{who}）：{s.get('text')}")
+    else:
+        out.append("堆疊：空")
+    if state.get("combat"):
+        out.append("戰鬥：")
+        for a in state["combat"]:
+            bl = "、".join(f"[{b}]" for b in a.get("blockers", [])) or "沒有被阻擋"
+            out.append(f"  - [{a['attacker']}] 攻擊 {a.get('defender')}，阻擋者：{bl}")
+    return out
+
+
+def render_actions(req: dict) -> list[str]:
+    kind = req["kind"]
+    out: list[str] = []
+    if kind == "priority":
+        for a in req.get("actions", []):
+            if a["id"] == "pass":
+                out.append(f"- pass：{a['text']}")
+                continue
+            kinds = {"land": "上地", "spell": "施放", "ability": "起動"}
+            s = f"- {a['id']}：{kinds.get(a['kind'], a['kind'])} [{a['card']}] {a['name']}"
+            if a.get("cost"):
+                s += f"，費用 {a['cost']}"
+            if a.get("from") and a["from"] not in ("Hand", "Battlefield"):
+                s += f"（從 {a['from']}）"
+            s += f" — {a['text']}"
+            if a.get("forge_decides_details"):
+                s += "（Forge 決定細節）"
+            out.append(s)
+            targets = a.get("targets", [])
+            for t in targets:
+                rng = f"{t['min']}" if t["min"] == t["max"] else f"{t['min']}～{t['max']}"
+                cands = "；".join(f"{c['ref']} = {c['text']}" for c in t["candidates"])
+                purpose = (t.get("for") or "").replace("CARDNAME", a["name"])
+                show = len(targets) > 1 and purpose and purpose not in a["text"]
+                out.append(f"    目標組 {t['slot']}（選 {rng} 個{('，' + purpose) if show else ''}）：{cands}")
+    elif kind == "mulligan":
+        play = "先手" if req.get("on_play") else "後手"
+        out.append(f"你是{play}。手牌：")
+        out += [f"  - {_brief(c)}" for c in req.get("hand", [])]
+        n = req.get("cards_to_bottom_if_keep", 0)
+        if n:
+            out.append(f"如果留下，之後要選 {n} 張放到牌庫底。")
+        out.append("回答 keep：true（留下）或 false（重洗）。")
+    elif kind == "tuck":
+        out.append(f"從手牌選剛好 {req['count']} 張放到牌庫底：")
+        out += [f"  - {_brief(c)}" for c in req.get("hand", [])]
+    elif kind == "attack":
+        out.append("可以攻擊的生物（can_attack 是可攻擊的對象）：")
+        for c in req.get("attackers", []):
+            out.append(f"  - {_brief(c)}，可攻擊：{', '.join(str(d) for d in c.get('can_attack', []))}")
+        out.append("可攻擊的對象：" + "；".join(f"{d['ref']} = {d['text']}" for d in req.get("defenders", [])))
+    elif kind == "block":
+        out.append("攻擊中的生物：")
+        for c in req.get("attackers", []):
+            out.append(f"  - {_brief(c)}，攻擊 {c.get('attacking')}")
+        out.append("可以阻擋的生物（can_block 是可以擋的攻擊者）：")
+        for c in req.get("blockers", []):
+            out.append(f"  - {_brief(c)}，可擋：{', '.join(f'[{a}]' for a in c.get('can_block', []))}")
+    return out
+
+
+def _brief(c: dict) -> str:
+    s = f"[{c['id']}] {c['name']}"
+    if c.get("pt"):
+        s += f" {c['pt']}"
+    return s
+
+
+def render_card_texts(texts: dict[str, dict], known: set[str]) -> list[str]:
+    extra = {n: t for n, t in texts.items() if n not in known}
+    if not extra:
+        return []
+    out = ["其他牌的規則敘述（不在你牌組裡的牌）："]
+    for name, t in extra.items():
+        text = (t.get("text") or "").replace("\n", " / ")
+        pt = f" {t['pt']}" if t.get("pt") else ""
+        out.append(f"- {name} {t.get('cost', '')} — {t.get('type', '')}{pt} — {text}")
+    return out
+
+
+def render_request(req: dict, notes: str, known: set[str]) -> str:
+    state = req.get("state", {})
+    phase = PHASES.get(state.get("phase") or "", state.get("phase") or "")
+    if not state.get("turn"):
+        when = "開局（還沒開始第 1 回合）"
+    else:
+        active = "你的回合" if state.get("active") == "you" else "對手的回合"
+        when = f"第 {state.get('turn')} 回合（{active}），{phase}"
+    lines = [f"# 決策：{KINDS.get(req['kind'], req['kind'])}", when, ""]
+    if req.get("error"):
+        lines += ["## 你上一次的回答被引擎拒絕",
+                  f"原因：{req['error']}",
+                  f"上一次的回答：{json.dumps(req.get('previous'), ensure_ascii=False)}",
+                  "請改正後重新回答。", ""]
+    lines += ["## 你的筆記", notes or "（沒有）", ""]
+    recent = req.get("recent") or []
+    if recent:
+        lines += ["## 上次決策之後發生的事"] + [f"- {r}" for r in recent] + [""]
+    lines += ["## 盤面"] + render_state(state) + [""]
+    texts = render_card_texts(req.get("card_texts") or {}, known)
+    if texts:
+        lines += texts + [""]
+    lines += ["## 這次的選項"] + render_actions(req) + [""]
+    fields = "、".join(ANSWER_FIELDS.get(req["kind"], ()))
+    lines.append(f"這次要填的欄位：reason、notes、{fields}。")
+    return "\n".join(lines)

@@ -7,7 +7,9 @@ authors = [
     { name = "Andrew Lin", email = "155842037+Twbreak@users.noreply.github.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "anthropic>=2.19.0",
+]
 
 [project.scripts]
 mtgsim = "mtgsim.cli:main"
