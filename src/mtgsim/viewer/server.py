@@ -25,6 +25,7 @@ STATIC = Path(__file__).parent / "static"
 DECK_FOLDERS = ("decks", "gauntlet")
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 MAX_GAMES = 50
+MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前端過濾
 
 
 class DeckText(BaseModel):
@@ -211,12 +212,20 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         with lock:
             jobs[job.id] = job
 
+        def add_output(*lines: str) -> None:
+            job.output = (job.output + list(lines))[-MAX_OUTPUT_LINES:]
+
         def on_game(g: recorder.RecordedGame) -> None:
             job.done += 1
             job.wins[2 if g.winner is None else g.winner] += 1
+            result = "平手" if g.winner is None else ("我方勝" if g.winner == 0 else "對手勝")
+            add_output(f"[mtgsim] 第 {g.index + 1} 局：{result}，{g.turns} 回合，{g.steps} 步，{g.ms / 1000:.1f} 秒")
+            job.message = "對打中…"
 
         def on_output(line: str) -> None:
-            job.output = (job.output + [line])[-30:]
+            if job.done == 0:
+                job.message = "Forge 啟動中（載入卡牌資料約需 10 秒）…"
+            add_output(line)
 
         def work() -> None:
             try:
@@ -231,7 +240,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
                 job.status = "error"
                 job.message = str(e)
-                job.output = (job.output + traceback.format_exc().splitlines())[-30:]
+                add_output(*traceback.format_exc().splitlines())
 
         threading.Thread(target=work, daemon=True).start()
         return asdict(job)

@@ -36,6 +36,22 @@ function store(key, value) {
   }
 }
 
+async function copyText(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = el("textarea", { style: "position:absolute;left:-9999px" });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  const label = button.textContent;
+  button.textContent = "已複製";
+  setTimeout(() => (button.textContent = label), 1500);
+}
+
 // ------------------------------------------------------------------ 分頁
 
 function showTab(name) {
@@ -106,6 +122,7 @@ let step = 0;
 let visible = []; // 目前篩選下看得到的步驟索引
 let playing = null;
 let selected = null; // {card, seat, zone}
+let current = null; // {run, game, number}
 
 async function loadRuns(selectId) {
   try {
@@ -168,6 +185,8 @@ function renderRun() {
 
 async function openGame(runId, gameId) {
   stop();
+  const run = runs.find((r) => r.id === runId);
+  current = { run: runId, game: gameId, number: (run?.games.findIndex((g) => g.id === gameId) ?? -1) + 1 };
   document.querySelectorAll(".game").forEach((li) => li.classList.toggle("active", li.dataset.id === gameId));
   $("#board").replaceChildren(el("p", { class: "empty", text: "讀取中…" }));
   try {
@@ -267,6 +286,26 @@ function stop() {
   $("#btn-play").textContent = "▶";
 }
 
+function replayText() {
+  const res = replay.result || {};
+  const outcome = res.winner === 0 ? "我方勝" : res.winner === 1 ? "對手勝" : "平手／未知";
+  const decks = replay.players.map((p) => `${p.deck}（${LABELS[p.seat]}）`).join(" vs ");
+  const lines = [
+    `mtgsim 回放：${current?.run ?? "?"} 第 ${current?.number || "?"} 局（${current?.game ?? "?"}）`,
+    `${decks}；結果：${outcome}，${res.turns ?? "?"} 回合${res.timedOut ? "（逾時）" : ""}${res.error ? `，錯誤：${res.error}` : ""}`,
+    `來源：${replay.approximate ? "文字 log（盤面為近似重建）" : "錄製器（完整盤面）"}；目前步驟 #${step}${opts.skipPhase.checked ? "；已略過階段行" : ""}`,
+    "",
+  ];
+  for (const s of replay.steps.filter(isVisible)) {
+    const zh = LogText.translateLog(s.kind, s.text, replay.players);
+    lines.push(`#${s.i}\t${LogText.KIND_ZH[s.kind] || s.kind}\t${zh}${s.i === step ? "\t◀ 目前步驟" : ""}`);
+  }
+  return lines.join("\n");
+}
+
+$("#log-copy").addEventListener("click", (e) => {
+  if (replay) copyText(replayText(), e.currentTarget);
+});
 $("#btn-prev").addEventListener("click", () => move(-1));
 $("#btn-next").addEventListener("click", () => move(1));
 $("#btn-prev-turn").addEventListener("click", () => moveTurn(-1));
@@ -595,6 +634,24 @@ $("#deck-save").addEventListener("click", () => saveDeck());
 // ------------------------------------------------------------------ 對打
 
 let lastRun = null;
+let battleOutput = [];
+
+function renderBattleOutput() {
+  const showAll = $("#battle-show-all").checked;
+  const shown = showAll ? battleOutput : battleOutput.filter((line) => !LogText.isForgeNoise(line));
+  const hidden = battleOutput.length - shown.length;
+  $("#battle-hidden").textContent = !showAll && hidden ? `（已隱藏 ${hidden} 行 Forge 啟動訊息）` : "";
+  const pre = $("#battle-output");
+  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+  pre.textContent = shown.join("\n");
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+  return shown;
+}
+
+$("#battle-show-all").addEventListener("change", renderBattleOutput);
+$("#battle-copy").addEventListener("click", (e) =>
+  copyText([$("#battle-msg").textContent, "", ...renderBattleOutput()].join("\n"), e.currentTarget),
+);
 
 $("#battle-start").addEventListener("click", async () => {
   const mine = $("#battle-mine").value;
@@ -606,7 +663,8 @@ $("#battle-start").addEventListener("click", async () => {
   const box = $("#battle-status");
   box.hidden = false;
   $("#battle-view").hidden = true;
-  $("#battle-output").textContent = "";
+  battleOutput = [];
+  renderBattleOutput();
   $("#battle-bar").style.width = "0%";
   $("#battle-start").disabled = true;
   try {
@@ -615,7 +673,8 @@ $("#battle-start").addEventListener("click", async () => {
       const [w, l, d] = job.wins;
       $("#battle-msg").textContent = `${job.done} / ${job.total} 局　我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}　${job.message}`;
       $("#battle-bar").style.width = `${(100 * job.done) / job.total}%`;
-      $("#battle-output").textContent = job.output.slice(-8).join("\n");
+      battleOutput = job.output;
+      renderBattleOutput();
       await new Promise((r) => setTimeout(r, 1000));
       job = await api(`/api/jobs/${job.id}`);
     }
@@ -623,7 +682,8 @@ $("#battle-start").addEventListener("click", async () => {
     const [w, l, d] = job.wins;
     $("#battle-msg").textContent =
       job.status === "done" ? `完成：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}）` : `失敗：${job.message}`;
-    $("#battle-output").textContent = job.status === "done" ? "" : job.output.join("\n");
+    battleOutput = job.output;
+    renderBattleOutput();
     if (job.status === "done") {
       lastRun = job.run_id;
       $("#battle-view").hidden = false;

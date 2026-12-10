@@ -162,3 +162,19 @@ def test_empty_deck_is_flagged_and_rejected(client: TestClient, project: Path):
                                           "opponent": "gauntlet/Name Azorius Control-Nov 13, 2026 .txt", "games": 1})
     assert r.status_code == 400 and "沒有任何主牌" in r.json()["detail"]
     assert client.post("/api/decks/check", json={"text": FULL}).json()["problem"] is None
+
+
+def test_save_never_writes_empty_or_odd_filenames(client: TestClient, project: Path):
+    # 使用者的空檔「Name Azorius Control-Nov 13, 2026 .txt」不是 viewer 產生的：
+    # viewer 存檔一定有主牌、檔名會去掉前後空白，而且 Arena 的 Name 行只會變成牌組名稱
+    before = set((project / "gauntlet").iterdir())
+    for text in ["", "About\nName Azorius Control-Nov 13, 2026\n", "Sideboard\n2 Lightning Strike\n"]:
+        assert client.post("/api/decks", json={"text": text, "folder": "gauntlet"}).status_code == 400
+    assert set((project / "gauntlet").iterdir()) == before
+
+    arena = "About\nName Azorius Control-Nov 13, 2026\n\nDeck\n60 Mountain\n"
+    r = client.post("/api/decks", json={"text": arena, "folder": "gauntlet"}).json()
+    assert r == {"path": "gauntlet/Azorius Control-Nov 13, 2026.txt", "name": "Azorius Control-Nov 13, 2026"}
+    assert (project / r["path"]).read_text(encoding="utf-8") == arena
+    r = client.post("/api/decks", json={"text": arena, "folder": "gauntlet", "filename": "  spaced name  "}).json()
+    assert r["path"] == "gauntlet/spaced name.txt"
