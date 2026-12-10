@@ -14,3 +14,5 @@ data/cache/
 results/
 forge/
 forge-user/
+# LLM 駕駛設定（mtgsim viewer 的「LLM 設定」分頁，本機用）
+data/pilot-settings.json
