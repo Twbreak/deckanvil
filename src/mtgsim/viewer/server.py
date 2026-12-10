@@ -28,7 +28,7 @@ from ..export import export_markdown
 from .. import report as ai_report
 from ..pilot import settings as pilot_settings
 from . import recorder
-from .covers import DeckCovers
+from .covers import CoverOverrides, DeckCovers, describe_cover
 from .runs import list_runs, load_replay
 from .runs import _safe as safe_run_dir
 
@@ -99,6 +99,11 @@ class SaveDeck(BaseModel):
     overwrite: bool = False
 
 
+class DeckCover(BaseModel):
+    deck: str = Field(min_length=1, max_length=200)  # 牌組名稱（牌表的 Name）
+    card: str | None = Field(None, max_length=200)  # None＝改回自動挑選
+
+
 class BattleRequest(BaseModel):
     mine: str
     opponent: str
@@ -147,6 +152,7 @@ def card_info(db: CardDB, name: str) -> dict | None:
         "mana_cost": face.get("mana_cost") or data.get("mana_cost", ""),
         "type_line": face.get("type_line") or data.get("type_line", ""),
         "oracle_text": face.get("oracle_text") or data.get("oracle_text", ""),
+        "cmc": data.get("cmc", 0),
         "faces": [{"name": f.get("name"), "mana_cost": f.get("mana_cost", ""), "type_line": f.get("type_line", ""),
                    "oracle_text": f.get("oracle_text", "")} for f in faces],
         "dfc": data.get("layout") in DFC_LAYOUTS and len(faces) >= 2,
@@ -205,6 +211,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         except (FileNotFoundError, OSError):
             return None
 
+    covers = DeckCovers(db, CoverOverrides(root / "data" / "deck-covers.json"))
+
     def deck_path(rel: str) -> Path:
         p = (root / rel).resolve()
         if p.parent.name not in DECK_FOLDERS or p.parent.parent != root or not p.is_file():
@@ -233,7 +241,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                     deck = parse_deck(f)
                     out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": deck.name,
                                 "main": deck.main_count, "side": sum(e.count for e in deck.sideboard),
-                                "problem": deck_size_problem(deck)})
+                                "problem": deck_size_problem(deck), **covers.get(f)})
                 except (OSError, UnicodeDecodeError) as e:
                     out.append({"path": f"{folder}/{f.name}", "folder": folder, "name": f.stem, "error": str(e)})
         return out
@@ -262,6 +270,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         idx = index()
         missing, weak = (check_deck([forge_name(db.get(e.name)) for e in known], idx) if idx is not None
                          else ([], []))
+
+        def flag(name: str) -> str | None:
+            if name not in db:
+                return "unknown"
+            fname = forge_name(db.get(name))
+            return "missing" if fname in missing else "weak" if fname in weak else None
+
+        # 牌組頁的組成圖：每張牌的段落和問題標記，卡牌資料另外用 /api/cards 拿
+        cards = [{"name": e.name, "count": e.count, "section": section, "flag": flag(e.name)}
+                 for section, group in (("commander", deck.commander), ("main", deck.main), ("sideboard", deck.sideboard))
+                 for e in group]
         return {
             "name": deck.name,
             "main": deck.main_count,
@@ -271,7 +290,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             "forge_checked": idx is not None,
             "forge_missing": missing,
             "ai_weak": weak,
+            "cards": cards,
+            **describe_cover(deck, db, covers.overrides),
         }
+
+    @app.put("/api/deck-covers")
+    def set_deck_cover(body: DeckCover) -> dict:
+        """手動指定代表牌（依牌組名稱記錄，回放頁用這副牌的結果也會換）；card 是 null 就改回自動挑選。"""
+        if body.card and body.card not in db:
+            raise HTTPException(400, f"卡牌快取裡沒有 {body.card}，請先按「檢查」")
+        covers.overrides.set(body.deck, body.card)
+        return {"deck": body.deck.strip(), "card": body.card}
 
     @app.post("/api/decks")
     def save(body: SaveDeck) -> dict:
@@ -310,8 +339,6 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         if path is None:
             raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
-
-    covers = DeckCovers(db)
 
     @app.get("/api/runs")
     def runs() -> list[dict]:

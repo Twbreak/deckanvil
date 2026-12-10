@@ -82,8 +82,10 @@ for (const [key, box] of Object.entries(opts)) {
     renderBoard();
     if (selected) showDetail(selected);
     if (key === "images") {
-      renderGallery(); // 結果封面跟著換成卡圖／文字
+      renderGallery(); // 結果封面、牌組頁跟著換成卡圖／文字
       if (runId) renderRunHead();
+      renderDeckList();
+      renderDeckView();
     }
   });
 }
@@ -1022,12 +1024,14 @@ function showPile(seat, zone, label) {
 // ------------------------------------------------------------------ 牌組
 
 let decks = [];
+let deckPath = null; // 編輯區目前載入的牌組（從右邊點的）
+let deckView = null; // 最後一次「檢查」的結果，組成圖用
 
 async function loadDecks() {
   try {
     decks = await api("/api/decks");
   } catch (e) {
-    $("#deck-list").replaceChildren(el("li", { text: "讀不到牌組：" + e.message }));
+    $("#deck-list").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
     return;
   }
   const opt = (d) => el("option", { value: d.path, text: `${d.problem ? "⚠ " : ""}${d.name}（${d.path}）` });
@@ -1040,17 +1044,56 @@ async function loadDecks() {
   const first = (folder) => decks.find((d) => d.folder === folder)?.path;
   mine.value = decks.some((d) => d.path === keepMine) ? keepMine : first("decks") || decks[0]?.path || "";
   opp.value = decks.some((d) => d.path === keepOpp) ? keepOpp : first("gauntlet") || decks[0]?.path || "";
-  $("#deck-list").replaceChildren(
-    ...decks.map((d) =>
+  await loadCardInfo(decks.map((d) => d.cover)).catch(() => {});
+  renderDeckList();
+}
+
+// 現有牌組：跟回放頁的結果卡片一樣用代表牌當封面；我方底線藍色、對手紅色
+function renderDeckList() {
+  const groups = [
+    ["decks", "我方（decks/）"],
+    ["gauntlet", "對手（gauntlet/）"],
+  ];
+  const card = (d) => {
+    const open = () => loadDeckText(d.path);
+    return el(
+      "div",
+      {
+        class: `dk${d.path === deckPath ? " active" : ""}`,
+        role: "button",
+        tabindex: 0,
+        "aria-label": `${d.name}，${d.path}`,
+        onclick: open,
+        onkeydown: (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            open();
+          }
+        },
+      },
+      el("div", { class: "dk-cover" }, coverTile(d, d.folder === "gauntlet" ? 1 : 0)),
       el(
-        "li",
-        {},
-        el("button", { class: "link", text: d.name, onclick: () => loadDeckText(d.path) }),
-        el("span", { class: "muted small", text: ` ${d.path}・主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}` }),
+        "div",
+        { class: "dk-body" },
+        el(
+          "div",
+          { class: "dk-name" },
+          el("span", { text: d.name }),
+          d.colors ? manaCost([...d.colors].map((c) => `{${c}}`).join("")) : null,
+        ),
+        el("div", { class: "muted small", text: d.error ? "讀不到檔案" : `主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}${d.manual ? "・手動代表牌" : ""}` }),
+        el("div", { class: "dk-path muted small", text: d.path }),
         d.problem ? el("div", { class: "err small", text: `⚠ ${d.problem}，不能用來對打` }) : null,
       ),
-    ),
-  );
+    );
+  };
+  const out = [];
+  for (const [folder, title] of groups) {
+    const list = decks.filter((d) => d.folder === folder);
+    if (!list.length) continue;
+    out.push(el("h3", { class: "dk-group", text: title }), el("div", { class: "dk-grid" }, ...list.map(card)));
+  }
+  $("#deck-list").replaceChildren(...(out.length ? out : [el("p", { class: "muted small", text: "decks/ 和 gauntlet/ 裡還沒有牌組。" })]));
 }
 
 async function loadDeckText(path) {
@@ -1059,29 +1102,45 @@ async function loadDeckText(path) {
   const [folder, file] = path.split("/");
   $("#deck-folder").value = folder;
   $("#deck-filename").value = file.replace(/\.[^.]+$/, "");
-  $("#deck-result").replaceChildren();
+  deckPath = path;
+  renderDeckList();
+  // 一欄的版面（窄視窗）牌組清單排在最上面，選完捲到編輯區；兩欄時清單在旁邊，不用捲
+  if (getComputedStyle($(".deck-list")).position !== "sticky") $(".deck-editor").scrollIntoView({ block: "start", behavior: "smooth" });
+  checkDeck(); // 順便檢查，組成圖跟著換
 }
 
 function resultList(title, items, cls) {
   return items.length ? el("div", { class: cls }, el("b", { text: title }), " ", items.join("、")) : null;
 }
 
-$("#deck-check").addEventListener("click", async () => {
+async function checkDeck() {
   const out = $("#deck-result");
   out.replaceChildren(el("p", { class: "muted", text: "檢查中（第一次可能要向 Scryfall 下載卡牌資料）…" }));
+  const text = $("#deck-text").value;
   try {
-    const r = await api("/api/decks/check", { method: "POST", body: { text: $("#deck-text").value } });
+    const r = await api("/api/decks/check", { method: "POST", body: { text } });
+    if ($("#deck-text").value !== text) return; // 檢查途中又改了牌表（或換了一副），等下一次
     const ok = !r.problem && !r.unknown.length && !r.forge_missing.length;
+    // replaceChildren 收到 null 會印出 "null"，沒有的項目要先濾掉
     out.replaceChildren(
-      el("p", { class: ok ? "ok" : "warn", text: `${r.name || "（沒有牌組名稱）"}：主牌 ${r.main} 張、備牌 ${r.side} 張` + (ok ? "，可以使用" : "") }),
-      r.problem ? el("p", { class: "err", text: `${r.problem}，不能用來對打` }) : r.main !== 60 && r.main !== 40 ? el("p", { class: "warn", text: `注意：主牌 ${r.main} 張` }) : null,
-      resultList("Scryfall 找不到：", r.unknown, "err"),
-      r.forge_checked ? resultList("Forge 沒有這些牌（對打會失真）：", r.forge_missing, "err") : el("p", { class: "muted", text: "找不到 Forge，略過 Forge 卡牌檢查" }),
-      resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak, "warn"),
+      ...[
+        el("p", { class: ok ? "ok" : "warn", text: `${r.name || "（沒有牌組名稱）"}：主牌 ${r.main} 張、備牌 ${r.side} 張` + (ok ? "，可以使用" : "") }),
+        r.problem ? el("p", { class: "err", text: `${r.problem}，不能用來對打` }) : r.main !== 60 && r.main !== 40 ? el("p", { class: "warn", text: `注意：主牌 ${r.main} 張` }) : null,
+        resultList("Scryfall 找不到：", r.unknown, "err"),
+        r.forge_checked ? resultList("Forge 沒有這些牌（對打會失真）：", r.forge_missing, "err") : el("p", { class: "muted", text: "找不到 Forge，略過 Forge 卡牌檢查" }),
+        resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak, "warn"),
+      ].filter(Boolean),
     );
+    await loadCardInfo(r.cards.map((c) => c.name)).catch(() => {});
+    deckView = r;
+    renderDeckView();
   } catch (e) {
     out.replaceChildren(el("p", { class: "err", text: e.message }));
   }
+}
+$("#deck-check").addEventListener("click", checkDeck);
+$("#deck-text").addEventListener("input", () => {
+  $("#dv-stale").hidden = !deckView;
 });
 
 async function saveDeck(overwrite = false) {
@@ -1092,6 +1151,7 @@ async function saveDeck(overwrite = false) {
       body: { text: $("#deck-text").value, folder: $("#deck-folder").value, filename: $("#deck-filename").value || null, overwrite },
     });
     out.replaceChildren(el("p", { class: "ok", text: `已儲存 ${r.path}` }));
+    deckPath = r.path;
     loadDecks();
   } catch (e) {
     if (/已經存在/.test(e.message) && confirm(`${e.message}，要覆蓋嗎？`)) return saveDeck(true);
@@ -1099,6 +1159,169 @@ async function saveDeck(overwrite = false) {
   }
 }
 $("#deck-save").addEventListener("click", () => saveDeck());
+
+// ---------- 牌組組成：依類別分組的卡圖，可以指定代表牌
+
+const DECK_GROUPS = [
+  ["commander", "指揮官"],
+  ["creature", "生物"],
+  ["planeswalker", "鵬洛客"],
+  ["spell", "瞬間・巫術"],
+  ["other", "結界・神器・其他"],
+  ["land", "地"],
+  ["unknown", "找不到的牌"],
+  ["sideboard", "備牌"],
+];
+const FLAG_TEXT = { unknown: "Scryfall 找不到", missing: "Forge 沒有", weak: "AI 不會用" };
+
+function deckCategory(c) {
+  if (c.section === "commander" || c.section === "sideboard") return c.section;
+  const info = cardInfo[c.name];
+  if (!info) return "unknown";
+  const t = (info.type_line || "").split(" // ")[0];
+  if (/\bLand\b/.test(t) && !/Creature/.test(t)) return "land";
+  if (/Creature/.test(t)) return "creature";
+  if (/Planeswalker/.test(t)) return "planeswalker";
+  if (/Instant|Sorcery/.test(t)) return "spell";
+  return "other";
+}
+
+const frontName = (name) => (name || "").split(" // ")[0].toLowerCase();
+
+async function setDeckCover(card) {
+  const r = deckView;
+  if (!r?.name) return;
+  try {
+    await api("/api/deck-covers", { method: "PUT", body: { deck: r.name, card } });
+  } catch (e) {
+    $("#dv-cover-msg").textContent = "沒有存成功：" + e.message;
+    return;
+  }
+  r.manual = card;
+  r.stale = false;
+  r.cover = card || r.auto;
+  renderDeckView();
+  loadDecks(); // 右邊的封面跟著換；回放頁下次打開時也會換
+}
+
+function deckCardTile(c, canPick) {
+  const info = cardInfo[c.name];
+  const isCover = !!deckView.cover && c.section !== "sideboard" && frontName(c.name) === frontName(deckView.cover);
+  const tile = el("div", { class: `dv-card${isCover ? " is-cover" : ""}${c.count > 1 ? ` stacked-${Math.min(c.count - 1, 3)}` : ""}` });
+  if (info && opts.images.checked) {
+    const frame = newFrame();
+    loadIntoFrame(frame, info.name, faceOf(info, c.name), c.name);
+    tile.append(frame);
+  } else {
+    tile.append(
+      el(
+        "div",
+        { class: `dv-text ${colorClass(info, {})}` },
+        // 格子窄，卡名、費用、類別各一行，卡名不截斷
+        el("div", { class: "dv-name", text: c.name }),
+        info?.mana_cost ? el("div", {}, manaCost(info.mana_cost)) : null,
+        el("div", { class: "c-type", text: info ? shortType(info.type_line) : "" }),
+      ),
+    );
+  }
+  tile.append(el("span", { class: "dv-count", text: `×${c.count}` }));
+  if (isCover) tile.append(el("span", { class: "dv-badge cover", text: "代表牌" }));
+  if (c.flag) tile.append(el("span", { class: `dv-badge flag-${c.flag}`, text: FLAG_TEXT[c.flag] }));
+  if (canPick && info && !isCover && c.section !== "sideboard") {
+    tile.append(el("button", { type: "button", class: "dv-pick", text: "設為代表牌", onclick: () => setDeckCover(c.name) }));
+  }
+  if (info) attachPreview(tile, info, c.name);
+  return tile;
+}
+
+function manaCurve(cards) {
+  const bins = [0, 0, 0, 0, 0, 0, 0]; // 0～5、6 以上
+  let total = 0;
+  let mv = 0;
+  for (const c of cards) {
+    const info = cardInfo[c.name];
+    const cat = deckCategory(c);
+    if (!info || cat === "land" || cat === "sideboard") continue;
+    const cmc = Math.round(info.cmc || 0);
+    bins[Math.min(cmc, 6)] += c.count;
+    total += c.count;
+    mv += (info.cmc || 0) * c.count;
+  }
+  const peak = Math.max(1, ...bins);
+  return el(
+    "figure",
+    { class: "dv-curve" },
+    el("figcaption", { class: "muted small", text: total ? `法術力曲線（不含地）・平均 ${(mv / total).toFixed(2)}` : "法術力曲線" }),
+    el(
+      "div",
+      { class: "dv-bars", role: "img", "aria-label": bins.map((n, i) => `${i === 6 ? "6+" : i} 費 ${n} 張`).join("，") },
+      ...bins.map((n, i) =>
+        el(
+          "div",
+          { class: "dv-bar" },
+          el("span", { class: "dv-bar-n", text: n || "" }),
+          el("span", { class: "dv-track" }, el("span", { class: "dv-bar-fill", style: `height:${Math.round((n / peak) * 100)}%` })),
+          el("span", { class: "dv-bar-x", text: i === 6 ? "6+" : String(i) }),
+        ),
+      ),
+    ),
+  );
+}
+
+function renderDeckView() {
+  const r = deckView;
+  const body = $("#dv-body");
+  $("#dv-stale").hidden = true;
+  if (!r) return;
+  const canPick = !!r.name;
+  const groups = new Map(DECK_GROUPS.map(([key]) => [key, []]));
+  for (const c of r.cards) groups.get(deckCategory(c)).push(c);
+  const byCost = (a, b) => (cardInfo[a.name]?.cmc ?? 99) - (cardInfo[b.name]?.cmc ?? 99) || a.name.localeCompare(b.name);
+  const count = (list) => list.reduce((n, c) => n + c.count, 0);
+  const coverInfo = r.cover ? cardInfo[r.cover] : null;
+  const how = r.manual
+    ? "手動指定"
+    : r.cover
+      ? "自動挑選：張數多、鵬洛客或生物、傳奇、費用高的優先"
+      : "沒有可以當代表牌的非地牌";
+  const summary = DECK_GROUPS.filter(([k]) => !["sideboard", "commander", "unknown"].includes(k) && groups.get(k).length)
+    .map(([k, label]) => `${label} ${count(groups.get(k))}`)
+    .join("・");
+  body.replaceChildren(
+    el(
+      "div",
+      { class: "dv-top" },
+      el("div", { class: "dv-cover" }, coverTile({ cover: r.cover, colors: r.colors }, $("#deck-folder").value === "gauntlet" ? 1 : 0)),
+      el(
+        "div",
+        { class: "dv-cover-info" },
+        el("div", { class: "muted small", text: "代表牌" }),
+        el("div", { class: "dv-cover-name" }, el("span", { text: r.cover || "（沒有）" }), coverInfo ? manaCost(coverInfo.mana_cost) : null),
+        el("div", { class: "muted small", text: how }),
+        r.stale ? el("div", { class: "warn small", text: "之前手動指定的牌已經不在牌表裡，改用自動挑選" }) : null,
+        r.manual && r.auto !== r.manual
+          ? el("button", { type: "button", class: "small-btn", text: `改回自動（${r.auto || "沒有"}）`, onclick: () => setDeckCover(null) })
+          : null,
+        el("div", {
+          class: "muted small dv-hint",
+          id: "dv-cover-msg",
+          text: canPick
+            ? "在下面的牌上按「設為代表牌」可以換。依牌組名稱記錄，回放頁用這副牌的結果也會換。"
+            : "牌表沒有 Name（About 段落），不能指定代表牌。",
+        }),
+      ),
+      el("div", { class: "dv-stats" }, manaCurve(r.cards), el("div", { class: "small", text: `主牌 ${r.main}：${summary}` })),
+    ),
+    ...DECK_GROUPS.filter(([k]) => groups.get(k).length).map(([k, label]) =>
+      el(
+        "section",
+        { class: `dv-group dv-${k}` },
+        el("h3", {}, label, el("span", { class: "muted", text: ` ${count(groups.get(k))}` })),
+        el("div", { class: "dv-grid" }, ...groups.get(k).sort(byCost).map((c) => deckCardTile(c, canPick))),
+      ),
+    ),
+  );
+}
 
 // ------------------------------------------------------------------ 對打
 

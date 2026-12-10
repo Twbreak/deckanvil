@@ -104,14 +104,21 @@ def test_api_runs_replay_cards(client: TestClient):
 def test_api_decks_check_and_save(client: TestClient, project: Path):
     decks = client.get("/api/decks").json()
     assert decks == [{"path": "decks/red.txt", "folder": "decks", "name": "Test Red", "main": 28, "side": 2,
-                      "problem": "主牌只有 28 張（至少要 40 張）"}]
+                      "problem": "主牌只有 28 張（至少要 40 張）", "cover": "Soul-Scar Mage", "auto": "Soul-Scar Mage",
+                      "manual": None, "stale": False, "colors": "R"}]
     assert client.get("/api/decks/decks/red.txt").json()["text"] == ARENA
 
     ok = client.post("/api/decks/check", json={"text": ARENA}).json()
     assert ok == {"name": "Test Red", "main": 28, "side": 2, "unknown": [], "problem": "主牌只有 28 張（至少要 40 張）",
-                  "forge_checked": False, "forge_missing": [], "ai_weak": []}
+                  "forge_checked": False, "forge_missing": [], "ai_weak": [],
+                  "cards": [{"name": "Mountain", "count": 20, "section": "main", "flag": None},
+                            {"name": "Soul-Scar Mage", "count": 4, "section": "main", "flag": None},
+                            {"name": "Lightning Strike", "count": 4, "section": "main", "flag": None},
+                            {"name": "Lightning Strike", "count": 2, "section": "sideboard", "flag": None}],
+                  "cover": "Soul-Scar Mage", "auto": "Soul-Scar Mage", "manual": None, "stale": False, "colors": "R"}
     bad = client.post("/api/decks/check", json={"text": ARENA + "1 Not A Real Card\n"}).json()
     assert bad["unknown"] == ["Not A Real Card"]
+    assert bad["cards"][-1] == {"name": "Not A Real Card", "count": 1, "section": "sideboard", "flag": "unknown"}
     assert client.post("/api/decks/check", json={"text": "hello"}).status_code == 400
 
     saved = client.post("/api/decks", json={"text": ARENA, "folder": "gauntlet"}).json()

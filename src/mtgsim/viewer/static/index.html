@@ -254,9 +254,18 @@ Sideboard
       </div>
       <div id="deck-result" class="result"></div>
     </div>
+    <div id="deck-view" class="panel deck-view">
+      <div class="dv-head">
+        <h2>牌組組成</h2>
+        <span id="dv-stale" class="warn small" hidden>牌表有改動，按「檢查」更新</span>
+      </div>
+      <div id="dv-body">
+        <p class="muted small">按「檢查」或從右邊選一副牌，這裡會用卡圖列出牌組組成，也可以指定代表牌。</p>
+      </div>
+    </div>
     <div class="panel deck-list">
       <h2>現有牌組</h2>
-      <ul id="deck-list"></ul>
+      <div id="deck-list" class="deck-cards"></div>
     </div>
   </section>
 

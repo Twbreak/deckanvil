@@ -17,4 +17,6 @@ forge-user/
 # LLM 駕駛設定（mtgsim viewer 的「LLM 設定」分頁，本機用）
 data/pilot-settings.json
 data/report-settings.json
+# 牌組頁手動指定的代表牌
+data/deck-covers.json
 data/pilot-queue/

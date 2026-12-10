@@ -72,7 +72,7 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 #tab-replay:not(.browsing) > .run-gallery { display: none; }
 #tab-battle, #tab-decks, #tab-pilot { padding: 16px; gap: 16px; align-content: start; }
 /* 對打、牌組、設定的內容置中，寬螢幕上不要擠在左邊 */
-#tab-decks.active { grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); width: 100%; max-width: 1200px; margin: 0 auto; }
+#tab-decks.active { grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); width: 100%; max-width: 1320px; margin: 0 auto; }
 
 /* ---------- 左欄：結果 */
 .runs { border-right: 1px solid var(--border); padding: 12px; overflow-y: auto; background: var(--surface); }
@@ -304,14 +304,66 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .deck-editor textarea { width: 100%; height: 360px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .result p, .result div { margin: 6px 0; }
-.deck-list ul { padding-left: 18px; margin: 0; }
-.deck-list li { margin: 4px 0; }
+/* 牌組頁：左邊是編輯區和組成圖，右邊的現有牌組跨兩列，捲動時留在畫面上 */
+.deck-editor, .deck-view { grid-column: 1; min-width: 0; }
+.deck-list { grid-column: 2; grid-row: 1 / span 2; align-self: start; position: sticky; top: 16px; max-height: calc(100vh - 82px); overflow-y: auto; }
+.dk-group { font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+.dk-group:first-of-type { margin-top: 4px; }
+.dk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.dk { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; background: var(--surface); transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.dk:hover { border-color: var(--accent); }
+.dk:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dk.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+.dk-cover { display: grid; aspect-ratio: 2 / 1; }
+.dk-cover .rc-art { padding: 5px 7px 8px; }
+.dk-body { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 8px; }
+.dk-name { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; font-size: 13px; font-weight: 600; line-height: 1.3; }
+.dk-name > span:first-child { overflow-wrap: anywhere; }
+.dk-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 牌組組成：代表牌＋法術力曲線，下面依類別排卡圖 */
+.dv-head { display: flex; align-items: baseline; gap: 12px; }
+.dv-top { display: grid; grid-template-columns: 220px minmax(0, 1fr) minmax(190px, 240px); gap: 16px; align-items: start; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.dv-cover { display: grid; aspect-ratio: 16 / 10; border-radius: 8px; overflow: hidden; }
+.dv-cover-info { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.dv-cover-name { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; line-height: 1.3; }
+.dv-hint { margin-top: 2px; }
+.dv-stats { display: flex; flex-direction: column; gap: 6px; }
+.dv-curve { margin: 0; }
+.dv-bars { display: flex; gap: 4px; height: 84px; margin-top: 4px; }
+.dv-bar { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; }
+.dv-bar-n { min-height: 1.3em; font-variant-numeric: tabular-nums; }
+.dv-track { flex: 1; width: 100%; display: flex; align-items: flex-end; border-bottom: 1px solid var(--border); }
+.dv-bar-fill { width: 100%; background: var(--accent); border-radius: 3px 3px 0 0; }
+.dv-bar-x { color: var(--muted); }
+.dv-group h3 { font-size: 14px; margin: 16px 0 8px; }
+.dv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 12px 10px; }
+/* 每格右下留空間畫「一疊」的陰影：張數越多疊越厚 */
+.dv-card { position: relative; padding: 0 9px 9px 0; }
+.dv-card > .card-frame { border-radius: 6px; }
+.dv-text { aspect-ratio: 488 / 680; border: 1px solid var(--border); border-radius: 6px; padding: 6px; font-size: 11px; line-height: 1.25; overflow: hidden; display: flex; flex-direction: column; gap: 3px; }
+.dv-name { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.dv-card.is-cover .dv-text { padding-top: 24px; } /* 讓出左上角的「代表牌」標籤 */
+.dv-card.stacked-1 > :first-child { box-shadow: 3px 3px 0 -1px var(--surface), 3px 3px 0 0 var(--muted); }
+.dv-card.stacked-2 > :first-child { box-shadow: 3px 3px 0 -1px var(--surface), 3px 3px 0 0 var(--muted), 6px 6px 0 -1px var(--surface), 6px 6px 0 0 var(--muted); }
+.dv-card.stacked-3 > :first-child { box-shadow: 3px 3px 0 -1px var(--surface), 3px 3px 0 0 var(--muted), 6px 6px 0 -1px var(--surface), 6px 6px 0 0 var(--muted), 9px 9px 0 -1px var(--surface), 9px 9px 0 0 var(--muted); }
+.dv-card.is-cover > :first-child { outline: 3px solid var(--accent); outline-offset: 2px; }
+.dv-count { position: absolute; right: 13px; bottom: 13px; z-index: 1; font-size: 12px; font-weight: 700; background: var(--text); color: var(--surface); border-radius: 4px; padding: 0 5px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4); }
+.dv-badge { position: absolute; left: 4px; top: 4px; z-index: 1; font-size: 11px; font-weight: 600; color: #fff; border-radius: 4px; padding: 0 6px; }
+.dv-badge.cover { background: var(--accent); }
+.dv-badge[class*="flag-"] { top: auto; bottom: 13px; background: var(--err); }
+.dv-badge.flag-weak { background: var(--warn); }
+.dv-pick { position: absolute; left: calc(50% - 4.5px); top: 50%; z-index: 2; transform: translate(-50%, -50%); opacity: 0; white-space: nowrap; font-size: 12px; padding: 3px 9px; background: var(--surface); border-color: var(--accent); color: var(--accent); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); transition: opacity 0.15s ease; }
+.dv-card:hover .dv-pick, .dv-pick:focus-visible { opacity: 1; }
+@media (hover: none) { .dv-pick { opacity: 1; top: auto; bottom: 30px; transform: translateX(-50%); } }
+@media (max-width: 960px) { .dv-top { grid-template-columns: 1fr; } .dv-cover { max-width: 320px; } }
 
 @media (max-width: 1100px) {
   #tab-replay { grid-template-columns: 180px minmax(0, 1fr); height: auto; }
   .side { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); max-height: 50vh; }
   .board { min-height: 70vh; }
   #tab-decks.active { grid-template-columns: 1fr; }
+  .deck-list { grid-column: 1; grid-row: auto; position: static; max-height: none; order: -1; } /* 一欄時先選牌組 */
 }
 @media (max-width: 700px) {
   #tab-replay { grid-template-columns: 1fr; }

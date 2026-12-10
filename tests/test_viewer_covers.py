@@ -3,7 +3,7 @@ from pathlib import Path
 
 from mtgsim.deck import parse_deck_text
 from mtgsim.scryfall import CardDB
-from mtgsim.viewer.covers import DeckCovers, deck_colors, pick_cover
+from mtgsim.viewer.covers import CoverOverrides, DeckCovers, deck_colors, describe_cover, pick_cover
 from mtgsim.viewer.runs import list_runs, run_deck_paths
 
 from test_viewer_server import CARDS, client, project  # noqa: F401 — pytest fixtures
@@ -54,13 +54,14 @@ def test_deck_covers_cache_follows_file_changes(tmp_path: Path):
     covers = DeckCovers(db)
     f = tmp_path / "deck.txt"
     f.write_text("Deck\n4 Soul-Scar Mage\n20 Mountain\n", encoding="utf-8")
-    assert covers.get(f) == {"cover": "Soul-Scar Mage", "colors": "R"}
+    assert covers.get(f) == {"cover": "Soul-Scar Mage", "auto": "Soul-Scar Mage", "manual": None, "stale": False,
+                             "colors": "R"}
     f.write_text("Deck\n3 Teferi, Hero of Dominaria\n20 Island\n", encoding="utf-8")
     import os
     os.utime(f, (f.stat().st_atime, f.stat().st_mtime + 5))
     assert covers.get(f)["cover"] == "Teferi, Hero of Dominaria"
-    assert covers.get(None) == {"cover": None, "colors": ""}
-    assert covers.get(tmp_path / "missing.txt") == {"cover": None, "colors": ""}
+    assert covers.get(None)["cover"] is None
+    assert covers.get(tmp_path / "missing.txt") == DeckCovers.EMPTY
 
 
 def test_run_deck_paths_prefers_snapshot(tmp_path: Path):
@@ -111,4 +112,50 @@ def test_api_runs_has_covers_not_paths(client, project: Path):  # noqa: F811
     runs = {r["id"]: r for r in client.get("/api/runs").json()}
     p = runs["replay-20261210-120000"]["pairings"][0]
     assert "deck_paths" not in p
-    assert p["decks"] == [{"cover": "Soul-Scar Mage", "colors": "R"}, {"cover": None, "colors": ""}]
+    assert [(d["cover"], d["colors"]) for d in p["decks"]] == [("Soul-Scar Mage", "R"), (None, "")]
+
+
+def test_cover_overrides_by_deck_name(tmp_path: Path):
+    db = _db(tmp_path)
+    store = CoverOverrides(tmp_path / "data" / "deck-covers.json")
+    deck = parse_deck_text("About\nName Test Red\n\nDeck\n4 Soul-Scar Mage\n4 Lightning Strike\n20 Mountain\n")
+    assert describe_cover(deck, db, store)["cover"] == "Soul-Scar Mage"
+    store.set("Test Red ", "Lightning Strike")  # 名稱前後空白不影響
+    d = describe_cover(deck, db, store)
+    assert (d["cover"], d["auto"], d["manual"], d["stale"]) == ("Lightning Strike", "Soul-Scar Mage", "Lightning Strike", False)
+    assert json.loads((tmp_path / "data" / "deck-covers.json").read_text(encoding="utf-8")) == {"Test Red": "Lightning Strike"}
+    # 另一個實例（例如重開 viewer）讀得到
+    assert CoverOverrides(tmp_path / "data" / "deck-covers.json").get("Test Red") == "Lightning Strike"
+    # 牌表拿掉那張牌：改回自動，標記 stale
+    gone = parse_deck_text("About\nName Test Red\n\nDeck\n4 Soul-Scar Mage\n20 Mountain\n")
+    d = describe_cover(gone, db, store)
+    assert (d["cover"], d["manual"], d["stale"]) == ("Soul-Scar Mage", None, True)
+    # 雙面牌寫正面名稱也對得上
+    store.set("Test Red", "Kumano Faces Kakkazan // Etching of Kumano")
+    dfc = parse_deck_text("About\nName Test Red\n\nDeck\n4 Kumano Faces Kakkazan\n4 Soul-Scar Mage\n")
+    assert describe_cover(dfc, db, store)["manual"] == "Kumano Faces Kakkazan // Etching of Kumano"
+    store.set("Test Red", None)
+    assert store.get("Test Red") is None
+
+
+def test_api_deck_cover_changes_decks_and_runs(client, project: Path):  # noqa: F811
+    rec = project / "results" / "replay-20261210-120000"
+    meta = json.loads((rec / "run.json").read_text(encoding="utf-8"))
+    meta["deck_files"] = [str(project / "decks" / "red.txt")]
+    (rec / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    r = client.put("/api/deck-covers", json={"deck": "Test Red", "card": "Lightning Strike"})
+    assert r.status_code == 200 and r.json() == {"deck": "Test Red", "card": "Lightning Strike"}
+    [deck] = client.get("/api/decks").json()
+    assert (deck["cover"], deck["manual"], deck["auto"]) == ("Lightning Strike", "Lightning Strike", "Soul-Scar Mage")
+    runs = {x["id"]: x for x in client.get("/api/runs").json()}
+    assert runs["replay-20261210-120000"]["pairings"][0]["decks"][0]["cover"] == "Lightning Strike"
+    from test_viewer_server import ARENA
+    assert client.post("/api/decks/check", json={"text": ARENA}).json()["cover"] == "Lightning Strike"
+
+    # 改回自動
+    assert client.put("/api/deck-covers", json={"deck": "Test Red", "card": None}).status_code == 200
+    assert client.get("/api/decks").json()[0]["cover"] == "Soul-Scar Mage"
+    # 快取裡沒有的牌、空的牌組名稱不收
+    assert client.put("/api/deck-covers", json={"deck": "Test Red", "card": "Not A Real Card"}).status_code == 400
+    assert client.put("/api/deck-covers", json={"deck": "", "card": "Lightning Strike"}).status_code == 422

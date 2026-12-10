@@ -1,15 +1,17 @@
-"""結果列表的牌組封面：每副牌挑一張代表牌，加上牌組顏色。
+"""牌組封面（回放頁的結果列表、牌組頁）：每副牌一張代表牌，自動挑或手動指定，加上牌組顏色。
 
 只查本機的卡牌快取，不連 Scryfall；快取裡沒有的牌就跳過。
 """
 
 from __future__ import annotations
 
+import json
 import re
+import threading
 from pathlib import Path
 
 from ..deck import Deck, parse_deck
-from ..scryfall import CardDB
+from ..scryfall import CardDB, norm
 
 WUBRG = "WUBRG"
 
@@ -84,25 +86,99 @@ def deck_colors(deck: Deck, db: CardDB) -> str:
     return "".join(c for c in WUBRG if c in solid)
 
 
-class DeckCovers:
-    """牌表檔案 → {"cover": 代表牌, "colors": 顏色}；檔案和卡牌快取都沒變就直接用上次的結果。"""
+class CoverOverrides:
+    """手動指定的代表牌，存在 data/deck-covers.json：{牌組名稱: 卡名}。
 
-    def __init__(self, db: CardDB) -> None:
+    依牌組名稱記錄：結果資料夾裡的牌表副本、forge-sim 留下的 .dck 都帶著同一個名稱，
+    舊結果的封面也會跟著換。檔案被別的程式改了也會重新讀。
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._data: dict[str, str] = {}
+        self._stamp: tuple | None = None
+        self._lock = threading.Lock()
+
+    def _stat(self) -> tuple:
+        try:
+            st = self.path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (0, 0)
+
+    def all(self) -> dict[str, str]:
+        stamp = self._stat()
+        if stamp != self._stamp:
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = {}
+            self._data = {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)} \
+                if isinstance(raw, dict) else {}
+            self._stamp = stamp
+        return self._data
+
+    def version(self) -> tuple:
+        return self._stat()
+
+    def get(self, deck_name: str) -> str | None:
+        return self.all().get(deck_name.strip()) if deck_name else None
+
+    def set(self, deck_name: str, card: str | None) -> None:
+        """card 是 None 就改回自動挑選。"""
+        with self._lock:
+            data = dict(self.all())
+            if card:
+                data[deck_name.strip()] = card.strip()
+            else:
+                data.pop(deck_name.strip(), None)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            tmp.replace(self.path)
+            self._stamp = None
+
+
+def _in_deck(deck: Deck, card: str) -> bool:
+    """手動指定的牌還在主牌（或指揮官）裡；牌表改掉那張牌時就改回自動挑選。"""
+    front = lambda name: norm(name.split(" // ")[0])  # 雙面牌寫正面或全名都算
+    return any(front(e.name) == front(card) for e in deck.main + deck.commander)
+
+
+def describe_cover(deck: Deck, db: CardDB, overrides: CoverOverrides | None = None) -> dict:
+    """{"cover": 封面用的牌, "auto": 自動挑的牌, "manual": 手動指定的牌（沒有或已經不在牌表裡時是 None）,
+    "stale": 手動指定了但那張牌不在牌表裡, "colors": 顏色}"""
+    auto = pick_cover(deck, db)
+    wanted = overrides.get(deck.name) if overrides else None
+    manual = wanted if wanted and _in_deck(deck, wanted) else None
+    return {"cover": manual or auto, "auto": auto, "manual": manual, "stale": bool(wanted and not manual),
+            "colors": deck_colors(deck, db)}
+
+
+class DeckCovers:
+    """牌表檔案 → describe_cover 的結果；檔案、卡牌快取、手動指定都沒變就直接用上次的結果。"""
+
+    EMPTY = {"cover": None, "auto": None, "manual": None, "stale": False, "colors": ""}
+
+    def __init__(self, db: CardDB, overrides: CoverOverrides | None = None) -> None:
         self.db = db
+        self.overrides = overrides
         self._cache: dict[tuple, dict] = {}
 
     def get(self, path: Path | None) -> dict:
-        empty = {"cover": None, "colors": ""}
         if path is None:
-            return empty
+            return dict(self.EMPTY)
         try:
-            key = (str(path), path.stat().st_mtime, len(self.db.cards))
+            key = (str(path), path.stat().st_mtime, len(self.db.cards),
+                   self.overrides.version() if self.overrides else None)
         except OSError:
-            return empty
+            return dict(self.EMPTY)
         if key not in self._cache:
             try:
                 deck = parse_deck(path)
             except (OSError, ValueError, UnicodeDecodeError):
-                return empty
-            self._cache[key] = {"cover": pick_cover(deck, self.db), "colors": deck_colors(deck, self.db)}
-        return self._cache[key]
+                return dict(self.EMPTY)
+            if len(self._cache) > 500:  # 檔案一直改的話舊的 key 會累積
+                self._cache.clear()
+            self._cache[key] = describe_cover(deck, self.db, self.overrides)
+        return dict(self._cache[key])
