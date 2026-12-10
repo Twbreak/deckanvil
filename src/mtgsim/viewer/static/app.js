@@ -353,6 +353,7 @@ function changes() {
 function renderBoard() {
   if (typeof hidePreview === "function") hidePreview(); // 牌可能已經不在畫面上
   const board = $("#board");
+  board.classList.toggle("art-mode", opts.images.checked && opts.tableArt.checked);
   if (!replay) return;
   const st = replay.steps[step].state;
   const changed = changes();
@@ -396,8 +397,8 @@ function playerArea(p, top, st, ctx) {
   );
 
   const handRow = handZone(p);
-  const othersRow = el("div", { class: "zone row-perm" }, others.map((c) => cardStack(c, attached, p.seat, ctx)));
-  const landsRow = el("div", { class: "zone row-lands" }, groupLands(lands, attached).map((g) => landPile(g, p.seat, ctx, attached)));
+  const othersRow = el("div", { class: "zone row-perm" }, groupCards(others, (c) => battlefieldKey(c, attached, ctx)).map((g) => pile(g, p.seat, "battlefield", ctx, attached)));
+  const landsRow = el("div", { class: "zone row-lands" }, groupCards(lands, (c) => battlefieldKey(c, attached, ctx)).map((g) => pile(g, p.seat, "battlefield", ctx, attached)));
   const rows = top ? [bar, handRow, landsRow, othersRow] : [othersRow, landsRow, handRow, bar];
   // 注意：不要用 "top" 當 class，會跟頁首的 .top 樣式撞名
   return el("section", { class: `player ${top ? "side-opp" : "side-me"}` }, rows);
@@ -415,7 +416,7 @@ function handZone(p) {
     hand.forEach(() => row.append(el("div", { class: "card back", "aria-label": "手牌（隱藏）" })));
     return row;
   }
-  hand.forEach((c) => row.append(cardEl(c, p.seat, "hand", {})));
+  for (const g of groupCards(hand, (c) => c.name)) row.append(pile(g, p.seat, "hand", {}));
   return row;
 }
 
@@ -428,23 +429,38 @@ function pileButton(p, zone, label) {
   });
 }
 
-function groupLands(lands, attached) {
+// 一模一樣的牌疊成一疊：名稱、橫置、召喚失調、力量/防禦力、傷害、指示物、控制者都相同才疊；
+// 有貼附、正在攻擊／阻擋的牌一律單獨放，才看得出是哪一張。key 回傳 null 表示不疊
+function battlefieldKey(c, attached, ctx) {
+  if (attached.has(c.id) || c.attachedTo !== undefined || ctx.attackers?.has(c.id) || ctx.blockers?.has(c.id)) return null;
+  return [c.name, !!c.tapped, !!c.sick, !!c.token, !!c.faceDown, c.power, c.toughness, c.damage || 0,
+    JSON.stringify(c.counters || null), c.controller ?? "", !!ctx.changed?.has(c.id)].join("|");
+}
+
+function groupCards(cards, keyOf) {
   const groups = [];
-  for (const c of lands) {
-    const simple = !attached.has(c.id) && !c.counters && !c.attachedTo;
-    const g = simple && groups.find((x) => x.simple && x.name === c.name && !!x.tapped === !!c.tapped);
+  const byKey = new Map();
+  for (const c of cards) {
+    const key = keyOf(c);
+    const g = key !== null && byKey.get(key);
     if (g) g.cards.push(c);
-    else groups.push({ name: c.name, tapped: c.tapped, simple, cards: [c] });
+    else {
+      const ng = { cards: [c] };
+      groups.push(ng);
+      if (key !== null) byKey.set(key, ng);
+    }
   }
   return groups;
 }
 
-function landPile(g, seat, ctx, attached) {
-  if (g.cards.length === 1) return cardStack(g.cards[0], attached, seat, ctx);
-  const top = cardEl(g.cards[0], seat, "battlefield", ctx);
-  top.append(el("span", { class: "count", text: `×${g.cards.length}` }));
-  if (g.cards.some((c) => ctx.changed.has(c.id))) top.classList.add("changed");
-  return top;
+function pile(g, seat, zone, ctx, attached = new Map()) {
+  if (g.cards.length === 1) return zone === "battlefield" ? cardStack(g.cards[0], attached, seat, ctx) : cardEl(g.cards[0], seat, zone, ctx);
+  const n = g.cards.length;
+  const depth = Math.min(n - 1, 3);
+  const top = g.cards.find((c) => selected?.card.id === c.id) || g.cards[0];
+  const node = cardEl(top, seat, zone, ctx, `stacked stacked-${depth}`);
+  node.title += `（共 ${n} 張）`;
+  return el("div", { class: `pile-stack depth-${depth} ${top.tapped ? "tapped-pile" : ""}` }, node, el("span", { class: "count", text: `×${n}` }));
 }
 
 function cardStack(c, attached, seat, ctx) {
@@ -456,8 +472,24 @@ function cardStack(c, attached, seat, ctx) {
 
 // ------------------------------------------------------------------ 卡圖
 
-function imageUrl(name, version = "normal") {
-  return `/api/card-image?version=${version}&name=${encodeURIComponent(name)}`;
+function imageUrl(name, version = "normal", face = "front") {
+  return `/api/card-image?version=${version}&face=${face}&name=${encodeURIComponent(name)}`;
+}
+
+// 雙面牌現在朝上的是哪一面（戰場上轉化後，Forge 給的是背面的名字）
+function faceOf(info, cardName) {
+  if (!info?.dfc) return "front";
+  const back = info.faces[1]?.name || "";
+  return cardName && back.toLowerCase() === cardName.toLowerCase() ? "back" : "front";
+}
+
+function newFrame(extra = "") {
+  return el(
+    "div",
+    { class: `card-frame ${extra}` },
+    el("div", { class: "frame-msg" }, el("b", { class: "frame-name" }), el("span", { class: "frame-status" })),
+    el("img", { alt: "" }),
+  );
 }
 
 function syncImageOpts() {
@@ -471,9 +503,9 @@ let previewTimer = null;
 let frameSeq = 0; // 每個框記住最後一次要的是哪張圖，晚到的舊圖不會蓋掉新的
 
 // 卡圖框：先顯示卡牌大小的框、牌名和「載入中…」，圖下載完才換上去
-function loadIntoFrame(frame, name) {
+function loadIntoFrame(frame, name, face = "front", label = name) {
   const img = frame.querySelector("img");
-  frame.querySelector(".frame-name").textContent = name;
+  frame.querySelector(".frame-name").textContent = label;
   frame.querySelector(".frame-status").textContent = "載入中…";
   frame.classList.remove("loaded", "failed");
   img.removeAttribute("src");
@@ -491,30 +523,38 @@ function loadIntoFrame(frame, name) {
     frame.querySelector(".frame-status").textContent = "找不到卡圖";
     frame.classList.add("failed");
   };
-  loader.src = imageUrl(name);
+  loader.src = imageUrl(name, "normal", face);
 }
 
 function hidePreview() {
   clearTimeout(previewTimer);
-  preview.dataset.token = "";
+  for (const f of preview.querySelectorAll(".card-frame")) f.dataset.token = "";
   preview.hidden = true;
 }
 
-// 滑鼠停在牌上 0.25 秒就在旁邊顯示完整卡圖；靠近畫面邊緣時換到另一側
-function attachPreview(node, name) {
+// 滑鼠停在牌上 0.25 秒就在旁邊顯示完整卡圖（雙面牌兩面並排，朝上的那面加框）；靠近畫面邊緣時換到另一側
+function attachPreview(node, info, cardName) {
   node.addEventListener("mouseenter", () => {
     if (!opts.images.checked) return;
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => {
+      const faces = info.dfc ? ["front", "back"] : ["front"];
+      const up = faceOf(info, cardName);
+      preview.replaceChildren(
+        ...faces.map((face, i) => {
+          const frame = newFrame(info.dfc && face === up ? "face-up" : "");
+          loadIntoFrame(frame, info.name, face, info.dfc ? info.faces[i].name : info.name);
+          return frame;
+        }),
+      );
       const r = node.getBoundingClientRect();
-      const w = 244, h = 340, gap = 10;
+      const w = faces.length * 244 + (faces.length - 1) * 8, h = 340, gap = 10;
       let left = r.right + gap;
       if (left + w > window.innerWidth - 8) left = r.left - w - gap;
       if (left < 8) left = Math.min(window.innerWidth - w - 8, Math.max(8, r.left));
       const top = Math.min(window.innerHeight - h - 8, Math.max(8, r.top + r.height / 2 - h / 2));
       preview.style.left = `${left}px`;
       preview.style.top = `${top}px`;
-      loadIntoFrame(preview, name);
       preview.hidden = false;
     }, 250);
   });
@@ -545,7 +585,7 @@ function cardEl(c, seat, zone, ctx, extra = "") {
       class: cls.join(" "),
       tabindex: 0,
       title: [c.name, c.tapped ? "橫置" : "", ...flags].filter(Boolean).join("・"),
-      style: art ? `--art: url("${imageUrl(info.name, "art_crop")}")` : null,
+      style: art ? `--art: url("${imageUrl(info.name, "art_crop", faceOf(info, c.name))}")` : null,
       onclick: () => {
         hidePreview();
         selected = { card: c, seat, zone };
@@ -553,6 +593,8 @@ function cardEl(c, seat, zone, ctx, extra = "") {
         renderBoard();
       },
     },
+    art ? el("div", { class: "c-strip", text: c.name }) : null,
+    art ? el("div", { class: "c-art" }) : null,
     el("div", { class: "c-head" }, el("span", { class: "c-name", text: c.faceDown ? "（牌面朝下）" : c.name || "?" }), info ? manaCost(info.mana_cost) : null),
     el("div", { class: "c-type", text: info ? shortType(info.type_line) : c.token ? "衍生物" : "" }),
     c.counters ? el("div", { class: "c-counters", text: Object.entries(c.counters).map(([k, v]) => `${k}×${v}`).join(" ") }) : null,
@@ -560,8 +602,39 @@ function cardEl(c, seat, zone, ctx, extra = "") {
     c.damage ? el("span", { class: "c-damage", title: "已受傷害", text: `-${c.damage}` }) : null,
     pt ? el("span", { class: "c-pt", text: pt }) : null,
   );
-  if (info && !c.faceDown && !c.token) attachPreview(node, info.name);
+  if (info && !c.faceDown && !c.token) attachPreview(node, info, c.name);
   return node;
+}
+
+// 階段進度點：開始／戰鬥前主階段／戰鬥／戰鬥後主階段／結束，目前階段放大並用回合玩家的顏色
+const PHASE_GROUPS = [
+  ["UNTAP", "UPKEEP", "DRAW"],
+  ["MAIN1"],
+  ["COMBAT_BEGIN", "COMBAT_DECLARE_ATTACKERS", "COMBAT_DECLARE_BLOCKERS", "COMBAT_FIRST_STRIKE_DAMAGE", "COMBAT_DAMAGE", "COMBAT_END"],
+  ["MAIN2"],
+  ["END_OF_TURN", "CLEANUP"],
+];
+const PHASE_ORDER = PHASE_GROUPS.flat();
+
+function phaseTrack(st) {
+  const at = PHASE_ORDER.indexOf(st.phase);
+  const seat = st.active === 0 ? "seat-me" : st.active === 1 ? "seat-opp" : "";
+  return el(
+    "span",
+    { class: `phase-track ${seat}`, "aria-label": `階段：${LogText.PHASE_ZH[st.phase] || "無"}` },
+    PHASE_GROUPS.map((group) =>
+      el(
+        "span",
+        { class: "phase-group" },
+        group.map((ph) => {
+          const i = PHASE_ORDER.indexOf(ph);
+          const state = at < 0 ? "" : i < at ? "past" : i === at ? "now" : "";
+          const main = ph === "MAIN1" || ph === "MAIN2" ? "main" : "";
+          return el("span", { class: `phase-dot ${main} ${state}`, title: LogText.PHASE_ZH[ph] });
+        }),
+      ),
+    ),
+  );
 }
 
 function middleStrip(st) {
@@ -572,7 +645,7 @@ function middleStrip(st) {
   return el(
     "div",
     { class: "middle" },
-    el("div", { class: "turn" }, el("b", { text: st.turn ? `第 ${st.turn} 回合` : "開局" }), " " + [who, phase].filter(Boolean).join("・")),
+    el("div", { class: "turn" }, el("b", { text: st.turn ? `第 ${st.turn} 回合` : "開局" }), " " + [who, phase].filter(Boolean).join("・"), st.turn ? phaseTrack(st) : null),
     el(
       "div",
       { class: "stack" },
@@ -608,15 +681,15 @@ function showDetail({ card, zone }) {
   facts.push(`區域：${{ battlefield: "戰場", hand: "手牌", graveyard: "墳墓場", exile: "放逐區", command: "指揮區" }[zone] || zone}`);
   body.push(el("div", { class: "facts small", text: facts.join("・") }));
   if (opts.images.checked && card.name && !card.token && info) {
-    const frame = el(
-      "div",
-      { class: "card-frame detail-frame" },
-      el("div", { class: "frame-msg" }, el("b", { class: "frame-name" }), el("span", { class: "frame-status" })),
-      el("img", { alt: "" }),
-    );
-    loadIntoFrame(frame, info.name);
+    const faces = info.dfc ? ["front", "back"] : ["front"];
+    const up = faceOf(info, card.name);
+    const frames = faces.map((face, i) => {
+      const frame = newFrame(info.dfc && face === up ? "face-up" : "");
+      loadIntoFrame(frame, info.name, face, info.dfc ? info.faces[i].name : info.name);
+      return frame;
+    });
     body.push(
-      frame,
+      el("div", { class: `detail-frames n${faces.length}` }, frames),
       el("p", { class: "muted small", text: "卡圖來自 Scryfall（存在本機快取），版權屬 Wizards of the Coast 與畫家。" }),
     );
   }
@@ -635,7 +708,7 @@ function showPile(seat, zone, label) {
           { class: "pile-list" },
           cards.map((c) => {
             const li = el("li", { onclick: () => showDetail({ card: c, seat, zone }) }, el("span", { text: c.name }), cardInfo[c.name] ? manaCost(cardInfo[c.name].mana_cost) : null);
-            if (cardInfo[c.name] && !c.token) attachPreview(li, cardInfo[c.name].name);
+            if (cardInfo[c.name] && !c.token) attachPreview(li, cardInfo[c.name], c.name);
             return li;
           }),
         )

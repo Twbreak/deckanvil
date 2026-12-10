@@ -20,6 +20,10 @@ CARDS = {
     "lightning strike": {"name": "Lightning Strike", "type_line": "Instant", "mana_cost": "{1}{R}",
                          "oracle_text": "Lightning Strike deals 3 damage to any target."},
 }
+KUMANO = {"name": "Kumano Faces Kakkazan // Etching of Kumano", "layout": "transform", "type_line": "Enchantment — Saga // Enchantment Creature — Human Shaman",
+          "card_faces": [{"name": "Kumano Faces Kakkazan", "mana_cost": "{R}", "type_line": "Enchantment — Saga", "oracle_text": "I — 1 damage"},
+                         {"name": "Etching of Kumano", "mana_cost": "", "type_line": "Enchantment Creature — Human Shaman", "oracle_text": "Haste"}]}
+CARDS.update({"kumano faces kakkazan // etching of kumano": KUMANO, "kumano faces kakkazan": KUMANO, "etching of kumano": KUMANO})
 
 ARENA = """About
 Name Test Red
@@ -229,3 +233,19 @@ def test_card_image_is_cached_locally(client: TestClient, project: Path, monkeyp
     assert r.headers["cache-control"] == "max-age=604800"
     assert client.get("/api/card-image", params={"name": "Lightning Strike", "version": "png"}).status_code == 400
     assert client.get("/api/card-image", params={"name": "No Such Card"}).status_code == 404
+
+
+def test_double_faced_card_images(client: TestClient, monkeypatch):
+    import io
+    import urllib.request
+
+    calls = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=0: calls.append(req.full_url) or io.BytesIO(b"jpg"))
+    info = client.post("/api/cards", json=["Etching of Kumano", "Lightning Strike"]).json()
+    assert info["Etching of Kumano"]["dfc"] is True and info["Lightning Strike"]["dfc"] is False
+    assert [f["name"] for f in info["Etching of Kumano"]["faces"]] == ["Kumano Faces Kakkazan", "Etching of Kumano"]
+    assert client.get("/api/card-image", params={"name": "Etching of Kumano", "face": "back"}).status_code == 200
+    assert client.get("/api/card-image", params={"name": "Etching of Kumano"}).status_code == 200
+    assert len(calls) == 2 and "face=back" in calls[0] and "face=" not in calls[1]  # 正反面分開快取
+    assert client.get("/api/card-image", params={"name": "Lightning Strike", "face": "back"}).status_code == 404
+    assert client.get("/api/card-image", params={"name": "Etching of Kumano", "face": "side"}).status_code == 400
