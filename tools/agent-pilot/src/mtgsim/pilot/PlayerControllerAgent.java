@@ -116,7 +116,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             try {
                 err = apply.apply(ans);
             } catch (RuntimeException e) {
-                err = "回答格式錯誤：" + e.getMessage();
+                err = "回答格式錯誤：" + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : "：" + e.getMessage());
             }
             if (err == null) {
                 outcome(id, "ok", null);
@@ -598,6 +598,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         }
         p.add("defenders", defs);
         boolean ok = ask("attack", p, ans -> {
+            // 每次都從沒有攻擊者開始：上一次的答案可能套用到一半就丟例外（例如欄位型別不對），
+            // 留下的攻擊者不清掉，重問之後就算新答案沒選它也會照樣攻擊
+            combat.clearAttackers();
             for (JsonElement e : arr(ans, "attacks")) {
                 JsonObject a = e.getAsJsonObject();
                 Card c = byId.get(a.get("attacker").getAsInt());
@@ -686,6 +689,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
         };
         boolean ok = ask("block", p, ans -> {
+            undo.run();  // 同 declareAttackers：上一次套用到一半的阻擋先清掉
             for (JsonElement e : arr(ans, "blocks")) {
                 JsonObject o = e.getAsJsonObject();
                 Card b = blockerById.get(o.get("blocker").getAsInt());

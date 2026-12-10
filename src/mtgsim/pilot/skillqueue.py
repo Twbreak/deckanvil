@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
+import uuid
 from pathlib import Path
 
 from .backends import Backend, Decision
@@ -18,6 +20,7 @@ from .prompt import ANSWER_FIELDS, answer_problem, deck_block, render_request, s
 
 DEFAULT_QUEUE = Path("data") / "pilot-queue"
 STATE_FILE = "state.json"  # 對局端的狀態：running／done，給 pilot-wait 判斷要不要繼續等
+INTRO_SHOWN = ".intro-shown"  # pilot-wait 已經顯示過對局說明的 run:局:座位
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -49,13 +52,19 @@ class SkillBackend(Backend):
         self.intro = ""
         self.game = 0
         self.seat = 0
-        # 清掉上一次留下的題目和答案
+        # 每次對打一個 id：決策編號每次都從 1 開始，被取消的上一次對打如果還在等答案，
+        # 靠這個 id 才不會刪掉或收走這一次同編號的題目和答案
+        self.run_id = uuid.uuid4().hex[:8]
+        self._closed = threading.Event()
+        # 清掉上一次留下的題目、答案和「已顯示過對局說明」的紀錄
         for sub in ("pending", "answers"):
             d = self.queue / sub
             if d.exists():
                 for f in d.glob("*.json"):
                     f.unlink(missing_ok=True)
-        _write_json(self.queue / STATE_FILE, {"status": "running", "started": time.time(), "pid": os.getpid()})
+        (self.queue / INTRO_SHOWN).unlink(missing_ok=True)
+        _write_json(self.queue / STATE_FILE, {"status": "running", "run": self.run_id, "started": time.time(),
+                                              "pid": os.getpid()})
 
     def start_game(self, hello: dict) -> None:
         self.notes = ""
@@ -69,16 +78,17 @@ class SkillBackend(Backend):
         text = render_request(req, self.notes, self.known)
         rid = f"{req['id']:05d}-a{req.get('attempt', 1)}"
         fields = ["reason", "notes", *ANSWER_FIELDS.get(req["kind"], ())]
-        _write_json(self.queue / "pending" / f"{rid}.json", {
-            "id": rid, "seat": req.get("seat", self.seat), "game": self.game, "kind": req["kind"],
-            "fields": fields, "prompt": text, "created": time.time(),
+        pending_path = self.queue / "pending" / f"{rid}.json"
+        _write_json(pending_path, {
+            "id": rid, "run": self.run_id, "seat": req.get("seat", self.seat), "game": self.game,
+            "kind": req["kind"], "fields": fields, "prompt": text, "created": time.time(),
         })
         answer_path = self.queue / "answers" / f"{rid}.json"
         t0 = time.perf_counter()
-        while time.perf_counter() - t0 < self.timeout:
+        while time.perf_counter() - t0 < self.timeout and not self._closed.is_set():
             data = _read_json(answer_path)
-            if data is not None:
-                (self.queue / "pending" / f"{rid}.json").unlink(missing_ok=True)
+            if data is not None and data.pop("_run", None) == self.run_id:
+                self._unlink_own(pending_path)
                 answer_path.unlink(missing_ok=True)
                 secs = time.perf_counter() - t0
                 if data.get("notes"):
@@ -87,16 +97,26 @@ class SkillBackend(Backend):
                 return Decision(ans, reason=str(data.get("reason", "")), notes=data.get("notes"), seconds=secs,
                                 prompt=text if self.keep_prompts else None)
             time.sleep(0.3)
-        (self.queue / "pending" / f"{rid}.json").unlink(missing_ok=True)
-        msg = f"{self.timeout:.0f} 秒內沒有收到 Claude Code 的回答"
-        return Decision({"delegate": True, "reason": msg}, error=msg, seconds=self.timeout,
+        self._unlink_own(pending_path)
+        msg = ("對局已結束或被取消" if self._closed.is_set()
+               else f"{self.timeout:.0f} 秒內沒有收到 Claude Code 的回答")
+        return Decision({"delegate": True, "reason": msg}, error=msg, seconds=time.perf_counter() - t0,
                         prompt=text if self.keep_prompts else None)
+
+    def _unlink_own(self, path: Path) -> None:
+        """只刪這次對打寫的題目檔：同編號的檔案可能已經是下一次對打的。"""
+        data = _read_json(path)
+        if data is not None and data.get("run") == self.run_id:
+            path.unlink(missing_ok=True)
 
     def end_game(self, over: dict) -> None:
         _write_json(self.queue / "last-game.json", {k: over.get(k) for k in ("game", "winner", "draw", "turns", "ms")})
 
     def close(self) -> None:
-        _write_json(self.queue / STATE_FILE, {"status": "done", "ended": time.time()})
+        self._closed.set()  # 還在等答案的 decide 立刻交給 Forge AI，不用等到逾時
+        state = _read_json(self.queue / STATE_FILE) or {}
+        if state.get("run") in (None, self.run_id):  # 下一次對打已經開始的話，不要把它標成結束
+            _write_json(self.queue / STATE_FILE, {"status": "done", "run": self.run_id, "ended": time.time()})
 
 
 # ---------------------------------------------------------------- agent 端
@@ -104,7 +124,7 @@ class SkillBackend(Backend):
 
 def wait_request(queue: Path = DEFAULT_QUEUE, timeout: float = 1800.0, full: bool = False) -> tuple[int, str]:
     """等下一個還沒回答的決策，回傳 (exit code, 要印出來的文字)。0＝有題目，3＝對局已結束，4＝等太久。"""
-    seen_intro = queue / ".intro-shown"
+    seen_intro = queue / INTRO_SHOWN
     t0 = time.time()
     while time.time() - t0 < timeout:
         pending = sorted((queue / "pending").glob("*.json")) if (queue / "pending").exists() else []
@@ -115,7 +135,7 @@ def wait_request(queue: Path = DEFAULT_QUEUE, timeout: float = 1800.0, full: boo
             if (queue / "answers" / p.name).exists():
                 continue
             parts = []
-            intro_key = f"{req['game']}:{req['seat']}"
+            intro_key = f"{req.get('run', '')}:{req['game']}:{req['seat']}"
             shown = seen_intro.read_text(encoding="utf-8").split() if seen_intro.exists() else []
             if full or intro_key not in shown:
                 g = _read_json(queue / f"game-seat{req['seat']}.json") or {}
@@ -154,5 +174,6 @@ def submit_answer(rid: str, raw: str, queue: Path = DEFAULT_QUEUE) -> str:
     problem = answer_problem(req.get("kind", ""), data)
     if problem:
         raise ValueError(f"答案格式不對：{problem}")
+    data["_run"] = req.get("run")  # 對局端只收同一次對打的答案
     _write_json(queue / "answers" / f"{rid}.json", data)
     return f"已送出決策 {rid}。接著執行 uv run mtgsim pilot-wait 等下一個決策。"

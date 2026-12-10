@@ -249,3 +249,20 @@ def test_double_faced_card_images(client: TestClient, monkeypatch):
     assert len(calls) == 2 and "face=back" in calls[0] and "face=" not in calls[1]  # 正反面分開快取
     assert client.get("/api/card-image", params={"name": "Lightning Strike", "face": "back"}).status_code == 404
     assert client.get("/api/card-image", params={"name": "Etching of Kumano", "face": "side"}).status_code == 400
+
+
+def test_host_check_blocks_dns_rebinding(project: Path):
+    from mtgsim.viewer.server import LOCAL_HOSTS
+
+    env = ForgeEnv(project / "forge", project / "forge-user")
+    app = create_app(project, env, CardDB(project / "cards.json"), allowed_hosts=LOCAL_HOSTS)
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    assert c.get("/api/jobs").status_code == 200
+    assert c.get("/api/jobs", headers={"host": "localhost:8765"}).status_code == 200
+    assert c.get("/api/jobs", headers={"host": "evil.example:8765"}).status_code == 400
+
+
+def test_job_list_and_ollama_host_must_be_http(client: TestClient):
+    assert client.get("/api/jobs").json() == []
+    r = client.get("/api/pilot/models", params={"host": "file:///C:/Windows/win.ini"}).json()
+    assert r["ollama"]["ok"] is False and "http://" in r["ollama"]["error"]

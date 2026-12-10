@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -50,8 +52,15 @@ class CardDB:
     def __init__(self, cache_path: Path = DEFAULT_CACHE):
         self.cache_path = cache_path
         self.cards: dict[str, dict] = {}
+        self._lock = threading.RLock()  # viewer 的請求執行緒共用同一個 CardDB
         if cache_path.exists():
-            self.cards = json.loads(cache_path.read_text(encoding="utf-8"))
+            try:
+                self.cards = json.loads(cache_path.read_text(encoding="utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                # 以前的版本寫到一半被中斷會留下壞掉的快取，之後每個指令都會失敗；改名保留，重新下載
+                bad = cache_path.with_name(cache_path.name + ".bad")
+                cache_path.replace(bad)
+                print(f"注意：卡牌快取壞掉了，已改名為 {bad.name}，會重新從 Scryfall 下載", flush=True)
 
     def __contains__(self, name: str) -> bool:
         return norm(name) in self.cards
@@ -65,6 +74,17 @@ class CardDB:
     def ensure(self, names: Iterable[str]) -> None:
         """確保這些牌都有資料；缺的向 Scryfall 批次下載（每次最多 75 張）。"""
         missing = [n for n in dict.fromkeys(names) if norm(n) not in self.cards]
+        if not missing:
+            return
+        with self._lock:
+            before = len(self.cards)
+            try:
+                self._download([n for n in missing if norm(n) not in self.cards])
+            finally:
+                if len(self.cards) != before:  # 中途出錯或被中斷，已經下載的也先存起來
+                    self.save()
+
+    def _download(self, missing: list[str]) -> None:
         if not missing:
             return
         print(f"從 Scryfall 下載 {len(missing)} 張牌的資料…", flush=True)
@@ -87,15 +107,16 @@ class CardDB:
                     raise
                 not_found.append(n)
             time.sleep(0.1)
-        self.save()
         if not_found:
             raise CardNotFound("Scryfall 找不到這些牌：" + "、".join(not_found))
 
     def save(self) -> None:
-        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cache_path.write_text(
-            json.dumps(self.cards, ensure_ascii=False), encoding="utf-8"
-        )
+        """寫到暫存檔再換掉，寫到一半被中斷也不會留下壞掉的快取。"""
+        with self._lock:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.cache_path.with_name(f"{self.cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(self.cards, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.cache_path)
 
     def _store(self, card: dict, *aliases: str) -> None:
         slim = _slim(card)

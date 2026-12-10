@@ -58,7 +58,7 @@ function showTab(name) {
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
   if (name === "battle" || name === "decks") loadDecks();
-  if (name === "battle") loadPilotOptions();
+  if (name === "battle") loadPilotOptions().finally(resumeBattle);
   if (name === "pilot") (pilotLoaded ? loadCatalog().then(renderPilot) : loadPilotSettings());
   if (name === "replay") loadRuns();
 }
@@ -203,17 +203,22 @@ $("#export-game").addEventListener("click", () => {
   if (current) downloadExport(current.run, current.game);
 });
 
+let openSeq = 0; // 快速切換局時，比較晚回來的舊請求不能蓋掉新的畫面
+
 async function openGame(runId, gameId) {
   stop();
+  const seq = ++openSeq;
   const run = runs.find((r) => r.id === runId);
   current = { run: runId, game: gameId, number: (run?.games.findIndex((g) => g.id === gameId) ?? -1) + 1 };
   $("#export-game").disabled = false;
   document.querySelectorAll(".game").forEach((li) => li.classList.toggle("active", li.dataset.id === gameId));
   $("#board").replaceChildren(el("p", { class: "empty", text: "讀取中…" }));
   try {
-    replay = await api(`/api/replay/${encodeURIComponent(runId)}/${encodeURIComponent(gameId)}`);
+    const data = await api(`/api/replay/${encodeURIComponent(runId)}/${encodeURIComponent(gameId)}`);
+    if (seq !== openSeq) return;
+    replay = data;
   } catch (e) {
-    $("#board").replaceChildren(el("p", { class: "empty", text: "讀不到這一局：" + e.message }));
+    if (seq === openSeq) $("#board").replaceChildren(el("p", { class: "empty", text: "讀不到這一局：" + e.message }));
     return;
   }
   const names = [];
@@ -221,6 +226,7 @@ async function openGame(runId, gameId) {
     for (const p of s.state.players)
       for (const z of Object.values(p.zones)) for (const c of z || []) names.push(c.name);
   await loadCardInfo(names).catch(() => {});
+  if (seq !== openSeq) return;
   $("#approx-banner").hidden = !replay.approximate;
   selected = null;
   $("#detail").replaceChildren(el("p", { class: "muted small", text: "點一張牌看詳細資料。" }));
@@ -938,19 +944,52 @@ $("#battle-start").addEventListener("click", async () => {
   renderBattleOutput();
   $("#battle-bar").style.width = "0%";
   $("#battle-start").disabled = true;
+  let job;
   try {
     const mine_pilot = $("#battle-mine-pilot").value || "forge";
     const opp_pilot = $("#battle-opp-pilot").value || "forge";
     store("mtgsim.minePilot", mine_pilot);
     store("mtgsim.oppPilot", opp_pilot);
-    let job = await api("/api/battles", {
+    job = await api("/api/battles", {
       method: "POST",
       body: { mine, opponent, games, seed: seedText ? Number(seedText) : null, mine_pilot, opp_pilot },
     });
-    battleJob = job.id;
-    $("#battle-cancel").hidden = false;
-    $("#battle-cancel").disabled = false;
-    renderDecisions([]);
+  } catch (e) {
+    $("#battle-msg").textContent = "失敗：" + e.message;
+    $("#battle-start").disabled = false;
+    return;
+  }
+  await followBattle(job);
+});
+
+// 重新整理頁面後，接回伺服器上還在跑的對打：不然 LLM 對局停不掉，再開新的也會被擋
+async function resumeBattle() {
+  if (battleJob) return;
+  let running;
+  try {
+    running = (await api("/api/jobs")).filter((j) => j.status === "running");
+  } catch {
+    return; // 更新前啟動的伺服器沒有這個 API
+  }
+  if (!running.length || battleJob) return;
+  $("#battle-msg").classList.remove("muted");
+  $("#battle-msg").textContent = "接回進行中的對打…";
+  $("#battle-view").hidden = true;
+  battleOutput = [];
+  try {
+    await followBattle(await api(`/api/jobs/${running[0].id}`));
+  } catch (e) {
+    $("#battle-msg").textContent = "接不回進行中的對打：" + e.message;
+  }
+}
+
+async function followBattle(job) {
+  battleJob = job.id;
+  $("#battle-start").disabled = true;
+  $("#battle-cancel").hidden = false;
+  $("#battle-cancel").disabled = false;
+  renderDecisions([]);
+  try {
     while (job.status === "running") {
       const [w, l, d] = job.wins;
       $("#battle-msg").textContent = `${job.done} / ${job.total} 局　我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}　${job.message}`;
@@ -979,7 +1018,7 @@ $("#battle-start").addEventListener("click", async () => {
     $("#battle-cancel").hidden = true;
     battleJob = null;
   }
-});
+}
 
 $("#battle-view").addEventListener("click", async () => {
   showTab("replay");
@@ -1039,6 +1078,8 @@ async function loadPilotSettings() {
     pilotEdit = data.profiles.map((p) => ({ ...p }));
     $("#pilot-path").textContent = data.path;
     pilotLoaded = true;
+    // 設定檔裡壞掉的設定伺服器會先略過，在這裡說明（按「儲存」後就會從檔案移除）
+    if (data.problems?.length) pilotError([`${data.path} 有些設定讀不進來：` + data.problems.join("；")]);
   } catch (e) {
     pilotSaved = pilotEdit = [];
     pilotError(

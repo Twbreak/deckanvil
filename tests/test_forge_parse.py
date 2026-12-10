@@ -48,3 +48,61 @@ def test_deck_size_problem_and_install_rejects_empty(tmp_path):
     env = ForgeEnv(tmp_path / "forge", tmp_path / "user")
     with pytest.raises(ValueError, match="empty.txt：沒有任何主牌"):
         _install_deck(empty, env, "Constructed", db=None, used=set(), index={})
+
+
+def _fake_gauntlet(tmp_path, monkeypatch, chunk_result):
+    """run_gauntlet 但不開 Forge：安裝牌組和 run_chunk 都換成假的。"""
+    from mtgsim import forge
+
+    env = forge.ForgeEnv(tmp_path / "forge", tmp_path / "user")
+    decks = []
+    for name in ("mine", "opp"):
+        p = tmp_path / f"{name}.txt"
+        p.write_text("Deck\n40 Island\n", encoding="utf-8")
+        decks.append(p)
+
+    def install(path, env, fmt, db, used, index):
+        filename = f"mtgsim_{path.stem}.dck"
+        env.deck_dir(fmt).mkdir(parents=True, exist_ok=True)
+        (env.deck_dir(fmt) / filename).write_text("[metadata]\n", encoding="utf-8")
+        return path.stem, filename
+
+    calls = []
+
+    def run_chunk(env, file_a, file_b, names, games, fmt, quiet, log_path, timeout):
+        calls.append(log_path.name)
+        return chunk_result(len(calls), games)
+
+    monkeypatch.setattr(forge, "forge_card_index", lambda env: {})
+    monkeypatch.setattr(forge, "_install_deck", install)
+    monkeypatch.setattr(forge, "run_chunk", run_chunk)
+    results = forge.run_gauntlet(env, [decks[0]], [decks[1]], games=10, chunk=2, parallel=1,
+                                 fmt="Constructed", quiet=True, timeout=10, out_dir=tmp_path / "out", db=None)
+    return results, calls
+
+
+def test_failed_chunk_counts_as_missing_and_others_still_count(tmp_path, monkeypatch):
+    from mtgsim.forge import Tally
+
+    def result(n, games):
+        if n == 2:
+            raise OSError("java 不見了")
+        return Tally(wins=games)
+
+    (mu,), calls = _fake_gauntlet(tmp_path, monkeypatch, result)
+    assert len(calls) == 5
+    assert (mu.tally.wins, mu.tally.missing) == (8, 2)
+
+
+def test_ctrl_c_stops_queued_chunks_and_keeps_finished_games(tmp_path, monkeypatch):
+    from mtgsim.forge import Tally
+
+    def result(n, games):
+        t = Tally(wins=1, losses=1)
+        t.interrupted = n == 3  # 第 3 批的 Forge 被 Ctrl+C 結束（exit code 130）
+        return t
+
+    (mu,), calls = _fake_gauntlet(tmp_path, monkeypatch, result)
+    assert len(calls) == 3  # 第 4、5 批沒有再開 Forge
+    t = mu.tally
+    assert (t.wins, t.losses, t.missing) == (3, 3, 4)  # 被中斷那批已完成的局也保留

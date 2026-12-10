@@ -12,10 +12,12 @@ import json
 import re
 import shlex
 import shutil
+import signal
 import subprocess
+import threading
 import zipfile
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -183,6 +185,7 @@ class Tally:
     draws: int = 0
     missing: int = 0  # 預期要跑但沒拿到結果的局數（逾時、錯誤）
     ms: int = 0
+    interrupted: bool = field(default=False, repr=False)  # 這批的 Forge 是被 Ctrl+C 結束的
 
     @property
     def decided(self) -> int:
@@ -218,16 +221,22 @@ def parse_output(text: str, name_a: str, name_b: str) -> Tally:
     return t
 
 
+# Java 收到 Ctrl+C 會以 128+2 結束；Windows 預設的 Ctrl+C 處理是 STATUS_CONTROL_C_EXIT；POSIX 被訊號殺掉是負數
+_CTRL_C_EXIT = {130, 0xC000013A, -signal.SIGINT}
+
+
 def run_chunk(env: ForgeEnv, file_a: str, file_b: str, names: tuple[str, str], games: int,
               fmt: str, quiet: bool, log_path: Path, timeout: int) -> Tally:
     cmd = [env.java, f"-Xmx{env.xmx}", *_ENCODING_ARGS, *env.jvm_args(), "-jar", str(env.jar.resolve()),
            "sim", "-d", file_a, file_b, "-n", str(games), "-f", fmt]
     if quiet:
         cmd.append("-q")
+    interrupted = False
     try:
         proc = subprocess.run(cmd, cwd=env.forge_dir, capture_output=True, timeout=timeout)
         out, err = proc.stdout, proc.stderr
         note = f"exit code {proc.returncode}"
+        interrupted = proc.returncode in _CTRL_C_EXIT
     except subprocess.TimeoutExpired as e:
         out, err = e.stdout or b"", e.stderr or b""
         note = f"逾時（{timeout} 秒），只統計已完成的局"
@@ -239,6 +248,7 @@ def run_chunk(env: ForgeEnv, file_a: str, file_b: str, names: tuple[str, str], g
     )
     t = parse_output(text, *names)
     t.missing += max(0, games - t.decided - t.draws - t.missing)
+    t.interrupted = interrupted
     return t
 
 
@@ -318,22 +328,57 @@ def run_gauntlet(env: ForgeEnv, mine: list[Path], opponents: list[Path], *, game
     total = sum(t[3] for t in tasks)
     print(f"共 {len(matchups)} 組對局、{total} 局，分成 {len(tasks)} 批，同時跑 {parallel} 個 Forge", flush=True)
     finished = 0
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
-        futures = {}
-        for m, o, i, size in tasks:
-            (name_m, file_m), (name_o, file_o) = installed[m], installed[o]
-            log = out_dir / "logs" / f"{Path(file_m).stem}__vs__{Path(file_o).stem}__{i:03d}.log"
-            fut = pool.submit(run_chunk, env, file_m, file_o, (name_m, name_o), size, fmt, quiet, log, timeout)
-            futures[fut] = (m, o, size)
-        for fut in as_completed(futures):
-            m, o, size = futures[fut]
-            mu = matchups[(m, o)]
-            mu.tally.add(fut.result())
-            finished += size
-            t = mu.tally
-            print(f"[{finished}/{total}] {mu.deck} vs {mu.opponent}："
-                  f"{t.wins} 勝 {t.losses} 敗 {t.draws} 平"
-                  + (f"（{t.missing} 局沒結果）" if t.missing else ""), flush=True)
+    # 按 Ctrl+C 或某一批出錯時，排隊中的批次不能再開 Java（以前 with ThreadPoolExecutor 會等它們全部跑完）。
+    # Windows 上主執行緒在無限期等待時收不到 Ctrl+C，要等某一批結束；所以由跑批次的執行緒看 exit code
+    # 發現 Forge 是被 Ctrl+C 結束的，就設 stop，下一批開跑前會檢查。
+    stop = threading.Event()
+
+    def job(*args):
+        if stop.is_set():
+            return None
+        t = run_chunk(*args)
+        if t.interrupted:
+            stop.set()
+        return t
+
+    pool = ThreadPoolExecutor(max_workers=parallel)
+    futures = {}
+    for m, o, i, size in tasks:
+        (name_m, file_m), (name_o, file_o) = installed[m], installed[o]
+        log = out_dir / "logs" / f"{Path(file_m).stem}__vs__{Path(file_o).stem}__{i:03d}.log"
+        fut = pool.submit(job, env, file_m, file_o, (name_m, name_o), size, fmt, quiet, log, timeout)
+        futures[fut] = (m, o, size)
+    pending = set(futures)
+    try:
+        while pending:
+            done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)  # 有逾時才收得到 Ctrl+C
+            for fut in done:
+                m, o, size = futures[fut]
+                mu = matchups[(m, o)]
+                try:
+                    result = fut.result()
+                except Exception as e:  # noqa: BLE001 — 一批失敗只算這批沒結果，其他批照跑、summary 照寫
+                    mu.tally.missing += size
+                    print(f"錯誤：{mu.deck} vs {mu.opponent} 有一批（{size} 局）失敗：{type(e).__name__}: {e}",
+                          flush=True)
+                else:
+                    if result is None:  # 已經中斷，這批沒有跑
+                        continue
+                    mu.tally.add(result)
+                finished += size
+                t = mu.tally
+                print(f"[{finished}/{total}] {mu.deck} vs {mu.opponent}："
+                      f"{t.wins} 勝 {t.losses} 敗 {t.draws} 平"
+                      + (f"（{t.missing} 局沒結果）" if t.missing else ""), flush=True)
+    except KeyboardInterrupt:
+        stop.set()
+    # 中斷時不等：跑到一半的 Forge 跟我們在同一個主控台，也收到了 Ctrl+C，會自己結束
+    pool.shutdown(wait=not stop.is_set(), cancel_futures=True)
+    for mu in matchups.values():  # 沒跑到的批次也算沒結果
+        t = mu.tally
+        t.missing += max(0, games - t.decided - t.draws - t.missing)
+    if stop.is_set():
+        print(f"\n已中斷：保留已經完成的 {finished} 局，其餘算沒結果", flush=True)
     return list(matchups.values())
 
 

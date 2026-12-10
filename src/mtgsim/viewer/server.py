@@ -17,6 +17,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
 from ..cards import forge_name
@@ -149,7 +150,16 @@ def _safe_filename(name: str) -> str:
     return stem[:80]
 
 
-def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB | None = None) -> FastAPI:
+LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"]
+
+
+def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB | None = None,
+               allowed_hosts: list[str] | None = None) -> FastAPI:
+    """allowed_hosts：只接受這些 Host 標頭（serve 在本機位址時用 LOCAL_HOSTS）。
+
+    擋 DNS rebinding：惡意網頁把自己的網域指到 127.0.0.1 後，瀏覽器會把它當同源，可以呼叫整個 API
+    （開 Claude 對局會計費、覆蓋牌組）；這時 Host 標頭是對方的網域，就會被擋下。
+    """
     root = root.resolve()
     results = root / "results"
     env = env or ForgeEnv(root / "forge", root / "forge-user")
@@ -160,6 +170,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     forge_index: dict[str, list[str]] = {}
 
     app = FastAPI(title="mtgsim viewer")
+    if allowed_hosts:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
     @app.middleware("http")
     async def no_stale_cache(request, call_next):
@@ -316,8 +328,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     @app.get("/api/pilot/profiles")
     def pilot_profiles() -> dict:
-        return {"profiles": pilot_settings.load_profiles(root),
-                "path": str(pilot_settings.settings_path(root).relative_to(root))}
+        problems: list[str] = []
+        return {"profiles": pilot_settings.load_profiles(root, problems),
+                "path": str(pilot_settings.settings_path(root).relative_to(root)), "problems": problems}
 
     @app.put("/api/pilot/profiles")
     def save_pilot_profiles(body: PilotProfiles) -> dict:
@@ -402,17 +415,14 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         except pilot_settings.SettingsError as e:
             raise HTTPException(400, str(e)) from None
         llm_seats = [s for s, pid in pilot_ids.items() if pid != "forge"]
-        if llm_seats:
-            if body.games > MAX_LLM_GAMES:
-                raise HTTPException(400, f"有 LLM 駕駛時一次最多 {MAX_LLM_GAMES} 局（每局約 10～20 分鐘）")
-            with lock:
-                busy = [j for j in jobs.values() if j.llm and j.status == "running"]
-            if busy:
-                raise HTTPException(409, "已經有一場 LLM 對局在跑，請等它結束或先停止")
+        if llm_seats and body.games > MAX_LLM_GAMES:
+            raise HTTPException(400, f"有 LLM 駕駛時一次最多 {MAX_LLM_GAMES} 局（每局約 10～20 分鐘）")
         job = Job(uuid.uuid4().hex[:8], body.games, seed=body.seed if body.seed is not None else recorder.new_seed(),
                   pilots=labels, llm=bool(llm_seats))
         cancel = threading.Event()
-        with lock:
+        with lock:  # 檢查和登記在同一段鎖裡，同時送出兩場 LLM 對局時只有一場會成功
+            if job.llm and any(j.llm and j.status == "running" for j in jobs.values()):
+                raise HTTPException(409, "已經有一場 LLM 對局在跑，請等它結束或先停止")
             jobs[job.id] = job
             cancels[job.id] = cancel
 
@@ -465,6 +475,14 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         threading.Thread(target=work, daemon=True).start()
         return asdict(job)
 
+    @app.get("/api/jobs")
+    def job_list() -> list[dict]:
+        """工作清單（不含輸出和決策）：網頁重新整理後用來接回還在跑的對打。"""
+        with lock:
+            items = list(jobs.values())
+        return [{"id": j.id, "status": j.status, "total": j.total, "done": j.done, "llm": j.llm, "pilots": j.pilots}
+                for j in items]
+
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str) -> dict:
         job = jobs.get(job_id)
@@ -492,7 +510,14 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
 
     import uvicorn
 
-    app = create_app(root, env)
+    if host in ("0.0.0.0", "::", ""):
+        # 給其他電腦連線時列不出所有可能的名稱，不檢查 Host
+        allowed = None
+        print("注意：viewer 開放給其他電腦連線，沒有 Host 檢查。網頁可以開 LLM 對局（Claude 會計費）、"
+              "修改牌組，只在信任的網路使用。")
+    else:
+        allowed = list(dict.fromkeys([*LOCAL_HOSTS, f"[{host}]" if ":" in host else host]))
+    app = create_app(root, env, allowed_hosts=allowed)
     url = f"http://{host}:{port}/"
     print(f"mtgsim viewer：{url}（Ctrl+C 結束）")
     if open_browser:

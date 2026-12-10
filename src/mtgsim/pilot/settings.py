@@ -82,15 +82,32 @@ def settings_path(root: Path) -> Path:
     return root / "data" / "pilot-settings.json"
 
 
-def load_profiles(root: Path) -> list[dict]:
+def load_profiles(root: Path, problems: list[str] | None = None) -> list[dict]:
+    """讀設定檔。某一組設定不合法時只略過那一組，原因放進 problems：
+    以前會整個丟例外，設定頁打不開，也就沒辦法在頁面上修正。"""
+    problems = problems if problems is not None else []
+    defaults = [normalize(dict(x)) for x in DEFAULT_PROFILES]
     p = settings_path(root)
     if not p.exists():
-        return [normalize(dict(x)) for x in DEFAULT_PROFILES]
+        return defaults
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return [normalize(dict(x)) for x in DEFAULT_PROFILES]
-    return [normalize(x) for x in data.get("profiles", [])]
+    except (OSError, ValueError) as e:
+        problems.append(f"{p.name} 讀不進來（{e}），先用預設設定；按「儲存」會覆蓋這個檔案")
+        return defaults
+    raw = data.get("profiles") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        problems.append(f"{p.name} 裡沒有 profiles 清單，先用預設設定；按「儲存」會覆蓋這個檔案")
+        return defaults
+    out = []
+    for i, x in enumerate(raw, 1):
+        try:
+            if not isinstance(x, dict):
+                raise SettingsError("不是 JSON 物件")
+            out.append(normalize(x))
+        except SettingsError as e:
+            problems.append(f"第 {i} 組設定有問題，先略過：{e}")
+    return out
 
 
 def save_profiles(root: Path, profiles: list[dict]) -> list[dict]:
@@ -183,6 +200,8 @@ def _make_backend(profile: dict, keep_prompts: bool, root: Path | None) -> Backe
 
 def ollama_models(host: str = DEFAULT_OLLAMA_HOST) -> dict:
     """本機 Ollama 已安裝的模型。連不到就回報錯誤，不丟例外。"""
+    if not re.match(r"^https?://", host):  # 網址來自網頁的 ?host=，不能讓 urlopen 讀 file:// 之類的
+        return {"ok": False, "error": f"Ollama 位址要以 http:// 或 https:// 開頭：{host}", "models": []}
     try:
         with urllib.request.urlopen(host.rstrip("/") + "/api/tags", timeout=5) as r:
             data = json.loads(r.read().decode("utf-8"))

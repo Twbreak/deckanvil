@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .prompt import ANSWER_FIELDS, ANSWER_SCHEMA, deck_block, render_request, system_prompt
+from .prompt import ANSWER_FIELDS, ANSWER_SCHEMA, answer_problem, deck_block, render_request, system_prompt
 
 # 每百萬 token 的價格（美元）：輸入、輸出、快取讀取。快取寫入（5 分鐘）是輸入的 1.25 倍。
 PRICES: dict[str, tuple[float, float, float]] = {
@@ -27,6 +27,25 @@ class Decision:
     seconds: float = 0.0
     error: str | None = None
     prompt: str | None = None
+
+
+def parse_answer(raw: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, Any], str | None]:
+    """LLM 輸出的文字 → （要送回 Java 的欄位, 整個 JSON, 錯誤）。
+
+    有錯誤時欄位是 None，呼叫端要交給 Forge AI。以前回傳空答案，Java 端把缺少的 attacks 當成空陣列，
+    結果變成「不攻擊」，狀態還記成成功；Ollama 用完 num_ctx、輸出被截斷時就會這樣。
+    """
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, {}, f"回答不是 JSON：{raw[:200]}"
+    if not isinstance(data, dict):
+        return None, {}, f"回答不是 JSON 物件：{raw[:200]}"
+    answer = {k: data.get(k) for k in ANSWER_FIELDS.get(kind, ())}
+    problem = answer_problem(kind, answer)
+    if problem:
+        return None, data, f"回答格式不對（{problem}）：{raw[:200]}"
+    return answer, data, None
 
 
 class Backend:
@@ -140,14 +159,13 @@ class ClaudeBackend(Backend):
             d.usage, d.cost = usage, cost
             return d
         raw = next((b.text for b in resp.content if b.type == "text"), "")
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return Decision({}, error=f"回答不是 JSON：{raw[:200]}", usage=usage, cost=cost, seconds=secs,
-                            prompt=text if self.keep_prompts else None)
+        answer, data, problem = parse_answer(raw, req["kind"])
+        if answer is None:
+            d = self._fail(problem, t0, text)
+            d.usage, d.cost = usage, cost
+            return d
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
-        answer = {k: data.get(k) for k in ANSWER_FIELDS.get(req["kind"], ())}
         return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
                         cost=cost, seconds=secs, prompt=text if self.keep_prompts else None)
 
@@ -247,14 +265,14 @@ class OllamaBackend(Backend):
         usage = {"input_tokens": int(resp.get("prompt_eval_count") or 0),
                  "output_tokens": int(resp.get("eval_count") or 0)}
         raw = (resp.get("message") or {}).get("content", "")
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return Decision({}, error=f"回答不是 JSON：{raw[:200]}", usage=usage, seconds=secs,
+        answer, data, problem = parse_answer(raw, req["kind"])
+        if answer is None:
+            if resp.get("done_reason") == "length":
+                problem = f"輸出被截斷（num_ctx {self.num_ctx} 不夠），{problem}"
+            return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, seconds=secs,
                             prompt=text if self.keep_prompts else None)
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
-        answer = {k: data.get(k) for k in ANSWER_FIELDS.get(req["kind"], ())}
         return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
                         seconds=secs, prompt=text if self.keep_prompts else None)
 

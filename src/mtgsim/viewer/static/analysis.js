@@ -322,23 +322,29 @@ async function anaLoadRuns() {
   await anaLoad();
 }
 
+let anaSeq = 0; // 快速切換結果時，比較晚回來的舊分析不能蓋掉新選的結果
+
 async function anaLoad(refresh = false) {
   const run = $("#ana-run").value;
   if (!run) return;
+  const seq = ++anaSeq;
   const body = $("#ana-body");
   body.classList.add("loading");
   if (!Ana.data || Ana.data.run !== run) body.replaceChildren(el("p", { class: "empty", text: "分析中…（第一次需要幾秒）" }));
   $("#ana-refresh").disabled = true;
   try {
     const data = await api(`/api/analysis/${encodeURIComponent(run)}${refresh ? "?refresh=true" : ""}`);
+    if (seq !== anaSeq) return;
     if (!Ana.data || Ana.data.run !== run) Ana.deck = 0;
     Ana.data = data;
     renderAnalysis();
   } catch (e) {
-    body.replaceChildren(el("p", { class: "empty", text: "分析失敗：" + e.message }));
+    if (seq === anaSeq) body.replaceChildren(el("p", { class: "empty", text: "分析失敗：" + e.message }));
   } finally {
-    body.classList.remove("loading");
-    $("#ana-refresh").disabled = false;
+    if (seq === anaSeq) {
+      body.classList.remove("loading");
+      $("#ana-refresh").disabled = false;
+    }
   }
 }
 
