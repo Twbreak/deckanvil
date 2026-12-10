@@ -59,7 +59,7 @@ function showTab(name) {
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
   if (name === "battle" || name === "decks") loadDecks();
   if (name === "battle") loadPilotOptions();
-  if (name === "pilot") (pilotLoaded ? loadCatalog() : loadPilotSettings());
+  if (name === "pilot") (pilotLoaded ? loadCatalog().then(renderPilot) : loadPilotSettings());
   if (name === "replay") loadRuns();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -847,8 +847,13 @@ function updatePilotNote() {
   const games = $("#battle-games");
   games.max = llm.length ? 10 : 50;
   if (llm.length && Number(games.value) > 3 && !games.dataset.touched) games.value = 1;
-  note.hidden = !llm.length;
-  if (!llm.length) return;
+  if (!llm.length) {
+    // 還沒有任何 LLM 駕駛時提示去哪裡新增
+    note.hidden = pilotProfiles.length > 0;
+    note.textContent = "想讓 LLM 來打？先到「LLM 設定」分頁新增駕駛，之後就能在「駕駛」選單選它。";
+    return;
+  }
+  note.hidden = false;
   const profs = llm.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
   const claude = profs.some((p) => p.backend === "claude");
   const skill = profs.some((p) => p.backend === "skill");
@@ -983,42 +988,70 @@ $("#battle-view").addEventListener("click", async () => {
 
 // ------------------------------------------------------------------ LLM 設定
 
-let pilotEdit = []; // 編輯中的設定（還沒存的改動也在這裡）
+let pilotSaved = []; // 伺服器上存好的設定
+let pilotEdit = []; // 畫面上的設定（含還沒存的改動）；_new／_dirty／_autoName 是只在畫面上用的標記
 let pilotCurrent = null; // 選中的 id
+let pilotPicking = false; // 正在選「要用哪一種 LLM」
 let pilotCatalog = null;
 let pilotLoaded = false; // 第一次打開分頁才讀檔，之後切回來只更新模型清單，不蓋掉編輯中的內容
 
-const EFFORT_LABELS = { low: "low（最快）", medium: "medium（建議）", high: "high", xhigh: "xhigh", max: "max（最慢）" };
+const BACKEND_LABELS = { ollama: "本機模型（Ollama）", claude: "Claude API", skill: "Claude Code（skill）" };
+const DEFAULT_TIMEOUT = { ollama: 300, claude: 120, skill: 600 };
+const DEFAULT_HOST = "http://127.0.0.1:11434";
+
+function pilotError(text) {
+  const box = $("#pilot-error");
+  box.hidden = !text;
+  if (text) box.replaceChildren(...text);
+}
 
 async function loadPilotSettings() {
+  pilotError(null);
   try {
     const data = await api("/api/pilot/profiles");
-    pilotEdit = data.profiles;
+    pilotSaved = data.profiles;
+    pilotEdit = data.profiles.map((p) => ({ ...p }));
     $("#pilot-path").textContent = data.path;
     pilotLoaded = true;
   } catch (e) {
-    $("#pf-msg").textContent = "讀不到設定：" + e.message;
-    pilotEdit = [];
+    pilotSaved = pilotEdit = [];
+    pilotError(
+      /not found/i.test(e.message)
+        ? ["這個 viewer 是更新前啟動的，還沒有 LLM 設定功能。到執行 viewer 的終端機按 Ctrl+C 停掉，再執行 ", el("code", { text: "uv run mtgsim viewer" }), "，然後重新整理這頁。"]
+        : ["讀不到設定：" + e.message],
+    );
   }
   if (!pilotEdit.some((p) => p.id === pilotCurrent)) pilotCurrent = pilotEdit[0]?.id ?? null;
-  renderPilotList();
   await loadCatalog();
-  fillPilotForm();
+  // 名稱跟預設名稱一樣的，換模型時名稱跟著換
+  for (const p of pilotEdit) p._autoName = p.name === autoName(p);
+  renderPilot();
 }
 
 async function loadCatalog() {
-  const host = $("#pf-host").value || pilotEdit.find((p) => p.backend === "ollama")?.ollama_host || "http://127.0.0.1:11434";
+  const host = currentPilot()?.backend === "ollama" ? currentPilot().ollama_host : pilotEdit.find((p) => p.backend === "ollama")?.ollama_host || DEFAULT_HOST;
   try {
     pilotCatalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}`);
   } catch (e) {
-    pilotCatalog = { ollama: { ok: false, error: e.message, models: [] }, claude: { models: [], credentials: { ok: false } }, efforts: Object.keys(EFFORT_LABELS) };
+    pilotCatalog = { ollama: { ok: false, error: e.message, models: [] }, claude: { models: [], credentials: { ok: false, hint: e.message } }, efforts: [] };
   }
   const o = pilotCatalog.ollama;
   const c = pilotCatalog.claude.credentials;
-  $("#pilot-status").replaceChildren(
-    el("span", { class: o.ok ? "ok" : "bad", text: o.ok ? `● Ollama：${o.models.length} 個模型` : `● Ollama：${o.error}` }),
-    el("span", { class: c.ok ? "ok" : "bad", text: c.ok ? `● Claude API：已偵測到憑證（${c.source}）` : `● Claude API：${c.hint || "沒有憑證"}` }),
-  );
+  const set = (key, ok, text) => Object.assign(document.querySelector(`[data-status="${key}"]`), { className: `type-status${ok ? " ok" : ""}`, textContent: text });
+  set("ollama", o.ok && o.models.length, !o.ok ? "✗ 連不到 Ollama，要先安裝並打開它" : o.models.length ? `✓ 找到 ${o.models.length} 個模型` : "✗ Ollama 裡還沒有模型");
+  set("claude", c.ok, c.ok ? `✓ 已偵測到憑證（${c.source}）` : "✗ 還沒有 API 憑證");
+}
+
+function renderPilot() {
+  renderPilotList();
+  const p = currentPilot();
+  const picking = pilotPicking || !pilotEdit.length;
+  $("#pilot-picker").hidden = !picking;
+  $("#pilot-picker-title").textContent = pilotEdit.length ? "要用哪一種 LLM？" : "還沒有駕駛。先選要用哪一種 LLM：";
+  $("#pilot-picker-cancel").hidden = !pilotEdit.length;
+  $("#pilot-new").hidden = picking;
+  $("#pilot-form").hidden = picking || !p;
+  if (!picking && p) fillPilotForm();
 }
 
 function renderPilotList() {
@@ -1029,128 +1062,225 @@ function renderPilotList() {
         {},
         el(
           "button",
-          { type: "button", "aria-current": p.id === pilotCurrent ? "true" : "false", onclick: () => selectPilot(p.id) },
-          p.name,
-          el("span", { class: "sub", text: p.backend === "skill" ? "Claude Code・skill 模式" : `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model}・${p.effort}` }),
+          { type: "button", "aria-current": p.id === pilotCurrent && !pilotPicking ? "true" : "false", onclick: () => selectPilot(p.id) },
+          p.name || "（未命名）",
+          p._dirty ? el("span", { class: "dirty", text: "●未儲存" }) : null,
+          el("span", { class: "sub", text: p.backend === "skill" ? BACKEND_LABELS.skill : `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model || "還沒選模型"}` }),
         ),
       ),
     ),
   );
-  if (!pilotEdit.length) $("#pilot-list").replaceChildren(el("li", { class: "muted small", style: "padding:8px", text: "還沒有設定，按下面的按鈕新增。" }));
 }
 
 function selectPilot(id) {
-  readPilotForm();
+  pilotPicking = false;
   pilotCurrent = id;
-  renderPilotList();
-  fillPilotForm();
+  renderPilot();
 }
 
 function currentPilot() {
   return pilotEdit.find((p) => p.id === pilotCurrent) || null;
 }
 
-function modelOptions(backend, selected) {
+function ollamaModel(id) {
+  return pilotCatalog?.ollama.models.find((m) => m.id === id) || null;
+}
+
+function autoName(p) {
+  if (p.backend === "skill") return BACKEND_LABELS.skill;
+  if (p.backend === "claude") return (pilotCatalog?.claude.models.find((m) => m.id === p.model)?.label || p.model).replace(/（.*$/, "");
+  return p.model ? `本機 ${p.model}` : "本機模型";
+}
+
+function uniqueName(name, self) {
+  let n = name;
+  for (let i = 2; pilotEdit.some((x) => x !== self && x.name === n); i++) n = `${name} (${i})`;
+  return n;
+}
+
+function modelOptions(p) {
   const opts = [];
-  if (backend === "skill") {
-    opts.push(el("option", { value: "claude-code", text: "Claude Code（目前開著的那個）" }));
-  } else if (backend === "claude") {
+  if (p.backend === "claude") {
     for (const m of pilotCatalog?.claude.models || []) opts.push(el("option", { value: m.id, text: m.label }));
   } else {
-    for (const m of pilotCatalog?.ollama.models || []) {
-      const fit = m.size_gb > 15 ? "，可能超過 16 GB 顯示卡記憶體，會比較慢" : "";
-      opts.push(el("option", { value: m.id, text: `${m.id}（${m.params || "?"}，${m.size_gb} GB${m.thinking ? "，會思考" : ""}${fit}）` }));
-    }
+    for (const m of pilotCatalog?.ollama.models || []) opts.push(el("option", { value: m.id, text: `${m.id}（${m.params || "?"}，${m.size_gb} GB）` }));
   }
-  if (selected && !opts.some((o) => o.value === selected)) opts.unshift(el("option", { value: selected, text: `${selected}（目前找不到這個模型）` }));
+  if (p.model && !opts.some((o) => o.value === p.model)) opts.unshift(el("option", { value: p.model, text: `${p.model}（目前找不到這個模型）` }));
+  if (!p.model) opts.unshift(el("option", { value: "", text: "（請選擇）" }));
   return opts;
+}
+
+// 思考強度的選項依後端和模型而定：Ollama 的 gpt-oss 分 low／medium／high，其他會思考的模型只有開／關
+function effortOptions(p) {
+  if (p.backend === "claude") return [["low", "low（最快、最便宜）"], ["medium", "medium（建議）"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max（最慢、最貴）"]];
+  const m = ollamaModel(p.model);
+  if (!m?.thinking) return null;
+  if (p.model.startsWith("gpt-oss")) return [["low", "low（最快）"], ["medium", "medium（建議）"], ["high", "high（最慢）"]];
+  return [["low", "不思考（最快）"], ["medium", "思考（建議）"]];
 }
 
 function fillPilotForm() {
   const p = currentPilot();
   const form = $("#pilot-form");
-  form.hidden = !p;
   $("#pf-test-result").hidden = true;
-  $("#pf-msg").textContent = "";
-  if (!p) return;
-  $("#pf-name").value = p.name;
-  $("#pf-backend").value = p.backend;
-  $("#pf-model").replaceChildren(...modelOptions(p.backend, p.model));
+  $("#pf-kind").textContent = BACKEND_LABELS[p.backend];
+  form.classList.toggle("is-claude", p.backend === "claude");
+  form.classList.toggle("is-skill", p.backend === "skill");
+
+  // 這個後端現在能不能用
+  const o = pilotCatalog?.ollama;
+  const c = pilotCatalog?.claude.credentials;
+  let warn = null;
+  if (p.backend === "ollama" && o && !o.ok)
+    warn = [`連不到 Ollama（${p.ollama_host}）。先安裝並打開 Ollama，再重新整理這頁；如果 Ollama 在別台電腦，到「進階設定」改位址。`];
+  else if (p.backend === "ollama" && o && !o.models.length)
+    warn = ["Ollama 裡還沒有模型。在終端機執行 ", el("code", { text: "ollama pull gemma4:26b" }), "（或其他模型）下載後，重新整理這頁。"];
+  else if (p.backend === "claude" && c && !c.ok) warn = [c.hint || "沒有偵測到 Claude API 憑證。"];
+  $("#pf-warn").hidden = !warn;
+  if (warn) $("#pf-warn").replaceChildren(...warn);
+
+  $("#pf-model").replaceChildren(...modelOptions(p));
   $("#pf-model").value = p.model;
-  $("#pf-effort").replaceChildren(...(pilotCatalog?.efforts || Object.keys(EFFORT_LABELS)).map((e) => el("option", { value: e, text: EFFORT_LABELS[e] || e })));
-  $("#pf-effort").value = p.effort;
+  const efforts = effortOptions(p);
+  const effortField = $("#pf-effort").closest(".field");
+  effortField.hidden = !efforts;
+  if (efforts) {
+    if (!efforts.some(([v]) => v === p.effort)) efforts.push([p.effort, p.effort]);
+    $("#pf-effort").replaceChildren(...efforts.map(([v, t]) => el("option", { value: v, text: t })));
+    $("#pf-effort").value = p.effort;
+    $("#pf-effort-hint").textContent = p.backend === "claude" ? "想得越多越慢、越貴，通常也打得越好。" : "思考會慢一些，通常打得比較好。";
+  }
+  $("#pf-name").value = p.name;
+  $("#pf-instructions").value = p.instructions || "";
   $("#pf-host").value = p.ollama_host;
   $("#pf-ctx").value = p.num_ctx;
   $("#pf-timeout").value = p.timeout;
-  $("#pf-instructions").value = p.instructions || "";
-  form.classList.toggle("is-claude", p.backend === "claude");
-  form.classList.toggle("is-skill", p.backend === "skill");
+  updateModelHint();
+  updateDirty();
+}
+
+function updateModelHint() {
+  const p = currentPilot();
+  const hint = $("#pf-model-hint");
+  let text = "";
+  if (p.backend === "ollama") {
+    const m = ollamaModel(p.model);
+    if (m) {
+      text = `${m.params || "?"} 參數、${m.quant || "?"} 量化、${m.size_gb} GB${m.thinking ? "，會先思考再回答" : "，不會思考"}。`;
+      if (m.size_gb > 15) text += "顯示卡記憶體比檔案小時，有一部分會改用 CPU 跑，速度會變慢。";
+    } else if (!p.model) text = "選一個已下載的模型。";
+  } else if (p.backend === "claude") {
+    text = "Sonnet 是速度和品質的平衡點；Opus 打得最好但約貴一倍；Haiku 最便宜。";
+  }
+  hint.textContent = text;
+}
+
+function updateDirty() {
+  const p = currentPilot();
+  $("#pf-dirty").hidden = !p?._dirty;
+  renderPilotList();
 }
 
 function readPilotForm() {
   const p = currentPilot();
   if (!p || $("#pilot-form").hidden) return;
+  const before = JSON.stringify(p);
+  const model = $("#pf-model").value;
+  const name = $("#pf-name").value.trim();
+  if (name !== p.name) p._autoName = false;
   Object.assign(p, {
-    name: $("#pf-name").value.trim(),
-    backend: $("#pf-backend").value,
-    model: $("#pf-model").value,
-    effort: $("#pf-effort").value,
-    ollama_host: $("#pf-host").value.trim(),
+    name,
+    model,
+    effort: $("#pf-effort").closest(".field").hidden ? p.effort : $("#pf-effort").value,
+    ollama_host: $("#pf-host").value.trim() || DEFAULT_HOST,
     num_ctx: Number($("#pf-ctx").value) || 16384,
-    timeout: Number($("#pf-timeout").value) || (p.backend === "claude" ? 120 : 300),
+    timeout: Number($("#pf-timeout").value) || DEFAULT_TIMEOUT[p.backend],
     instructions: $("#pf-instructions").value,
   });
+  if (p._autoName) p.name = uniqueName(autoName(p), p);
+  if (JSON.stringify(p) !== before) p._dirty = true;
 }
 
-$("#pf-backend").addEventListener("change", () => {
+$("#pilot-form").addEventListener("input", (e) => {
+  if (e.target.id === "pf-model" || e.target.id === "pf-host") return; // change 事件處理
+  readPilotForm();
+  updateDirty();
+});
+
+$("#pf-model").addEventListener("change", () => {
   const p = currentPilot();
   readPilotForm();
-  const b = $("#pf-backend").value;
-  p.model = b === "claude" ? "claude-sonnet-5-5" : b === "skill" ? "claude-code" : pilotCatalog?.ollama.models[0]?.id || "";
-  p.timeout = { claude: 120, ollama: 300, skill: 600 }[b];
+  // 換了模型，思考強度的選項可能不同（例如從 gpt-oss 換到 gemma）
+  const efforts = effortOptions(p);
+  if (efforts && !efforts.some(([v]) => v === p.effort)) p.effort = "medium";
   fillPilotForm();
 });
 
 $("#pf-host").addEventListener("change", async () => {
   readPilotForm();
+  updateDirty();
   await loadCatalog();
   fillPilotForm();
 });
 
 function addPilot(backend) {
-  readPilotForm();
-  const base = backend === "claude"
-    ? { name: "Claude Sonnet 5.5", model: "claude-sonnet-5-5", timeout: 120 }
-    : backend === "skill"
-      ? { name: "Claude Code（skill）", model: "claude-code", timeout: 600 }
-      : { name: `本機 ${pilotCatalog?.ollama.models[0]?.id || "模型"}`, model: pilotCatalog?.ollama.models[0]?.id || "", timeout: 300 };
-  let name = base.name;
-  for (let i = 2; pilotEdit.some((p) => p.name === name); i++) name = `${base.name} (${i})`;
-  const p = { id: Math.random().toString(36).slice(2, 10), backend, effort: "medium", num_ctx: 16384, ollama_host: "http://127.0.0.1:11434", instructions: "", ...base, name };
+  const firstOllama = pilotCatalog?.ollama.models[0]?.id || "";
+  const p = {
+    id: Math.random().toString(36).slice(2, 10),
+    backend,
+    model: backend === "claude" ? "claude-sonnet-5-5" : backend === "skill" ? "claude-code" : firstOllama,
+    effort: "medium",
+    num_ctx: 16384,
+    timeout: DEFAULT_TIMEOUT[backend],
+    ollama_host: DEFAULT_HOST,
+    instructions: "",
+    _new: true,
+    _dirty: true,
+    _autoName: true,
+  };
+  p.name = uniqueName(autoName(p), p);
   pilotEdit.push(p);
   pilotCurrent = p.id;
-  renderPilotList();
-  fillPilotForm();
-  $("#pf-msg").textContent = "新增了一組設定，按「儲存」才會保存。";
+  pilotPicking = false;
+  renderPilot();
+  $("#pf-msg").textContent = "確認設定後按「儲存」。";
 }
 
-$("#pilot-add-ollama").addEventListener("click", () => addPilot("ollama"));
-$("#pilot-add-claude").addEventListener("click", () => addPilot("claude"));
-$("#pilot-add-skill").addEventListener("click", () => addPilot("skill"));
+document.querySelectorAll(".pilot-type").forEach((b) => b.addEventListener("click", () => addPilot(b.dataset.backend)));
+$("#pilot-new").addEventListener("click", () => {
+  pilotPicking = true;
+  $("#pf-msg").textContent = "";
+  renderPilot();
+});
+$("#pilot-picker-cancel").addEventListener("click", () => {
+  pilotPicking = false;
+  renderPilot();
+});
 
-async function savePilots() {
-  readPilotForm();
-  const data = await api("/api/pilot/profiles", { method: "PUT", body: { profiles: pilotEdit } });
-  pilotEdit = data.profiles;
-  renderPilotList();
-  return data;
+const stripPilot = (p) => Object.fromEntries(Object.entries(p).filter(([k]) => !k.startsWith("_")));
+
+// 只存目前這一組；其他還沒存的改動留在畫面上
+async function putPilots(profiles) {
+  const data = await api("/api/pilot/profiles", { method: "PUT", body: { profiles: profiles.map(stripPilot) } });
+  pilotSaved = data.profiles;
+  return data.profiles;
 }
 
 $("#pilot-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  readPilotForm();
+  const p = currentPilot();
+  if (!p) return;
+  if (p.backend !== "skill" && !p.model) {
+    $("#pf-msg").textContent = "還沒選模型。";
+    return;
+  }
+  const next = pilotSaved.some((x) => x.id === p.id) ? pilotSaved.map((x) => (x.id === p.id ? p : x)) : [...pilotSaved, p];
   try {
-    await savePilots();
-    $("#pf-msg").textContent = "已儲存。";
+    const saved = await putPilots(next);
+    Object.assign(p, saved.find((x) => x.id === p.id), { _new: false, _dirty: false });
+    $("#pf-msg").textContent = "已儲存，可以到「對打」頁選這個駕駛了。";
+    updateDirty();
   } catch (err) {
     $("#pf-msg").textContent = "沒有儲存：" + err.message;
   }
@@ -1158,40 +1288,48 @@ $("#pilot-form").addEventListener("submit", async (e) => {
 
 $("#pf-delete").addEventListener("click", async () => {
   const p = currentPilot();
-  if (!p || !confirm(`刪除「${p.name}」這組設定？`)) return;
+  if (!p) return;
+  if (!p._new) {
+    if (!confirm(`刪除「${p.name}」這個駕駛？`)) return;
+    try {
+      await putPilots(pilotSaved.filter((x) => x.id !== p.id));
+    } catch (err) {
+      $("#pf-msg").textContent = "刪除失敗：" + err.message;
+      return;
+    }
+  }
   pilotEdit = pilotEdit.filter((x) => x.id !== p.id);
   pilotCurrent = pilotEdit[0]?.id ?? null;
-  try {
-    await api("/api/pilot/profiles", { method: "PUT", body: { profiles: pilotEdit } });
-    $("#pf-msg").textContent = "已刪除。";
-  } catch (err) {
-    $("#pf-msg").textContent = "刪除失敗：" + err.message;
-  }
-  renderPilotList();
-  fillPilotForm();
+  $("#pf-msg").textContent = p._new ? "" : `已刪除「${p.name}」。`;
+  renderPilot();
+});
+
+window.addEventListener("beforeunload", (e) => {
+  if (pilotEdit.some((p) => p._dirty)) e.preventDefault();
 });
 
 $("#pf-test").addEventListener("click", async (e) => {
   readPilotForm();
+  updateDirty();
   const p = currentPilot();
   if (!p) return;
   const btn = e.currentTarget;
   const box = $("#pf-test-result");
   btn.disabled = true;
   box.hidden = false;
-  box.replaceChildren(el("span", { class: "muted", text: p.backend === "ollama" ? "測試中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" : "測試中…" }));
+  box.replaceChildren(el("span", { class: "muted", text: p.backend === "ollama" ? "試問中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" : "試問中…" }));
   try {
-    const r = await api("/api/pilot/test", { method: "POST", body: p });
+    const r = await api("/api/pilot/test", { method: "POST", body: stripPilot(p) });
     if (r.error && !r.choice) {
       box.replaceChildren(el("div", { class: "err", text: "失敗：" + r.error }));
       return;
     }
-    const verdict = r.matches_expected ? "✓ 跟預期一樣" : r.ok ? "△ 合法，但跟預期不同" : "✗ 回答不合法";
+    const verdict = r.matches_expected ? "✓ 答對了" : r.ok ? "△ 合法，但跟預期不同" : "✗ 回答不合法";
     box.replaceChildren(...[
+      el("div", { class: "muted small" }, "題目：對手剩 3 點生命，你手上有 Lightning Strike 和 4 張未橫置的山。預期：" + r.expected.text),
       el("div", {}, el("b", { text: verdict }), ` — ${r.seconds} 秒${r.cost ? `，$${r.cost.toFixed(4)}` : ""}${r.usage?.input_tokens ? `，輸入 ${r.usage.input_tokens} token、輸出 ${r.usage.output_tokens} token` : ""}`),
       el("div", {}, "選擇：", el("b", { text: r.choice })),
       el("div", { class: "muted" }, "理由：" + (r.reason || "（沒有）")),
-      el("div", { class: "muted small" }, "範例盤面：對手剩 3 點生命，手上有 Lightning Strike 和 4 張未橫置的山。預期：" + r.expected.text),
       r.error ? el("div", { class: "err small", text: r.error }) : null,
       r.prompt ? el("details", {}, el("summary", { text: "看送給模型的 prompt" }), el("pre", { text: r.prompt })) : null,
     ].filter(Boolean));
