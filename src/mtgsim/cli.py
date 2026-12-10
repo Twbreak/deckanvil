@@ -246,6 +246,41 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
     print(f"結果：{out_dir}（summary.csv、summary.json、logs/）")
     return 0
 
+# ---------------------------------------------------------------- analyze
+
+
+def cmd_analyze(args: argparse.Namespace) -> int:
+    from .analyze import analyze_results, find_game, write_outputs
+
+    results = args.results
+    if results is None:
+        runs = sorted(Path("results").glob("forge-*"))
+        if not runs:
+            raise FileNotFoundError("results/ 裡沒有 forge-* 結果，請指定資料夾")
+        results = runs[-1]
+    if args.show_game:
+        print(find_game(results, args.show_game, args.user_dir), end="")
+        return 0
+    reports, files = analyze_results(results, user_dir=args.user_dir, forge_dir=args.forge_dir,
+                                     cards_cache=args.cards_cache, top=args.top)
+    out_dir = args.output or results / "analysis"
+    report = write_outputs(results, out_dir, reports, files, args.min_games)
+    rows = []
+    for rep in reports:
+        for m in rep.matchups:
+            lo, hi = m["ci"]
+            rows.append([rep.name, m["opponent"], m["games"], m["wins"], m["decided"] - m["wins"],
+                         pct(m["winrate"] or 0), f"{pct(lo)}～{pct(hi)}"])
+    print(render(["牌組", "對手", "局數", "勝", "敗", "勝率", "95% 信賴區間"], rows, align="llrrrrr"))
+    for rep in reports:
+        if rep.stats["never_used"]:
+            print(f"{rep.name}：整批對局從沒施放／打出過：" + "、".join(rep.stats["never_used"]))
+        if rep.ai_weak:
+            print(f"{rep.name}：Forge 標記為 AI 不會用的牌：" + "、".join(rep.ai_weak))
+    print(f"報告：{report}")
+    print(f"資料：{out_dir / 'analysis.json'}、{out_dir / 'games.jsonl'}、{out_dir / 'key-games'}/")
+    return 0
+
 
 # ---------------------------------------------------------------- main
 
@@ -292,6 +327,17 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--quiet", action="store_true", help="不保留完整對局紀錄（只留結果）")
     forge_args(f)
     f.set_defaults(func=cmd_forge_sim)
+
+    a = sub.add_parser("analyze", help="分析 Forge 對局 log：每張牌、法術力、輸局模式")
+    a.add_argument("results", nargs="?", type=Path, help="forge-sim 的結果資料夾（預設 results/ 裡最新的一個）")
+    a.add_argument("-o", "--output", type=Path, help="輸出資料夾（預設 <結果資料夾>/analysis）")
+    a.add_argument("--top", type=int, default=10, help="排行榜列幾名（預設 10）")
+    a.add_argument("--min-games", type=int, default=5, help="使用局數少於這個數字的牌不列勝率（預設 5）")
+    a.add_argument("--show-game", metavar="LOG#局號", help="只印出單局的精簡紀錄，例如 xxx__000.log#3")
+    a.add_argument("--cards-cache", type=Path, default=Path("data/cache/cards.json"),
+                   help="Scryfall 快取，用來把雙面牌背面等名稱對回牌表（預設 data/cache/cards.json）")
+    forge_args(a)
+    a.set_defaults(func=cmd_analyze)
     return parser
 
 
