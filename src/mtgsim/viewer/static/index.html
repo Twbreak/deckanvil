@@ -80,9 +80,9 @@
         <label class="field" title="同一個種子、同樣的牌組和局數，會跑出一模一樣的結果；留空則每次隨機，跑完會顯示這次用的種子">亂數種子 <input id="battle-seed" type="number" min="1" placeholder="留空＝每次隨機"></label>
       </div>
       <button id="battle-start" class="primary">開始對打</button>
-      <div id="battle-status" class="job" hidden>
+      <div id="battle-status" class="job">
         <div class="progress"><div id="battle-bar"></div></div>
-        <p id="battle-msg"></p>
+        <p id="battle-msg" class="muted">還沒開始對打。按「開始對打」後，這裡會顯示進度、每局結果和 Forge 的輸出。</p>
         <div class="log-tools">
           <span class="muted small">進度 log</span>
           <span id="battle-hidden" class="muted small"></span>

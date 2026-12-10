@@ -660,8 +660,8 @@ $("#battle-start").addEventListener("click", async () => {
   store("mtgsim.opp", opponent);
   const games = Number($("#battle-games").value) || 5;
   const seedText = $("#battle-seed").value.trim();
-  const box = $("#battle-status");
-  box.hidden = false;
+  $("#battle-msg").classList.remove("muted");
+  $("#battle-msg").textContent = "送出中…";
   $("#battle-view").hidden = true;
   battleOutput = [];
   renderBattleOutput();
