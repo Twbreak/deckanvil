@@ -1,6 +1,6 @@
 # Agent 駕駛（agent-pilot）設計
 
-> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude` 兩個後端已實作；`ollama`、`skill`、`human` 後端與第二階段決策還沒做。
+> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama` 三個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。`skill`、`human` 後端與第二階段決策還沒做。
 > 依據：Forge 2.0.16 原始碼（tag `forge-2.0.16`）、`results/` 裡現有的 Forge 對局 log、Claude API 現行文件（2026-11 版）。
 
 ## 1. 目標與定位
@@ -172,7 +172,7 @@ Python → Java：
 
 ```powershell
 uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot claude --model claude-sonnet-5-5 --effort medium
-uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot ollama --model qwen3:14b
+uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot ollama --model gemma4:26b
 uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot skill      # 由 Claude Code 駕駛，見 7.3
 uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot forge      # 不呼叫 LLM，所有決策退回 Forge AI，用來測整條流程
 uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機自己選，除錯用
@@ -195,8 +195,11 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 
 - 這台電腦已經裝了 Ollama，顯示卡是 RTX 5070 Ti（16 GB VRAM），能跑 14B 左右的模型，量化過的 20～32B 模型也勉強可以。
 - 用 Ollama 的 `/api/chat`，加上 `format`（JSON schema）強制輸出格式。小模型最常見的問題就是格式跑掉，這樣可以大幅減少。
-- 也支援 OpenAI 相容端點（LM Studio、llama.cpp server），只要設定 base URL。
-- 預期：免費、速度跟 API 差不多，但打牌品質明顯比較差。適合用來跑流程、做大量重複測試，或比較「小模型 vs 大模型 vs Forge AI」。
+- 預設模型 `gemma4:26b`，用 `--model` 換；`--ollama-host` 指定別台機器。有思考能力的模型會自動開 `think`（gpt-oss 吃 `--effort` 的 low／medium／high，其他模型 `low` 以外都開）。
+- 系統提示（含牌表）每次都一樣、放在最前面，Ollama 會重用這段前綴的 KV 快取。
+- 一批對局打完會呼叫 `keep_alive: 0` 卸載模型，把 VRAM 還回來。
+- OpenAI 相容端點（LM Studio、llama.cpp server）還沒做。
+- 實測（第 13 節）：免費，但每次決策約 30 秒，比 API 慢；打牌品質比 Forge AI 差。適合用來跑流程，或比較「小模型 vs 大模型 vs Forge AI」，不適合大量重複測試。
 
 ### 7.3 `skill`：由 Claude Code 駕駛
 
@@ -279,7 +282,7 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 | Opus 5.5 medium | 6～15 秒 | 6～15 分鐘 |
 | Sonnet 5.5 medium | 4～10 秒 | 4～10 分鐘 |
 | Haiku 5.5 | 1～3 秒 | 1～3 分鐘 |
-| Ollama 14B（RTX 5070 Ti） | 3～8 秒 | 3～8 分鐘 |
+| Ollama gemma4:26b（RTX 5070 Ti，實測） | 平均 31 秒（12～77 秒） | 實測 31 次決策 16 分鐘 |
 | skill 模式 | 20～40 秒 | 20～50 分鐘 |
 
 - Forge AI 那一方的思考時間每局只有幾秒，可以忽略。
@@ -305,7 +308,7 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 3. **第一階段決策**：調度、主要動作（含目標）、攻擊、阻擋，加上第 8 節的驗證與退回。
 4. **`claude` 後端**：prompt、提示快取、結構化輸出、費用統計。
 5. 跑 1 局完整對局，檢查 log 和費用估算是否準確。
-6. `ollama`、`skill`、`human` 後端，以及第二階段決策，原型確認可行後再做。
+6. `ollama` 已完成；`skill`、`human` 後端，以及第二階段決策，原型確認可行後再做。
 
 預估工作量：步驟 1～5 大約 1～2 天。最大的不確定性在步驟 3 的目標選擇：多目標、有子異能的咒語結構比較複雜，原型先支援常見情況，太複雜的目標選擇直接交給 Forge AI。
 
@@ -316,3 +319,20 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 3. **第一階段決策範圍**（3.2 節）：調度、主要動作（含目標）、攻擊、阻擋，這樣夠嗎？
 4. **對手回合的停點**（第 4 節）：預設只在回應、對手宣告阻擋後、對手結束步驟問，可以嗎？
 5. **API 認證**：要用 `ant auth login` 還是 `ANTHROPIC_API_KEY`？（用 `ant auth login` 的話，如果 Claude Code 提示自己的 `/login` 快到期，要先重新 `/login`，避免 Claude Code 改用這組 Console 憑證而另外計費。）
+
+## 13. 原型實測紀錄
+
+### 2026-12-10：gemma4:26b（Ollama）駕駛 Mono Red，對 Forge AI 的 Azorius Control
+
+指令：`uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama --seed 1`
+
+- 結果：Forge AI 獲勝，雙方合計 28 回合，16 分鐘。對手最低被打到 4 點。
+- 決策 31 次（priority 26、attack 4、mulligan 1），**全部是合法回答**：沒有重問，也沒有退回 Forge AI。結構化輸出加上 Java 端的驗證，格式問題等於零。
+- 速度：平均 30.6 秒，中位數 28.9 秒，最慢 77 秒（第一次含載入模型 48 秒）。prompt 平均約 3,900 token、最多 6,800；輸出平均 140 token。
+- 打得好的地方：第 1 回合下 Swiftspear 就攻擊；知道對手掉血後 Light Up the Stage 可以用 Spectacle 費用；用 Play with Fire 打掉 Teferi；從 Light Up the Stage 放逐的牌打地。
+- 打錯的地方：
+  - 以為場上的 Portable Hole 會放逐之後才進場的 2 費以下生物，第 9 回合因此一度不敢下生物；第 19 回合把 Eidolon 當成 3 費。都是讀錯規則敘述，不是流程問題。prompt 已加一行說明觸發式能力只觸發一次。
+  - 沒有目標的動作也會填 targets（引擎會忽略）。prompt 已說明沒有目標就給 []。
+- 沒測到：阻擋（對手攻擊時我方都沒有能擋的生物）、重問流程。
+- 另外：這台的 `gpt-oss:20b` 模型檔在 Ollama 0.32.9 載入失敗（`tensor ... size overflow`），可能要重新 `ollama pull`。
+

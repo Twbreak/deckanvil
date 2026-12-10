@@ -98,7 +98,7 @@ def _summary_line(req: dict, d: Decision) -> str:
     elif req["kind"] == "priority":
         act = next((x for x in req.get("actions", []) if x["id"] == a.get("action")), None)
         choice = "→ " + (act.get("name") or act["text"] if act else str(a.get("action")))
-        if act and act["id"] != "pass" and a.get("targets"):
+        if act and act.get("targets") and a.get("targets"):
             choice += f" 目標 {a['targets']}"
     else:
         choice = "→ " + json.dumps(a, ensure_ascii=False)

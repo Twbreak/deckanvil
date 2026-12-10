@@ -159,6 +159,21 @@ uv run mtgsim forge-sim decks/mono-blue-towns.txt --vs gauntlet/ -n 200
 - **局數要夠。** 勝率在 50% 左右時，100 局的誤差大約 ±10%，400 局約 ±5%。要分辨兩個版本差 5% 勝率，每個版本大約要 1,500 局。
 - **先檢查有沒有 AI 不會用的牌。** Forge 的卡片腳本會用 `AI:RemoveDeck` 標記 AI 打不好的牌，牌組裡有這類牌的話，結果要打折扣。
 
+## LLM 駕駛（原型）
+
+讓 LLM 駕駛其中一方，對手由 Forge AI 操作。調度、主要動作（含目標）、攻擊、阻擋問 LLM，其他決策交給 Forge AI。設計與實測紀錄見 [docs/agent-pilot.md](docs/agent-pilot.md)。
+
+```powershell
+# 本機模型（Ollama，免費，每次決策約 30 秒）
+uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot ollama
+# Claude API（先 ant auth login 或設定 ANTHROPIC_API_KEY；預設 claude-sonnet-5-5、effort medium）
+uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot claude
+# 不呼叫 LLM，只測流程；加 --keep-prompts 可以看 LLM 會收到的 prompt
+uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.txt --pilot forge --keep-prompts
+```
+
+Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第一次執行會用 `javac` 編譯 `tools/agent-pilot/`。結果寫到 `results/pilot-*/`：`decisions.jsonl`（每次決策的選擇與理由）、`game-*.log`、`summary.json`。
+
 ## 專案結構
 
 ```
@@ -169,7 +184,9 @@ src/mtgsim/
   mana.py       法術力費用解析與支付（二分圖匹配）
   goldfish.py   抽牌模擬
   forge.py      執行 Forge sim 模式並解析結果
+  pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／forge）
   cli.py        命令列
+tools/agent-pilot/  LLM 駕駛的 Java 控制器（Forge PlayerController）
 decks/          你的牌組
 gauntlet/       對手牌組
 tests/          uv run pytest
