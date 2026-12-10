@@ -72,7 +72,8 @@ function translateLog(kind, text, players) {
       if ((m = t.match(/^Turn (\d+) \((.+)\)$/))) return `第 ${m[1]} 回合（${m[2]}）`;
       break;
     case "PHASE":
-      if ((m = t.match(/^(.+?)'s (.+)$/)) && PHASE_TEXT[m[2]]) return `${m[1]} ${PHASE_ZH[PHASE_TEXT[m[2]]]}`;
+      // 名字以 s 結尾時 Forge 只寫撇號：「…Towns' Untap step」
+      if ((m = t.match(/^(.+?)'s? (.+)$/)) && PHASE_TEXT[m[2]]) return `${m[1]} ${PHASE_ZH[PHASE_TEXT[m[2]]]}`;
       break;
     case "LAND":
       if ((m = t.match(/^(.+?) played (.+)$/))) return `${m[1]} 使用地 ${stripIds(m[2])}`;
@@ -141,4 +142,41 @@ function isForgeNoise(line) {
   return FORGE_NOISE.some((re) => re.test(line));
 }
 
-window.LogText = { translateLog, isForgeNoise, PHASE_ZH, KIND_ZH };
+// 這一步是哪一方做的（seat），給 log 上色用；判斷不出來就回傳目前回合玩家
+function stepActor(step, prev, players) {
+  const text = step.text || "";
+  // 1. 文字裡最先出現的玩家名字（「Ai(1)-… cast …」「Life: Ai(2)-… 20 > 17」）
+  let best = null;
+  for (const p of players) {
+    const at = text.indexOf(p.name);
+    if (at >= 0 && (best === null || at < best.at)) best = { at, seat: p.seat };
+  }
+  if (best) return best.seat;
+  const states = [step.state, prev?.state].filter(Boolean);
+  // 2. 結算：上一步堆疊裡對應的那一項（沒對到就取最上面）
+  if (step.kind === "STACK_RESOLVE" && prev?.state?.stack?.length) {
+    const stack = prev.state.stack;
+    const hit = [...stack].reverse().find((s) => s.text && (text.includes(s.text) || s.text.includes(text)));
+    return (hit || stack[stack.length - 1]).controller;
+  }
+  // 3. 文字裡的牌：「Name (id)」先用 id 找，再用開頭的牌名找；牌在哪一側就是哪一方
+  const ids = [...text.matchAll(/\((\d+)\)/g)].map((m) => Number(m[1]));
+  const where = (match) => {
+    for (const st of states) {
+      for (const s of st.stack || []) if (match({ id: s.source, name: s.name })) return s.controller;
+      for (const p of st.players || []) {
+        for (const zone of Object.values(p.zones || {})) if ((zone || []).some(match)) return p.seat;
+      }
+    }
+    return null;
+  };
+  for (const id of ids) {
+    const seat = where((c) => c.id === id);
+    if (seat !== null) return seat;
+  }
+  const seat = where((c) => c.name && text.startsWith(c.name));
+  if (seat !== null) return seat;
+  return step.state?.active ?? null;
+}
+
+window.LogText = { translateLog, isForgeNoise, stepActor, PHASE_ZH, KIND_ZH };

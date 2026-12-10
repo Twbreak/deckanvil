@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
+import time
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -17,7 +22,7 @@ from pydantic import BaseModel, Field
 from ..cards import forge_name
 from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
-from ..scryfall import CardDB, CardNotFound, norm
+from ..scryfall import API, CardDB, CardNotFound, norm
 from . import recorder
 from .runs import list_runs, load_replay
 
@@ -26,6 +31,49 @@ DECK_FOLDERS = ("decks", "gauntlet")
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 MAX_GAMES = 50
 MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前端過濾
+IMAGE_VERSIONS = {"normal", "art_crop"}  # normal：完整卡圖（含畫家與版權行）；art_crop：牌桌縮圖
+
+
+class CardImages:
+    """Scryfall 卡圖的本機快取：同一張圖只下載一次，下載時排隊並間隔 0.1 秒（Scryfall 的請求頻率規範）。"""
+
+    def __init__(self, cache_dir: Path) -> None:
+        self.cache_dir = cache_dir
+        self.lock = threading.Lock()
+
+    def path(self, name: str, version: str) -> Path:
+        key = hashlib.sha1(norm(name).encode("utf-8")).hexdigest()[:16]
+        return self.cache_dir / version / f"{key}.jpg"
+
+    def get(self, name: str, version: str) -> Path | None:
+        target = self.path(name, version)
+        missing = target.with_suffix(".missing")
+        if target.exists():
+            return target
+        if missing.exists():
+            return None
+        with self.lock:
+            if target.exists():
+                return target
+            url = f"{API}/cards/named?" + urllib.parse.urlencode({"format": "image", "version": version, "exact": name})
+            req = urllib.request.Request(url, headers={"User-Agent": "mtgsim/0.1", "Accept": "image/*"})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = resp.read()
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    missing.parent.mkdir(parents=True, exist_ok=True)
+                    missing.write_text("", encoding="utf-8")
+                return None
+            except OSError:
+                return None
+            finally:
+                time.sleep(0.1)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".part")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+            return target
 
 
 class DeckText(BaseModel):
@@ -190,6 +238,20 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     @app.post("/api/cards")
     def cards(names: list[str]) -> dict:
         return {n: card_info(db, n) for n in names[:500]}
+
+    images = CardImages(root / "data" / "cache" / "images")
+
+    @app.get("/api/card-image")
+    def card_image(name: str, version: str = "normal") -> FileResponse:
+        if version not in IMAGE_VERSIONS:
+            raise HTTPException(400, "version 只能是 normal 或 art_crop")
+        info = card_info(db, name)
+        if info is None:
+            raise HTTPException(404, f"找不到卡牌資料：{name}")
+        path = images.get(info["name"], version)
+        if path is None:
+            raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
 
     @app.get("/api/runs")
     def runs() -> list[dict]:

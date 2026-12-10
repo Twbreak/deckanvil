@@ -198,3 +198,22 @@ def test_battle_without_seed_gets_a_recorded_seed(client: TestClient, project: P
             break
         time.sleep(0.02)
     assert sorted(seen) == sorted([job["seed"], 42])
+
+
+def test_card_image_is_cached_locally(client: TestClient, project: Path, monkeypatch):
+    import io
+    import urllib.request
+
+    calls = []
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        return io.BytesIO(b"\xff\xd8fake-jpeg")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    for _ in range(2):
+        r = client.get("/api/card-image", params={"name": "Lightning Strike", "version": "art_crop"})
+        assert r.status_code == 200 and r.content == b"\xff\xd8fake-jpeg"
+    assert len(calls) == 1 and "version=art_crop" in calls[0] and "exact=Lightning+Strike" in calls[0]
+    assert client.get("/api/card-image", params={"name": "Lightning Strike", "version": "png"}).status_code == 400
+    assert client.get("/api/card-image", params={"name": "No Such Card"}).status_code == 404
