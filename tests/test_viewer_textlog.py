@@ -110,3 +110,17 @@ def test_phase_names_map_to_enum():
     replay = replay_from_text(split_games(LOG)[0])
     phases = {s["state"]["phase"] for s in replay["steps"] if s["kind"] == "PHASE"}
     assert phases == {"UNTAP", "MAIN1", "COMBAT_DECLARE_ATTACKERS", "COMBAT_DECLARE_BLOCKERS", "COMBAT_END"}
+
+
+def test_player_names_with_dash_come_from_mulligan_lines():
+    # 標題行用「 - 」分隔，牌組名稱裡也有「 - 」時，標題行切不出完整名稱
+    a, b = "Ai(1)-Mono Red - Pioneer", "Ai(2)-Azorius - Control"
+    log = LOG.replace(A, a).replace(B, b)
+    games = split_games(log)
+    assert games[0].players == [a, b] and games[1].players == [a, b]
+    assert games[0].winner == 1
+    replay = replay_from_text(games[0])
+    assert [p["deck"] for p in replay["players"]] == ["Mono Red - Pioneer", "Azorius - Control"]
+    steps = {s["text"]: s["state"] for s in replay["steps"]}
+    # 對手打出的地要在對手的戰場上（以前名稱被切短，整行都對不上）
+    assert any(c["name"] == "Plains" for c in _bf(steps[f"{b} played Plains (77)"], 1))

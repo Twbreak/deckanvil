@@ -129,6 +129,28 @@ def test_parse_game_events(tmp_path):
     assert g2.winner == 1 and g2.on_play == 1
 
 
+def test_token_owner_is_per_game(tmp_path):
+    # 編號每局重新分配：第 1 局 P2 的 Drake Token (100)，第 2 局換成 P1 的 Goblin Token (100)
+    game2 = f"""Mulligan: {P1} has kept a hand of 7 cards
+Mulligan: {P2} has kept a hand of 7 cards
+Turn: Turn 1 ({P1})
+Land: {P1} played Mountain (1)
+Turn: Turn 2 ({P2})
+Turn: Turn 3 ({P1})
+Combat: {P1} assigned Goblin Token (100) to attack {P2}.
+Combat: {P2} didn't block Goblin Token (100).
+Damage: Goblin Token (100) deals 20 combat damage to {P2}.
+Life: Life: {P2} 20 > 0
+Game Outcome: Turn 2
+Game Outcome: {P2} has lost because life total reached 0
+Game Result: Game 2 ended in 800 ms. {P1} has won!
+"""
+    lf = parse_log(make_log(tmp_path, GAME1 + game2), [tmp_path / "forge-user"])
+    g1, g2 = lf.games
+    assert [(e.source, e.source_owner) for e in g1.damage if "Token" in e.source] == [("Drake Token", 2)] * 2
+    assert [(e.source, e.source_owner) for e in g2.damage] == [("Goblin Token", 1)]
+
+
 def test_screw_and_flood():
     from mtgsim.forgelog import Cast, Game
 
@@ -203,3 +225,41 @@ def test_quiet_logs_raise(tmp_path):
         f"Game Result: Game 1 ended in 100 ms. {P1} has won!\n", encoding="utf-8")
     with pytest.raises(ValueError, match="--quiet"):
         analyze_results(results)
+
+
+def test_same_name_decks_from_different_files_stay_separate(tmp_path):
+    # 同一副牌的兩個版本都叫 Blue Wall (test)，分別在兩個 log 檔：分析時要分成兩組對手
+    log = make_log(tmp_path)
+    text = log.read_text(encoding="utf-8")
+    (tmp_path / "forge-user" / "decks" / "constructed" / "mtgsim_b2.dck").write_text(DECK_B, encoding="utf-8")
+    log.with_name("mtgsim_a__vs__mtgsim_b2__001.log").write_text(
+        text.replace("mtgsim_b.dck", "mtgsim_b2.dck"), encoding="utf-8")
+    reports, _ = analyze_results(tmp_path / "forge-test", user_dir=tmp_path / "forge-user")
+    assert len(reports) == 1
+    opps = {m["opponent"] for m in reports[0].matchups}
+    assert opps == {f"{B}（mtgsim_b）", f"{B}（mtgsim_b2）"}
+    assert all(m["games"] == 2 for m in reports[0].matchups)
+
+
+def test_results_copy_of_dck_wins_over_forge_user(tmp_path):
+    # forge-user 裡的 .dck 之後被改成新版（多了一張牌）；結果資料夾裡留的是當時的版本
+    make_log(tmp_path)
+    results = tmp_path / "forge-test"
+    (results / "decks").mkdir()
+    (results / "decks" / "mtgsim_a.dck").write_text(DECK_A, encoding="utf-8")
+    (tmp_path / "forge-user" / "decks" / "constructed" / "mtgsim_a.dck").write_text(
+        DECK_A.replace("1 Never Cast", "1 Never Cast\n1 New Card"), encoding="utf-8")
+    reports, _ = analyze_results(results, user_dir=tmp_path / "forge-user")
+    assert "New Card" not in [e.name for e in reports[0].deck.main]
+
+
+def test_non_ascii_names_get_distinct_file_names():
+    from mtgsim.analyze import _slug
+    from mtgsim.forge import dck_filename
+
+    used: set[str] = set()
+    a, b = dck_filename("單藍城鎮", used), dck_filename("紅單快攻", used)
+    assert a != b and a.startswith("mtgsim_deck_") and a.isascii()
+    assert dck_filename("單藍城鎮", set()) == a  # 每次對打都是同一個檔名
+    assert dck_filename("example-mono-red", set()) == "mtgsim_example-mono-red.dck"  # 英數字檔名不變
+    assert _slug("單藍城鎮") != _slug("紅單快攻") and _slug("Mono Red") == "mono-red"

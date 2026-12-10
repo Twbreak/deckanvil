@@ -169,13 +169,34 @@ def _combat_control(line: str, control: dict[int, int]) -> None:
         control[int(m.group(3))] = 3 - int(m.group(1)[1])
 
 
+def _game_controls(lines: list[str]) -> list[dict[int, int]]:
+    """每一局各自的「編號 → 控制者」（從攻擊、阻擋宣告看出來）。
+
+    實體編號每局重新分配，衍生物的編號在不同局會撞號（第 1 局 P1 的 Goblin Token (130)、
+    第 2 局 P2 的 Soldier Token (130)），所以不能整個檔案共用一張表。局的切法跟 parse_log 一樣：
+    沒在局內時遇到 Mulligan: 就開新的一局，遇到 Game Result 就結束。
+    """
+    controls: list[dict[int, int]] = []
+    cur: dict[int, int] | None = None
+    for line in lines:
+        if cur is None:
+            if line.startswith("Mulligan:"):
+                cur = {}
+                controls.append(cur)
+            continue
+        if line.startswith(("Combat: ", "P1 ", "P2 ")):
+            _combat_control(line, cur)
+        elif _RESULT.match(line) or _DRAW.match(line):
+            cur = None
+    return controls
+
+
 def _build_owners(lines: list[str], decks: list[Deck | None]) -> tuple[Owners, str]:
+    """整個檔案共用的線索：牌組裡的牌每局拿到的編號都一樣，所以打出地、棄牌、施放可以跨局累積。
+    衍生物的控制者每局不同，由 parse_log 在每局開始時換上 _game_controls 的那一局。"""
     evidence: dict[int, int] = {}
     names: dict[str, set[int]] = {}
-    control: dict[int, int] = {}
     for line in lines:
-        if line.startswith(("Combat: ", "P1 ", "P2 ")):
-            _combat_control(line, control)
         if m := _LAND.match(line):
             evidence[int(m.group(3))] = int(m.group(1)[1])
             names.setdefault(m.group(2), set()).add(int(m.group(1)[1]))
@@ -189,7 +210,7 @@ def _build_owners(lines: list[str], decks: list[Deck | None]) -> tuple[Owners, s
         # 用 log 裡確定歸屬的牌驗證；對不上就不用張數判斷
         if all((cid <= a) == (p == 1) and cid <= a + b for cid, p in evidence.items()):
             sizes = (a, b)
-    return Owners(sizes, evidence, names, control), ("deck-size" if sizes else "evidence")
+    return Owners(sizes, evidence, names), ("deck-size" if sizes else "evidence")
 
 
 # ---------------------------------------------------------------- 解析
@@ -237,6 +258,7 @@ def parse_log(path: Path, deck_search: list[Path] | None = None) -> LogFile:
 
     lines = [normalize(x) for x in raw]
     owners, mode = _build_owners(lines, decks)
+    controls = _game_controls(lines)
     games: list[Game] = []
     g: Game | None = None
     active = 0
@@ -252,6 +274,7 @@ def parse_log(path: Path, deck_search: list[Path] | None = None) -> LogFile:
                 continue
             g = Game(path.name, len(games) + 1, list(players), start_line=idx + 1)
             active, own, rnd = 0, [0, 0], 0
+            owners.control = controls[len(games)] if len(games) < len(controls) else {}
 
         if line.startswith("Phase:"):
             cleanup = line.endswith("Cleanup step")

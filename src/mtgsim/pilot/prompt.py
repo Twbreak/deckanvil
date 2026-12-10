@@ -107,6 +107,47 @@ ANSWER_FIELDS = {
 }
 
 
+def _is_int(x: Any) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def answer_problem(kind: str, data: dict) -> str | None:
+    """檢查回答欄位的型別（跟 ANSWER_SCHEMA 一致）；沒問題回傳 None。
+
+    Claude／Ollama 有 JSON schema 擋著，這裡主要給 skill 模式手寫的答案用：型別錯的答案
+    會讓 Java 端解析失敗，或讓 Gson 把 keep: 1 讀成 false。
+    """
+    if kind == "mulligan":
+        if not isinstance(data.get("keep"), bool):
+            return "keep 要是 true 或 false"
+    elif kind == "tuck":
+        cards = data.get("cards")
+        if not isinstance(cards, list) or not all(_is_int(c) for c in cards):
+            return "cards 要是整數陣列，例如 [12, 15]"
+    elif kind == "priority":
+        if not isinstance(data.get("action"), str):
+            return "action 要是字串，例如 \"a1\" 或 \"pass\""
+        targets = data.get("targets")
+        ref = lambda r: isinstance(r, str) or _is_int(r)  # noqa: E731
+        # Java 端會把單一值的欄位包成陣列，所以 [45] 跟 [[45]] 都收
+        if targets is not None and not (
+                isinstance(targets, list)
+                and all(ref(slot) or isinstance(slot, list) and all(ref(r) for r in slot) for slot in targets)):
+            return "targets 要是陣列的陣列（每個目標欄位一個陣列），例如 [[\"45\"]] 或 []"
+    elif kind == "attack":
+        attacks = data.get("attacks")
+        if not isinstance(attacks, list) or not all(
+                isinstance(a, dict) and _is_int(a.get("attacker"))
+                and isinstance(a.get("defender", ""), str) for a in attacks):
+            return "attacks 要是陣列，每項像 {\"attacker\": 12, \"defender\": \"p1\"}"
+    elif kind == "block":
+        blocks = data.get("blocks")
+        if not isinstance(blocks, list) or not all(
+                isinstance(b, dict) and _is_int(b.get("blocker")) and _is_int(b.get("attacker")) for b in blocks):
+            return "blocks 要是陣列，每項像 {\"blocker\": 20, \"attacker\": 12}"
+    return None
+
+
 def system_prompt(instructions: str = "") -> str:
     """固定的系統提示，加上使用者在設定頁填的附加打牌指示。"""
     extra = (instructions or "").strip()

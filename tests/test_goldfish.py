@@ -44,3 +44,17 @@ def test_mana_rock_adds_mana_next_turn():
     no_rock = SimDeck("none", [MOUNTAIN, spell("Bear", "{1}{R}", 2), big], [24, 8, 28], [], R)
     cfg = Config(games=3000, turns=3, seed=4)
     assert run(with_rock, cfg).mana_spent[3] > run(no_rock, cfg).mana_spent[3]
+
+
+def test_color_check_counts_lands_still_in_hand():
+    # 20 Island、20 Plains、20 張沒有費用的填充牌、1 張 Counterspell。手上沒有藍色咒語時，
+    # 挑地不會偏好 Island，場上常常是一 Island 一 Plains，但手上還有第二張 Island。
+    # Karsten 的算法看「抽到的地」：地夠的局裡大約 75% 有兩張以上 Island；只看場上的地只有 31% 左右。
+    island, plains = SimCard("Island", is_land=True, land_colors=frozenset("U")), \
+        SimCard("Plains", is_land=True, land_colors=frozenset("W"))
+    filler = SimCard("Filler")
+    counter = spell("Counterspell", "{U}{U}", 2)
+    deck = SimDeck("uw", [island, plains, filler, counter], [20, 20, 19, 1], [], frozenset("UW"))
+    ok, tries = run(deck, Config(games=4000, turns=2, seed=5)).color_ok["Counterspell"]
+    assert tries > 3000
+    assert 0.65 < ok / tries < 0.85

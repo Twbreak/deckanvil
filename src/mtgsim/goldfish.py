@@ -191,12 +191,16 @@ def _play_one(rng, library0, deck: SimDeck, cfg: Config, by_mv, res: Result) -> 
         if t == FLOOD_TURN and lands_seen >= t + 2:
             res.flood += 1
 
-        # 顏色到位：地數夠的前提下，第 MV 回合只靠地能不能付出這張牌的顏色
-        if n_lands >= t:
-            for c in by_mv.get(t, ()):
+        # 顏色到位（Frank Karsten 的算法）：地數夠的前提下，到第 MV 回合為止抽到的地（場上加手上）
+        # 能不能付出這張牌的顏色。不能只看場上的地：_choose_land 依「手上其他牌」挑地，
+        # 能付這張牌的地可能還留在手上，那樣會低估很多（例如 UU 第 2 回合從 58% 掉到 26%）。
+        # pay 只會用到 MV 張來源，而場上已經有 t ≥ MV 張地，所以「從抽到的地挑 MV 張」一定打得出來。
+        if n_lands >= t and t in by_mv:
+            drawn = lands_in_play + [c.land_colors for c in hand if c.is_land]
+            for c in by_mv[t]:
                 rec = res.color_ok[c.name]
                 rec[1] += 1
-                if any(pay(cost, lands_in_play) is not None for cost in c.spell_costs):
+                if any(pay(cost, drawn) is not None for cost in c.spell_costs):
                     rec[0] += 1
 
         sources = lands_in_play + rocks

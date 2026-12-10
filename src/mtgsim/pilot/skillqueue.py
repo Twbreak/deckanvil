@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
 from .backends import Backend, Decision
-from .prompt import ANSWER_FIELDS, deck_block, render_request, system_prompt
+from .prompt import ANSWER_FIELDS, answer_problem, deck_block, render_request, system_prompt
 
 DEFAULT_QUEUE = Path("data") / "pilot-queue"
 STATE_FILE = "state.json"  # 對局端的狀態：running／done，給 pilot-wait 判斷要不要繼續等
@@ -136,6 +137,8 @@ def wait_request(queue: Path = DEFAULT_QUEUE, timeout: float = 1800.0, full: boo
 
 def submit_answer(rid: str, raw: str, queue: Path = DEFAULT_QUEUE) -> str:
     """寫入答案。JSON 格式錯誤或題目不存在時丟 ValueError。"""
+    if not re.fullmatch(r"\d+-a\d+", rid):  # 決策 id 會拿來組檔名，不能有路徑
+        raise ValueError(f"決策 id 格式不對：{rid}（像 00012-a1）")
     req = _read_json(queue / "pending" / f"{rid}.json")
     if req is None:
         raise ValueError(f"找不到決策 {rid}（可能已經逾時交給 Forge AI，請重新執行 pilot-wait）")
@@ -148,5 +151,8 @@ def submit_answer(rid: str, raw: str, queue: Path = DEFAULT_QUEUE) -> str:
     missing = [f for f in req["fields"] if f not in data and f not in ("notes",)]
     if missing:
         raise ValueError("缺少欄位：" + "、".join(missing))
+    problem = answer_problem(req.get("kind", ""), data)
+    if problem:
+        raise ValueError(f"答案格式不對：{problem}")
     _write_json(queue / "answers" / f"{rid}.json", data)
     return f"已送出決策 {rid}。接著執行 uv run mtgsim pilot-wait 等下一個決策。"

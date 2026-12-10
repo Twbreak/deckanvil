@@ -57,6 +57,8 @@ PHASES = {
 }
 
 _HEADER = re.compile(r"^(Ai\(1\)-.+?) vs (Ai\(2\)-.+?) - .*games? of ")
+# 標題行的名稱可能切錯（牌組名稱裡有「 - 」或「 vs 」），以調度行的完整名稱為準
+_MULLIGAN_NAME = re.compile(r"^Mulligan: (Ai\(([12])\)-.+?) has (?:kept a hand of|mulliganed down to) \d+ cards")
 _RESULT_WIN = re.compile(r"^Game Result: Game (\d+) ended in (\d+) ms\. (.+?) has won!")
 _RESULT_DRAW = re.compile(r"^Game Result: Game (\d+) ended in a Draw! Took (\d+) ms")
 _REF = re.compile(r"(?:, | and )?(.+?) \((\d+)\)")
@@ -83,6 +85,7 @@ class TextGame:
 def split_games(text: str) -> list[TextGame]:
     """把一個 forge-sim log 檔切成每局。"""
     players: list[str] = []
+    named: set[int] = set()  # 已經用調度行確認過名稱的座位
     games: list[TextGame] = []
     current: list[tuple[str, str]] = []
     last_kind = ""
@@ -93,6 +96,11 @@ def split_games(text: str) -> list[TextGame]:
             if m:
                 players = [m.group(1), m.group(2)]
             continue
+        if len(named) < 2 and (m := _MULLIGAN_NAME.match(line)):
+            # 直接改 players 這個 list：每局的 TextGame 共用它，第 1 局的調度行一定在任何一局結束之前
+            seat = int(m.group(2)) - 1
+            players[seat] = m.group(1)
+            named.add(seat)
         if line.startswith("Game Result:"):
             g = TextGame(len(games), players, current)
             m = _RESULT_WIN.match(line)

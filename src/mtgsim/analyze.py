@@ -13,12 +13,14 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .deck import Deck, parse_deck
+from .deck import Deck, ascii_hash, parse_deck
 from .forgelog import Game, LogFile, condensed_game, find_dck, parse_log
 from .stats import wilson
 
 ME, OPP = 1, 2
-FORMAT = "mtgsim-analysis/1"  # analysis.json 的格式；欄位有變動時改版號，舊快取就會重算
+# analysis.json 的格式；欄位或算法有變動時改版號，舊快取就會重算
+# /2：衍生物歸屬改成每局分開、同名牌組依 .dck 分開、優先讀結果資料夾裡的 .dck
+FORMAT = "mtgsim-analysis/2"
 MAX_TURN = 8  # 法術力與節奏表格看到自己的第幾回合
 SCREW_TURN = 3  # 自己第 3 回合結束時地少於 3 張算卡地
 FLOOD_FROM = 4  # 自己第 4 回合起「有上地卻整輪沒施放咒語」算一次空轉
@@ -446,18 +448,38 @@ def _forge_ai_weak(forge_dir: Path | None, user_dir: Path | None, deck: Deck | N
     return check_deck([e.name for e in deck.main + deck.commander], index)[1]
 
 
+def _disambiguate_names(files: list[LogFile]) -> None:
+    """名稱相同、但來自不同 .dck 的牌組（例如同一副牌的兩個版本都叫 Azorius Control）在名稱後面
+    加上檔名，不然分組時會被當成同一副牌合併。直接改 LogFile 和每局的 players。"""
+    for side in (0, 1):
+        files_by_name: dict[str, set[str]] = defaultdict(set)
+        for f in files:
+            if f.games and len(f.dck_files) == 2:
+                files_by_name[f.players[side]].add(f.dck_files[side])
+        for f in files:
+            name = f.players[side]
+            if f.games and len(f.dck_files) == 2 and len(files_by_name.get(name, ())) > 1:
+                label = f"{name}（{Path(f.dck_files[side]).stem}）"
+                f.players[side] = label
+                for g in f.games:
+                    g.players[side] = label
+
+
 def analyze_results(results: Path, *, user_dir: Path | None = None, forge_dir: Path | None = None,
                     cards_cache: Path | None = None, top: int = 10) -> tuple[list[DeckReport], list[LogFile]]:
     logs_dir = results / "logs" if (results / "logs").is_dir() else results
     log_paths = sorted(logs_dir.glob("*.log"))
     if not log_paths:
         raise FileNotFoundError(f"{logs_dir} 裡沒有 Forge 對局紀錄（*.log）")
-    search = [p for p in (user_dir, results, logs_dir) if p]
+    # forge-sim 會把這次用的 .dck 複製到 <結果>/decks/，優先讀它；forge-user 裡的同名檔可能已經被
+    # 之後的對打改寫成新版牌表。舊的結果資料夾沒有 decks/，才退回 forge-user。
+    search = [p for p in (results / "decks", user_dir, results, logs_dir) if p]
     files = [parse_log(p, search) for p in log_paths]
     if not any(f.games for f in files):
         if any(f.quiet for f in files):
             raise ValueError("這批 log 是用 --quiet 跑的，只有勝負，沒有逐局紀錄可以分析；請不加 --quiet 重跑")
         raise ValueError(f"{logs_dir} 的 log 裡解析不到任何一局")
+    _disambiguate_names(files)
 
     grouped: dict[str, list[LogFile]] = defaultdict(list)
     for f in files:
@@ -491,7 +513,9 @@ def analyze_results(results: Path, *, user_dir: Path | None = None, forge_dir: P
 
 
 def _slug(s: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "-", s).strip("-").lower() or "deck"
+    """檔名用的英數字代號。名稱有非 ASCII 字（例如中文）時加上雜湊，不然「單藍城鎮」和「紅單快攻」都會變成 deck。"""
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", s).strip("-").lower() or "deck"
+    return f"{slug}-{ascii_hash(s)}" if not s.isascii() else slug
 
 
 def _pct(x: float | None) -> str:

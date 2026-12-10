@@ -224,10 +224,22 @@ function mdInline(text) {
   return out;
 }
 
+const MD_HEADING = /^(#{1,4})\s+(.*)$/;
+const MD_LIST = /^(\s*)([-*]|\d+\.)\s+(.*)$/;
+const MD_TABLE_RULE = /^\s*\|[\s:|-]+\|\s*$/;
+
+/** 這一行會開始一個非段落的區塊（空行、程式碼、標題、表格、清單）。段落要在這裡斷開。 */
+function mdStartsBlock(line) {
+  return !line.trim() || line.startsWith("```") || MD_HEADING.test(line) || line.trim().startsWith("|") ||
+    MD_LIST.test(line);
+}
+
 function renderMarkdown(src) {
   const root = el("div", { class: "md" });
-  const lines = src.replace(/\r\n/g, "\n").split("\n");
+  // 單獨的 \r 和 U+2028／U+2029 也當換行，不然 `.` 比對不到，清單或標題會掉進段落
+  const lines = src.split(/\r\n?|\n|\u2028|\u2029/);
   let i = 0;
+  // 每個分支都至少吃掉一行，所以迴圈一定會結束
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
@@ -238,7 +250,7 @@ function renderMarkdown(src) {
       root.append(el("pre", {}, el("code", { text: buf.join("\n") })));
       continue;
     }
-    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    const h = line.match(MD_HEADING);
     if (h) {
       root.append(el(`h${Math.min(h[1].length + 2, 6)}`, {}, ...mdInline(h[2])));
       i++;
@@ -247,29 +259,31 @@ function renderMarkdown(src) {
     if (line.trim().startsWith("|")) {
       const rows = [];
       for (; i < lines.length && lines[i].trim().startsWith("|"); i++) {
-        if (/^\s*\|[\s:|-]+\|\s*$/.test(lines[i])) continue;
+        if (MD_TABLE_RULE.test(lines[i])) continue;
         rows.push(lines[i].trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
       }
+      if (!rows.length) continue;  // 只有分隔線的表格
       const [head, ...body] = rows;
       root.append(el("div", { class: "ana-table-wrap" }, el("table", { class: "ana-table" },
         el("thead", {}, el("tr", {}, ...head.map((c) => el("th", {}, ...mdInline(c))))),
         el("tbody", {}, ...body.map((r) => el("tr", {}, ...r.map((c) => el("td", {}, ...mdInline(c)))))))));
       continue;
     }
-    const li = line.match(/^(\s*)([-*]|\d+\.)\s+(.*)$/);
+    const li = line.match(MD_LIST);
     if (li) {
       const ordered = /\d/.test(li[2]);
       const list = el(ordered ? "ol" : "ul");
       for (; i < lines.length; i++) {
-        const m = lines[i].match(/^(\s*)([-*]|\d+\.)\s+(.*)$/);
+        const m = lines[i].match(MD_LIST);
         if (!m) break;
         list.append(el("li", { class: m[1].length ? "nested" : "" }, ...mdInline(m[3])));
       }
       root.append(list);
       continue;
     }
-    const buf = [];
-    for (; i < lines.length && lines[i].trim() && !/^(#|\||```|\s*([-*]|\d+\.)\s)/.test(lines[i]); i++) buf.push(lines[i]);
+    // 段落：第一行一定收（`#1 …`、`#####` 這種不是標題的行也算），之後收到下一個區塊為止
+    const buf = [line];
+    for (i++; i < lines.length && !mdStartsBlock(lines[i]); i++) buf.push(lines[i]);
     root.append(el("p", {}, ...mdInline(buf.join(" "))));
   }
   return root;

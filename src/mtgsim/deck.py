@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -108,3 +109,9 @@ def to_dck_text(deck: Deck, rename: Callable[[str], str] | None = None) -> str:
         lines.append("[Sideboard]")
         lines += [f"{e.count} {r(e.name)}" for e in deck.sideboard]
     return "\n".join(lines) + "\n"
+
+
+def ascii_hash(text: str) -> str:
+    """把名稱轉成英數字檔名時附加的短雜湊：非 ASCII 的字（例如中文）會整段被換掉，
+    不加雜湊的話「單藍城鎮」和「紅單快攻」會變成同一個檔名。"""
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:6]

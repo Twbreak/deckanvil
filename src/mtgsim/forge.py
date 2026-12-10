@@ -11,14 +11,16 @@ import datetime as dt
 import json
 import re
 import shlex
+import shutil
 import subprocess
 import zipfile
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .cards import forge_name
-from .deck import Deck, parse_deck, to_dck_text
+from .deck import Deck, ascii_hash, parse_deck, to_dck_text
 from .scryfall import CardDB, norm
 from .stats import wilson
 
@@ -264,14 +266,22 @@ def _install_deck(path: Path, env: ForgeEnv, fmt: str, db: CardDB, used: set[str
         raise ValueError(f"{path.name}：這個版本的 Forge 沒有這些牌，對打結果會失真：" + "、".join(missing))
     if ai_weak:
         print(f"注意：{path.name} 有 Forge 標記為 AI 不會用的牌（AI:RemoveDeck:All），勝率會偏低：" + "、".join(ai_weak))
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", path.stem).strip("_") or "deck"
+    filename = dck_filename(path.stem, used)
+    text = to_dck_text(deck, rename=lambda name: forge_name(db.get(name)))
+    (env.deck_dir(fmt) / filename).write_text(text, encoding="utf-8")
+    return deck.name, filename
+
+
+def dck_filename(stem: str, used: set[str]) -> str:
+    """牌表檔名 → forge-user 裡的 .dck 檔名（只用英數字），並記進 used 避免同一次對打撞名。"""
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_") or "deck"
+    if not stem.isascii():  # 中文檔名整段會被換掉，加雜湊區分（不然每副都叫 mtgsim_deck.dck，跨次對打互相覆蓋）
+        slug = f"{slug}_{ascii_hash(stem)}"
     filename, n = f"mtgsim_{slug}.dck", 2
     while filename in used:
         filename, n = f"mtgsim_{slug}_{n}.dck", n + 1
     used.add(filename)
-    text = to_dck_text(deck, rename=lambda name: forge_name(db.get(name)))
-    (env.deck_dir(fmt) / filename).write_text(text, encoding="utf-8")
-    return deck.name, filename
+    return filename
 
 
 def run_gauntlet(env: ForgeEnv, mine: list[Path], opponents: list[Path], *, games: int, chunk: int,
@@ -282,6 +292,13 @@ def run_gauntlet(env: ForgeEnv, mine: list[Path], opponents: list[Path], *, game
     used: set[str] = set()
     index = forge_card_index(env)
     installed = {p: _install_deck(p, env, fmt, db, used, index) for p in dict.fromkeys([*mine, *opponents])}
+    # 留一份這次用的 .dck 在結果資料夾：forge-user 裡的檔案下次對打會被改寫，分析舊結果時要用當時的牌表
+    (out_dir / "decks").mkdir(parents=True, exist_ok=True)
+    for _, filename in installed.values():
+        shutil.copyfile(env.deck_dir(fmt) / filename, out_dir / "decks" / filename)
+    # 不同檔案但牌組名稱相同時，summary 和終端機的表格加上檔名才分得出來
+    names = Counter(name for name, _ in installed.values())
+    labels = {p: (f"{name}（{p.stem}）" if names[name] > 1 else name) for p, (name, _) in installed.items()}
 
     matchups: dict[tuple[Path, Path], Matchup] = {}
     tasks = []
@@ -289,7 +306,7 @@ def run_gauntlet(env: ForgeEnv, mine: list[Path], opponents: list[Path], *, game
         for o in opponents:
             if m.resolve() == o.resolve():
                 continue
-            mu = matchups[(m, o)] = Matchup(installed[m][0], installed[o][0])
+            mu = matchups[(m, o)] = Matchup(labels[m], labels[o])
             done = 0
             while done < games:
                 size = min(chunk, games - done)

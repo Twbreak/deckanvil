@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,9 +61,31 @@ class GameResult:
     log: list[str] = field(default_factory=list)
 
 
+def _names(cards: list, key: str = "id", label: str = "name") -> dict[str, str]:
+    """id → 名稱；id 一律轉成字串比對（LLM 可能回字串，也可能回整數）。"""
+    return {str(c.get(key)): str(c.get(label)) for c in cards if isinstance(c, dict)}
+
+
+def _items(x) -> list:
+    return x if isinstance(x, list) else [] if x is None else [x]
+
+
+def _field(x, key: str):
+    return x.get(key, "?") if isinstance(x, dict) else x
+
+
 def describe_choice(req: dict, d: Decision) -> str:
-    """把回答寫成一句人看得懂的話（終端機和網頁共用）。"""
-    a = d.answer
+    """把回答寫成一句人看得懂的話（終端機和網頁共用）。
+
+    回答還沒經過 Java 檢查，型別可能不對（skill 模式手寫的答案），這裡不能因此丟例外。
+    """
+    try:
+        return _describe(req, d.answer)
+    except Exception:  # noqa: BLE001 — 只是給人看的摘要，壞掉就印原始 JSON
+        return json.dumps(d.answer, ensure_ascii=False, default=str)
+
+
+def _describe(req: dict, a: dict) -> str:
     if a.get("delegate"):
         return "交給 Forge AI"
     kind = req["kind"]
@@ -74,27 +97,30 @@ def describe_choice(req: dict, d: Decision) -> str:
             return act.get("text") or "讓過"
         s = act.get("name") or act.get("text") or act["id"]
         if act.get("targets") and a.get("targets"):
-            names = {c["ref"]: c["text"] for t in act["targets"] for c in t.get("candidates", [])}
-            picked = [names.get(str(r), str(r)) for slot in a["targets"] for r in slot]
+            names = {str(c.get("ref")): str(c.get("text")) for t in act["targets"] for c in t.get("candidates", [])}
+            picked = [names.get(str(r), str(r)) for slot in _items(a["targets"]) for r in _items(slot)]
             s += " → " + "、".join(picked)
         return s
     if kind == "mulligan":
-        return "留下起手" if a.get("keep") else "重洗"
+        return "留下起手" if a.get("keep") is True else "重洗"
     if kind == "tuck":
-        hand = {c["id"]: c["name"] for c in req.get("hand", [])}
-        return "放到牌庫底：" + "、".join(hand.get(i, str(i)) for i in a.get("cards") or [])
+        hand = _names(req.get("hand", []))
+        return "放到牌庫底：" + "、".join(hand.get(str(i), str(i)) for i in _items(a.get("cards")))
     if kind == "attack":
-        att = {c["id"]: c["name"] for c in req.get("attackers", [])}
+        att = _names(req.get("attackers", []))
         if not a.get("attacks"):
             return "不攻擊"
-        return "攻擊：" + "、".join(f"{att.get(x['attacker'], x['attacker'])}→{x['defender']}" for x in a["attacks"])
+        return "攻擊：" + "、".join(
+            f"{att.get(str(_field(x, 'attacker')), _field(x, 'attacker'))}→{_field(x, 'defender')}"
+            for x in _items(a["attacks"]))
     if kind == "block":
-        bl = {c["id"]: c["name"] for c in req.get("blockers", [])}
-        at = {c["id"]: c["name"] for c in req.get("attackers", [])}
+        bl, at = _names(req.get("blockers", [])), _names(req.get("attackers", []))
         if not a.get("blocks"):
             return "不阻擋"
-        return "阻擋：" + "、".join(f"{bl.get(x['blocker'], x['blocker'])} 擋 {at.get(x['attacker'], x['attacker'])}"
-                                  for x in a["blocks"])
+        return "阻擋：" + "、".join(
+            f"{bl.get(str(_field(x, 'blocker')), _field(x, 'blocker'))} 擋 "
+            f"{at.get(str(_field(x, 'attacker')), _field(x, 'attacker'))}"
+            for x in _items(a["blocks"]))
     return json.dumps(a, ensure_ascii=False)
 
 
@@ -204,8 +230,12 @@ class PilotBridge:
                         self._in_game = True
                     self.backends[seat].start_game(msg)
                 elif t == "decide":
-                    ans = self._decide(msg)
-                    wf.write(json.dumps(ans, ensure_ascii=False) + "\n")
+                    try:
+                        ans = self._decide(msg)
+                    except Exception as e:  # noqa: BLE001 — Java 在等這一題的回答，一定要回，不能讓整條連線斷掉
+                        ans = {"type": "answer", "id": msg.get("id"), "delegate": True,
+                               "reason": f"bridge 錯誤：{type(e).__name__}: {e}"}
+                    wf.write(json.dumps(ans, ensure_ascii=False, default=str) + "\n")
                     wf.flush()
                 elif t == "outcome":
                     self._outcome(msg)
@@ -219,7 +249,12 @@ class PilotBridge:
         backend = self.backends.get(seat)
         if backend is None:
             return {"type": "answer", "id": req["id"], "delegate": True}
-        d = backend.decide(req)
+        t0 = time.perf_counter()
+        try:
+            d = backend.decide(req)
+        except Exception as e:  # noqa: BLE001 — 後端沒接到的錯誤（例如 Ollama 回應中斷）只影響這一題，交給 Forge AI
+            msg = f"{backend.name} 後端錯誤：{type(e).__name__}: {e}"
+            d = Decision({"delegate": True, "reason": msg}, error=msg, seconds=time.perf_counter() - t0)
         st = self._stats[seat]
         if not d.answer.get("delegate"):
             st.decisions += 1
