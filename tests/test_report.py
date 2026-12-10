@@ -1,0 +1,141 @@
+"""AI 分析報告（mtgsim.report）與對打完自動分析。"""
+
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from mtgsim import report
+from mtgsim.analyze import cached_analysis
+from mtgsim.forge import ForgeEnv
+from mtgsim.scryfall import CardDB
+from mtgsim.viewer.server import create_app
+
+from test_analyze import A, make_log
+from test_replaylog import make_replay_run
+
+OLLAMA = {"id": "loc", "name": "本機", "backend": "ollama", "model": "qwen3:8b", "effort": "medium",
+          "num_ctx": 16384, "timeout": 300, "ollama_host": "http://127.0.0.1:11434"}
+
+
+def analyzed(tmp_path: Path) -> Path:
+    run = make_replay_run(tmp_path)
+    cached_analysis(run)
+    return run
+
+
+def test_build_input_has_stats_decks_cards_and_key_games(tmp_path):
+    run = analyzed(tmp_path)
+    cards = tmp_path / "cards.json"
+    cards.write_text(json.dumps({"never cast": {"name": "Never Cast", "mana_cost": "{9}", "type_line": "Sorcery",
+                                               "oracle_text": "Do nothing."}}), encoding="utf-8")
+    text, notes = report.build_input(run, 300_000, cards)
+    assert text.startswith("# 統計報告") and "## " + A in text  # report.md 全文
+    assert f"### {A}" in text and "Never Cast ｜ {9} ｜ Sorcery ｜ Do nothing." in text
+    assert "# 關鍵局的精簡紀錄" in text and notes == []
+
+    # 長度不夠時截斷或略過關鍵局，並說明
+    head_len = len(text.split("# 關鍵局的精簡紀錄")[0])
+    short, notes = report.build_input(run, head_len + 2500, cards)
+    assert len(short) <= head_len + 2500 + 200 and notes
+
+
+def test_settings_store_only_custom_prompt(tmp_path):
+    assert report.load_settings(tmp_path) == {"profile": None, "prompt": None}
+    assert report.save_settings(tmp_path, "loc", report.DEFAULT_PROMPT)["prompt"] is None  # 跟預設一樣不存
+    report.save_settings(tmp_path, "loc", "  只看換牌  ")
+    assert report.load_settings(tmp_path) == {"profile": "loc", "prompt": "只看換牌"}
+    report.settings_path(tmp_path).write_text("壞掉", encoding="utf-8")
+    assert report.load_settings(tmp_path)["prompt"] is None
+
+
+def test_generate_writes_report_with_default_prompt(tmp_path, monkeypatch):
+    run = analyzed(tmp_path)
+    seen = {}
+
+    def fake(profile, system, user, on_progress):
+        seen.update(system=system, user=user)
+        on_progress("# 結論", "撰寫中…")
+        return {"text": "# 結論\n\n換牌", "usage": {}, "cost": 0.0}
+
+    monkeypatch.setattr(report, "_run_ollama", fake)
+    out = report.generate(run, OLLAMA, "   ")
+    assert seen["system"] == report.DEFAULT_PROMPT and "# 統計報告" in seen["user"]
+    saved = report.read_report(run)
+    assert saved["text"].startswith("# 結論") and "本機（qwen3:8b）" in saved["meta"]
+    assert out["path"].endswith("ai-report.md")
+
+    monkeypatch.setattr(report, "_run_ollama", lambda *a: {"text": "  ", "usage": {}, "cost": 0.0})
+    try:
+        report.generate(run, OLLAMA, "自訂")
+        raise AssertionError("空白回答要報錯")
+    except report.ReportError as e:
+        assert "沒有寫出任何內容" in str(e)
+
+
+def test_ollama_context_is_at_least_16k():
+    assert report.num_ctx({**OLLAMA, "num_ctx": 4096}) == 16384
+    assert report.budget_for({**OLLAMA, "num_ctx": 32768}) > report.budget_for(OLLAMA)
+
+
+def make_client(tmp_path: Path) -> TestClient:
+    make_log(tmp_path / "results")
+    env = ForgeEnv(tmp_path / "forge", tmp_path / "results" / "forge-user")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "pilot-settings.json").write_text(json.dumps({"profiles": [
+        OLLAMA, {"id": "sk", "name": "skill", "backend": "skill"}]}), encoding="utf-8")
+    return TestClient(create_app(tmp_path, env, CardDB(tmp_path / "cards.json")))
+
+
+def test_ai_report_api(tmp_path, monkeypatch):
+    client = make_client(tmp_path)
+    st = client.get("/api/report/settings").json()
+    assert st["default_prompt"] == report.DEFAULT_PROMPT and st["prompt"] is None
+    assert [p["id"] for p in st["profiles"]] == ["loc", "sk"]
+
+    # 還沒有基本數據分析就不能產生
+    assert client.post("/api/analysis/forge-test/ai-report", json={"profile": "loc"}).status_code == 400
+    data = client.get("/api/analysis/forge-test").json()
+    assert data["ai_report"] is None
+    assert client.get("/api/analysis/forge-test/ai-report").json() == {"status": "none"}
+    # Claude Code（skill）不能在網頁產生；不存在的設定也不行
+    assert client.post("/api/analysis/forge-test/ai-report", json={"profile": "sk"}).status_code == 400
+    assert client.post("/api/analysis/forge-test/ai-report", json={"profile": "nope"}).status_code == 400
+
+    monkeypatch.setattr(report, "_run_ollama", lambda *a: {"text": "# AI 結論", "usage": {}, "cost": 0.0})
+    r = client.post("/api/analysis/forge-test/ai-report", json={"profile": "loc", "prompt": "自訂 prompt"})
+    assert r.status_code == 200, r.text
+    for _ in range(100):
+        job = client.get("/api/analysis/forge-test/ai-report").json()
+        if job["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert job["status"] == "done" and job["text"] == "# AI 結論", job
+    assert client.get("/api/report/settings").json()["prompt"] == "自訂 prompt"  # 記住這次的選擇
+    assert client.get("/api/analysis/forge-test").json()["ai_report"]["text"].startswith("# AI 結論")
+
+
+def test_battle_runs_analysis_when_done(tmp_path, monkeypatch):
+    from mtgsim.viewer import recorder
+
+    client = make_client(tmp_path)
+    deck = "Deck\n60 Mountain\n"
+    (tmp_path / "decks").mkdir()
+    (tmp_path / "decks" / "red.txt").write_text(deck, encoding="utf-8")
+
+    def fake_record(env, mine, opp, *, out_dir, **kw):
+        run = make_replay_run(tmp_path / "rec")
+        run.rename(out_dir)
+        return SimpleNamespace(out_dir=out_dir, games=[1, 2], warning=None)
+
+    monkeypatch.setattr(recorder, "record_games", fake_record)
+    job = client.post("/api/battles", json={"mine": "decks/red.txt", "opponent": "decks/red.txt", "games": 2}).json()
+    for _ in range(200):
+        job = client.get(f"/api/jobs/{job['id']}").json()
+        if job["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert job["status"] == "done" and job["analysis"] == "ready", job
+    assert (tmp_path / "results" / job["run_id"] / "analysis" / "report.md").exists()

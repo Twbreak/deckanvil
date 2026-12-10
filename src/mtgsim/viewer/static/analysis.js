@@ -400,7 +400,7 @@ function renderAnalysis() {
   section("damage", "傷害來源", ...damage(deck));
   section("opponent", "對手的互動與威脅", ...opponent(deck));
   section("games", "關鍵局與對局列表", ...games(deck));
-  section("claude", "Claude 分析報告", ...claude(data));
+  section("ai", "AI 分析報告", ...aiReport(data));
 
   $("#ana-body").replaceChildren(...sections);
 }
@@ -611,7 +611,119 @@ function games(deck) {
   return out;
 }
 
-function claude(data) {
-  if (data.claude_report) return [el("p", { class: "muted small", text: "來自 analysis/claude-report.md（由 Claude Code 的 deck-analysis skill 產生）。" }), renderMarkdown(data.claude_report)];
-  return [el("p", { class: "muted", text: "還沒有 Claude 寫的分析報告。在 Claude Code 裡輸入 /deck-analysis（或說「分析最新的對局結果」），報告會存成 analysis/claude-report.md，之後按「重新分析」或重新整理就會顯示在這裡。" })];
+// ------------------------------------------------------------------ AI 分析報告
+// 基本數據分析是程式自動算的；AI 報告要手動按，用「LLM 設定」裡的本機模型或 Claude API 寫。
+
+const AiRep = { settings: null, timer: null };
+
+async function aiSettings() {
+  if (!AiRep.settings) AiRep.settings = await api("/api/report/settings");
+  return AiRep.settings;
+}
+
+function aiReport(data) {
+  const run = data.run;
+  const status = el("p", { class: "muted small" });
+  const body = el("div", { class: "ai-report" });
+  const sel = el("select", { "aria-label": "用哪一組 LLM 寫報告" });
+  const prompt = el("textarea", { rows: 14, spellcheck: "false", "aria-label": "AI 分析報告的 prompt" });
+  const edited = el("span", { class: "muted small" });
+  const startBtn = el("button", { text: "產生 AI 報告" });
+  const resetBtn = el("button", { class: "small-btn", text: "還原預設 prompt" });
+
+  const markEdited = () => {
+    const def = AiRep.settings?.default_prompt?.trim();
+    edited.textContent = prompt.value.trim() && prompt.value.trim() !== def ? "（已修改，產生報告時會一併存起來）" : "（預設）";
+  };
+  prompt.addEventListener("input", markEdited);
+  resetBtn.addEventListener("click", () => { prompt.value = AiRep.settings.default_prompt; markEdited(); });
+
+  const showSaved = (rep) => {
+    body.replaceChildren(
+      rep.meta ? el("p", { class: "muted small", text: rep.meta + "（analysis/ai-report.md）" }) : "",
+      renderMarkdown(rep.text));
+  };
+
+  const poll = async () => {
+    clearTimeout(AiRep.timer);
+    if (Ana.data?.run !== run) return; // 換了結果就不再更新
+    let job;
+    try {
+      job = await api(`/api/analysis/${encodeURIComponent(run)}/ai-report`);
+    } catch (e) {
+      status.textContent = "讀取失敗：" + e.message;
+      return;
+    }
+    if (Ana.data?.run !== run) return;
+    startBtn.disabled = job.status === "running";
+    if (job.status === "running") {
+      status.textContent = `${job.profile}（${job.model}）：${job.message}　已經 ${job.elapsed} 秒`;
+      if (job.text) body.replaceChildren(renderMarkdown(job.text));
+      AiRep.timer = setTimeout(poll, 1500);
+    } else if (job.status === "done") {
+      status.textContent = job.message + (job.result?.notes?.length ? "。資料太長有截斷：" + job.result.notes.join("；") : "");
+      showSaved({ text: job.text, meta: `${job.profile}（${job.model}）` });
+    } else if (job.status === "error") {
+      status.textContent = "失敗：" + job.message;
+    } else if (job.status === "saved") {
+      status.textContent = "";
+      showSaved(job);
+    } else {
+      status.textContent = "還沒有 AI 報告。選好用哪一組 LLM，按「產生 AI 報告」。";
+    }
+  };
+
+  startBtn.addEventListener("click", async () => {
+    if (!sel.value) return;
+    startBtn.disabled = true;
+    status.textContent = "送出中…";
+    try {
+      await api(`/api/analysis/${encodeURIComponent(run)}/ai-report`, {
+        method: "POST", body: { profile: sel.value, prompt: prompt.value } });
+      AiRep.settings.profile = sel.value;
+      const def = AiRep.settings.default_prompt.trim();
+      AiRep.settings.prompt = prompt.value.trim() && prompt.value.trim() !== def ? prompt.value : null;
+      body.replaceChildren();
+      poll();
+    } catch (e) {
+      status.textContent = "失敗：" + e.message;
+      startBtn.disabled = false;
+    }
+  });
+
+  aiSettings().then((st) => {
+    const usable = st.profiles.filter((p) => p.backend !== "skill");
+    sel.replaceChildren(...usable.map((p) =>
+      el("option", { value: p.id, text: p.name + (p.name.includes(p.model) ? "" : `（${p.model}）`)
+        + (p.backend === "claude" ? "・Claude API 會計費" : "") })));
+    if (!usable.length) {
+      sel.append(el("option", { value: "", text: "（沒有可用的 LLM 設定，請到「LLM 設定」新增本機模型或 Claude API）" }));
+      startBtn.disabled = true;
+    }
+    if (usable.some((p) => p.id === st.profile)) sel.value = st.profile;
+    else {
+      const local = usable.find((p) => p.backend === "ollama"); // 沒選過就先用本機模型（免費）
+      if (local) sel.value = local.id;
+    }
+    prompt.value = st.prompt || st.default_prompt;
+    markEdited();
+    poll();
+  }).catch((e) => { status.textContent = "讀不到 LLM 設定：" + e.message; });
+
+  const out = [
+    el("p", { class: "muted small", text: "把上面的統計、雙方牌表與卡牌內容、關鍵局紀錄交給 LLM，寫成輸贏原因、每張牌的評價和換牌建議。用哪一組 LLM 在「LLM 設定」頁管理；本機模型免費但較慢，資料太長時會截斷關鍵局。" }),
+    el("div", { class: "row-buttons" }, el("label", { class: "field inline" }, "用 ", sel), startBtn),
+    el("details", { class: "ai-prompt" }, el("summary", {}, "Prompt ", edited),
+      prompt, el("div", { class: "row-buttons" }, resetBtn,
+        el("span", { class: "muted small", text: "統計和對局資料會自動接在 prompt 後面，不用自己貼。" }))),
+    status, body,
+  ];
+  if (data.claude_report) {
+    out.push(el("h3", { text: "Claude Code 寫的報告" }),
+      el("p", { class: "muted small", text: "來自 analysis/claude-report.md（由 Claude Code 的 deck-analysis skill 產生）。" }),
+      renderMarkdown(data.claude_report));
+  } else {
+    out.push(el("p", { class: "muted small", text: "也可以在 Claude Code 裡輸入 /deck-analysis，讓 Claude 讀更多對局細節後寫報告（存成 analysis/claude-report.md，會顯示在這裡）。" }));
+  }
+  return out;
 }

@@ -25,6 +25,7 @@ from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
 from ..scryfall import API, CardDB, CardNotFound, norm
 from ..export import export_markdown
+from .. import report as ai_report
 from ..pilot import settings as pilot_settings
 from . import recorder
 from .runs import list_runs, load_replay
@@ -110,6 +111,11 @@ class PilotProfiles(BaseModel):
     profiles: list[dict]
 
 
+class ReportSettings(BaseModel):
+    profile: str | None = None  # LLM 設定的 id
+    prompt: str | None = None  # AI 分析報告的 prompt；None 或空白＝預設
+
+
 @dataclass
 class Job:
     id: str
@@ -125,6 +131,7 @@ class Job:
     llm: bool = False  # 有任何一方是 LLM
     decisions: list = field(default_factory=list)  # LLM 決策（mtgsim.pilot.bridge.DecisionEvent），最新的在後面
     warning: str | None = None  # 完成了但有狀況，例如 LLM 連線中斷、提早結束
+    analysis: str | None = None  # 打完自動跑的對局分析："ready"，或失敗原因
 
 
 def card_info(db: CardDB, name: str) -> dict | None:
@@ -366,6 +373,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             return "Forge AI"
         p = pilot_settings.find_profile(root, pilot_id)
         return f"{p['name']}（{p['model']}）"
+    def run_analysis(run_dir: Path, refresh: bool = False) -> str:
+        """對一個結果資料夾跑對局分析（寫到 <結果>/analysis/）。成功回傳 "ready"，失敗回傳原因，不丟例外。"""
+        from ..analyze import cached_analysis
+
+        try:
+            cached_analysis(run_dir, user_dir=env.user_dir, forge_dir=env.forge_dir,
+                            cards_cache=root / "data" / "cache" / "cards.json", refresh=refresh)
+            return "ready"
+        except Exception as e:  # noqa: BLE001 — 分析失敗不影響對打結果
+            return f"分析失敗：{e}"
+
     @app.get("/api/analysis/{run}")
     def analysis(run: str, refresh: bool = False) -> dict:
         """對局分析（mtgsim analyze）：結果存在 <結果>/analysis/，log 沒變就直接讀快取。
@@ -399,8 +417,74 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                     g["replay"] = f"{Path(log).stem}.{int(num) - 1}"
         report = d / "analysis" / "claude-report.md"
         data["claude_report"] = report.read_text(encoding="utf-8") if report.exists() else None
+        data["ai_report"] = ai_report.read_report(d)
         data["run"] = run
         return data
+
+    # ---------------------------------------------------------------- AI 分析報告
+
+    report_jobs: dict[str, dict] = {}  # 結果 id → 產生中的報告（一個結果同時只跑一份）
+
+    @app.get("/api/report/settings")
+    def report_settings() -> dict:
+        s = ai_report.load_settings(root)
+        profiles = [{"id": p["id"], "name": p["name"], "backend": p["backend"], "model": p["model"]}
+                    for p in pilot_settings.load_profiles(root)]
+        return {**s, "default_prompt": ai_report.DEFAULT_PROMPT, "profiles": profiles,
+                "path": str(ai_report.settings_path(root).relative_to(root))}
+
+    @app.put("/api/report/settings")
+    def save_report_settings(body: ReportSettings) -> dict:
+        return ai_report.save_settings(root, body.profile, body.prompt)
+
+    @app.post("/api/analysis/{run}/ai-report")
+    def start_ai_report(run: str, body: ReportSettings) -> dict:
+        """用選的 LLM 設定寫 AI 分析報告（背景執行，用 GET 查進度）。prompt 留空就用預設。"""
+        try:
+            d = safe_run_dir(results, run)
+        except FileNotFoundError:
+            raise HTTPException(404, "找不到這個結果") from None
+        if not (d / "analysis" / "report.md").exists():
+            raise HTTPException(400, "這個結果還沒有基本數據分析，先打開分析頁讓它算完")
+        if report_jobs.get(run, {}).get("status") == "running":
+            raise HTTPException(409, "這個結果的 AI 報告正在產生中")
+        try:
+            profile = pilot_settings.find_profile(root, body.profile or "")
+        except pilot_settings.SettingsError as e:
+            raise HTTPException(400, str(e)) from None
+        if profile["backend"] == "skill":
+            raise HTTPException(400, "Claude Code（skill）不能在網頁產生報告：請在 Claude Code 輸入 /deck-analysis")
+        ai_report.save_settings(root, profile["id"], body.prompt)  # 記住這次的選擇
+        job = {"status": "running", "text": "", "message": "準備資料…", "profile": profile["name"],
+               "model": profile["model"], "started": time.time()}
+        report_jobs[run] = job
+
+        def progress(text: str, message: str) -> None:
+            job["text"], job["message"] = text, message
+
+        def work() -> None:
+            try:
+                out = ai_report.generate(d, profile, body.prompt, cards_cache=root / "data" / "cache" / "cards.json",
+                                         on_progress=progress)
+                job.update(status="done", text=out["text"], result=out,
+                           message=f"完成，花了 {out['seconds']:.0f} 秒" + (f"、約 ${out['cost']:.3f}" if out["cost"] else ""))
+            except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
+                job.update(status="error", message=str(e))
+
+        threading.Thread(target=work, daemon=True).start()
+        return job
+
+    @app.get("/api/analysis/{run}/ai-report")
+    def ai_report_status(run: str) -> dict:
+        job = report_jobs.get(run)
+        if job:
+            return {**job, "elapsed": round(time.time() - job["started"])}
+        try:
+            d = safe_run_dir(results, run)
+        except FileNotFoundError:
+            raise HTTPException(404, "找不到這個結果") from None
+        saved = ai_report.read_report(d)
+        return {"status": "saved", **saved} if saved else {"status": "none"}
 
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:
@@ -463,6 +547,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                                             agents=agents or None, pilots=dict(enumerate(labels)),
                                             on_decision=on_decision, cancel=cancel)
                 job.run_id = run.out_dir.name if run.games else None
+                if run.games:  # 打完就跑基本數據分析，分析頁打開時直接讀快取
+                    job.message = "分析對局…"
+                    job.analysis = run_analysis(run.out_dir)
                 job.status = "done"
                 job.message = (f"已停止，保留 {len(run.games)} 局" if cancel.is_set()
                                else f"完成 {len(run.games)} 局")

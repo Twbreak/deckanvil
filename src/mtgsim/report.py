@@ -1,0 +1,309 @@
+"""AI 分析報告：把對局分析的統計和關鍵局交給 LLM（本機 Ollama 或 Claude API），寫成牌組分析與換牌建議。
+
+基本數據分析（analyze.py）由程式算，這裡只負責「詮釋」。用哪一組 LLM、用什麼 prompt 存在
+data/report-settings.json；prompt 沒改過就用 DEFAULT_PROMPT。報告寫到 <結果>/analysis/ai-report.md。
+
+送給模型的內容（build_input）：統計報告 report.md 全文、雙方牌表與卡牌內容（Scryfall 快取）、
+關鍵局的精簡紀錄。模型的 context 有限，依長度預算由前往後放，放不下的關鍵局會截斷或略過。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+
+from .deck import Deck, parse_deck
+
+DEFAULT_PROMPT = """你是 Magic: The Gathering 的牌組分析師。使用者用 Forge 的 AI（或 LLM）讓自己的牌組和對手對打了很多局，程式已經算好統計，接在後面給你。請根據這些資料寫一份牌組分析報告和換牌建議。
+
+原則：
+- 統計是程式算的，你負責詮釋。每個結論都要指得出是哪個數字或哪一局支持它；資料裡沒有的事不要編。
+- 用繁體中文、台灣用語。MTG 術語用：橫置、召喚失調、墳墓場、法術力、咒語、反擊、先手／後手、調度、卡地／爆地。牌名保留英文。
+- 卡牌效果以資料裡附的卡牌內容為準，不要憑記憶。
+- 局數少、信賴區間寬時要直說「樣本不夠，結論只是方向」。
+
+報告結構（用 Markdown 標題）：
+1. 一句話結論：這副牌對這些對手的表現，以及最該改的一件事。
+2. 勝率與信心：每組對局的勝率和 95% 信賴區間，樣本夠不夠。
+3. 怎麼贏、怎麼輸：主要的贏法和輸法，各附數字和至少一局關鍵局的具體經過。
+4. 每張牌的評價：表現好的、拖後腿的、從沒用到的。區分「牌本身弱」「這個對局不適合」「AI 不會用」。
+5. 換牌建議：具體張數（例如「−4 A、+4 B」），每項寫出理由與對應的數據。優先從備牌裡找換入的牌。主牌調整和針對特定對手的備牌計畫分開寫。
+6. 怎麼驗證：建議用同一組對手、A/B 兩個版本各跑足夠局數比較（要分辨 5% 勝率差每個版本約需 1,500 局，10% 約需 400 局）。
+7. 限制：駕駛方（Forge AI 或 LLM）的打法失誤、樣本數、看不到手牌、先後手由上一局輸家選造成的偏誤，以及這次資料特有的問題。
+
+解讀陷阱：
+- 「使用局勝率」有偏誤：長局會用到更多種牌，貴的牌和反應式咒語在常輸長局的牌組裡勝率會偏低，要搭配平均首次回合和對局長度一起看。
+- 爆地跡象和長局高度相關。
+- 先後手勝率有選擇偏誤（上一局輸家選先手）。
+- 少於 30 局的子群組不要下結論；信賴區間大量重疊時寫「看不出差異」。
+- 明顯的駕駛失誤（該攻擊沒攻擊、反擊用在無關緊要的咒語上）是駕駛問題，不是牌組問題，要分開講。
+
+篇幅約 1,500～2,500 字。"""
+
+# 每個 token 大約幾個字元（資料是中英混合、英文 log 為主，抓保守一點）
+CHARS_PER_TOKEN = 2.2
+OUTPUT_TOKENS = 4096
+
+
+class ReportError(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------- 設定
+
+
+def settings_path(root: Path) -> Path:
+    return root / "data" / "report-settings.json"
+
+
+def load_settings(root: Path) -> dict:
+    """{"profile": LLM 設定的 id 或 None, "prompt": 自訂 prompt 或 None（None＝用預設）}"""
+    try:
+        data = json.loads(settings_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    prompt = data.get("prompt")
+    return {"profile": data.get("profile") or None,
+            "prompt": prompt if isinstance(prompt, str) and prompt.strip() else None}
+
+
+def save_settings(root: Path, profile: str | None, prompt: str | None) -> dict:
+    prompt = (prompt or "").strip()
+    data = {"profile": profile or None,
+            # 跟預設一樣就存 None，之後預設 prompt 改進時會自動跟著更新
+            "prompt": None if not prompt or prompt == DEFAULT_PROMPT.strip() else prompt[:20000]}
+    p = settings_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+    return data
+
+
+# ---------------------------------------------------------------- 送給模型的資料
+
+
+def _deck_files(results: Path) -> list[Path]:
+    src = results / "analysis" / "source"  # 對打頁的回放轉出的牌表
+    return [*sorted(src.glob("deck*.dck")), *sorted((results / "decks").glob("*.dck"))]
+
+
+def _find_deck(results: Path, name: str) -> Deck | None:
+    for p in _deck_files(results):
+        try:
+            d = parse_deck(p)
+        except (OSError, ValueError):
+            continue
+        if d.name == name:
+            return d
+    return None
+
+
+def _card_text(cards: dict, name: str) -> str | None:
+    c = cards.get(name.lower())
+    if not c:
+        return None
+    faces = c.get("card_faces") or [c]
+    parts = []
+    for f in faces:
+        bits = [f.get("name", name), f.get("mana_cost") or "", f.get("type_line") or "", (f.get("oracle_text") or "").replace("\n", " ")]
+        parts.append(" ｜ ".join(b for b in bits if b))
+    return " // ".join(parts)
+
+
+def _deck_block(results: Path, deck_name: str, main: list[dict], cards: dict) -> str:
+    deck = _find_deck(results, deck_name)
+    side = [{"count": e.count, "name": e.name} for e in deck.sideboard] if deck else []
+    lines = [f"### {deck_name}", "主牌："]
+    lines += [f"- {e['count']} {e['name']}" for e in main]
+    if side:
+        lines.append("備牌：")
+        lines += [f"- {e['count']} {e['name']}" for e in side]
+    else:
+        lines.append("備牌：（沒有資料）")
+    texts = [t for t in (_card_text(cards, n) for n in dict.fromkeys(e["name"] for e in main + side)) if t]
+    if texts:
+        lines.append("卡牌內容：")
+        lines += [f"- {t}" for t in texts]
+    return "\n".join(lines)
+
+
+def build_input(results: Path, budget_chars: int, cards_cache: Path | None = None) -> tuple[str, list[str]]:
+    """組出送給模型的資料。回傳 (文字, 截斷或略過的說明)。"""
+    an = results / "analysis"
+    report = an / "report.md"
+    if not report.exists():
+        raise ReportError("這個結果還沒有基本數據分析（analysis/report.md）")
+    data = json.loads((an / "analysis.json").read_text(encoding="utf-8"))
+    try:
+        cards = json.loads(cards_cache.read_text(encoding="utf-8")) if cards_cache and cards_cache.exists() else {}
+    except (OSError, ValueError):
+        cards = {}
+    parts = ["# 統計報告（程式算的）", report.read_text(encoding="utf-8").strip(), "", "# 牌表與卡牌內容"]
+    for deck in data.get("decks", []):
+        parts.append(_deck_block(results, deck.get("deck", ""), deck.get("deck_list") or [], cards))
+    head = "\n\n".join(parts)
+    notes = []
+    if len(head) > budget_chars:
+        notes.append(f"統計和牌表就超過長度預算，只送出前 {budget_chars} 字")
+        return head[:budget_chars], notes
+    out = [head, "", "# 關鍵局的精簡紀錄", "（[我方] 是分析的牌組，[對手] 是對手；Turn N 是雙方合計的回合數）"]
+    used = len("\n\n".join(out))
+    # 輸局排前面；剩下的長度平均分給每一局，寧可每局都看到一部分，也不要只看到一局
+    files = sorted((an / "key-games").glob("*.txt"), key=lambda f: ("loss" not in f.stem, f.stem))
+    for i, f in enumerate(files):
+        text = f.read_text(encoding="utf-8").strip()
+        room = (budget_chars - used - 200) // (len(files) - i)
+        if room < 2000:
+            notes.append(f"長度不夠，略過關鍵局 {f.stem}")
+            continue
+        if len(text) > room:  # 留開頭（調度、前幾回合）和結尾（怎麼輸的），略過中間
+            head = text[:room // 2].rsplit("\n", 1)[0]
+            tail = text[-(room - len(head)):].split("\n", 1)[-1]
+            text = head + "\n…（中間略過）…\n" + tail
+            notes.append(f"關鍵局 {f.stem} 太長，只送出開頭和結尾共 {len(head) + len(tail)} 字")
+        out += ["", f"## {f.stem}", text]
+        used += len(text) + len(f.stem) + 10
+    return "\n".join(out), notes
+
+
+def budget_for(profile: dict) -> int:
+    if profile["backend"] == "claude":
+        return 300_000  # 約 12 萬 token，Claude 的 context 綽綽有餘
+    return int((num_ctx(profile) - OUTPUT_TOKENS - 1500) * CHARS_PER_TOKEN)
+
+
+def num_ctx(profile: dict) -> int:
+    # 報告的資料比打牌一步的 prompt 大很多，至少用 16384
+    return max(int(profile.get("num_ctx") or 16384), 16384)
+
+
+# ---------------------------------------------------------------- 呼叫模型
+
+
+def _ollama_think(profile: dict) -> bool | str | None:
+    from .pilot.settings import ollama_models
+
+    info = ollama_models(profile["ollama_host"])
+    m = next((x for x in info.get("models", []) if x["id"] == profile["model"]), None)
+    if not info.get("ok"):
+        raise ReportError(info.get("error") or "連不到 Ollama")
+    if m is None:
+        raise ReportError(f"Ollama 沒有模型 {profile['model']}（用 ollama pull {profile['model']} 下載）")
+    if not m.get("thinking"):
+        return None
+    if profile["model"].startswith("gpt-oss"):
+        return {"xhigh": "high", "max": "high"}.get(profile["effort"], profile["effort"])
+    return profile["effort"] != "low"
+
+
+def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None]) -> dict:
+    body = {"model": profile["model"], "stream": True,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "options": {"num_ctx": num_ctx(profile), "num_predict": OUTPUT_TOKENS * 2}}
+    think = _ollama_think(profile)
+    if think is not None:
+        body["think"] = think
+    req = urllib.request.Request(profile["ollama_host"].rstrip("/") + "/api/chat", data=json.dumps(body).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    text, thinking, usage = [], 0, {}
+    try:
+        # 逾時是「多久沒收到任何資料」，不是整份報告的時間
+        with urllib.request.urlopen(req, timeout=max(float(profile.get("timeout") or 300), 300)) as r:
+            for line in r:
+                if not line.strip():
+                    continue
+                msg = json.loads(line)
+                if msg.get("error"):
+                    raise ReportError(f"Ollama：{msg['error']}")
+                m = msg.get("message") or {}
+                if m.get("thinking"):
+                    thinking += len(m["thinking"])
+                    on_progress("".join(text), f"思考中…（{thinking} 字）")
+                if m.get("content"):
+                    text.append(m["content"])
+                    on_progress("".join(text), "撰寫中…")
+                if msg.get("done"):
+                    usage = {"input_tokens": msg.get("prompt_eval_count", 0), "output_tokens": msg.get("eval_count", 0)}
+    except urllib.error.HTTPError as e:
+        raise ReportError(f"Ollama 回應 {e.code}：{e.read().decode('utf-8', 'replace')[:300]}") from e
+    except urllib.error.URLError as e:
+        raise ReportError(f"連不到 Ollama（{profile['ollama_host']}）：{e.reason}") from e
+    finally:
+        try:  # 寫完就卸載模型，把顯示卡記憶體還回去
+            urllib.request.urlopen(urllib.request.Request(
+                profile["ollama_host"].rstrip("/") + "/api/generate",
+                data=json.dumps({"model": profile["model"], "keep_alive": 0}).encode("utf-8"),
+                headers={"Content-Type": "application/json"}), timeout=30).close()
+        except (urllib.error.URLError, OSError):
+            pass
+    return {"text": "".join(text), "usage": usage, "cost": 0.0}
+
+
+def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None]) -> dict:
+    import anthropic
+
+    from .pilot.backends import price
+
+    client = anthropic.Anthropic(timeout=max(float(profile.get("timeout") or 120), 600), max_retries=2)
+    text = []
+    try:
+        with client.messages.stream(model=profile["model"], max_tokens=16000, system=system,
+                                    messages=[{"role": "user", "content": user}],
+                                    output_config={"effort": profile.get("effort") or "medium"}) as s:
+            for chunk in s.text_stream:
+                text.append(chunk)
+                on_progress("".join(text), "撰寫中…")
+            final = s.get_final_message()
+    except anthropic.APIError as e:
+        raise ReportError(f"Claude API：{e}") from e
+    u = final.usage
+    usage = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
+             "cache_read_input_tokens": getattr(u, "cache_read_input_tokens", 0) or 0,
+             "cache_creation_input_tokens": getattr(u, "cache_creation_input_tokens", 0) or 0}
+    return {"text": "".join(text), "usage": usage, "cost": price(profile["model"], usage)}
+
+
+def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_cache: Path | None = None,
+             on_progress: Callable[[str, str], None] = lambda text, status: None) -> dict:
+    """產生 AI 分析報告，寫到 <結果>/analysis/ai-report.md。回傳 {path, text, seconds, usage, cost, notes}。"""
+    if profile["backend"] not in ("ollama", "claude"):
+        raise ReportError("Claude Code（skill）不能在網頁產生報告：請在 Claude Code 說「分析最新的對局結果」或輸入 /deck-analysis")
+    system = (prompt or "").strip() or DEFAULT_PROMPT
+    user, notes = build_input(results, budget_for(profile), cards_cache)
+    on_progress("", "送出資料，等模型回應…" + ("（第一次要把模型載入顯示卡）" if profile["backend"] == "ollama" else ""))
+    t0 = time.perf_counter()
+    run = _run_ollama if profile["backend"] == "ollama" else _run_claude
+    out = run(profile, system, user, on_progress)
+    seconds = time.perf_counter() - t0
+    text = out["text"].strip()
+    if not text:
+        raise ReportError("模型沒有寫出任何內容（可能是 context 不夠或輸出被截斷），可以換一個模型或調大 Context 長度再試")
+    meta = (f"<!-- mtgsim AI 分析報告｜{profile['name']}（{profile['model']}）｜"
+            f"{dt.datetime.now():%Y-%m-%d %H:%M}｜{seconds:.0f} 秒"
+            + (f"｜${out['cost']:.3f}" if out["cost"] else "") + " -->")
+    path = results / "analysis" / "ai-report.md"
+    path.write_text(meta + "\n\n" + text + "\n", encoding="utf-8")
+    return {"path": str(path), "text": text, "seconds": round(seconds, 1), "usage": out["usage"],
+            "cost": round(out["cost"], 4), "notes": notes, "model": profile["model"], "profile": profile["name"]}
+
+
+def read_report(results: Path) -> dict | None:
+    """讀 ai-report.md；開頭的註解行拆成 meta。"""
+    path = results / "analysis" / "ai-report.md"
+    if not path.exists():
+        return None
+    text = path.read_text(encoding="utf-8")
+    meta = ""
+    if text.startswith("<!--"):
+        end = text.find("-->")
+        if end > 0:
+            meta, text = text[4:end].strip(), text[end + 3:].lstrip()
+    return {"text": text, "meta": meta}

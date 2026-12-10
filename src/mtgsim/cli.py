@@ -244,6 +244,15 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
     if missing:
         print(f"注意：有 {missing} 局沒有拿到結果（逾時或 Forge 出錯），請看 logs/")
     print(f"結果：{out_dir}（summary.csv、summary.json、logs/）")
+    if not args.quiet:  # 打完自動跑基本數據分析（--quiet 沒有逐局紀錄，不能分析）
+        from .analyze import cached_analysis
+
+        try:
+            cached_analysis(out_dir, user_dir=env.user_dir, forge_dir=env.forge_dir,
+                            cards_cache=Path("data") / "cache" / "cards.json")
+            print(f"分析：{out_dir / 'analysis' / 'report.md'}（網頁「分析」頁也看得到）")
+        except (FileNotFoundError, ValueError) as e:
+            print(f"沒有產生分析：{e}")
     return 0
 
 # ---------------------------------------------------------------- analyze

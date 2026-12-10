@@ -940,6 +940,7 @@ $("#battle-start").addEventListener("click", async () => {
   $("#battle-msg").classList.remove("muted");
   $("#battle-msg").textContent = "送出中…";
   $("#battle-view").hidden = true;
+  $("#battle-analysis").hidden = true;
   battleOutput = [];
   renderBattleOutput();
   $("#battle-bar").style.width = "0%";
@@ -975,6 +976,7 @@ async function resumeBattle() {
   $("#battle-msg").classList.remove("muted");
   $("#battle-msg").textContent = "接回進行中的對打…";
   $("#battle-view").hidden = true;
+  $("#battle-analysis").hidden = true;
   battleOutput = [];
   try {
     await followBattle(await api(`/api/jobs/${running[0].id}`));
@@ -1010,6 +1012,9 @@ async function followBattle(job) {
     if (job.status === "done" && job.run_id) {
       lastRun = job.run_id;
       $("#battle-view").hidden = false;
+      // 打完伺服器已經自動跑好基本數據分析
+      $("#battle-analysis").hidden = job.analysis !== "ready";
+      if (job.analysis && job.analysis !== "ready") $("#battle-msg").textContent += `　（${job.analysis}）`;
     }
   } catch (e) {
     $("#battle-msg").textContent = "失敗：" + e.message;
@@ -1019,6 +1024,13 @@ async function followBattle(job) {
     battleJob = null;
   }
 }
+
+$("#battle-analysis").addEventListener("click", () => {
+  // 分析頁讀選單時，沒有選中的結果就用 mtgsim.anaRun
+  store("mtgsim.anaRun", lastRun);
+  $("#ana-run").replaceChildren();
+  document.querySelector('.tabs button[data-tab="analysis"]').click();
+});
 
 $("#battle-view").addEventListener("click", async () => {
   showTab("replay");

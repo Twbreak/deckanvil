@@ -237,8 +237,8 @@ uv run mtgsim analyze results/forge-20261210-211013
 
 - 「關鍵局與對局列表」的每一局都有「回放」按鈕，會切到「回放」頁打開那一局。對局列表可以篩選，例如只看「卡地」的輸局。
 - 分析結果存在該結果資料夾的 `analysis/`；log 沒有變動就直接讀，不會重算。要強制重算就按「重新分析」。
-- 資料夾裡有 `analysis/claude-report.md` 的話，也會顯示在頁面最下方。
-- 目前只支援 `forge-sim` 的結果（`results/forge-*`）。「對打」頁錄製的 `results/replay-*` 還不能分析。
+- 「對打」頁打完、`mtgsim forge-sim` 跑完都會自動跑基本數據分析，不用手動按；對打頁完成後會出現「看分析」按鈕。
+- 頁面最下方是「AI 分析報告」，要手動按（見下面「讓 AI 寫分析報告」）。資料夾裡有 `analysis/claude-report.md` 的話也會一起顯示。
 
 ### 報告內容
 
@@ -257,7 +257,15 @@ uv run mtgsim analyze results/forge-20261210-211013
 - Forge 讓上一局的輸家選先手，先後手勝率有選擇偏誤。
 - 和對打勝率一樣，結果反映的是「牌組＋Forge AI 的駕駛能力」。
 
-### 讓 Claude 寫分析報告
+### 讓 AI 寫分析報告
+
+基本數據分析是程式算的；把統計「詮釋」成輸贏原因、每張牌的評價和換牌建議，交給 LLM：
+
+- **網頁**：「分析」頁最下方的「AI 分析報告」選一組 LLM（跟「LLM 設定」頁共用，可以用本機 Ollama 模型或 Claude API），按「產生 AI 報告」。報告存成該結果的 `analysis/ai-report.md`，寫作過程會即時顯示。
+- **預設 prompt**：已經內建一份（結論、勝率與信心、怎麼贏怎麼輸、每張牌評價、換牌建議、怎麼驗證、限制，以及解讀陷阱）。展開「Prompt」可以修改，改過的版本會存在 `data/report-settings.json`，按「還原預設 prompt」回到內建版本。統計報告、雙方牌表與卡牌內容、關鍵局紀錄會自動接在 prompt 後面。
+- **本機模型的長度限制**：Context 至少用 16K。放不下時關鍵局只送開頭和結尾，頁面會說明截斷了哪些；想讓模型看更多就到「LLM 設定」調大 Context 長度（需要更多顯示卡記憶體）。Claude API 不會截斷，但會計費。
+
+#### 用 Claude Code 寫
 
 專案附了一個 Claude Code skill（`.claude/skills/deck-analysis/`）。在 Claude Code 裡說「分析最新的對局結果」或輸入 `/deck-analysis`，Claude 會跑 `mtgsim analyze`、讀統計和關鍵局，寫出 `analysis/claude-report.md`，內容包括輸贏原因、每張牌的評價、換牌建議和驗證用的 `forge-sim` 指令。不需要 API key。寫好的報告也會出現在網頁「分析」頁的最下方。
 
