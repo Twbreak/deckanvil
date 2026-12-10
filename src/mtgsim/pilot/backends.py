@@ -263,7 +263,11 @@ def make_backend(name: str, model: str | None, effort: str, keep_prompts: bool =
         return ForgeBackend(keep_prompts=keep_prompts)
     if name == "claude":
         return ClaudeBackend(model=model or "claude-sonnet-5-5", effort=effort, keep_prompts=keep_prompts)
+    if name == "skill":
+        from .skillqueue import SkillBackend
+
+        return SkillBackend(keep_prompts=keep_prompts)
     if name == "ollama":
         return OllamaBackend(model=model or "gemma4:26b", effort=effort, host=ollama_host,
                              keep_prompts=keep_prompts)
-    raise ValueError(f"不認得的後端：{name}（目前有 forge、claude、ollama）")
+    raise ValueError(f"不認得的後端：{name}（目前有 forge、claude、ollama、skill）")

@@ -31,6 +31,11 @@
         <select id="run-select"></select>
       </label>
       <div id="run-summary" class="muted small"></div>
+      <div class="export-tools" title="下載一份 Markdown：分析指示、雙方牌表、勝負表、每回合的手牌／戰場／動作，有 LLM 駕駛時含每個決策的理由。可以上傳或貼到任何 AI（ChatGPT、Gemini、claude.ai…）請它分析。">
+        <span class="muted small">匯出分析檔</span>
+        <button id="export-run" class="small-btn">整批</button>
+        <button id="export-game" class="small-btn" disabled>這一局</button>
+      </div>
       <ol id="game-list" class="game-list"></ol>
     </aside>
 
@@ -121,15 +126,17 @@
           <div class="row-buttons">
             <button id="pilot-add-ollama" class="small-btn">＋ 本機模型</button>
             <button id="pilot-add-claude" class="small-btn">＋ Claude API</button>
+            <button id="pilot-add-skill" class="small-btn" title="選用：由 Claude Code 用 mtg-pilot skill 親自答題，不用 API key，需要另外開著 Claude Code">＋ Claude Code（skill）</button>
           </div>
         </aside>
         <form id="pilot-form" class="pilot-form" autocomplete="off">
           <label class="field">名稱 <input id="pf-name" required maxlength="60"></label>
           <label class="field">後端
-            <select id="pf-backend"><option value="ollama">本機模型（Ollama，免費）</option><option value="claude">Claude API（按用量計費）</option></select>
+            <select id="pf-backend"><option value="ollama">本機模型（Ollama，免費）</option><option value="claude">Claude API（按用量計費）</option><option value="skill">Claude Code（skill，選用）</option></select>
           </label>
-          <label class="field">模型 <select id="pf-model"></select></label>
-          <label class="field" title="思考越多越慢、越貴，通常也打得越好。Ollama：gpt-oss 分 low／medium／high，其他模型只有開（medium 以上）或關（low）">思考強度
+          <label class="field not-skill">模型 <select id="pf-model"></select></label>
+          <p class="skill-only wide muted small">skill 模式：開始對打後，到 Claude Code（在這個專案資料夾）說「用 mtg-pilot skill 駕駛」，Claude 會用 <code>mtgsim pilot-wait</code>／<code>pilot-answer</code> 一題一題回答。沒有人答題時，每題逾時後交給 Forge AI。用的是 Claude Code 的額度，不需要 API key。</p>
+          <label class="field not-skill" title="思考越多越慢、越貴，通常也打得越好。Ollama：gpt-oss 分 low／medium／high，其他模型只有開（medium 以上）或關（low）">思考強度
             <select id="pf-effort"></select>
           </label>
           <label class="field ollama-only" title="Ollama 伺服器位址，本機是 http://127.0.0.1:11434">Ollama 位址 <input id="pf-host"></label>

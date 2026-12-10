@@ -347,3 +347,10 @@ uv run mtgsim pilot decks/a.txt gauntlet/b.txt --pilot human      # 在終端機
 
 雙方都是 LLM 時，每個座位各有一個後端實例（各自的筆記和已知牌），bridge 依決策請求裡的 `seat` 轉給對應的後端。
 
+## 15. skill 模式與匯出分析檔
+
+- **skill 模式（選用）**：`SkillBackend`（`src/mtgsim/pilot/skillqueue.py`）把每個決策寫成 `data/pilot-queue/pending/<id>.json`，等 `answers/<id>.json`。Claude Code 用 `.claude/skills/mtg-pilot` 的流程反覆執行 `mtgsim pilot-wait`（印出題目，每局第一題附系統說明和牌表）與 `mtgsim pilot-answer <id> '<JSON>'`。`pilot-answer` 會檢查欄位齊全；引擎拒絕時下一題是同一決策的 `-a2`，附拒絕原因。沒人答題時每題逾時（預設 600 秒）交給 Forge AI。對局結束時 `state.json` 變成 `done`，`pilot-wait` 回傳 exit code 3。
+  - 優點：不需要 API key 或顯示卡，用 Claude Code 自己的額度。缺點：一定要開著 Claude Code 答題，一局約 60 題，每題要一次工具往返。
+  - 2026-12-11 實測：調度、放牌庫底、主要動作、故意答非法 id 後收到拒絕並重問，流程都正常。
+- **匯出分析檔**：`src/mtgsim/export.py` 用 viewer 的 `load_replay` 讀回放（錄製器或文字 log 都可以），輸出 Markdown：分析指示 → 牌表 → 勝負表 → LLM 統計 → 每局逐回合（回合開始列生命、雙方手牌、戰場；略過 PHASE／MANA；牌的實體編號和觸發的附加資訊去掉；玩家名換成「我方／對手」），LLM 決策依 `log_index` 插在對應的 log 前。網頁 `GET /api/export/{run}?game=…`，CLI `mtgsim export`。一局約 1–2 萬字。
+

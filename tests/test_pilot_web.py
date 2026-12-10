@@ -118,3 +118,75 @@ def test_bridge_routes_by_seat(tmp_path):
     lines = [json.loads(x) for x in (tmp_path / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [r["seat"] for r in lines] == [0, 1, 0]
     assert lines[0]["choice"] == "Monastery Swiftspear"
+
+
+def test_export_markdown_with_decisions(tmp_path):
+    import gzip
+
+    from mtgsim.export import export_markdown
+
+    run = tmp_path / "replay-x"
+    (run / "games").mkdir(parents=True)
+    players = [{"seat": 0, "name": "Pilot(1)-Red", "deck": "Red"}, {"seat": 1, "name": "Ai(2)-Blue", "deck": "Blue"}]
+
+    def state(turn, active):
+        return {"turn": turn, "active": active, "players": [
+            {"seat": 0, "life": 20, "zones": {"hand": [{"name": "Shock"}], "battlefield": [{"name": "Mountain"}]}},
+            {"seat": 1, "life": 18, "zones": {"hand": [], "battlefield": []}}]}
+
+    steps = [
+        {"i": 0, "kind": "TURN", "text": "Turn 1 (Pilot(1)-Red)", "state": state(1, 0)},
+        {"i": 1, "kind": "PHASE", "text": "phase", "state": state(1, 0)},
+        {"i": 2, "kind": "LAND", "text": "Pilot(1)-Red played Mountain (33)", "state": state(1, 0)},
+    ]
+    replay = {"schema": "mtgsim-replay/1", "players": players, "result": {"winner": 1, "turns": 1}, "steps": steps}
+    with gzip.open(run / "games" / "game-000.json.gz", "wt", encoding="utf-8") as f:
+        json.dump(replay, f)
+    (run / "run.json").write_text(json.dumps({
+        "deck": "Red", "opponent": "Blue", "seed": 3, "pilots": {"0": "本機 gemma", "1": "Forge AI"},
+        "games": [{"index": 0, "file": "game-000.json.gz", "winner": 1, "turns": 1, "ms": 1, "steps": 3}]}),
+        encoding="utf-8")
+    (run / "decisions.jsonl").write_text(json.dumps({
+        "game": 0, "seat": 0, "log_index": 2, "kind": "priority", "turn": 1, "choice": "Mountain",
+        "reason": "先上地", "status": "ok"}, ensure_ascii=False) + "\n", encoding="utf-8")
+    name, text = export_markdown(tmp_path, "replay-x", type_of=lambda n: "Basic Land" if n == "Mountain" else None)
+    assert name == "mtgsim-replay-x.md"
+    assert "LLM 決策" in text and "我方：Red（駕駛：本機 gemma）" in text
+    assert "- ▶ **我方 LLM 決策（動作）**：Mountain｜理由：先上地\n- 我方 played Mountain" in text
+    assert "phase" not in text and "(33)" not in text
+    assert "我方手牌 1 張：Shock" in text and "戰場：我方 1 地；對手 空" in text
+
+
+def test_skill_queue_roundtrip(tmp_path):
+    import threading
+
+    from mtgsim.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
+    from mtgsim.pilot.skillqueue import SkillBackend, submit_answer, wait_request
+
+    q = tmp_path / "q"
+    be = SkillBackend(queue=q, timeout=10)
+    be.start_game(SAMPLE_HELLO)
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("d", be.decide(SAMPLE_REQUEST)))
+    t.start()
+    code, text = wait_request(q, timeout=5)
+    assert code == 0 and "對局說明" in text and "Lightning Strike" in text
+    rid = text.split("pilot-answer ")[-1].split()[0]
+    with pytest.raises(ValueError):
+        submit_answer(rid, '{"reason": "x"}', q)  # 缺 action
+    submit_answer(rid, '{"reason":"打臉","notes":"n","action":"a1","targets":[["p1"]]}', q)
+    t.join(5)
+    d = out["d"]
+    assert d.answer == {"action": "a1", "targets": [["p1"]]} and d.reason == "打臉" and d.error is None
+    be.close()
+    assert wait_request(q, timeout=2)[0] == 3
+
+
+def test_skill_backend_timeout_delegates(tmp_path):
+    from mtgsim.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
+    from mtgsim.pilot.skillqueue import SkillBackend
+
+    be = SkillBackend(queue=tmp_path / "q", timeout=0.5)
+    be.start_game(SAMPLE_HELLO)
+    d = be.decide(SAMPLE_REQUEST)
+    assert d.answer.get("delegate") and d.error

@@ -14,8 +14,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,7 @@ from ..cards import forge_name
 from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
 from ..scryfall import API, CardDB, CardNotFound, norm
+from ..export import export_markdown
 from ..pilot import settings as pilot_settings
 from . import recorder
 from .runs import list_runs, load_replay
@@ -292,6 +293,16 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     def runs() -> list[dict]:
         return list_runs(results)
 
+    @app.get("/api/export/{run}")
+    def export(run: str, game: list[str] | None = Query(None)) -> Response:
+        try:
+            name, text = export_markdown(results, run, games=game, type_of=type_of)
+        except FileNotFoundError:
+            raise HTTPException(404, "找不到這個結果") from None
+        quoted = urllib.parse.quote(name)
+        return Response(text, media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
+
     @app.get("/api/replay/{run}/{game}")
     def replay(run: str, game: str) -> dict:
         try:
@@ -395,7 +406,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 if llm_seats:
                     job.message = "載入 LLM 設定…"
                     for s in llm_seats:
-                        agents[s] = pilot_settings.make_backend(pilot_settings.find_profile(root, pilot_ids[s]))
+                        agents[s] = pilot_settings.make_backend(pilot_settings.find_profile(root, pilot_ids[s]), root=root)
                     job.message = "Forge 啟動中（載入卡牌資料約需 10 秒）…"
                 run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=job.seed,
                                             on_game=on_game, on_output=on_output,

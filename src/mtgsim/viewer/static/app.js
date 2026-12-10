@@ -187,10 +187,27 @@ function renderRun() {
   );
 }
 
+function downloadExport(runId, gameId = null) {
+  const q = gameId ? `?game=${encodeURIComponent(gameId)}` : "";
+  const a = el("a", { href: `/api/export/${encodeURIComponent(runId)}${q}`, download: "" });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+$("#export-run").addEventListener("click", () => {
+  const runId = $("#run-select").value;
+  if (runId) downloadExport(runId);
+});
+$("#export-game").addEventListener("click", () => {
+  if (current) downloadExport(current.run, current.game);
+});
+
 async function openGame(runId, gameId) {
   stop();
   const run = runs.find((r) => r.id === runId);
   current = { run: runId, game: gameId, number: (run?.games.findIndex((g) => g.id === gameId) ?? -1) + 1 };
+  $("#export-game").disabled = false;
   document.querySelectorAll(".game").forEach((li) => li.classList.toggle("active", li.dataset.id === gameId));
   $("#board").replaceChildren(el("p", { class: "empty", text: "讀取中…" }));
   try {
@@ -834,11 +851,13 @@ function updatePilotNote() {
   if (!llm.length) return;
   const profs = llm.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
   const claude = profs.some((p) => p.backend === "claude");
+  const skill = profs.some((p) => p.backend === "skill");
   const ollamaBoth = profs.length === 2 && profs.every((p) => p.backend === "ollama");
   note.textContent =
     "LLM 駕駛一局大約 10～20 分鐘（每次決策幾秒到一分鐘），一次最多 10 局，可以隨時按「停止」。" +
     (claude ? "Claude API 按用量計費，Sonnet 5.5 一局約 $1。" : "") +
-    (ollamaBoth ? "兩邊都用同一台電腦的 Ollama，會輪流使用顯示卡，速度再慢一倍。" : "");
+    (ollamaBoth ? "兩邊都用同一台電腦的 Ollama，會輪流使用顯示卡，速度再慢一倍。" : "") +
+    (skill ? "skill 模式：按「開始對打」後，到 Claude Code（這個專案資料夾）說「用 mtg-pilot skill 駕駛」，它才會開始答題；沒人答的題目逾時後交給 Forge AI。" : "");
 }
 
 ["#battle-mine-pilot", "#battle-opp-pilot"].forEach((id) => $(id).addEventListener("change", updatePilotNote));
@@ -1012,7 +1031,7 @@ function renderPilotList() {
           "button",
           { type: "button", "aria-current": p.id === pilotCurrent ? "true" : "false", onclick: () => selectPilot(p.id) },
           p.name,
-          el("span", { class: "sub", text: `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model}・${p.effort}` }),
+          el("span", { class: "sub", text: p.backend === "skill" ? "Claude Code・skill 模式" : `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model}・${p.effort}` }),
         ),
       ),
     ),
@@ -1033,7 +1052,9 @@ function currentPilot() {
 
 function modelOptions(backend, selected) {
   const opts = [];
-  if (backend === "claude") {
+  if (backend === "skill") {
+    opts.push(el("option", { value: "claude-code", text: "Claude Code（目前開著的那個）" }));
+  } else if (backend === "claude") {
     for (const m of pilotCatalog?.claude.models || []) opts.push(el("option", { value: m.id, text: m.label }));
   } else {
     for (const m of pilotCatalog?.ollama.models || []) {
@@ -1063,6 +1084,7 @@ function fillPilotForm() {
   $("#pf-timeout").value = p.timeout;
   $("#pf-instructions").value = p.instructions || "";
   form.classList.toggle("is-claude", p.backend === "claude");
+  form.classList.toggle("is-skill", p.backend === "skill");
 }
 
 function readPilotForm() {
@@ -1083,9 +1105,9 @@ function readPilotForm() {
 $("#pf-backend").addEventListener("change", () => {
   const p = currentPilot();
   readPilotForm();
-  const first = $("#pf-backend").value === "claude" ? "claude-sonnet-5-5" : pilotCatalog?.ollama.models[0]?.id || "";
-  p.model = first;
-  p.timeout = p.backend === "claude" ? 120 : 300;
+  const b = $("#pf-backend").value;
+  p.model = b === "claude" ? "claude-sonnet-5-5" : b === "skill" ? "claude-code" : pilotCatalog?.ollama.models[0]?.id || "";
+  p.timeout = { claude: 120, ollama: 300, skill: 600 }[b];
   fillPilotForm();
 });
 
@@ -1099,7 +1121,9 @@ function addPilot(backend) {
   readPilotForm();
   const base = backend === "claude"
     ? { name: "Claude Sonnet 5.5", model: "claude-sonnet-5-5", timeout: 120 }
-    : { name: `本機 ${pilotCatalog?.ollama.models[0]?.id || "模型"}`, model: pilotCatalog?.ollama.models[0]?.id || "", timeout: 300 };
+    : backend === "skill"
+      ? { name: "Claude Code（skill）", model: "claude-code", timeout: 600 }
+      : { name: `本機 ${pilotCatalog?.ollama.models[0]?.id || "模型"}`, model: pilotCatalog?.ollama.models[0]?.id || "", timeout: 300 };
   let name = base.name;
   for (let i = 2; pilotEdit.some((p) => p.name === name); i++) name = `${base.name} (${i})`;
   const p = { id: Math.random().toString(36).slice(2, 10), backend, effort: "medium", num_ctx: 16384, ollama_host: "http://127.0.0.1:11434", instructions: "", ...base, name };
@@ -1112,6 +1136,7 @@ function addPilot(backend) {
 
 $("#pilot-add-ollama").addEventListener("click", () => addPilot("ollama"));
 $("#pilot-add-claude").addEventListener("click", () => addPilot("claude"));
+$("#pilot-add-skill").addEventListener("click", () => addPilot("skill"));
 
 async function savePilots() {
   readPilotForm();

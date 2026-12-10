@@ -283,3 +283,7 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .test-result pre { white-space: pre-wrap; font-size: 12px; max-height: 300px; overflow: auto; }
 @media (max-width: 760px) { .pilot-layout { grid-template-columns: 1fr; } }
 .form-grid.two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.export-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.pilot-form .skill-only { display: none; }
+.pilot-form.is-skill .skill-only { display: block; }
+.pilot-form.is-skill .not-skill, .pilot-form.is-skill .ollama-only { display: none; }

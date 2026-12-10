@@ -324,6 +324,39 @@ def cmd_pilot(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pilot_wait(args: argparse.Namespace) -> int:
+    from .pilot.skillqueue import wait_request
+
+    code, text = wait_request(args.queue, timeout=args.timeout, full=args.full)
+    print(text)
+    return code
+
+
+def cmd_pilot_answer(args: argparse.Namespace) -> int:
+    from .pilot.skillqueue import submit_answer
+
+    raw = sys.stdin.read() if args.answer == "-" else args.answer
+    try:
+        print(submit_answer(args.id, raw, args.queue))
+    except ValueError as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    from .export import export_markdown
+
+    results = args.run.parent if args.run.parent != Path("") else Path("results")
+    db = CardDB()
+    name, text = export_markdown(results, args.run.name, games=args.game or None, max_games=args.max_games,
+                                 type_of=lambda n: db.get(n).get("type_line") if n in db else None)
+    out = args.output or (args.run.parent / args.run.name / name if args.run.parent != Path("") else results / args.run.name / name)
+    out.write_text(text, encoding="utf-8")
+    print(f"分析檔：{out}（{len(text):,} 字），可以上傳或貼到任何 AI 請它分析")
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -370,11 +403,29 @@ def build_parser() -> argparse.ArgumentParser:
     forge_args(f)
     f.set_defaults(func=cmd_forge_sim)
 
+    pw = sub.add_parser("pilot-wait", help="skill 模式：等下一個要 agent 回答的決策並印出題目（給 Claude Code 用）")
+    pw.add_argument("--queue", type=Path, default=Path("data") / "pilot-queue", help="佇列資料夾（預設 data/pilot-queue）")
+    pw.add_argument("--timeout", type=float, default=600, help="最多等幾秒（預設 600）")
+    pw.add_argument("--full", action="store_true", help="再顯示一次對局說明和牌表")
+    pw.set_defaults(func=cmd_pilot_wait)
+    pa = sub.add_parser("pilot-answer", help="skill 模式：送出決策答案（JSON；給 - 代表從標準輸入讀）")
+    pa.add_argument("id")
+    pa.add_argument("answer")
+    pa.add_argument("--queue", type=Path, default=Path("data") / "pilot-queue")
+    pa.set_defaults(func=cmd_pilot_answer)
+
+    ex = sub.add_parser("export", help="把一批對局匯出成給 AI 分析的 Markdown（含牌表、逐回合紀錄、LLM 決策理由）")
+    ex.add_argument("run", type=Path, help="結果資料夾，例如 results/replay-20261211-000126-xxxx 或 results/forge-…")
+    ex.add_argument("--game", action="append", help="只匯出指定的局（例如 game-000，可重複）")
+    ex.add_argument("--max-games", type=int, default=10, help="沒指定時最多附幾局細節，優先附輸掉的局（預設 10）")
+    ex.add_argument("-o", "--output", type=Path, help="輸出檔（預設放在結果資料夾裡）")
+    ex.set_defaults(func=cmd_export)
+
     pl = sub.add_parser("pilot", help="讓 LLM 駕駛一方，對 Forge AI 打（原型，見 docs/agent-pilot.md）")
     pl.add_argument("deck", type=Path, help="LLM 駕駛的牌組")
     pl.add_argument("opponent", type=Path, help="Forge AI 駕駛的對手牌組")
-    pl.add_argument("--pilot", choices=["claude", "ollama", "forge"], default="claude",
-                    help="決策後端：claude（Claude API）、ollama（本機模型）或 forge（全部交給 Forge AI，測流程用）")
+    pl.add_argument("--pilot", choices=["claude", "ollama", "skill", "forge"], default="claude",
+                    help="決策後端：claude（Claude API）、ollama（本機模型）、skill（Claude Code 用 mtg-pilot skill 答題）或 forge（全部交給 Forge AI，測流程用）")
     pl.add_argument("--model", help="模型名稱（claude 預設 claude-sonnet-5-5，ollama 預設 gemma4:26b）")
     pl.add_argument("--ollama-host", default="http://127.0.0.1:11434", help="Ollama 位址（預設本機 11434）")
     pl.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default="medium",

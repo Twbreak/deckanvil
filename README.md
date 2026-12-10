@@ -265,7 +265,19 @@ uv run mtgsim pilot decks/example-mono-red.txt gauntlet/example-azorius-control.
 
 網頁 viewer 也可以用：對打頁每一方都能選「Forge AI」或一組 LLM 設定（兩邊都選就是 LLM 對 LLM），LLM 設定在「LLM 設定」分頁新增、調整和測試，存在 `data/pilot-settings.json`。
 
+**Claude Code 駕駛（skill 模式，選用）**：不用 API key，也不用顯示卡，由開著的 Claude Code 親自答題。網頁的「LLM 設定」新增「Claude Code（skill）」，或 CLI 用 `--pilot skill`，開局後在 Claude Code 說「用 mtg-pilot skill 駕駛」。題目和答案透過 `data/pilot-queue/` 的檔案交換（`mtgsim pilot-wait`／`mtgsim pilot-answer`），沒人答的題目逾時後交給 Forge AI。
+
 Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第一次執行會用 `javac` 編譯 `tools/agent-pilot/`。結果寫到 `results/pilot-*/`：`decisions.jsonl`（每次決策的選擇與理由）、`game-*.log`、`summary.json`。
+
+## 匯出分析檔（給任何 AI 分析）
+
+回放頁左邊的「匯出分析檔」可以下載整批或單局的 Markdown：開頭是給 AI 的分析指示，接著是雙方牌表、勝負表、每回合雙方的生命／手牌／戰場和動作，有 LLM 駕駛時含每個決策的選擇與理由。上傳或貼到 ChatGPT、Gemini、claude.ai 等任何 AI 就能請它分析，不需要 Claude Code。命令列：
+
+```powershell
+uv run mtgsim export results/replay-20261211-000214-23331f92
+```
+
+局數多時預設只附 10 局細節（優先附輸掉的局），可以用 `--game game-003` 指定或 `--max-games` 調整。`forge-*`（文字 log）也能匯出，但看不到手牌。
 
 ## 專案結構
 
@@ -279,7 +291,8 @@ src/mtgsim/
   forge.py      執行 Forge sim 模式並解析結果
   forgelog.py   逐局解析 Forge 完整對局紀錄
   analyze.py    對局分析：統計與報告
-  pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／forge）
+  pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／skill／forge）、網頁設定
+  export.py     匯出給 AI 分析的 Markdown
   cli.py        命令列
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
 tools/agent-pilot/  LLM 駕駛的 Java 控制器（Forge PlayerController）
@@ -288,5 +301,5 @@ gauntlet/       對手牌組
 tests/          uv run pytest
 tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
-.claude/skills/ Claude Code skill（deck-analysis：寫分析報告）
+.claude/skills/ Claude Code skill（deck-analysis：寫分析報告；mtg-pilot：skill 模式駕駛）
 ```
