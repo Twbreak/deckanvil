@@ -76,6 +76,7 @@ function showSettings(sub) {
     Translate.availability().then(() => renderTrStatus());
   }
   if (sub === "cache") loadCaches();
+  if (sub === "battle") renderBulkSettings();
 }
 document.querySelectorAll(".subtabs button").forEach((b) => b.addEventListener("click", () => showSettings(b.dataset.sub)));
 
@@ -2169,19 +2170,94 @@ $("#bt-swap").addEventListener("click", () => {
   updatePilotNote();
 });
 
-// ---------- 局數：常用的幾個按鈕＋自訂欄位；LLM 駕駛最多 10 局
+// ---------- 設定 → 對打：大量對局（進階）。存在這個瀏覽器；伺服器照送來的 bulk／parallel 檢查上限
+
+const MAX_PARALLEL = 8; // 跟 sysinfo.MAX_PARALLEL 一樣
+const MIN_GAMES_PER_PROCESS = 10; // 跟 recorder.MIN_GAMES_PER_PROCESS 一樣
+const bulkOn = () => store("deckanvil.bulk") === "1";
+function parallelSetting() {
+  const n = Number(store("deckanvil.parallel"));
+  return Number.isInteger(n) && n >= 1 && n <= MAX_PARALLEL ? n : 3;
+}
+// 實際會開幾個 Forge：每個至少分到 10 局（見 recorder.split_games）
+const forgeProcesses = (games) => (bulkOn() ? Math.max(1, Math.min(parallelSetting(), Math.floor(games / MIN_GAMES_PER_PROCESS))) : 1);
+
+function renderBulkSettings() {
+  const on = bulkOn();
+  $("#opt-bulk").checked = on;
+  const sel = $("#opt-parallel");
+  if (!sel.options.length) {
+    sel.replaceChildren(...Array.from({ length: MAX_PARALLEL }, (_, i) => el("option", { value: String(i + 1), text: `${i + 1} 個` })));
+  }
+  sel.value = String(parallelSetting());
+  sel.disabled = $("#sys-detect").disabled = !on;
+  $("#bulk-opts").classList.toggle("off", !on);
+}
+
+$("#opt-bulk").addEventListener("change", (e) => {
+  store("deckanvil.bulk", e.currentTarget.checked ? "1" : "0");
+  renderBulkSettings();
+  updatePilotNote();
+});
+$("#opt-parallel").addEventListener("change", (e) => {
+  store("deckanvil.parallel", e.currentTarget.value);
+  syncGames();
+});
+// 讀電腦配置前先問：按「同意並讀取」才呼叫 API
+$("#sys-detect").addEventListener("click", () => {
+  $("#sys-consent").showModal();
+  $("#sysc-cancel").focus();
+});
+$("#sysc-cancel").addEventListener("click", () => $("#sys-consent").close());
+$("#sysc-ok").addEventListener("click", async () => {
+  $("#sys-consent").close();
+  const box = $("#sys-result");
+  box.hidden = false;
+  box.classList.remove("err");
+  box.textContent = "讀取中…";
+  try {
+    const r = await api("/api/system/resources");
+    store("deckanvil.parallel", String(r.recommended));
+    renderBulkSettings();
+    syncGames();
+    const gb = (b) => (b === null || b === undefined ? "讀不到" : `${(b / 2 ** 30).toFixed(1)} GB`);
+    box.replaceChildren(
+      el("b", { text: `已設定成同時跑 ${r.recommended} 個 Forge` }),
+      el("div", { class: "muted", text: `CPU ${r.cpus} 個邏輯處理器・記憶體 ${gb(r.memory_total)}（目前可用 ${gb(r.memory_available)}）・每個 Forge 最多用 ${gb(r.forge_xmx)}` }),
+      el("ul", {}, ...r.reasons.map((t) => el("li", { text: t }))),
+      el("div", { class: "muted", text: "可用記憶體會隨開著的程式變動：要邊跑邊做別的事，可以自己再調低。" }),
+    );
+  } catch (e) {
+    box.classList.add("err");
+    box.textContent = "讀取失敗：" + e.message;
+  }
+});
+renderBulkSettings();
+
+// ---------- 局數：常用的幾個按鈕＋自訂欄位；最多 50 局，打開大量對局 1000 局；LLM 駕駛最多 10 局
 
 function syncGames() {
   const input = $("#battle-games");
   const n = Number(input.value);
+  const max = Number(input.max);
   for (const b of document.querySelectorAll(".bt-chips button")) {
     const g = Number(b.dataset.games);
     b.setAttribute("aria-pressed", String(g === n));
-    b.disabled = g > Number(input.max);
+    b.disabled = g > max;
+    b.hidden = g > 50 && g > max; // 100／500／1000 只在大量對局時出現
   }
   const llm = [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].some((v) => v && v !== "forge");
   const k = Math.max(1, n || 0);
-  $("#bt-estimate").textContent = llm ? `${k} 局，預估 ${k * 10}～${k * 20} 分鐘` : `${k} 局，Forge AI 每局約 1～3 秒`;
+  let text = `${k} 局，Forge AI 每局約 1～3 秒`;
+  if (llm) text = `${k} 局，預估 ${k * 10}～${k * 20} 分鐘`;
+  else if (k > 20) {
+    // 每局 1～3 秒，加上每個 Forge 載入卡牌資料的時間
+    const procs = forgeProcesses(k);
+    const lo = Math.max(1, Math.round((k / procs + 15) / 60));
+    const hi = Math.max(lo, Math.ceil((k * 3 / procs + 20) / 60));
+    text = `${k} 局，預估 ${lo === hi ? lo : `${lo}～${hi}`} 分鐘` + (procs > 1 ? `（同時跑 ${procs} 個 Forge）` : "");
+  }
+  $("#bt-estimate").textContent = text;
 }
 
 for (const b of document.querySelectorAll(".bt-chips button")) {
@@ -2215,7 +2291,8 @@ function updatePilotNote() {
   const llm = [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].filter((v) => v && v !== "forge");
   const note = $("#battle-pilot-note");
   const games = $("#battle-games");
-  games.max = llm.length ? 10 : 50;
+  games.max = llm.length ? 10 : bulkOn() ? 1000 : 50;
+  if (Number(games.value) > Number(games.max)) games.value = games.max;
   if (llm.length && Number(games.value) > 3 && !games.dataset.touched) games.value = 1;
   syncGames();
   if (!llm.length) {
@@ -2322,7 +2399,8 @@ $("#battle-start").addEventListener("click", async () => {
     store("deckanvil.oppPilot", opp_pilot);
     job = await api("/api/battles", {
       method: "POST",
-      body: { mine, opponent, games, seed: seedText ? Number(seedText) : null, mine_pilot, opp_pilot },
+      body: { mine, opponent, games, seed: seedText ? Number(seedText) : null, mine_pilot, opp_pilot,
+              bulk: bulkOn(), parallel: parallelSetting() },
     });
   } catch (e) {
     $("#battle-msg").textContent = "失敗：" + e.message;

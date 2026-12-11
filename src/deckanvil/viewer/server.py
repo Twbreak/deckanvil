@@ -35,7 +35,7 @@ from ..export import export_markdown
 from ..fileio import write_atomic
 from .. import report as ai_report
 from ..pilot import settings as pilot_settings
-from . import caches, recorder
+from . import caches, recorder, sysinfo
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, describe_cover
 from .runs import list_runs, load_replay, valid_run_id
@@ -45,6 +45,7 @@ STATIC = Path(__file__).parent / "static"
 DECK_DIR = "decks"  # 牌組都放這裡；對打時雙方各自挑，沒有分我方／對手資料夾
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 MAX_GAMES = 50
+MAX_BULK_GAMES = 1000  # 「設定 → 對打」打開大量對局後的上限（只限 Forge AI 對 Forge AI）
 MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘
 MAX_DECISIONS = 400  # 每個工作保留的決策筆數
 MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前端過濾
@@ -198,8 +199,10 @@ def recycle_problem(path: Path) -> str | None:
 class BattleRequest(BaseModel):
     mine: str
     opponent: str
-    games: int = Field(5, ge=1, le=MAX_GAMES)
+    games: int = Field(5, ge=1, le=MAX_BULK_GAMES)
     seed: int | None = None
+    bulk: bool = False  # 設定頁打開了「大量對局」：局數上限提高到 MAX_BULK_GAMES，可以同時跑好幾個 Forge
+    parallel: int = Field(1, ge=1, le=sysinfo.MAX_PARALLEL)  # 大量對局時最多同時開幾個 Forge
     mine_pilot: str = "forge"  # "forge" 或 LLM 設定的 id（見 /api/pilot/profiles）
     opp_pilot: str = "forge"
 
@@ -233,6 +236,7 @@ class Job:
     decisions: list = field(default_factory=list)  # LLM 決策（deckanvil.pilot.bridge.DecisionEvent），最新的在後面
     warning: str | None = None  # 完成了但有狀況，例如 LLM 連線中斷、提早結束
     analysis: str | None = None  # 打完自動跑的對局分析："ready"，或失敗原因
+    processes: int = 1  # 同時跑幾個 Forge
 
 
 def card_info(db: CardDB, name: str) -> dict | None:
@@ -870,6 +874,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         saved = ai_report.read_report(d, slug, legacy=first)
         return {"status": "saved", **saved} if saved else {"status": "none"}
 
+    @app.get("/api/system/resources")
+    def system_resources() -> dict:
+        """這台電腦的 CPU、記憶體和建議的 Forge 平行數量。網頁要先問過使用者、對方同意才會呼叫。"""
+        return sysinfo.resources(env.xmx)
+
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:
         mine, opp = deck_path(body.mine), deck_path(body.opponent)
@@ -885,8 +894,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         llm_seats = [s for s, pid in pilot_ids.items() if pid != "forge"]
         if llm_seats and body.games > MAX_LLM_GAMES:
             raise HTTPException(400, f"有 LLM 駕駛時一次最多 {MAX_LLM_GAMES} 局（每局約 10～20 分鐘）")
+        if not body.bulk and body.games > MAX_GAMES:
+            raise HTTPException(400, f"一次最多 {MAX_GAMES} 局；要打更多局，先到「設定 → 對打」打開「大量對局」")
+        parallel = body.parallel if body.bulk and not llm_seats else 1
         job = Job(uuid.uuid4().hex[:8], body.games, seed=body.seed if body.seed is not None else recorder.new_seed(),
-                  pilots=labels, llm=bool(llm_seats))
+                  pilots=labels, llm=bool(llm_seats), processes=len(recorder.split_games(body.games, parallel)))
         cancel = threading.Event()
         with lock:  # 檢查和登記在同一段鎖裡，同時送出兩場 LLM 對局時只有一場會成功
             if job.llm and any(j.llm and j.status == "running" for j in jobs.values()):
@@ -904,9 +916,12 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             add_output(f"[deckanvil] 第 {g.index + 1} 局：{result}，{g.turns} 回合，{g.steps} 步，{g.ms / 1000:.1f} 秒")
             job.message = "對打中…"
 
+        starting = (f"Forge 啟動中（同時開 {job.processes} 個，載入卡牌資料約需 10～20 秒）…" if job.processes > 1
+                    else "Forge 啟動中（載入卡牌資料約需 10 秒）…")
+
         def on_output(line: str) -> None:
             if job.done == 0 and not job.decisions:
-                job.message = "Forge 啟動中（載入卡牌資料約需 10 秒）…"
+                job.message = starting
             add_output(line)
 
         def on_decision(ev) -> None:
@@ -922,14 +937,14 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                     job.message = "載入 LLM 設定…"
                     for s in llm_seats:
                         agents[s] = pilot_settings.make_backend(pilot_settings.find_profile(root, pilot_ids[s]))
-                    job.message = "Forge 啟動中（載入卡牌資料約需 10 秒）…"
+                    job.message = starting
                 run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=job.seed,
                                             on_game=on_game, on_output=on_output,
                                             cache_dir=root / "data" / "cache",
                                             out_dir=results / f"replay-{_stamp()}-{job.id}",
                                             timeout=7200 if agents else 120,
                                             agents=agents or None, pilots=dict(enumerate(labels)),
-                                            on_decision=on_decision, cancel=cancel)
+                                            on_decision=on_decision, cancel=cancel, parallel=parallel)
                 job.run_id = run.out_dir.name if run.games else None
                 if run.games:  # 打完就跑基本數據分析，分析畫面打開時直接讀快取
                     job.message = "分析對局…"

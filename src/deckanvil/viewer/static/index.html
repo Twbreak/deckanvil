@@ -135,7 +135,7 @@
   <section id="tab-battle" class="tab">
     <div class="panel narrow bt">
       <h2>對打並錄製回放</h2>
-      <p class="muted small">點牌組可以換，選好駕駛和局數就按「開始對打」。每局都錄下完整盤面（含手牌），打完可以逐步回放和看分析。駕駛可以是 Forge AI 或 LLM（在「設定 → LLM 駕駛」新增）；大量勝率統計請用 <code>deckanvil forge-sim</code>。</p>
+      <p class="muted small">點牌組可以換，選好駕駛和局數就按「開始對打」。每局都錄下完整盤面（含手牌），打完可以逐步回放和看分析。駕駛可以是 Forge AI 或 LLM（在「設定 → LLM 駕駛」新增）。一次最多 50 局，要更多局先到「設定 → 對打」打開「大量對局」；上萬局的勝率統計用 <code>deckanvil forge-sim</code> 比較快，它不錄回放。</p>
       <!-- 實際送出的牌組路徑；畫面上是下面的代表牌卡片 -->
       <input type="hidden" id="battle-mine">
       <input type="hidden" id="battle-opp">
@@ -164,6 +164,9 @@
             <button type="button" data-games="5">5</button>
             <button type="button" data-games="10">10</button>
             <button type="button" data-games="20">20</button>
+            <button type="button" data-games="100" hidden>100</button>
+            <button type="button" data-games="500" hidden>500</button>
+            <button type="button" data-games="1000" hidden>1000</button>
           </span>
           <input id="battle-games" type="number" min="1" max="50" value="5" aria-label="自訂局數">
         </div>
@@ -200,13 +203,14 @@
     </div>
   </section>
 
-  <!-- 設定：顯示／卡片語言／LLM 駕駛 -->
+  <!-- 設定：顯示／卡片語言／LLM 駕駛／對打／快取 -->
   <section id="tab-settings" class="tab">
     <div class="panel settings-page">
       <nav class="subtabs" role="tablist" aria-label="設定分頁">
         <button role="tab" data-sub="display" aria-selected="true">顯示</button>
         <button role="tab" data-sub="language" aria-selected="false">卡片語言</button>
         <button role="tab" data-sub="pilot" aria-selected="false">LLM 駕駛</button>
+        <button role="tab" data-sub="battle" aria-selected="false">對打</button>
         <button role="tab" data-sub="cache" aria-selected="false">快取</button>
       </nav>
 
@@ -334,6 +338,21 @@
       </div>
       </div>
 
+      <!-- 對打：大量對局（進階） -->
+      <div id="sub-battle" class="settings-pane" role="tabpanel">
+        <h2>對打</h2>
+        <label class="opt-row"><input type="checkbox" id="opt-bulk">
+          <span><b>大量對局（進階）</b><span class="hint">對打頁一次最多 1000 局（原本 50 局），而且可以同時跑好幾個 Forge。只限雙方都是 Forge AI；有 LLM 駕駛時還是最多 10 局。每局都錄完整回放：1000 局約 10～30 分鐘，佔 60 MB 左右的硬碟。</span></span></label>
+        <div id="bulk-opts" class="bulk-opts">
+          <div class="bulk-row">
+            <label class="field inline">同時跑幾個 Forge <select id="opt-parallel"></select></label>
+            <button type="button" id="sys-detect" title="讀取這台電腦的 CPU 和記憶體，算出建議的數量（會先問過你）">依這台電腦的配置設定…</button>
+          </div>
+          <p class="hint">每個 Forge 約用 1～3 GB 記憶體，CPU 吃滿一個核心。每個 Forge 至少分到 10 局，所以 20 局以下只會開一個。</p>
+          <div id="sys-result" class="sys-result" role="status" hidden></div>
+        </div>
+      </div>
+
       <!-- 快取 -->
       <div id="sub-cache" class="settings-pane" role="tabpanel">
         <h2>快取</h2>
@@ -393,6 +412,22 @@ Sideboard
   <div class="rgc-actions">
     <button type="button" id="rgc-cancel">取消</button>
     <button type="button" id="rgc-ok" class="danger solid">移到資源回收筒</button>
+  </div>
+</dialog>
+
+<!-- 設定 → 對打：讀取電腦配置前先問 -->
+<dialog id="sys-consent" class="rg-confirm" aria-labelledby="sysc-title">
+  <h2 id="sysc-title">讀取這台電腦的配置？</h2>
+  <p class="small">為了算出建議同時跑幾個 Forge，會讀取執行 DeckAnvil 的這台電腦的：</p>
+  <ul class="small">
+    <li>CPU 邏輯處理器的數量</li>
+    <li>記憶體總量和目前可用的量</li>
+    <li>Forge 的記憶體上限設定（-Xmx）</li>
+  </ul>
+  <p class="muted small">只用來算建議值並顯示在這一頁，不會存檔，也不會傳到網路上。</p>
+  <div class="rgc-actions">
+    <button type="button" id="sysc-cancel">取消</button>
+    <button type="button" id="sysc-ok" class="primary">同意並讀取</button>
   </div>
 </dialog>
 

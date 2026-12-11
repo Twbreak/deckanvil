@@ -44,7 +44,11 @@ import java.util.zip.GZIPOutputStream;
  *
  * 用法（工作目錄必須是 Forge 安裝資料夾，才會讀到 forge.profile.properties）：
  *   java -cp forge-gui-desktop-...jar;tools/forge-events/build ReplayRecorder \
- *        --out out_dir --games N [--seed S] [--timeout SEC] [--bridge host:port --agent 0 [--agent 1] [--stops SEAT=SPEC]...] deckA.dck deckB.dck
+ *        --out out_dir --games N [--first F --step K] [--seed S] [--timeout SEC]
+ *        [--bridge host:port --agent 0 [--agent 1] [--stops SEAT=SPEC]...] deckA.dck deckB.dck
+ *
+ * --first／--step：這個行程跑第 F、F+K、F+2K… 局（共 N 局），讓好幾個 Forge 行程平行錄同一批；
+ * 局號決定檔名和亂數：第 g 局的亂數種子是 gameSeed(S, g)，不管拆成幾個行程，同一局都打得一模一樣。
  *
  * --agent 指定由外部 agent（LLM）駕駛的座位，決策透過 --bridge 問 Python 端（tools/agent-pilot 的
  * deckanvil.pilot.AgentSeats）；沒給就是雙方都是 Forge AI。
@@ -59,6 +63,8 @@ public class ReplayRecorder {
     public static void main(String[] args) throws Exception {
         String out = "replays";
         int games = 1;
+        int first = 0;
+        int step = 1;
         Long seed = null;
         int timeout = 120;
         List<String> decks = new ArrayList<>();
@@ -69,6 +75,8 @@ public class ReplayRecorder {
             switch (args[i]) {
                 case "--out" -> out = args[++i];
                 case "--games" -> games = Integer.parseInt(args[++i]);
+                case "--first" -> first = Integer.parseInt(args[++i]);
+                case "--step" -> step = Integer.parseInt(args[++i]);
                 case "--seed" -> seed = Long.parseLong(args[++i]);
                 case "--timeout" -> timeout = Integer.parseInt(args[++i]);
                 case "--bridge" -> bridgeAddr = args[++i];
@@ -98,11 +106,14 @@ public class ReplayRecorder {
             System.exit(2);
         }
         AgentSeats agents = agentSeats.isEmpty() ? null : new AgentSeats(bridgeAddr, agentSeats, agentStops);
-        for (int g = 0; g < games; g++) {
+        for (int j = 0; j < games; j++) {
+            int g = first + j * step;
             if (agents != null && !agents.readyForGame(g, games)) {
                 agents.close();
                 System.exit(AgentSeats.EXIT_DISCONNECTED);
             }
+            // 每局重設亂數：第 g 局只跟種子和局號有關，跟前面打了幾局、在哪個行程打都無關
+            if (seed != null) forge.util.MyRandom.setRandom(new java.util.Random(gameSeed(seed, g)));
             List<RegisteredPlayer> players = new ArrayList<>();
             if (agents != null) agents.newGame();
             for (int i = 0; i < loaded.size(); i++) {
@@ -157,6 +168,14 @@ public class ReplayRecorder {
         }
         if (agents != null) agents.close();
         System.exit(0);
+    }
+
+    /** 第 g 局的亂數種子（splitmix64）：相鄰局號的種子差很多，java.util.Random 的前幾個數才不會相關。 */
+    static long gameSeed(long seed, int g) {
+        long z = seed + (g + 1) * 0x9E3779B97F4A7C15L;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
     }
 
     static class Recorder implements Observer {

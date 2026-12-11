@@ -15,6 +15,7 @@ import re
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
+from ..replaylog import game_files
 from .textlog import TextGame, replay_from_text, split_games
 
 _GAME_ID = re.compile(r"^[A-Za-z0-9_.$-]+$")
@@ -130,7 +131,7 @@ def list_runs(results: Path, user_dir: Path | None = None) -> list[dict]:
                               "turns": g["turns"], "steps": g["steps"]})
             if not games:  # 沒有 run.json（例如被中斷）就直接看檔案
                 games = [{"id": f.name.removesuffix(".json.gz"), "winner": None, "turns": None, "steps": None}
-                         for f in sorted((d / "games").glob("game-*.json.gz"))]
+                         for f in game_files(d)]
             pilots = meta.get("pilots") or {}
             players = [meta.get("deck"), meta.get("opponent")]
             runs.append({"id": d.name, "kind": "replay", "approximate": False, "created": _created(d, meta, summary),

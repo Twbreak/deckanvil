@@ -15,11 +15,14 @@ import random
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..fileio import write_atomic
 from ..forge import ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card_index, write_summary
+from ..replaylog import GameText, read_game_text, write_text_log
 from ..scryfall import CardDB
 
 JAVA_SOURCE = Path(__file__).resolve().parents[3] / "tools" / "forge-events" / "src" / "ReplayRecorder.java"
@@ -28,6 +31,9 @@ PILOT_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot" / 
 DEFAULT_CACHE = Path("data/cache")
 MAIN_CLASS = "ReplayRecorder"
 EXIT_DISCONNECTED = 3  # 跟 AgentSeats.EXIT_DISCONNECTED 一樣：LLM bridge 斷線，提早結束
+# 每個 Forge 行程至少分到幾局：光是載入卡牌資料就要 10 秒左右，局數太少時多開不划算
+MIN_GAMES_PER_PROCESS = 10
+CHECKPOINT_SECONDS = 2.0  # run.json、summary 最多每幾秒更新一次（中途中斷時，已經打完的局不會遺失）
 
 
 @dataclass
@@ -108,12 +114,23 @@ def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-even
     return out
 
 
+def split_games(games: int, parallel: int) -> list[tuple[int, int]]:
+    """把 games 局分給幾個 Forge 行程，回傳每個行程的 (第一局的局號, 局數)；局號的間隔是行程數。
+
+    交錯分配（3 個行程：0,3,6…／1,4,7…／2,5,8…），中途停止時留下來的大多是前面的局。"""
+    procs = max(1, min(parallel, games // MIN_GAMES_PER_PROCESS))
+    return [(k, len(range(k, games, procs))) for k in range(procs)]
+
+
 def recorder_command(env: ForgeEnv, classes: Path, deck_files: tuple[str, str], out_dir: Path, games: int,
-                     seed: int | None, timeout: int, extra: list[str] | None = None) -> list[str]:
+                     seed: int | None, timeout: int, extra: list[str] | None = None,
+                     first: int = 0, step: int = 1) -> list[str]:
     deck_dir = env.deck_dir("Constructed").resolve()
     cp = [str(env.jar.resolve()), str(classes.resolve())]
     cmd = [env.java, f"-Xmx{env.xmx}", *_ENCODING_ARGS, *env.jvm_args(), "-cp", os.pathsep.join(cp), MAIN_CLASS,
            "--out", str(out_dir.resolve()), "--games", str(games), "--timeout", str(timeout)]
+    if first or step != 1:
+        cmd += ["--first", str(first), "--step", str(step)]
     if seed is not None:
         cmd += ["--seed", str(seed)]
     return cmd + list(extra or []) + [str(deck_dir / f) for f in deck_files]
@@ -126,12 +143,14 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                  on_output: Callable[[str], None] | None = None,
                  agents: dict | None = None, pilots: dict[int, str] | None = None,
                  on_decision: Callable | None = None, on_outcome: Callable | None = None,
-                 cancel: threading.Event | None = None) -> RecordRun:
+                 cancel: threading.Event | None = None, parallel: int = 1) -> RecordRun:
     """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。
 
     agents＝{座位: deckanvil.pilot 的 Backend}：那些座位改由 LLM 駕駛（決策寫到 out_dir/decisions.jsonl，
     每筆的 log_index 對應回放的 steps[].i）。pilots 是給 run.json 和網頁看的駕駛名稱。
     cancel 被 set 時會結束 Forge 行程（已經錄完的局會保留）。
+    parallel：最多同時開幾個 Forge 行程（見 split_games）；有 LLM 駕駛時固定一個。
+    on_game、on_output 可能從不同的執行緒呼叫，但不會同時呼叫。
     """
     if not (env.forge_dir / "forge.profile.properties").exists():
         env.write_profile()
@@ -162,69 +181,130 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
 
         bridge = PilotBridge(agents, out_dir, on_decision=on_decision, on_outcome=on_outcome)
         extra = bridge.java_args()
-    cmd = recorder_command(env, classes, (file_a, file_b), games_dir, games, seed, timeout, extra)
-    log_lines: list[str] = ["$ " + " ".join(cmd), ""]
-    proc = subprocess.Popen(cmd, cwd=env.forge_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace")
-    assert proc.stdout is not None
-    if bridge:
-        bridge.start()
+    plan = split_games(games, 1 if agents else parallel)
+    cmds = [recorder_command(env, classes, (file_a, file_b), games_dir, n, seed, timeout, extra,
+                             first=first, step=len(plan)) for first, n in plan]
+    tags = [f"[Forge {i + 1}] " if len(plan) > 1 else "" for i in range(len(plan))]
     cancelled = threading.Event()
-    if cancel is not None:
-        def watch() -> None:
-            while proc.poll() is None:
-                if cancel.wait(0.5):
-                    cancelled.set()
-                    proc.kill()
-                    return
-        threading.Thread(target=watch, daemon=True).start()
-    for line in proc.stdout:
-        log_lines.append(line.rstrip("\n"))
-        game = parse_progress(line)
-        if game:
-            run.games.append(game)
-            if on_game:
-                on_game(game)
-        elif on_output:
-            on_output(line.rstrip("\n"))
-    code = proc.wait()
-    if bridge:
-        bridge.join(2 if cancelled.is_set() else 10)
-        bridge.close()
-        if bridge.error and not cancelled.is_set():
-            log_lines.append(f"[bridge] {bridge.error}")
-        if code == EXIT_DISCONNECTED and not cancelled.is_set():
-            # Java 端發現 bridge 斷線就不再開新的一局（見 AgentSeats.readyForGame）
-            run.warning = (f"LLM 連線中斷，只完成 {len(run.games)}／{games} 局"
-                           + (f"：{bridge.error}" if bridge.error else "，詳情見 recorder.log"))
-    (out_dir / "recorder.log").write_text("\n".join(log_lines) + f"\n\n(exit code {code})\n", encoding="utf-8")
+    lock = threading.Lock()  # 保護 run.games、texts、log 和回呼：每個行程各有一條讀輸出的執行緒
+    texts: dict[int, tuple[str, GameText | None]] = {}  # 局號 → (回放 id, 轉好的文字)
+    last_checkpoint = 0.0
 
-    mu = Matchup(name_a, name_b)
-    for g in run.games:
-        if g.winner == 0:
-            mu.tally.wins += 1
-        elif g.winner == 1:
-            mu.tally.losses += 1
-        else:
-            mu.tally.draws += 1
-        mu.tally.ms += g.ms
-    mu.tally.missing = max(0, games - len(run.games))
+    def write_meta(final: bool, codes: list[int | None] | None = None) -> None:
+        done = sorted(run.games, key=lambda g: g.index)
+        mu = Matchup(name_a, name_b)
+        for g in done:
+            if g.winner == 0:
+                mu.tally.wins += 1
+            elif g.winner == 1:
+                mu.tally.losses += 1
+            else:
+                mu.tally.draws += 1
+            mu.tally.ms += g.ms
+        mu.tally.missing = max(0, games - len(done))
+        if done:
+            write_summary([mu], out_dir)
+        write_atomic(out_dir / "run.json", json.dumps({
+            "kind": "replay",
+            "created": dt.datetime.now().isoformat(timespec="seconds"),
+            "deck": name_a,
+            "opponent": name_b,
+            "deck_files": [str(mine), str(opponent)],
+            "deck_snapshots": snapshots,  # 相對於結果資料夾；讀的時候用 runs.run_deck_paths
+            "seed": seed,
+            "pilots": {str(i): (pilots or {}).get(i, "Forge AI") for i in range(2)},
+            "decisions": "decisions.jsonl" if agents else None,
+            "pilot_stats": {str(k): v for k, v in bridge.stats_total().items()} if bridge and final else None,
+            "processes": len(plan),
+            "finished": final,  # false：還在錄，或錄到一半 viewer 被關掉
+            "cancelled": cancelled.is_set(),
+            "games": [g.__dict__ for g in done],
+        }, ensure_ascii=False, indent=2))
+
+    with (out_dir / "recorder.log").open("w", encoding="utf-8") as log:
+        for tag, cmd in zip(tags, cmds):
+            log.write(tag + "$ " + " ".join(cmd) + "\n")
+        log.write("\n")
+        log.flush()
+        procs = []
+        try:
+            for cmd in cmds:
+                procs.append(subprocess.Popen(cmd, cwd=env.forge_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                              text=True, encoding="utf-8", errors="replace"))
+        except BaseException:
+            for p in procs:
+                p.kill()
+            raise
+        if bridge:
+            bridge.start()
+        if cancel is not None:
+            def watch() -> None:
+                while any(p.poll() is None for p in procs):
+                    if cancel.wait(0.5):
+                        cancelled.set()
+                        for p in procs:
+                            p.kill()
+                        return
+            threading.Thread(target=watch, daemon=True).start()
+
+        def read(tag: str, proc: subprocess.Popen) -> None:
+            nonlocal last_checkpoint
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.rstrip("\n")
+                game = parse_progress(line)
+                # 邊錄邊轉成文字 log（不用鎖，十幾毫秒）：打完就不用再把每局整份讀一次
+                text = read_game_text(games_dir / game.file) if game else None
+                with lock:
+                    log.write(tag + line + "\n")
+                    try:
+                        if game:
+                            run.games.append(game)
+                            texts[game.index] = (game.file.removesuffix(".json.gz"), text)
+                            if on_game:
+                                on_game(game)
+                            if time.monotonic() - last_checkpoint >= CHECKPOINT_SECONDS:
+                                last_checkpoint = time.monotonic()
+                                log.flush()
+                                write_meta(final=False)
+                        elif on_output:
+                            on_output(tag + line)
+                    except Exception as e:  # noqa: BLE001 — 回呼出錯不能停止讀輸出，不然 Forge 會卡在寫滿的管線
+                        log.write(f"[deckanvil] {type(e).__name__}: {e}\n")
+
+        readers = [threading.Thread(target=read, args=(tag, p), daemon=True) for tag, p in zip(tags, procs)]
+        for t in readers:
+            t.start()
+        try:
+            while any(t.is_alive() for t in readers):
+                for t in readers:
+                    t.join(0.2)  # 有逾時，Windows 上按 Ctrl+C 才收得到
+        except BaseException:
+            for p in procs:
+                p.kill()
+            raise
+        codes = [p.wait() for p in procs]
+        if bridge:
+            bridge.join(2 if cancelled.is_set() else 10)
+            bridge.close()
+            if bridge.error and not cancelled.is_set():
+                log.write(f"[bridge] {bridge.error}\n")
+        log.write("\n(exit code " + ", ".join(map(str, codes)) + ")\n")
+
+    run.games.sort(key=lambda g: g.index)
+    code = next((c for c in codes if c != 0), 0)
+    if bridge and code == EXIT_DISCONNECTED and not cancelled.is_set():
+        # Java 端發現 bridge 斷線就不再開新的一局（見 AgentSeats.readyForGame）
+        run.warning = (f"LLM 連線中斷，只完成 {len(run.games)}／{games} 局"
+                       + (f"：{bridge.error}" if bridge.error else "，詳情見 recorder.log"))
+    elif code != 0 and run.games and not cancelled.is_set():
+        run.warning = f"Forge 異常結束（exit code {code}），只完成 {len(run.games)}／{games} 局，詳情見 recorder.log"
+    write_meta(final=True)
     if run.games:
-        write_summary([mu], out_dir)
-    (out_dir / "run.json").write_text(json.dumps({
-        "kind": "replay",
-        "created": dt.datetime.now().isoformat(timespec="seconds"),
-        "deck": name_a,
-        "opponent": name_b,
-        "deck_files": [str(mine), str(opponent)],
-        "deck_snapshots": snapshots,  # 相對於結果資料夾；讀的時候用 runs.run_deck_paths
-        "seed": seed,
-        "pilots": {str(i): (pilots or {}).get(i, "Forge AI") for i in range(2)},
-        "decisions": "decisions.jsonl" if agents else None,
-        "pilot_stats": {str(k): v for k, v in bridge.stats_total().items()} if bridge else None,
-        "cancelled": cancelled.is_set(),
-        "games": [g.__dict__ for g in run.games],
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:  # 寫不出來也沒關係：分析時會從回放重新轉
+            write_text_log(out_dir, [texts[g.index] for g in run.games if texts[g.index][1] is not None])
+        except OSError:
+            pass
     if cancelled.is_set():
         return run
     if code != 0 and not run.games:

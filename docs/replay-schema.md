@@ -22,7 +22,7 @@ viewer 回放的一局就是一份 JSON。目前有兩個產生來源：
   "source": "forge-events",      // 產生來源：forge-events／forge-log／其他工具自訂
   "approximate": false,          // true 表示盤面是推測的，viewer 會顯示提示
   "game": 0,                     // 這批對局裡的第幾局（從 0 開始）
-  "seed": 42,                    // 亂數種子，沒有就是 null
+  "seed": 42,                    // 這批的亂數種子，沒有就是 null；第 game 局實際用 gameSeed(seed, game)（見 ReplayRecorder.java）
   "players": [
     {"seat": 0, "name": "Ai(1)-Mono Red Aggro", "deck": "Mono Red Aggro"},
     {"seat": 1, "name": "Ai(2)-Azorius Control", "deck": "Azorius Control"}
