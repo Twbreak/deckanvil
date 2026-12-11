@@ -135,6 +135,38 @@ def test_add_save_and_delete_pilot(page: Page, site: Site):
     assert "測試駕駛" not in names and len(names) == 2
 
 
+@feature("settings.pilot.openai")
+def test_openai_compatible_pilot(page: Page, site: Site):
+    path = site.root / "data" / "pilot-settings.json"
+    open_sub(page, "pilot")
+    page.click("#pilot-new")
+    expect(page.locator('#pilot-picker [data-status="openai"]')).to_contain_text("有 1 個模型")
+    page.click('.pilot-type[data-backend="openai"]')
+
+    expect(page.locator("#pf-kind")).to_have_text("OpenAI 相容伺服器")
+    expect(page.locator("#pf-base-url")).to_have_value("http://127.0.0.1:1234/v1")
+    expect(page.locator("#pf-model")).to_have_value("local-model")
+    expect(page.locator("#pf-warn")).to_be_hidden()
+    page.click(".pf-advanced summary")
+    expect(page.locator("#pf-host")).to_be_hidden()  # Ollama 位址只有 Ollama 駕駛用得到
+    expect(page.locator("#pf-ctx-hint")).to_contain_text("伺服器")
+
+    # 位址填成 Ollama：提示改用 Ollama 駕駛（Ollama 的 /v1 會默默截斷 prompt）
+    page.fill("#pf-base-url", "http://127.0.0.1:11434/v1")
+    page.locator("#pf-base-url").press("Tab")
+    expect(page.locator("#pf-warn")).to_contain_text("改用「本機模型（Ollama）」")
+    page.fill("#pf-base-url", "http://127.0.0.1:8080/v1/")
+    page.locator("#pf-base-url").press("Tab")
+    expect(page.locator("#pf-warn")).to_be_hidden()
+
+    page.locator("#pilot-form").get_by_role("button", name="儲存").click()
+    expect(page.locator("#pf-msg")).to_contain_text("已儲存")
+    expect(page.locator("#pilot-list")).to_contain_text("OpenAI 相容・local-model")
+    saved = next(p for p in json.loads(path.read_text(encoding="utf-8"))["profiles"] if p["backend"] == "openai")
+    assert saved["base_url"] == "http://127.0.0.1:8080/v1" and saved["model"] == "local-model"
+    assert saved["name"] == "local-model（OpenAI 相容）"
+
+
 @feature("settings.sysinfo")
 def test_detect_hardware_sets_parallel(page: Page):
     open_sub(page, "battle")

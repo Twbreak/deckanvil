@@ -123,7 +123,8 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `settings.card_lang` | 卡片語言 | 選繁體中文後，牌名、類型、敘述改用官方繁中；改回英文就換回來 | 自動 |
 | `settings.translate` | 機器翻譯 | 瀏覽器支援時，詳細資料的「機翻」把沒有官方繁中的敘述翻成中文；「預設開啟機翻」會記住 | 手動（要 Chrome 的內建翻譯）：用 Chrome 打開，「設定 → 卡片語言」下載翻譯模型，回放時點一張牌按「機翻」，確認敘述變中文 |
 | `settings.glossary` | 機翻詞彙表 | 可以改詞彙表並儲存；「還原預設」改回內建的 | 自動 |
-| `settings.pilot` | LLM 駕駛設定 | 新增駕駛（選 Ollama 或 Claude）、改模型和名稱、停點等級、儲存、刪除；沒存時有提示 | 自動 |
+| `settings.pilot` | LLM 駕駛設定 | 新增駕駛（選 Ollama、OpenAI 相容伺服器或 Claude）、改模型和名稱、停點等級、儲存、刪除；沒存時有提示 | 自動 |
+| `settings.pilot.openai` | OpenAI 相容伺服器 | 新增駕駛選「OpenAI 相容伺服器」：填伺服器位址（含 /v1）就列出伺服器上的模型，存起來的位址去掉結尾的 /；位址是 Ollama 時顯示警告、請改用 Ollama 駕駛 | 自動 |
 | `settings.pilot.test` | 試問一題 | 「試問一題」實際問 LLM 一題，顯示選擇和理由 | 手動（要 LLM）：在「設定 → LLM 駕駛」選一個駕駛，按「試問一題」，確認出現 ✓ 和選擇、理由 |
 | `settings.bulk` | 大量對局設定 | 打開大量對局、選同時跑幾個 Forge，會記住 | 自動 |
 | `settings.sysinfo` | 依電腦配置設定 | 按「依這台電腦的配置設定…」，同意後讀 CPU 和記憶體，設好建議的數量 | 自動 |
@@ -143,4 +144,4 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.forge_setup` | `deckanvil forge-setup` | 寫好 Forge 的設定檔 | 手動（要 Forge）：在新的 forge-user 資料夾跑一次，確認 preferences 有寫出來，接著 forge-sim 能跑 |
 | `cli.forge_sim` | `deckanvil forge-sim` | 用 Forge 批次對打，印出勝率表 | 手動（要 Forge）：`uv run deckanvil forge-sim decks/example-mono-red.txt --vs decks/example-azorius-control.txt -n 4`，確認有勝率表 |
 | `cli.forge_record` | `deckanvil forge-record` | 用 Forge 錄製對局，結果可以在網頁回放 | 手動（要 Forge）：錄 2 局，用 viewer 打開確認可以回放 |
-| `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局確認流程，再用 `--pilot ollama` 或 `claude` 跑 1 局 |
+| `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局確認流程，再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio 或 llama-server）跑 1 局 |
