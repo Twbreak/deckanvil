@@ -72,6 +72,7 @@ class ForgeEnv:
     user_dir: Path
     java: str = "java"
     xmx: str = "3g"
+    lazy_cards: bool = True  # 只載入用到的卡片腳本（Forge 啟動快約 9 秒），見 prepare_card_loading
 
     @property
     def jar(self) -> Path:
@@ -214,6 +215,134 @@ def forge_card_index(env: ForgeEnv, cache_dir: Path = Path("data/cache")) -> dic
     return {**custom_card_index(env), **builtin_card_index(env, cache_dir)}
 
 
+# ---------------------------------------------------------------- 延遲載入卡片腳本
+#
+# Forge 預設每次啟動都把 res/cardsfolder 裡三萬多個卡片腳本全部解析一遍（約 9 秒）。偏好設定
+# LOAD_CARD_SCRIPTS_LAZILY=true 改成用到哪張才讀哪張，啟動只要約 2 秒，對局結果一樣。
+# 例外：延遲載入時 Forge 是從版本資料（res/editions）找卡名，沒列在任何版本裡的牌（多半是 Arena 限定的
+# Alchemy 平衡版「A-…」和新手牌組）找不到，Forge 只在 stderr 印一行就把那張牌從牌組拿掉繼續打。
+# 所以開 Forge 前先檢查牌組，用到這種牌時那一次改回完整載入；打完再掃輸出（unsupported_cards）當第二道防線。
+
+LAZY_PREF = "LOAD_CARD_SCRIPTS_LAZILY"
+# 版本資料的一行：[收藏編號] [稀有度] 卡名 [@畫家] [$…] 或 卡名|系列
+_EDITION_LINE = re.compile(r"^(?:(\S*\d\S*)\s+)?(?:[SCURML]\s+)?(.+?)(?:\s+@.*|\s+\$.*|\|.*)?$")
+_UNSUPPORTED = re.compile(r'An unsupported card was requested: "([^"]+)"')
+_edition_names: dict[tuple[str, str], frozenset[str]] = {}
+_edition_lock = threading.Lock()
+_prefs_lock = threading.Lock()
+
+
+def preferences_path(env: ForgeEnv) -> Path:
+    """Forge 的偏好設定檔（Forge 介面改設定也是寫這個檔）。"""
+    return env.user_dir / "preferences" / "forge.preferences"
+
+
+def edition_card_names(env: ForgeEnv) -> frozenset[str]:
+    """Forge 版本資料（res/editions/*.txt）列出的卡名，norm 過；分割牌、房間牌的全名和每一半都算。
+
+    延遲載入卡片腳本時 Forge 只找得到這些牌。依 Forge 安裝（forge_fingerprint）記在記憶體。"""
+    key = (os.path.normcase(str(env.forge_dir.resolve())), forge_fingerprint(env))
+    with _edition_lock:
+        if key in _edition_names:
+            return _edition_names[key]
+        names: set[str] = set()
+        for f in sorted((env.forge_dir / "res" / "editions").glob("*.txt")):
+            section = None
+            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    section = line[1:-1].strip().lower()
+                    continue
+                if section in (None, "metadata", "tokens", "other"):
+                    continue
+                m = _EDITION_LINE.match(line)
+                if m:
+                    name = m.group(2).strip()
+                    names.add(norm(name))
+                    if " // " in name:
+                        names.update(norm(half) for half in name.split(" // "))
+        _edition_names[key] = frozenset(names)
+        return _edition_names[key]
+
+
+def dck_card_names(path: Path) -> list[str]:
+    """.dck 牌組裡的卡名（不含 [metadata]；去掉「|系列」）。"""
+    names, section = [], ""
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].lower()
+            continue
+        m = re.match(r"(\d+)\s+(.+)$", line)
+        if m and section != "metadata":
+            names.append(m.group(2).split("|")[0].strip())
+    return names
+
+
+def lazy_unsafe_cards(env: ForgeEnv, names: list[str]) -> list[str]:
+    """延遲載入時 Forge 會找不到的牌：沒列在任何版本資料裡、也不是 custom/cards/ 的自訂牌。"""
+    known = edition_card_names(env)
+    custom = custom_card_index(env)  # 自訂牌 Forge 一律完整載入，延遲載入也找得到
+    return sorted({n for n in names if norm(n) not in known and norm(n) not in custom})
+
+
+def write_card_loading(env: ForgeEnv, lazy: bool) -> None:
+    """把 LOAD_CARD_SCRIPTS_LAZILY 寫進 Forge 的偏好設定檔；其他設定原封不動，已經是這個值就不寫。"""
+    path = preferences_path(env)
+    want = f"{LAZY_PREF}={'true' if lazy else 'false'}".encode("ascii")
+    with _prefs_lock:
+        old = path.read_bytes() if path.exists() else b""
+        lines = old.splitlines()
+        out, found = [], False
+        for line in lines:
+            if line.split(b"=", 1)[0].strip() == LAZY_PREF.encode("ascii"):
+                if not found:
+                    out.append(want)
+                    found = True
+                continue
+            out.append(line)
+        if not found:
+            out.append(want)
+        if out == lines:
+            return
+        newline = b"\r\n" if b"\r\n" in old else b"\n"
+        write_atomic(path, newline.join(out) + newline)
+
+
+def prepare_card_loading(env: ForgeEnv, dck_files: list[Path], log=print) -> bool:
+    """開 Forge 之前呼叫：決定這次要不要延遲載入卡片腳本，寫進偏好設定檔。回傳是否延遲載入。
+
+    同一次對打（可能平行開好幾個 Forge）用到的 .dck 要一起傳進來，大家用同一個設定。"""
+    if not env.lazy_cards:
+        write_card_loading(env, False)
+        return False
+    names: list[str] = []
+    for p in dck_files:
+        try:
+            names += dck_card_names(p)
+        except OSError:  # 牌組檔讀不到的話 Forge 也讀不到，那邊會報錯
+            pass
+    try:
+        unsafe = lazy_unsafe_cards(env, names)
+    except OSError as e:
+        unsafe = [f"（讀不到 Forge 版本資料：{e}）"]
+    if unsafe:
+        shown = "、".join(unsafe[:5]) + (f" 等 {len(unsafe)} 張" if len(unsafe) > 5 else "")
+        log(f"這次改用完整載入卡片腳本（Forge 啟動多約 9 秒）：{shown} 沒有列在 Forge 的版本資料裡，"
+            "只載入用到的牌時 Forge 會找不到")
+        write_card_loading(env, False)
+        return False
+    write_card_loading(env, True)
+    return True
+
+
+def unsupported_cards(text: str) -> list[str]:
+    """Forge 輸出裡「找不到這張牌」的卡名：牌組少了這些牌在打，結果不能信。"""
+    return sorted(set(_UNSUPPORTED.findall(text)))
+
+
 def check_deck(names: list[str], index: dict[str, list[str]]) -> tuple[list[str], list[str]]:
     """回傳（Forge 沒有的牌, Forge AI 不會用的牌）。分割牌在 Forge 腳本裡以第一半命名。"""
     missing, ai_weak = [], []
@@ -302,6 +431,10 @@ def run_chunk(env: ForgeEnv, file_a: str, file_b: str, names: tuple[str, str], g
         out, err = e.stdout or b"", e.stderr or b""
         note = f"逾時（{timeout} 秒），只統計已完成的局"
     text = out.decode("utf-8", "replace")
+    missing_cards = unsupported_cards(text + err.decode("utf-8", "replace"))
+    if missing_cards:
+        print(f"警告：Forge 找不到 {'、'.join(missing_cards)}，{names[0]} 對 {names[1]} 這 {games} 局是少了這些牌打的，"
+              f"結果不能信（{log_path}）", flush=True)
     log_path.write_text(
         "$ " + " ".join(cmd) + "\n\n" + text + f"\n\n===== stderr（{note}）=====\n"
         + err.decode("utf-8", "replace"),
@@ -376,6 +509,7 @@ def run_gauntlet(env: ForgeEnv, mine: list[Path], opponents: list[Path], *, game
     opponents = [o for o in opponents if o in installed]
     if not opponents:
         raise ValueError("沒有可以用的對手牌組（上面列出了各自的問題）")
+    prepare_card_loading(env, [env.deck_dir(fmt) / f for _, f in installed.values()])
     # 留一份這次用的 .dck 在結果資料夾：forge-user 裡的檔案下次對打會被改寫，分析舊結果時要用當時的牌表
     (out_dir / "decks").mkdir(parents=True, exist_ok=True)
     for _, filename in installed.values():

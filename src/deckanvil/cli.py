@@ -192,7 +192,8 @@ def cmd_convert(args: argparse.Namespace) -> int:
 
 
 def _env(args: argparse.Namespace) -> ForgeEnv:
-    return ForgeEnv(args.forge_dir, args.user_dir, getattr(args, "java", "java"), getattr(args, "xmx", "3g"))
+    return ForgeEnv(args.forge_dir, args.user_dir, getattr(args, "java", "java"), getattr(args, "xmx", "3g"),
+                    lazy_cards=not getattr(args, "no_lazy_cards", False))
 
 
 def cmd_forge_setup(args: argparse.Namespace) -> int:
@@ -437,6 +438,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--forge-dir", type=Path, default=Path("forge"), help="Forge 安裝資料夾（預設 forge/）")
         p.add_argument("--user-dir", type=Path, default=Path("forge-user"), help="Forge 使用者資料（預設 forge-user/）")
         p.add_argument("--java", default="java", help="java 執行檔")
+        p.add_argument("--no-lazy-cards", action="store_true",
+                       help="每次開 Forge 都完整載入全部卡片腳本（多約 9 秒）；預設只載入牌組用到的牌")
 
     s = sub.add_parser("forge-setup", help="設定 Forge，把使用者資料放在專案內")
     forge_args(s)

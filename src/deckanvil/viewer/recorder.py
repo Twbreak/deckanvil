@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ..fileio import write_atomic
 from ..forge import (ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card_index, forge_fingerprint,
-                     write_summary)
+                     prepare_card_loading, unsupported_cards, write_summary)
 from ..replaylog import GameText, read_game_text, write_text_log
 from ..scryfall import CardDB
 
@@ -55,6 +55,7 @@ class RecordRun:
     games: list[RecordedGame] = field(default_factory=list)
     seed: int | None = None
     warning: str | None = None  # 例如 LLM 連線中斷、提早結束；網頁會附在完成訊息後面
+    missing_cards: list[str] = field(default_factory=list)  # Forge 說找不到、從牌組拿掉的牌（結果不能信）
 
 
 def new_seed() -> int:
@@ -167,6 +168,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     used: set[str] = set()
     name_a, file_a = _install_deck(mine, env, "Constructed", db, used, index)
     name_b, file_b = _install_deck(opponent, env, "Constructed", db, used, index)
+    prepare_card_loading(env, [env.deck_dir("Constructed") / f for f in (file_a, file_b)])
     # 留一份這次用的牌表在結果資料夾（跟 forge-sim 一樣）：decks/ 裡的原檔之後可能被改，
     # 匯出、分析、回放頁的代表牌都要用當時的牌表
     (out_dir / "decks").mkdir(parents=True, exist_ok=True)
@@ -191,6 +193,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     cancelled = threading.Event()
     lock = threading.Lock()  # 保護 run.games、texts、log 和回呼：每個行程各有一條讀輸出的執行緒
     texts: dict[int, tuple[str, GameText | None]] = {}  # 局號 → (回放 id, 轉好的文字)
+    missing_cards: set[str] = set()  # Forge 說找不到的牌（見 forge.unsupported_cards），在 lock 裡改
     last_checkpoint = 0.0
 
     def write_meta(final: bool, codes: list[int | None] | None = None) -> None:
@@ -256,10 +259,12 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
             for line in proc.stdout:
                 line = line.rstrip("\n")
                 game = parse_progress(line)
+                dropped = unsupported_cards(line) if not game and "unsupported card" in line else []
                 # 邊錄邊轉成文字 log（不用鎖，十幾毫秒）：打完就不用再把每局整份讀一次
                 text = read_game_text(games_dir / game.file) if game else None
                 with lock:
                     log.write(tag + line + "\n")
+                    missing_cards.update(dropped)
                     try:
                         if game:
                             run.games.append(game)
@@ -302,6 +307,10 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                        + (f"：{bridge.error}" if bridge.error else "，詳情見 recorder.log"))
     elif code != 0 and run.games and not cancelled.is_set():
         run.warning = f"Forge 異常結束（exit code {code}），只完成 {len(run.games)}／{games} 局，詳情見 recorder.log"
+    if missing_cards:
+        run.missing_cards = sorted(missing_cards)
+        note = f"Forge 找不到 {'、'.join(run.missing_cards)}，這些局是少了這些牌打的，結果不能信"
+        run.warning = f"{run.warning}；{note}" if run.warning else note
     write_meta(final=True)
     if run.games:
         try:  # 寫不出來也沒關係：分析時會從回放重新轉

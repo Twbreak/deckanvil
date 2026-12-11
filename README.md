@@ -121,14 +121,33 @@ uv run deckanvil forge-sim decks/example-mono-red.txt -n 200
 | `--vs` | 對手牌組，可以給檔案或資料夾；不給就是 `decks/` 裡其他所有牌組（不含這次要測的） |
 | `-n 100` | 每組對局跑幾局 |
 | `--parallel 3` | 同時跑幾個 Forge，每個約吃 1～3 GB 記憶體 |
-| `--chunk 25` | 每個 Forge 行程跑幾局。每次啟動要先載入卡牌資料庫，所以不要設太小 |
+| `--chunk 25` | 每個 Forge 行程跑幾局。每開一次 Forge 約要 2 秒（完整載入卡片腳本時約 11 秒） |
 | `--format Constructed` | Forge 賽制，例如 `Constructed`、`Commander` |
 | `--quiet` | 只留勝負結果，不保留完整對局紀錄 |
+| `--no-lazy-cards` | 每次都完整載入全部卡片腳本（見下面「Forge 啟動加速」）。所有開 Forge 的指令都有這個參數 |
 
 結果存在 `results/forge-<時間>/`：
 
 - `summary.csv`、`summary.json`：每組對局的勝、敗、平、勝率，以及 95% 信賴區間
 - `logs/`：Forge 的完整對局紀錄，可以拿來分析輸的那幾局是怎麼輸的
+
+### Forge 啟動加速（只載入用到的卡片腳本）
+
+Forge 預設每次啟動都把三萬多個卡片腳本全部解析一遍，光這一步就要約 9 秒。DeckAnvil 會打開 Forge 內建的「延遲載入卡片腳本」設定（`LOAD_CARD_SCRIPTS_LAZILY`），改成用到哪張才讀哪張：
+
+| | 開打前要等多久 |
+|---|---|
+| 完整載入 | 約 11 秒 |
+| 只載入用到的牌（預設） | 約 2 秒 |
+
+（Ryzen 5 5600X、沒有其他對局在跑時量的。）每局本身的速度不變，所以受益最大的是短的跑法：網頁上打幾局、LLM 駕駛、`forge-check`，以及 `forge-sim` 每批 25 局重開一次 Forge。網頁對打幾百局時每個 Forge 只開一次，差別就不明顯。
+
+例外：只載入用到的牌時，Forge 是從版本資料（`forge/res/editions/`）找卡名，沒有列在任何版本裡的牌會找不到。Forge 2.0.16 裡有 19 張，多半是 Arena 限定的 Alchemy 平衡版（`A-` 開頭）和新手牌組的牌。Forge 找不到時不會停下來，而是把那張牌從牌組拿掉繼續打，結果就不準了，所以 DeckAnvil 有兩道防線：
+
+1. 每次開 Forge 前先檢查這次用到的牌組，有這種牌就那一次改回完整載入，並印出是哪幾張。
+2. 打完掃 Forge 的輸出，看到「找不到這張牌」就警告這批結果不能信（`forge-sim` 印在終端機，網頁對打附在完成訊息後面）；`forge-check` 遇到會直接判定失敗。
+
+這個設定寫在 `forge-user/preferences/forge.preferences`，DeckAnvil 每次開 Forge 前都會重寫這一行，其他設定不動。用同一個 `forge-user` 開 Forge 介面時也會套用。想一律完整載入就加 `--no-lazy-cards`（`uv run deckanvil viewer --no-lazy-cards` 讓網頁對打也完整載入）。
 
 ### 卡牌資料從哪來、怎麼保持最新
 
@@ -184,7 +203,7 @@ uv run deckanvil forge-check --quick  # 不試打，幾秒就好
 每次都會在 `data/forge-check/` 寫一份報告（Markdown 和 JSON，失敗的檔名結尾是 `-FAILED`），內容有 Forge 版本、Java 版本、每一步的結果，失敗時附上錯誤輸出，以及**該找誰修**：
 
 - **這台電腦的環境**（沒有 JDK、沒網路、檔案被鎖住）：照錯誤訊息修好再跑一次。
-- **Forge 本身**（Forge sim 打不完一局、卡片腳本不完整）：先換回上一版；確定是 Forge 的問題就到 [Forge 的 Issues](https://github.com/Card-Forge/forge/issues) 回報，附上報告裡的錯誤輸出。每日快照本來就可能壞，也可以等明天的快照。
+- **Forge 本身**（Forge sim 打不完一局、卡片腳本不完整、Forge 找不到牌組裡的牌）：先換回上一版；如果是「找不到牌組裡的牌」，可以先加 `--no-lazy-cards` 再跑一次，能過就是只載入用到的卡片腳本出了問題；確定是 Forge 的問題就到 [Forge 的 Issues](https://github.com/Card-Forge/forge/issues) 回報，附上報告裡的錯誤輸出。每日快照本來就可能壞，也可以等明天的快照。
 - **DeckAnvil**（Forge sim 正常，但錄製器、LLM 駕駛編譯不過或打不完、log 讀不懂）：新版 Forge 改了 DeckAnvil 用到的內部 API 或 log 格式。先換回上一版繼續用，把報告交給 Claude Code（或開發者）說「forge-check 失敗，請修」。
 
 接真的 Forge 的自動化測試平常會跳過，要跑時指定 Forge 位置：
@@ -200,6 +219,8 @@ $env:DECKANVIL_FORGE_DIR = "D:\code\mtg-test\forge"; uv run pytest tests/test_fo
 1. **等正式版**，或用 `uv run deckanvil forge-update --dev` 改裝每日快照，新牌最早出現在這裡。
 2. **自己寫卡片腳本**：放在 `forge-user/custom/cards/<卡名第一個字母>/<卡名>.txt`，Forge 會讀這個資料夾，牌組檢查也會把它當成「Forge 有」。放在 `forge-user/` 裡，升級 Forge 不會被刪掉。寫法見 Forge 的 [Creating a custom Card](https://github.com/Card-Forge/forge/wiki/Creating-a-custom-Card)，最快的方法是找一張機制相近的牌，從 `forge/res/cardsfolder/cardsfolder.zip` 裡複製它的腳本來改。Forge 引擎還不支援的新機制寫不出來，只能等 Forge 更新。
 3. 之後升級 Forge 時，`forge-update` 會列出哪些自己寫的牌已經有官方版本，建議刪掉自己寫的（以官方版本為準）。
+
+目前沒有自己寫卡片腳本，但這條路一直保留著：自己寫的牌不在 Forge 的版本資料裡，Forge 仍然一律完整載入它們，所以只載入用到的卡片腳本時也找得到。`tests/test_lazy_cards.py` 和 `tests/test_forge_update.py` 會持續測試自己寫的牌能不能被牌組檢查、對打和升級流程認得，哪天需要時直接放進 `forge-user/custom/cards/` 就能用。
 
 ### 怎麼看結果才準
 
