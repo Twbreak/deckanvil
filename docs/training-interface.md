@@ -308,3 +308,5 @@ M1 的開發順序（2026-12-11 跟使用者確認）。原則：誰要用到誰
 4. **大量自打資料存成什麼格式？** 分片的 `jsonl.gz` 還是 Parquet？
 5. **Docker 映像要不要包 Forge？** Forge 約 290 MB，授權是 GPL-3.0；也可以讓映像啟動時自己執行 `forge-update`。
 6. **訓練專案怎麼依賴 DeckAnvil？** 本機路徑（`uv add --editable`），還是鎖定 git tag？鎖 tag 比較能重現，但兩邊同時開發時比較麻煩。
+   - 不管哪一種，DeckAnvil 都要能跟 vLLM 裝在同一個環境（RL 在同一個行程裡用 vLLM 生成）。vLLM 0.35.0 鎖 `fastapi>=0.133.0,<0.137.0`，所以 DeckAnvil 的 fastapi 下限放寬到 `>=0.133.0`（2026-12-12；原本的 0.166.0 只是 `uv add` 當時的最新版）。0.133.0 和 0.136.3 都跑過完整測試。之後不要隨手調高 fastapi、uvicorn 的下限；真的要用新版才有的功能，先跟訓練專案確認 vLLM 的範圍。
+   - 只有網頁（`viewer/server.py`、`viewer/tourneyapi.py`）用到 fastapi；`pilot.records`、`rollout`、`evaluate`、`compare`、`viewer.recorder`、`cli` 都不會載入它。之後如果又跟 vLLM 撞版本，再把 fastapi、uvicorn 移到選裝的 `deckanvil[viewer]`。

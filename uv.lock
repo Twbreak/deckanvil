@@ -91,7 +91,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.19.0" },
-    { name = "fastapi", specifier = ">=0.166.0" },
+    { name = "fastapi", specifier = ">=0.133.0" },
     { name = "send2trash", specifier = ">=2.2.0" },
     { name = "uvicorn", specifier = ">=0.56.0" },
 ]
