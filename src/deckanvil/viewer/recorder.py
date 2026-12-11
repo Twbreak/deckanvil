@@ -98,8 +98,10 @@ def recorder_key(env: ForgeEnv) -> str:
     return h.hexdigest()[:12]
 
 
-def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-events") -> Path:
-    """編譯 ReplayRecorder.java（原始碼或 Forge jar 有變才重新編譯），回傳 class 資料夾。"""
+def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-events", javac: str | None = None) -> Path:
+    """編譯 ReplayRecorder.java（原始碼或 Forge jar 有變才重新編譯），回傳 class 資料夾。
+
+    javac 沒指定時先找 java 旁邊的，再找 PATH。"""
     key = recorder_key(env)
     jar = env.jar.resolve()
     pilot = sorted(PILOT_SOURCES.rglob("*.java")) if PILOT_SOURCES.exists() else []
@@ -108,7 +110,7 @@ def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-even
         return out
     out.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
-        [_javac(env), "--release", "17", "-encoding", "UTF-8", "-nowarn", "-cp", str(jar), "-d", str(out),
+        [javac or _javac(env), "--release", "17", "-encoding", "UTF-8", "-nowarn", "-cp", str(jar), "-d", str(out),
          str(JAVA_SOURCE), *map(str, pilot)],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
@@ -147,11 +149,14 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                  on_output: Callable[[str], None] | None = None,
                  agents: dict | None = None, pilots: dict[int, str] | None = None,
                  on_decision: Callable | None = None, on_outcome: Callable | None = None,
+                 on_pilot_game: Callable | None = None, javac: str | None = None,
                  cancel: threading.Event | None = None, parallel: int = 1) -> RecordRun:
     """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。
 
     agents＝{座位: deckanvil.pilot 的 Backend}：那些座位改由 LLM 駕駛（決策寫到 out_dir/decisions.jsonl，
-    每筆的 log_index 對應回放的 steps[].i）。pilots 是給 run.json 和網頁看的駕駛名稱。
+    每筆的 log_index 對應回放的 steps[].i；每局另有訓練檔 games/game-XXX.pilot.jsonl.gz，見 pilot.records）。
+    pilots 是給 run.json 和網頁看的駕駛名稱。on_decision、on_outcome、on_pilot_game 是 PilotBridge 的回呼
+    （on_pilot_game 收到 bridge.GameResult，有每個座位的決策統計）。
     cancel 被 set 時會結束 Forge 行程（已經錄完的局會保留）。
     parallel：最多同時開幾個 Forge 行程（見 split_games）；有 LLM 駕駛時固定一個。
     on_game、on_output 可能從不同的執行緒呼叫，但不會同時呼叫。
@@ -163,7 +168,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     games_dir = out_dir / "games"
     games_dir.mkdir(parents=True, exist_ok=True)
 
-    classes = build_recorder(env, cache_dir / "forge-events")
+    classes = (build_recorder(env, cache_dir / "forge-events", javac) if javac
+               else build_recorder(env, cache_dir / "forge-events"))
     index = forge_card_index(env, cache_dir)
     used: set[str] = set()
     name_a, file_a = _install_deck(mine, env, "Constructed", db, used, index)
@@ -184,7 +190,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     if agents:
         from ..pilot.bridge import PilotBridge
 
-        bridge = PilotBridge(agents, out_dir, on_decision=on_decision, on_outcome=on_outcome)
+        bridge = PilotBridge(agents, out_dir, on_decision=on_decision, on_outcome=on_outcome, on_game=on_pilot_game)
         extra = bridge.java_args()
     plan = split_games(games, 1 if agents else parallel)
     cmds = [recorder_command(env, classes, (file_a, file_b), games_dir, n, seed, timeout, extra,
@@ -227,6 +233,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
             "games": [g.__dict__ for g in done],
         }, ensure_ascii=False, indent=2))
 
+    # 一開始就寫一份：第一局打完前（LLM 駕駛要十幾分鐘），結果列表也看得到雙方牌組和駕駛
+    write_meta(final=False)
     with (out_dir / "recorder.log").open("w", encoding="utf-8") as log:
         for tag, cmd in zip(tags, cmds):
             log.write(tag + "$ " + " ".join(cmd) + "\n")

@@ -109,6 +109,8 @@ def test_open_run_and_come_back(page: Page):
     run_card(page, REPLAY_RUN).click()
     expect(page.locator("#tab-replay")).not_to_have_class("tab active browsing")
     expect(page.locator("#run-head")).to_contain_text("Test Red")
+    # 沒有標籤的結果不能多出一行「null」（replaceChildren 收到 null 會印出來）
+    assert "null" not in page.locator("#run-head").inner_text()
     expect(page.locator("#game-list li.game")).to_have_count(3)
     page.click("#back-to-runs")
     expect(page.locator("#tab-replay")).to_have_class("tab active browsing")

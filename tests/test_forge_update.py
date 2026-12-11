@@ -110,26 +110,6 @@ def test_recorder_recompiles_for_new_snapshot(tmp_path: Path):
     assert recorder.recorder_key(env) != key
 
 
-def test_pilot_build_recompiles_for_new_snapshot(tmp_path: Path, monkeypatch):
-    """deckanvil pilot 自己編譯 tools/agent-pilot：以前只看原始碼的時間，換 Forge 版本不會重新編譯。"""
-    from deckanvil.pilot import runner
-
-    tool = tmp_path / "agent-pilot"
-    (tool / "src").mkdir(parents=True)
-    (tool / "src" / "A.java").write_text("class A {}", encoding="utf-8")
-    monkeypatch.setattr(runner, "TOOL_DIR", tool)
-    calls = []
-    monkeypatch.setattr(runner.subprocess, "run",
-                        lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0, stdout="", stderr=""))
-    env = make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", mtime=T0)
-    runner.compile_java(env)
-    runner.compile_java(env)
-    assert len(calls) == 1  # 同一版不重編
-    make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", {"Another": ""}, mtime=T0 + 60)
-    runner.compile_java(env)
-    assert len(calls) == 2
-
-
 # ================================================================ 2. 自己寫的卡片腳本（forge-user/custom/cards/）
 
 

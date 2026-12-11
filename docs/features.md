@@ -162,4 +162,5 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.forge_setup` | `deckanvil forge-setup` | 寫好 Forge 的設定檔 | 手動（要 Forge）：在新的 forge-user 資料夾跑一次，確認 preferences 有寫出來，接著 forge-sim 能跑 |
 | `cli.forge_sim` | `deckanvil forge-sim` | 用 Forge 批次對打，印出勝率表 | 手動（要 Forge）：`uv run deckanvil forge-sim decks/example-mono-red.txt --vs decks/example-azorius-control.txt -n 4`，確認有勝率表 |
 | `cli.forge_record` | `deckanvil forge-record` | 用 Forge 錄製對局，結果可以在網頁回放 | 手動（要 Forge）：錄 2 局，用 viewer 打開確認可以回放 |
-| `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局確認流程，再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio 或 llama-server）跑 1 局 |
+| `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局；跟網頁對打一樣錄完整回放，結果寫到 `results/pilot-*`，出現在網頁的結果列表 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局，確認終端機印出每局結果和亂數種子、`results/pilot-*/games/` 有回放和 `.pilot.jsonl.gz` 訓練檔、`deckanvil viewer` 的結果列表看得到這批而且可以回放；再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio、llama-server 或 vLLM）跑 1 局 |
+| `pilot.records` | LLM 駕駛的訓練檔 | 有 LLM 駕駛的對局（命令列和網頁都是），每局多一個 `games/game-XXX.pilot.jsonl.gz`：開局資料、每個決策的請求原文、決策前的筆記、模型原始回應；只靠這個檔就能用 `pilot.records.rebuild_prompt` 重組出當時送給模型的 prompt，跟 `--keep-prompts` 存的逐字相同；`decisions.jsonl` 格式不變 | 自動 |

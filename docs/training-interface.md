@@ -112,7 +112,7 @@
 #### A1 外部策略介面（P0）
 
 - **要做**：3.1 節的 HTTP 策略介面，新增一種後端，把決策轉給外部伺服器。
-- **現況**：後端只有 `claude`、`ollama`、`forge` 三種，都寫在 DeckAnvil 的 Python 裡。OpenAI 相容端點也還沒做（[agent-pilot.md](agent-pilot.md) 7.2 節）。
+- **現況**（2026-12-11）：後端有 `claude`、`ollama`、`openai`（OpenAI 相容伺服器，可以接 vLLM，見 [agent-pilot.md](agent-pilot.md) 7.3 節）、`forge`，都寫在 DeckAnvil 的 Python 裡。附帶的 P1 已經完成；HTTP 策略介面還沒做。
 - **完成條件**：用一個測試用的策略伺服器（例如永遠選第一個合法動作）跑完整局，紀錄裡每個決策都標明來自外部策略。
 - **附帶（P1）**：OpenAI 相容後端，用 DeckAnvil 自己的 prompt，接 vLLM 這類伺服器。方便直接評測一個模型，不用另外寫策略伺服器。
 
@@ -125,7 +125,7 @@
 #### A3 逐局種子與執行環境紀錄（P0）
 
 - **要做**：所有會開 Forge 的指令都用 `gameSeed(seed, g)` 決定第 g 局的亂數。每批結果記下 DeckAnvil 版本（git commit）、Forge 版本、停點、每個座位的駕駛和模型。
-- **現況**：錄製器（`tools/forge-events/src/ReplayRecorder.java`）已經逐局設種子；`AgentPilotMain.java` 整批只設一次，第 N 局的結果跟前面打了什麼有關。
+- **現況**（2026-12-11）：CLI 的 `pilot` 改走錄製器之後，所有會開 Forge 錄製的指令都逐局設種子（`AgentPilotMain.java` 已移除）；種子記在 `run.json`。停點、每個座位的後端和模型記在訓練檔的 `start` 行。還沒記 DeckAnvil 的 git commit 和 Forge 版本。
 - **完成條件**：雙方都是 Forge AI 時，同一個種子的第 N 局，不管單獨跑還是放在整批裡跑，都打得一模一樣。有 LLM 時，至少起手和牌庫順序一樣（洗牌發生在任何決策之前）。
 
 #### A4 能在 Linux 上跑（P0）
@@ -151,26 +151,26 @@
 #### B1 存原始請求（P0，最急）
 
 - **要做**：每個決策都存 Java 送來的請求原文（結構化盤面、帶 id 的合法動作、卡牌敘述、最近事件、重問時的錯誤和上一次的回答），加上當時的 `memory`（筆記、已知牌），以及每局開頭的 `start_game` 內容。
-- **現況**：`decisions.jsonl`（`pilot/bridge.py` 的 `_decide`）只存摘要過的選項 `options`、答案和理由。加 `--keep-prompts` 也只多存組好的 prompt 文字，原始結構沒有存。
+- **現況**（2026-12-11 完成）：每局另存訓練檔 `games/game-XXX.pilot.jsonl.gz`（`deckanvil-pilot/1`）：`start`（hello 原文和駕駛設定）、每個決策的 `obs`（請求原文）、`memory`（決策前的筆記）、`response`（模型原始回應）。已知牌從 hello 的牌表算得出來，不另存。`decisions.jsonl` 格式不變，用 `id` 對起來。讀取和重組在 `deckanvil.pilot.records`，`tests/test_pilot_records.py` 驗證重組的 prompt 和系統提示逐字相同。格式見 [agent-pilot.md](agent-pilot.md) 10.1 節。
 - **為什麼最急**：訓練專案一定會改 prompt 格式。沒有原始請求，現在錄的對局之後就沒辦法用新格式重組訓練輸入。越晚補，浪費掉的對局越多。
 - **完成條件**：只用紀錄（不重打），透過 `prompt.py` 重新組出的 prompt，跟 `--keep-prompts` 當時存下的逐字相同。
 
 #### B2 每局都錄完整回放（P0）
 
 - **要做**：A2 的批次指令（以及 CLI 的 `pilot`）一律用錄製器錄 `deckanvil-replay/1` 回放。決策用 `log_index` 對到回放的步驟。
-- **現況**：網頁對打會錄完整回放；CLI 的 `pilot` 只寫文字 log `game-NNN.log`（`pilot/runner.py`）。
+- **現況**（2026-12-11）：CLI 的 `pilot` 改走錄製器，跟網頁對打一樣每局有 `games/game-XXX.json.gz`，決策的 `log_index` 對到回放的步驟。A2 的批次指令還沒做，做的時候沿用同一條路。
 - **完成條件**：批次結果的每一局都有 `games/game-XXX.json.gz`，每個決策的 `log_index` 都指得到回放裡的一步。
 
 #### B3 資訊邊界寫進格式（P0）
 
 - **要做**：決策紀錄裡給策略看的部分放在 `obs`，只有那個座位看得到的東西。全知資訊（雙方手牌、牌庫順序）只在回放或另外的欄位。另外提供 Python 函式 `training_view(run, seat)`，只回傳看得到的資訊。
-- **現況**：Java 組盤面時已經過濾隱藏資訊（[agent-pilot.md](agent-pilot.md) 第 5 節），但回放有雙方手牌，兩者沒有在格式上區分。教練復盤會同時用到兩者，所以很容易混用。
+- **現況**（2026-12-11）：訓練檔的決策行把請求原文放在 `obs`（Java 組盤面時已經過濾隱藏資訊，見 [agent-pilot.md](agent-pilot.md) 第 5 節），全知資訊只在回放。`training_view` 和「對手沒公開的手牌不會出現在 `obs`」的測試還沒做。
 - **完成條件**：有測試保證：對手沒公開過的手牌，從來不會出現在任何 `obs` 裡。
 
 #### B4 格式版本與變更紀錄（P0）
 
 - **要做**：決策紀錄、任務檔、策略介面、批次結果摘要都加 `schema` 欄位。格式變更寫在本文件或 `docs/replay-schema.md` 的變更紀錄裡。
-- **現況**：回放有 `deckanvil-replay/1`，決策紀錄和摘要沒有版本。
+- **現況**（2026-12-11）：回放有 `deckanvil-replay/1`，訓練檔有 `deckanvil-pilot/1`（變更紀錄在 [agent-pilot.md](agent-pilot.md) 10.1 節）；`decisions.jsonl`、`run.json`、`summary.json` 還沒有版本。
 - **完成條件**：所有輸出的 JSON 都有 `schema`；改格式的提交一定同時改版本號和變更紀錄。
 
 #### B5 決策點存檔（P1）
@@ -236,7 +236,7 @@
   - 每次決策的秒數、費用
 
   評測組要分成兩份：一份用訓練過的牌組，一份用從沒拿來訓練的牌組。
-- **現況**：`forge-sim` 的 `summary.json` 有勝率和信賴區間，但只有 Forge AI 駕駛。LLM 駕駛的 `summary.json` 有勝負和決策統計，但沒有信賴區間。
+- **現況**（2026-12-11）：CLI 的 `pilot` 改走錄製器之後，LLM 駕駛的結果也寫跟 `forge-sim` 同格式的 `summary.json`（勝率和信賴區間），決策統計在 `run.json` 的 `pilot_stats`。合法率、重問率還要從 `decisions.jsonl` 算，也還沒有評測組。
 - **完成條件**：同一份評測組，換不同駕駛跑，輸出格式完全一樣，可以直接比較。
 
 #### E2 配對比較（P0）
@@ -252,7 +252,7 @@
 #### E4 對手也可以是外部策略（P2）
 
 - **要做**：任務檔裡雙方都可以是外部策略，而且可以是不同的策略伺服器（例如目前的模型對上舊版本），給自我對打用。
-- **現況**：網頁可以 LLM 對 LLM，bridge 也已經依座位把決策轉給不同的後端，但只限 `claude`／`ollama`。
+- **現況**：網頁可以 LLM 對 LLM，bridge 也已經依座位把決策轉給不同的後端（`claude`／`ollama`／`openai`），但還沒有外部策略。
 - **完成條件**：任務檔寫兩個不同的 `policy:` 駕駛，能跑完而且紀錄分得清楚。
 
 ## 5. 不放進 DeckAnvil 的

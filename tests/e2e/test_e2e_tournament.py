@@ -285,6 +285,8 @@ def test_interrupted_tournament_is_marked(page: Page, site: Site):
     expect(item).to_contain_text("打完 0／10 屆")
     item.click()
     expect(page.locator("#tn-detail")).to_contain_text("沒打完 viewer 就被關掉了")
+    # 沒有「我的成績」、還沒有資料的區塊不能印出「null」
+    assert "null" not in page.locator("#tn-detail").inner_text()
 
 
 def pie(page: Page, key: str):

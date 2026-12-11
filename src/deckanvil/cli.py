@@ -436,7 +436,7 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("-o", "--output", type=Path, help="輸出檔（預設放在結果資料夾裡）")
     ex.set_defaults(func=cmd_export)
 
-    pl = sub.add_parser("pilot", help="讓 LLM 駕駛一方，對 Forge AI 打（原型，見 docs/agent-pilot.md）")
+    pl = sub.add_parser("pilot", help="讓 LLM 駕駛一方，對 Forge AI 打，錄下完整回放和訓練檔（見 docs/agent-pilot.md）")
     pl.add_argument("deck", type=Path, help="LLM 駕駛的牌組")
     pl.add_argument("opponent", type=Path, help="Forge AI 駕駛的對手牌組")
     pl.add_argument("--pilot", choices=["claude", "ollama", "openai", "forge"], default="claude",
@@ -457,8 +457,9 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--seat", type=int, choices=[0, 1], default=0, help="LLM 駕駛的座位（預設 0）")
     pl.add_argument("--timeout", type=int, default=7200, help="每局上限秒數（預設 7200）")
     pl.add_argument("--xmx", default="3g", help="Java 記憶體上限（預設 3g）")
-    pl.add_argument("--javac", default="javac", help="javac 執行檔（需要 JDK 17 以上）")
-    pl.add_argument("--keep-prompts", action="store_true", help="把每次送給模型的完整 prompt 寫進 decisions.jsonl")
+    pl.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
+    pl.add_argument("--keep-prompts", action="store_true",
+                    help="把每次送給模型的完整 prompt 寫進 decisions.jsonl（訓練檔不受影響，一律存請求原文和筆記）")
     forge_args(pl)
     pl.set_defaults(func=cmd_pilot)
     r = sub.add_parser("forge-record", help="用 Forge AI 對打少量局數，錄製可逐步回放的完整盤面")

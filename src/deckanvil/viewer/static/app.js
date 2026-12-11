@@ -1122,7 +1122,8 @@ function renderRunHead() {
     head.replaceChildren(el("div", { class: "muted small", text: run.id }));
     return;
   }
-  head.replaceChildren(
+  // replaceChildren 收到 null 會印出 "null"，沒有的項目要先濾掉
+  head.replaceChildren(...[
     run.label ? el("div", { class: "rh-label", text: run.label }) : null,
     el("div", { class: "rh-cover" }, coverTile(p.decks[0], 0, { preview: false }), coverTile(p.decks[1], 1, { preview: false })),
     el("div", { class: "rh-names" }, deckLabel(p, 0), el("span", { class: "rh-vs muted", text: "vs" }), deckLabel(p, 1)),
@@ -1131,7 +1132,7 @@ function renderRunHead() {
     el("div", { class: "muted small", text: [timeLabel(run.created, true), `${p.games} 局`].filter(Boolean).join("・") }),
     runTags(run),
     el("div", { class: "rh-id muted small", text: run.id, title: "結果資料夾（results/ 底下）" }),
-  );
+  ].filter(Boolean));
 }
 
 function renderRun() {
@@ -3403,7 +3404,7 @@ function renderTnDetail() {
   const d = tnDetail;
   const c = d.config;
   const s = d.summary;
-  $("#tn-detail").replaceChildren(
+  $("#tn-detail").replaceChildren(...[
     el("button", { type: "button", class: "back-link", text: "← 店家賽", onclick: showTnHome }),
     el(
       "div",
@@ -3429,7 +3430,7 @@ function renderTnDetail() {
     s.me ? tnMeSection(d) : null,
     s.decks.length ? tnDeckSection(d) : null,
     d.events.some((e) => e.swiss.length || e.playoff.length) ? tnEventSection(d) : null,
-  );
+  ].filter(Boolean));
 }
 
 function tnMeSection(d) {
