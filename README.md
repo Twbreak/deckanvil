@@ -103,7 +103,7 @@ uv run deckanvil forge-setup
 ### 跑對打
 
 ```powershell
-uv run deckanvil forge-sim decks/mono-blue-towns.txt -n 200
+uv run deckanvil forge-sim decks/example-mono-red.txt -n 200
 ```
 
 你只需要提供 Arena 格式的 `.txt`。每次執行時，程式會自動做以下幾件事：

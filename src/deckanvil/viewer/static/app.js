@@ -384,8 +384,12 @@ async function loadCardInfo(names) {
   const need = [...new Set(names)].filter((n) => n && !(n in cardInfo));
   if (!need.length) return;
   const lang = cardLang();
-  const data = await api(`/api/cards${lang === "en" ? "" : `?lang=${lang}`}`, { method: "POST", body: need });
-  if (lang === cardLang()) Object.assign(cardInfo, data); // 讀的途中換了語言就丟掉，換語言時會重新讀
+  // 伺服器一次最多回 500 張：換卡片語言時會一次重讀所有看過的牌，要分批送
+  for (let i = 0; i < need.length; i += 500) {
+    const data = await api(`/api/cards${lang === "en" ? "" : `?lang=${lang}`}`, { method: "POST", body: need.slice(i, i + 500) });
+    if (lang !== cardLang()) return; // 讀的途中換了語言就丟掉，換語言時會重新讀
+    Object.assign(cardInfo, data);
+  }
 }
 
 function colorClass(info, card) {
@@ -662,11 +666,14 @@ async function downloadSelected() {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
+    const missing = Number(res.headers.get("X-Missing-Runs") || 0); // 選的結果有幾批已經不在（例如別的分頁刪掉了）
     endSelect();
-    rgNotice(`已下載 ${ids.length} 批：${name}`);
+    rgNotice(`已下載 ${ids.length - missing} 批：${name}` + (missing ? `（有 ${missing} 批已經不在了，沒有打包）` : ""), missing > 0);
+    if (missing) loadRuns();
   } catch (e) {
     rgNotice("下載失敗：" + e.message, true);
     syncSelection();
+    loadRuns(); // 清單可能已經過時（例如別的分頁刪掉了）
   }
 }
 
@@ -702,6 +709,7 @@ $("#rgc-ok").addEventListener("click", async () => {
   } catch (e) {
     $("#rg-confirm").close();
     rgNotice("刪除失敗：" + e.message, true);
+    loadRuns(); // 可能刪到一半，清單要跟著更新
   } finally {
     ok.disabled = false;
     ok.textContent = "移到資源回收筒";
@@ -932,9 +940,11 @@ function gameInPairing(run, p, gameId) {
 function enterRun(id, idx = null, openFirst = false) {
   const run = runs.find((r) => r.id === id);
   if (!run) return;
-  if (runId !== id) clearReplay();
+  const same = runId === id;
+  if (!same) clearReplay();
   runId = id;
-  pairingIdx = idx ?? (pairingIdx < run.pairings.length ? pairingIdx : 0);
+  // 換了結果就從第一組開始；以前會沿用上一個結果的組別，標頭顯示成別組的牌組
+  pairingIdx = idx ?? (same && pairingIdx < run.pairings.length ? pairingIdx : 0);
   store("deckanvil.run", id);
   hidePreview();
   replayTab.classList.remove("browsing");
@@ -1051,6 +1061,13 @@ async function openGame(runId, gameId) {
   const seq = ++openSeq;
   const run = runs.find((r) => r.id === runId);
   current = { run: runId, game: gameId, number: (run?.games.findIndex((g) => g.id === gameId) ?? -1) + 1 };
+  // 開的局屬於另一組對戰時（例如從分析頁跳過來、在列表點別組的局），標頭跟著換成那一組
+  const pi = run ? run.pairings.findIndex((p) => gameInPairing(run, p, gameId)) : -1;
+  if (pi >= 0 && pi !== pairingIdx) {
+    pairingIdx = pi;
+    renderRunHead();
+    document.querySelectorAll("#run-summary .rh-pair").forEach((b, i) => b.classList.toggle("active", i === pi));
+  }
   $("#export-game").disabled = false;
   document.querySelectorAll(".game").forEach((li) => li.classList.toggle("active", li.dataset.id === gameId));
   $("#board").replaceChildren(el("p", { class: "empty", text: "讀取中…" }));

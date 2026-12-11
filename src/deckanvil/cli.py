@@ -211,6 +211,15 @@ def cmd_forge_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _legacy_gauntlet_notice() -> None:
+    """以前對手牌組放在 gauntlet/，現在合併進 decks/。git pull 只會搬有進版控的檔案，自己放的不會，要提醒。"""
+    old = Path("gauntlet")
+    left = sorted(f.name for f in old.iterdir() if f.suffix.lower() in DECK_SUFFIXES) if old.is_dir() else []
+    if left:
+        print(f"注意：舊的 gauntlet/ 裡還有 {len(left)} 副牌組（{'、'.join(left[:5])}{'…' if len(left) > 5 else ''}），"
+              "現在對打和網頁都只從 decks/ 挑牌組，要用的話請搬到 decks/")
+
+
 def _default_opponents(mine: list[Path]) -> list[Path]:
     """沒給 --vs：對手是 decks/ 裡其他所有牌組（不含這次要測的）。"""
     folder = Path("decks")
@@ -230,6 +239,7 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
     if args.vs:
         opponents = _deck_files(args.vs)
     else:
+        _legacy_gauntlet_notice()
         opponents = _default_opponents(mine)
         print(f"沒有指定 --vs，對手是 decks/ 裡其他 {len(opponents)} 副牌組：" + "、".join(p.stem for p in opponents))
     out_dir = Path("results") / f"forge-{dt.datetime.now():%Y%m%d-%H%M%S}"
@@ -266,8 +276,9 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
             cached_analysis(out_dir, user_dir=env.user_dir, forge_dir=env.forge_dir,
                             cards_cache=Path("data") / "cache" / "cards.json")
             print(f"分析：{out_dir / 'analysis' / 'report.md'}（網頁「分析」頁也看得到）")
-        except (FileNotFoundError, ValueError) as e:
-            print(f"沒有產生分析：{e}")
+        except Exception as e:  # noqa: BLE001 — 對打已經跑完、結果也存了，分析失敗只提示，不噴 traceback
+            print(f"沒有產生分析：{e if isinstance(e, (FileNotFoundError, ValueError)) else f'{type(e).__name__}: {e}'}")
+            print(f"可以之後再用 deckanvil analyze {out_dir} 重跑")
     return 0
 
 # ---------------------------------------------------------------- analyze
@@ -312,6 +323,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 def cmd_viewer(args: argparse.Namespace) -> int:
     from .viewer.server import serve
 
+    _legacy_gauntlet_notice()
     serve(Path("."), _env(args), host=args.host, port=args.port, open_browser=not args.no_browser)
     return 0
 

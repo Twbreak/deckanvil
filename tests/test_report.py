@@ -190,3 +190,68 @@ def test_build_input_keeps_losses_first_when_budget_is_tight(tmp_path):
     assert "## win-fastest" not in text and "## loss-03" not in text
     assert sum("略過關鍵局" in n for n in notes) == 8
     assert sum("太長" in n for n in notes) == 3
+
+
+class _FakeResp:
+    """urlopen 的假回應：一行一行吐 Ollama 的串流；fail 是讀到一半要丟的例外。"""
+
+    def __init__(self, lines, fail=None):
+        self.lines, self.fail = lines, fail
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def __iter__(self):
+        yield from (json.dumps(x).encode() + b"\n" for x in self.lines)
+        if self.fail:
+            raise self.fail
+
+    def close(self):
+        pass
+
+
+def test_ollama_truncated_report_is_marked_and_timeout_is_readable(tmp_path, monkeypatch):
+    import urllib.request
+
+    run = analyzed(tmp_path)
+    monkeypatch.setattr(report, "_ollama_think", lambda profile: None)
+    stream = [{"message": {"content": "# 結論\n\n寫到一半"}},
+              {"done": True, "done_reason": "length", "prompt_eval_count": 10, "eval_count": 8192}]
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=0: _FakeResp(stream))
+    out = report.generate(run, OLLAMA)
+    assert out["truncated"] and report.TRUNCATED_NOTE in out["text"]
+    saved = report.read_report(run)
+    assert report.TRUNCATED_NOTE in saved["text"] and "輸出被截斷" in saved["meta"]  # 存起來的也看得出來
+
+    # 連上之後讀資料逾時（TimeoutError，不是 URLError）：要轉成看得懂的 ReportError
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, timeout=0: _FakeResp([{"message": {"content": "#"}}], fail=TimeoutError("timed out")))
+    try:
+        report.generate(run, OLLAMA)
+        raise AssertionError("逾時要報錯")
+    except report.ReportError as e:
+        assert "沒有回應" in str(e)
+
+
+def test_report_input_has_no_local_absolute_path(tmp_path):
+    # report.md 以前記著本機絕對路徑（含 Windows 使用者名稱），會被送給 Claude
+    run = analyzed(tmp_path)
+    md = run / "analysis" / "report.md"
+    assert str(run.resolve()) not in md.read_text(encoding="utf-8")
+    md.write_text(f"- 來源：`{run.resolve()}`\n", encoding="utf-8")  # 舊版產生的
+    text, _ = report.build_input(run, 300_000)
+    assert str(run.resolve()) not in text and f"`{run.name}`" in text
+    assert json.loads((run / "analysis" / "analysis.json").read_text(encoding="utf-8"))["source"] == run.name
+
+
+def test_concurrent_analysis_of_same_run(tmp_path):
+    # 對打結束的自動分析和打開分析頁同時發生：以前兩邊一起刪、寫 key-games/ 會丟 FileNotFoundError
+    from concurrent.futures import ThreadPoolExecutor
+
+    run = make_replay_run(tmp_path)
+    with ThreadPoolExecutor(6) as pool:
+        results = list(pool.map(lambda _: cached_analysis(run, refresh=True)["decks"][0]["deck"], range(6)))
+    assert len(set(results)) == 1

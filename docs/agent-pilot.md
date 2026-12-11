@@ -193,8 +193,9 @@ Python → Java：
 uv run deckanvil pilot decks/a.txt decks/b.txt --pilot claude --model claude-sonnet-5-5 --effort medium
 uv run deckanvil pilot decks/a.txt decks/b.txt --pilot ollama --model gemma4:26b
 uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LLM，所有決策退回 Forge AI，用來測整條流程
-uv run deckanvil pilot decks/a.txt decks/b.txt --pilot human      # 在終端機自己選，除錯用
 ```
+
+`human`（在終端機自己選，除錯用）還沒做，`--pilot` 目前只接受上面三種。
 
 ### 7.1 `claude`：Claude API
 

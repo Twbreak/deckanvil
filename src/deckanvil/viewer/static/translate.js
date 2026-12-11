@@ -144,8 +144,9 @@ const Translate = (() => {
     const pre = Glossary.preSubstitute(src, gl);
     if (!/[A-Za-z]/.test(pre)) return Glossary.postFix(pre, gl); // 詞彙表就換完了
     if (pre in cache) return Glossary.postFix(cache[pre], gl);
+    if (failed.has(pre)) return src; // 翻譯失敗就顯示英文，不要一直停在「翻譯中…」（改詞彙表或清快取時會重試）
     const a = state.availability;
-    if (!failed.has(pre) && a !== "unsupported" && a !== "unavailable") {
+    if (a !== "unsupported" && a !== "unavailable") {
       queue.add(pre);
       pump();
     }

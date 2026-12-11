@@ -49,6 +49,7 @@ DEFAULT_PROMPT = """你是 Magic: The Gathering 的牌組分析師。使用者�
 # 每個 token 大約幾個字元（資料是中英混合、英文 log 為主，抓保守一點）
 CHARS_PER_TOKEN = 2.2
 OUTPUT_TOKENS = 4096
+TRUNCATED_NOTE = "⚠ 模型寫到輸出長度上限被截斷，這份報告不完整。可以換 context 比較大的模型、縮短 prompt 再產生一次。"
 MIN_GAME_CHARS = 2000  # 一局關鍵局至少送這麼多字，再少就看不出經過，不如略過
 
 
@@ -144,7 +145,10 @@ def build_input(results: Path, budget_chars: int, cards_cache: Path | None = Non
         cards = json.loads(cards_cache.read_text(encoding="utf-8")) if cards_cache and cards_cache.exists() else {}
     except (OSError, ValueError):
         cards = {}
-    parts = ["# 統計報告（程式算的）", report.read_text(encoding="utf-8").strip(), "", "# 牌表與卡牌內容"]
+    stats = report.read_text(encoding="utf-8").strip()
+    for local in {str(results), str(results.resolve())}:  # 舊的 report.md 記著本機絕對路徑（含 Windows 使用者名稱），不要送出去
+        stats = stats.replace(local, results.name)
+    parts = ["# 統計報告（程式算的）", stats, "", "# 牌表與卡牌內容"]
     for deck in data.get("decks", []):
         parts.append(_deck_block(results, deck.get("deck", ""), deck.get("deck_list") or [], cards))
     head = "\n\n".join(parts)
@@ -214,10 +218,11 @@ def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[st
         body["think"] = think
     req = urllib.request.Request(profile["ollama_host"].rstrip("/") + "/api/chat", data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
-    text, thinking, usage = [], 0, {}
+    text, thinking, usage, truncated = [], 0, {}, False
+    timeout = max(float(profile.get("timeout") or 300), 300)
     try:
         # 逾時是「多久沒收到任何資料」，不是整份報告的時間
-        with urllib.request.urlopen(req, timeout=max(float(profile.get("timeout") or 300), 300)) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             for line in r:
                 if not line.strip():
                     continue
@@ -233,10 +238,14 @@ def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[st
                     on_progress("".join(text), "撰寫中…")
                 if msg.get("done"):
                     usage = {"input_tokens": msg.get("prompt_eval_count", 0), "output_tokens": msg.get("eval_count", 0)}
+                    truncated = msg.get("done_reason") == "length"  # 寫到 num_predict 上限被切掉
     except urllib.error.HTTPError as e:
         raise ReportError(f"Ollama 回應 {e.code}：{e.read().decode('utf-8', 'replace')[:300]}") from e
     except urllib.error.URLError as e:
         raise ReportError(f"連不到 Ollama（{profile['ollama_host']}）：{e.reason}") from e
+    except TimeoutError as e:  # 連上之後讀資料逾時不是 URLError，要另外接，不然網頁只看到 timed out
+        raise ReportError(f"Ollama 超過 {timeout:.0f} 秒沒有回應（模型太大或電腦太忙），"
+                          "可以在「設定 → LLM 駕駛」調長逾時或換小一點的模型") from e
     finally:
         try:  # 寫完就卸載模型，把顯示卡記憶體還回去
             urllib.request.urlopen(urllib.request.Request(
@@ -245,7 +254,7 @@ def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[st
                 headers={"Content-Type": "application/json"}), timeout=30).close()
         except (urllib.error.URLError, OSError):
             pass
-    return {"text": "".join(text), "usage": usage, "cost": 0.0}
+    return {"text": "".join(text), "usage": usage, "cost": 0.0, "truncated": truncated}
 
 
 def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None]) -> dict:
@@ -269,7 +278,8 @@ def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[st
     usage = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
              "cache_read_input_tokens": getattr(u, "cache_read_input_tokens", 0) or 0,
              "cache_creation_input_tokens": getattr(u, "cache_creation_input_tokens", 0) or 0}
-    return {"text": "".join(text), "usage": usage, "cost": price(profile["model"], usage)}
+    return {"text": "".join(text), "usage": usage, "cost": price(profile["model"], usage),
+            "truncated": final.stop_reason == "max_tokens"}
 
 
 def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_cache: Path | None = None,
@@ -287,13 +297,17 @@ def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_c
     text = out["text"].strip()
     if not text:
         raise ReportError("模型沒有寫出任何內容（可能是 context 不夠或輸出被截斷），可以換一個模型或調大 Context 長度再試")
+    truncated = bool(out.get("truncated"))
+    if truncated:  # 存起來的報告也看得出不完整，不會被當成完整的
+        text += "\n\n> " + TRUNCATED_NOTE
     meta = (f"<!-- DeckAnvil AI 分析報告｜{profile['name']}（{profile['model']}）｜"
             f"{dt.datetime.now():%Y-%m-%d %H:%M}｜{seconds:.0f} 秒"
-            + (f"｜${out['cost']:.3f}" if out["cost"] else "") + " -->")
+            + (f"｜${out['cost']:.3f}" if out["cost"] else "") + ("｜輸出被截斷" if truncated else "") + " -->")
     path = results / "analysis" / "ai-report.md"
-    path.write_text(meta + "\n\n" + text + "\n", encoding="utf-8")
+    write_atomic(path, meta + "\n\n" + text + "\n")
     return {"path": str(path), "text": text, "seconds": round(seconds, 1), "usage": out["usage"],
-            "cost": round(out["cost"], 4), "notes": notes, "model": profile["model"], "profile": profile["name"]}
+            "cost": round(out["cost"], 4), "notes": notes, "model": profile["model"], "profile": profile["name"],
+            "truncated": truncated}
 
 
 def read_report(results: Path) -> dict | None:

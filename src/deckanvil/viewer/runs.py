@@ -161,8 +161,13 @@ def list_runs(results: Path, user_dir: Path | None = None) -> list[dict]:
     return runs
 
 
+def valid_run_id(run: str) -> bool:
+    """結果 id 的格式對不對（只看字串，不管資料夾在不在）。"""
+    return bool(_GAME_ID.match(run)) and not run.startswith(".")
+
+
 def _safe(results: Path, run: str) -> Path:
-    if not _GAME_ID.match(run) or run.startswith("."):
+    if not valid_run_id(run):
         raise FileNotFoundError(run)
     d = (results / run).resolve()
     # 名稱要跟資料夾完全一樣：Windows 會吃掉結尾的點、不分大小寫，「replay-x.」「REPLAY-X」都會開到 replay-x，

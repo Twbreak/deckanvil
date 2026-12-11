@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import statistics
+import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .deck import Deck, ascii_hash, parse_deck
+from .fileio import write_atomic
 from .forgelog import Game, LogFile, condensed_game, find_dck, parse_log
 from .replaylog import ensure_text_log, is_replay_run
 from .stats import wilson
@@ -556,7 +559,7 @@ def _owner_mode_note(files: list[LogFile]) -> str | None:
 def render_report(results: Path, reports: list[DeckReport], files: list[LogFile], min_games: int) -> str:
     total = sum(len(r.games) for r in reports)
     out = [f"# 對局分析報告", "",
-           f"- 來源：`{results}`（{len([f for f in files if f.games])} 個 log 檔，共 {total} 局）",
+           f"- 來源：`{results.name}`（{len([f for f in files if f.games])} 個 log 檔，共 {total} 局）",
            "- 視角：Ai(1)＝我方（forge-sim 的第一副牌組）", ""]
 
     out += ["## 先看限制", "",
@@ -714,7 +717,7 @@ def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files
     kg_dir = out_dir / "key-games"
     kg_dir.mkdir(exist_ok=True)
     for old in kg_dir.glob("*.txt"):
-        old.unlink()
+        old.unlink(missing_ok=True)
     paths = {f.path.name: f.path for f in files}
     for rep in reports:
         rep.key_games = []
@@ -734,7 +737,7 @@ def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files
 
     data = {
         "format": FORMAT,
-        "source": str(results),
+        "source": results.name,  # 不記絕對路徑（含 Windows 使用者名稱），結果會打包給別人
         "perspective": "Ai(1)",
         "parameters": {"screw_turn": SCREW_TURN, "flood_from": FLOOD_FROM, "fast_loss": FAST_LOSS,
                        "long_game": LONG_GAME, "min_games": min_games},
@@ -749,9 +752,10 @@ def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files
             **rep.stats,
         } for rep in reports],
     }
-    (out_dir / "analysis.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 網頁會一邊讀 analysis.json，原子寫入才不會讀到寫一半的檔案
+    write_atomic(out_dir / "analysis.json", json.dumps(data, ensure_ascii=False, indent=2))
     report = out_dir / "report.md"
-    report.write_text(render_report(results, reports, files, min_games), encoding="utf-8")
+    write_atomic(report, render_report(results, reports, files, min_games))
     return report
 
 
@@ -773,7 +777,26 @@ def find_game(results: Path, ref: str, user_dir: Path | None = None) -> str:
 
 def cached_analysis(results: Path, *, user_dir: Path | None = None, forge_dir: Path | None = None,
                     cards_cache: Path | None = None, refresh: bool = False, min_games: int = 5) -> dict:
-    """讀 <結果>/analysis/analysis.json；不存在、格式舊了或 log 比它新，就重新分析並寫出所有檔案。"""
+    """讀 <結果>/analysis/analysis.json；不存在、格式舊了或 log 比它新，就重新分析並寫出所有檔案。
+
+    同一個結果同時只分析一次：對打結束的自動分析和打開分析頁可能同時發生，兩邊一起刪、寫 key-games/ 會互相弄壞。"""
+    with _analysis_lock(results):
+        return _cached_analysis(results, user_dir=user_dir, forge_dir=forge_dir, cards_cache=cards_cache,
+                                refresh=refresh, min_games=min_games)
+
+
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _analysis_lock(results: Path) -> threading.Lock:
+    key = os.path.normcase(str(results.resolve()))
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def _cached_analysis(results: Path, *, user_dir: Path | None, forge_dir: Path | None, cards_cache: Path | None,
+                     refresh: bool, min_games: int) -> dict:
     out = results / "analysis" / "analysis.json"
     logs_dir = log_dir(results)
     newest = max((p.stat().st_mtime for p in logs_dir.glob("*.log")), default=0)

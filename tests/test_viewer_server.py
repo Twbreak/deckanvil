@@ -315,9 +315,14 @@ def test_delete_runs_moves_folders_to_trash(client: TestClient, project: Path, m
         shutil.rmtree(path)
 
     monkeypatch.setattr(server, "trash", fake_trash)
-    for bad in (["../decks"], [".."], ["nope", REC]):  # 有一個找不到就整批都不動
+    monkeypatch.setattr(server, "recycle_problem", lambda path: None)
+    # 格式不對、跑出 results/、跟資料夾名稱不完全一樣的：整批都不動
+    for bad in (["../decks"], [".."], ["../decks", REC], [REC + "."], [REC.upper()]):
         assert client.post("/api/runs/delete", json={"ids": bad}).status_code == 404
     assert trashed == [] and (project / "results" / REC).is_dir()
+    # 已經不在的（例如在別的分頁刪掉了）另外列出，其他的照刪
+    r = client.post("/api/runs/delete", json={"ids": ["nope"]}).json()
+    assert r["deleted"] == [] and r["skipped"][0]["id"] == "nope" and "不在" in r["skipped"][0]["reason"]
 
     assert client.post("/api/runs/delete", json={"ids": [REC]}).json() == {"deleted": [REC], "skipped": []}
     assert trashed == [REC] and not (project / "results" / REC).exists()
@@ -351,6 +356,39 @@ def test_delete_skips_run_still_recording(client: TestClient, project: Path, mon
         r = client.post("/api/runs/delete", json={"ids": [busy.name]}).json()
         assert r == {"deleted": [], "skipped": [{"id": busy.name, "reason": "還在錄製中"}]}
         assert busy.is_dir()
+        r = client.post("/api/runs/download", json={"ids": [busy.name]})  # 錄到一半的也不能打包
+        assert r.status_code == 409 and "錄製中" in r.json()["detail"]
     finally:
         release.set()
 
+
+
+def test_download_skips_missing_runs_and_junctions(client: TestClient, project: Path, tmp_path_factory):
+    # 選的結果有一批已經不在：其他照樣打包，標頭告訴網頁少了幾批
+    r = client.post("/api/runs/download", json={"ids": [REC, "replay-gone"]})
+    assert r.status_code == 200 and r.headers["x-missing-runs"] == "1"
+    assert {n.split("/")[0] for n in zipfile.ZipFile(io.BytesIO(r.content)).namelist()} == {REC}
+    assert client.post("/api/runs/download", json={"ids": ["replay-gone"]}).status_code == 404
+    # 結果資料夾裡的 junction（或符號連結）不跟進，不會把外面的檔案打包出去
+    import os
+    if os.name == "nt":
+        import _winapi
+        secret = tmp_path_factory.mktemp("outside")
+        (secret / "secret.txt").write_text("不該被打包", encoding="utf-8")
+        _winapi.CreateJunction(str(secret), str(project / "results" / REC / "linked"))
+        names = zipfile.ZipFile(io.BytesIO(client.post("/api/runs/download", json={"ids": [REC]}).content)).namelist()
+        assert names and not any("secret" in n or "linked" in n for n in names)
+
+
+def test_delete_refuses_when_recycle_bin_would_delete_permanently(client: TestClient, project: Path, monkeypatch):
+    # send2trash 在 Windows 上不會問「要永久刪除嗎？」：沒有資源回收筒的磁碟、資料夾太大時會直接刪掉
+    from deckanvil.viewer import server
+
+    real_check = server.recycle_problem
+    monkeypatch.setattr(server, "trash", lambda path: pytest.fail("會被永久刪除時不能丟"))
+    monkeypatch.setattr(server, "recycle_problem", lambda path: "這個磁碟沒有資源回收筒")
+    r = client.post("/api/runs/delete", json={"ids": [REC]}).json()
+    assert r["deleted"] == [] and r["skipped"][0]["reason"].startswith("這個磁碟沒有資源回收筒")
+    assert (project / "results" / REC).is_dir()
+    # 真的檢查一次專案所在的磁碟：不能出錯（一般的本機硬碟應該沒問題）
+    assert real_check(project) is None

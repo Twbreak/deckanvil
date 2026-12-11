@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import io
+import os
 import re
+import tempfile
 import threading
 import time
 import traceback
@@ -19,6 +20,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
@@ -33,7 +35,7 @@ from .. import report as ai_report
 from ..pilot import settings as pilot_settings
 from . import caches, recorder
 from .covers import CoverOverrides, DeckCovers, describe_cover
-from .runs import list_runs, load_replay
+from .runs import list_runs, load_replay, valid_run_id
 from .runs import _safe as safe_run_dir
 
 STATIC = Path(__file__).parent / "static"
@@ -114,7 +116,7 @@ class DeckCover(BaseModel):
 
 
 class RunIds(BaseModel):
-    ids: list[str] = Field(min_length=1, max_length=500)
+    ids: list[str] = Field(min_length=1, max_length=5000)  # 「全選」可能選到很多批；zip 寫在暫存檔，不占記憶體
 
 
 def trash(path: Path) -> None:
@@ -122,6 +124,69 @@ def trash(path: Path) -> None:
     from send2trash import send2trash
 
     send2trash(str(path))
+
+
+def run_files(top: Path) -> list[Path]:
+    """結果資料夾裡的所有檔案。不跟進 junction 和符號連結：不然打包時會把資料夾外面的東西一起送出去。"""
+    out, stack = [], [top]
+    while stack:
+        with os.scandir(stack.pop()) as it:
+            for e in it:
+                if e.is_symlink() or e.is_junction():
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(Path(e.path))
+                elif e.is_file(follow_symlinks=False):
+                    out.append(Path(e.path))
+    return sorted(out)
+
+
+_BITBUCKET = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
+_NO_RECYCLE_POLICY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+
+
+def recycle_problem(path: Path) -> str | None:
+    """丟進資源回收筒其實會被永久刪除的原因；沒問題回傳 None。
+
+    send2trash 在 Windows 上用「不要問」的旗標：磁碟沒有資源回收筒、設定成不放進回收筒、資料夾比回收筒上限還大時，
+    檔案總管會問「要永久刪除嗎？」，send2trash 則直接刪掉。所以先自己檢查，有這些情況就不刪，請使用者自己處理。
+    不是 Windows 或查不到設定時當作沒問題。"""
+    if os.name != "nt":
+        return None
+    import ctypes
+    import winreg
+
+    def reg(hive_path: str, name: str) -> int | None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, hive_path) as key:
+                return int(winreg.QueryValueEx(key, name)[0])
+        except (OSError, ValueError, TypeError):
+            return None
+
+    drive = os.path.splitdrive(str(path.resolve()))[0]
+    if not drive or drive.startswith("\\\\"):
+        return "網路位置沒有資源回收筒"
+    root = drive + "\\"
+    kernel32 = ctypes.windll.kernel32
+    if kernel32.GetDriveTypeW(root) != 3:  # DRIVE_FIXED 以外（隨身碟、網路磁碟機…）都沒有資源回收筒
+        return "這個磁碟沒有資源回收筒"
+    if reg(_NO_RECYCLE_POLICY, "NoRecycleFiles") == 1:
+        return "系統原則設定成刪除時不放進資源回收筒"
+    buf = ctypes.create_unicode_buffer(100)
+    if not kernel32.GetVolumeNameForVolumeMountPointW(root, buf, len(buf)):
+        return None
+    guid = re.search(r"\{[0-9A-Fa-f-]+\}", buf.value)
+    if not guid:
+        return None
+    volume = f"{_BITBUCKET}\\{guid.group(0)}"
+    if reg(volume, "NukeOnDelete") == 1:
+        return "這個磁碟設定成刪除時不放進資源回收筒"
+    cap = reg(volume, "MaxCapacity")  # MB
+    if cap:
+        size = sum(f.stat().st_size for f in run_files(path))
+        if size > cap * 2**20:
+            return f"資料夾（{size / 2**20:.0f} MB）比資源回收筒的上限（{cap} MB）還大"
+    return None
 
 
 class BattleRequest(BaseModel):
@@ -363,21 +428,25 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     images = CardImages(root / "data" / "cache" / "images")
 
-    def printed_image(name: str, version: str, face: str, lang: str) -> Path | None:
-        """這個語言的印刷卡圖；沒有這個語言的印刷時回傳 None（改用英文版）。"""
+    def printed_image(name: str, version: str, face: str, lang: str) -> tuple[Path | None, bool]:
+        """(這個語言的印刷卡圖, 結果是不是確定的)。沒有這個語言的印刷時卡圖是 None（改用英文版）；
+        連不上 Scryfall、下載失敗這種暫時的問題，第二個值是 False，英文圖不能讓瀏覽器快取太久。"""
         pdb = printed[lang]
         if not pdb.known(name):
             pdb.ensure([name])
         data = pdb.get(name)
         if not data:
-            return None
+            return None, pdb.known(name)  # 查過了確定沒有，或還沒查到（連不上）
         faces = data.get("faces") or []
         if face == "back":
             src = faces[1] if len(faces) > 1 else {}
         else:  # 雙面牌的卡圖在各面裡，單面牌在整張牌上
             src = data if data.get("image") else (faces[0] if faces else {})
         url = (src.get("image") or {}).get(version)
-        return images.get_printed(name, version, face, lang, url) if url else None
+        if not url:
+            return None, True
+        path = images.get_printed(name, version, face, lang, url)
+        return path, path is not None
 
     @app.get("/api/card-image")
     def card_image(name: str, version: str = "normal", face: str = "front", lang: str = "en") -> FileResponse:
@@ -390,11 +459,12 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(404, f"找不到卡牌資料：{name}")
         if face == "back" and not info["dfc"]:
             raise HTTPException(404, f"{name} 不是雙面牌")
-        path = printed_image(info["name"], version, face, lang) if lang in printed else None
+        path, final = printed_image(info["name"], version, face, lang) if lang in printed else (None, True)
         path = path or images.get(info["name"], version, face)  # 沒有這個語言的印刷就用英文版
         if path is None:
             raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
-        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
+        # 繁中圖暫時抓不到而改給英文圖時只快取 5 分鐘，網路恢復後就會換成繁中圖
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": f"max-age={604800 if final else 300}"})
 
     # ---------------------------------------------------------------- 機翻詞彙表
 
@@ -508,21 +578,32 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return Response(text, media_type="text/markdown; charset=utf-8",
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
 
-    def run_dirs(ids: list[str]) -> list[Path]:
-        """網頁送來的結果 id → 結果資料夾（只能是 results/ 底下的一層），重複的只算一次。"""
+    def run_dirs(ids: list[str]) -> tuple[list[Path], list[str]]:
+        """網頁送來的結果 id → (結果資料夾, 已經不在的 id)。只能是 results/ 底下的一層，重複的只算一次。
+        格式正確但資料夾已經不在（例如在另一個分頁刪掉了）的另外列出，不讓整批失敗；
+        格式不對、跑出 results/、大小寫或結尾的點跟資料夾不一樣的，整批 404。"""
         out: list[Path] = []
+        gone: list[str] = []
         for run in dict.fromkeys(ids):
             try:
                 out.append(safe_run_dir(results, run))
             except FileNotFoundError:
+                if valid_run_id(run) and not (results / run).exists():
+                    gone.append(run)
+                    continue
                 raise HTTPException(404, f"找不到這個結果：{run}") from None
-        return out
+        return out, gone
+
+    def recording(run: str) -> bool:
+        """對打錄製中（結果資料夾名稱結尾是工作 id）。"""
+        with lock:
+            return any(j.status == "running" and run.endswith(f"-{j.id}") for j in jobs.values())
 
     def run_busy(run: str) -> str | None:
-        """還在寫入的結果不能刪：對打錄製中（資料夾名稱結尾是工作 id），或正在產生 AI 分析報告。"""
+        """還在寫入的結果不能刪：對打錄製中，或正在產生 AI 分析報告。"""
+        if recording(run):
+            return "還在錄製中"
         with lock:
-            if any(j.status == "running" and run.endswith(f"-{j.id}") for j in jobs.values()):
-                return "還在錄製中"
             if report_jobs.get(run, {}).get("status") == "running":
                 return "正在產生 AI 分析報告"
         return None
@@ -531,24 +612,39 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     def download_runs(body: RunIds) -> Response:
         """把選到的結果資料夾打包成一個 zip；解壓後放回別台電腦的 results/ 就能看。
         用 POST 送 id 清單：結果很多時放在網址裡會太長。"""
-        dirs = run_dirs(body.ids)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for d in dirs:
-                for f in sorted(d.rglob("*")):
-                    if f.is_file():
+        dirs, gone = run_dirs(body.ids)
+        if not dirs:
+            raise HTTPException(404, "選的結果都已經不在了")
+        busy = [d.name for d in dirs if recording(d.name)]
+        if busy:
+            raise HTTPException(409, f"{'、'.join(busy)} 還在錄製中，等它結束再下載")
+        # 寫到暫存檔再送出：選很多批時整包放在記憶體裡會很大；送完就刪
+        fd, tmp = tempfile.mkstemp(prefix="deckanvil-", suffix=".zip")
+        os.close(fd)
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+                for d in dirs:
+                    for f in run_files(d):
                         z.write(f, f"{d.name}/{f.relative_to(d).as_posix()}")
+        except BaseException:
+            os.unlink(tmp)
+            raise
         name = f"{dirs[0].name}.zip" if len(dirs) == 1 else f"deckanvil-results-{_stamp()}-{len(dirs)}批.zip"
         quoted = urllib.parse.quote(name)
-        return Response(buf.getvalue(), media_type="application/zip",
-                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
+        return FileResponse(tmp, media_type="application/zip", background=BackgroundTask(os.unlink, tmp),
+                            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}",
+                                     "X-Missing-Runs": str(len(gone))})
 
     @app.post("/api/runs/delete")
     def delete_runs(body: RunIds) -> dict:
         """把結果資料夾移到資源回收筒。還在寫入的跳過，回報哪些刪了、哪些沒刪和原因。"""
         deleted, skipped = [], []
-        for d in run_dirs(body.ids):
+        dirs, gone = run_dirs(body.ids)
+        skipped += [{"id": run, "reason": "已經不在了（可能在別的分頁刪掉了）"} for run in gone]
+        for d in dirs:
             reason = run_busy(d.name)
+            if reason is None and (problem := recycle_problem(d)):
+                reason = f"{problem}，刪掉就救不回來，請自己到檔案總管刪除"
             if reason is None:
                 try:
                     trash(d)
@@ -701,7 +797,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 out = ai_report.generate(d, profile, body.prompt, cards_cache=root / "data" / "cache" / "cards.json",
                                          on_progress=progress)
                 job.update(status="done", text=out["text"], result=out,
-                           message=f"完成，花了 {out['seconds']:.0f} 秒" + (f"、約 ${out['cost']:.3f}" if out["cost"] else ""))
+                           message=f"完成，花了 {out['seconds']:.0f} 秒" + (f"、約 ${out['cost']:.3f}" if out["cost"] else "")
+                           + ("。注意：輸出到上限被截斷，報告不完整" if out.get("truncated") else ""))
             except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
                 job.update(status="error", message=str(e))
 

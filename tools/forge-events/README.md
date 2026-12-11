@@ -8,8 +8,10 @@
 
 工作目錄必須是 Forge 安裝資料夾，這樣才會讀到 `forge.profile.properties`。牌組要先轉成 .dck，可以用 `deckanvil convert`，或直接沿用 forge-sim 寫在 `forge-user/decks/constructed/` 的檔案。
 
+錄製器會用到 LLM 駕駛的類別（`tools/agent-pilot/src`），要跟 `ReplayRecorder.java` 一起編譯，只編它一個檔會找不到類別：
+
 ```powershell
-javac --release 17 -encoding UTF-8 -cp forge-gui-desktop-2.0.16-jar-with-dependencies.jar -d build ..\tools\forge-events\src\ReplayRecorder.java
+javac --release 17 -encoding UTF-8 -nowarn -cp forge-gui-desktop-2.0.16-jar-with-dependencies.jar -d build ..\tools\forge-events\src\ReplayRecorder.java (Get-ChildItem ..\tools\agent-pilot\src -Recurse -Filter *.java).FullName
 java -Xmx3g --add-opens java.base/java.lang=ALL-UNNAMED (其餘 --add-opens 同 forge.sh) -cp "forge-gui-desktop-2.0.16-jar-with-dependencies.jar;build" ReplayRecorder --out out --games 3 --seed 42 a.dck b.dck
 ```
 

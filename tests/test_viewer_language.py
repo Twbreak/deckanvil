@@ -71,6 +71,20 @@ def test_card_image_language_falls_back_to_english(client: TestClient, zht, fake
     assert len(fake_images) == 3
 
 
+def test_card_image_fallback_is_cached_briefly_when_lookup_failed(client: TestClient, fake_images, monkeypatch):
+    # 確定沒有繁中版才讓瀏覽器把英文圖快取一週；連不上 Scryfall 時只快取 5 分鐘，恢復後就換成繁中圖
+    monkeypatch.setattr(PrintedDB, "ensure", lambda self, names: None)  # 查不到，也沒記下結果
+    r = client.get("/api/card-image", params={"name": "Lightning Strike", "lang": "zht"})
+    assert r.status_code == 200 and r.headers["cache-control"] == "max-age=300"
+
+
+def test_card_image_without_printing_is_cached_long(client: TestClient, zht, fake_images):
+    r = client.get("/api/card-image", params={"name": "Mountain", "lang": "zht"})
+    assert r.headers["cache-control"] == "max-age=604800"
+    r = client.get("/api/card-image", params={"name": "Lightning Strike", "lang": "zht"})
+    assert r.headers["cache-control"] == "max-age=604800"
+
+
 def test_glossary_save_and_reset(client: TestClient, project: Path):
     g = client.get("/api/glossary").json()
     assert g["custom"] is False and g["text"] == g["default"] and g["path"] == "data/glossary-zht.txt"

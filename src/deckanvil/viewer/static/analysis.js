@@ -685,10 +685,12 @@ function games(deck) {
 
 // owner：目前畫面上那一份 AI 報告區塊。切牌組分頁、重新分析會重建畫面，舊區塊的輪詢回來時
 // 要直接結束，不能去清新區塊的 timer（以前會清掉，畫面就卡在「已經 N 秒」）
-const AiRep = { settings: null, timer: null, owner: null };
+// draft：還沒按「產生」的 prompt 和選的 LLM。切牌組分頁、重新分析會重建畫面，要接著用，不然改到一半的 prompt 會被蓋掉
+const AiRep = { settings: null, timer: null, owner: null, draft: null };
 
 async function aiSettings() {
-  if (!AiRep.settings) AiRep.settings = await api("/api/report/settings");
+  // 每次重畫都重新讀：在設定頁新增、刪除 LLM 駕駛後，這裡的清單才會跟著變（讀兩個小 JSON，很快）
+  AiRep.settings = await api("/api/report/settings");
   return AiRep.settings;
 }
 
@@ -708,8 +710,10 @@ function aiReport(data) {
     const def = AiRep.settings?.default_prompt?.trim();
     edited.textContent = prompt.value.trim() && prompt.value.trim() !== def ? "（已修改，產生報告時會一併存起來）" : "（預設）";
   };
-  prompt.addEventListener("input", markEdited);
-  resetBtn.addEventListener("click", () => { prompt.value = AiRep.settings.default_prompt; markEdited(); });
+  const keepDraft = () => (AiRep.draft = { prompt: prompt.value, profile: sel.value });
+  prompt.addEventListener("input", () => { keepDraft(); markEdited(); });
+  sel.addEventListener("change", keepDraft);
+  resetBtn.addEventListener("click", () => { prompt.value = AiRep.settings.default_prompt; keepDraft(); markEdited(); });
 
   const showSaved = (rep) => {
     body.replaceChildren(
@@ -757,6 +761,7 @@ function aiReport(data) {
       AiRep.settings.profile = sel.value;
       const def = AiRep.settings.default_prompt.trim();
       AiRep.settings.prompt = prompt.value.trim() && prompt.value.trim() !== def ? prompt.value : null;
+      AiRep.draft = null; // 已經存起來了
       body.replaceChildren();
       poll();
     } catch (e) {
@@ -774,12 +779,14 @@ function aiReport(data) {
       sel.append(el("option", { value: "", text: "（沒有可用的 LLM，請到「設定 → LLM 駕駛」新增本機模型或 Claude API）" }));
       startBtn.disabled = true;
     }
-    if (usable.some((p) => p.id === st.profile)) sel.value = st.profile;
+    const draft = AiRep.draft;
+    if (draft && usable.some((p) => p.id === draft.profile)) sel.value = draft.profile;
+    else if (usable.some((p) => p.id === st.profile)) sel.value = st.profile;
     else {
       const local = usable.find((p) => p.backend === "ollama"); // 沒選過就先用本機模型（免費）
       if (local) sel.value = local.id;
     }
-    prompt.value = st.prompt || st.default_prompt;
+    prompt.value = draft ? draft.prompt : st.prompt || st.default_prompt;
     markEdited();
     poll();
   }).catch((e) => { status.textContent = "讀不到 LLM 駕駛設定：" + e.message; });
