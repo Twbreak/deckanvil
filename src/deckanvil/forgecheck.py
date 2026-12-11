@@ -26,13 +26,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .forge import (ForgeEnv, _install_deck, check_deck, custom_card_index, forge_card_index, forge_fingerprint,
-                    run_chunk)
+                    prepare_card_loading, run_chunk, unsupported_cards)
 from .scryfall import CardDB
 
 Log = Callable[[str], None]
 REPORT_DIR = Path("data/forge-check")
 MIN_CARDS = 10_000  # 正式版有 3 萬多張；少於這個數字就是卡片腳本沒解壓縮完整
 FORGE_ISSUES = "https://github.com/Card-Forge/forge/issues"
+# 延遲載入卡片腳本出問題時的暫時解法（見 forge.prepare_card_loading）
+LAZY_HINT = "這次是只載入用到的卡片腳本；可以加 --no-lazy-cards 改回完整載入再試一次，那樣能過就是延遲載入的問題"
 SMOKE_DECKS = (Path("decks/example-mono-red.txt"), Path("decks/example-azorius-control.txt"))
 
 BLAME = {
@@ -304,12 +306,17 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
         from .forgelog import parse_log
 
         (name_a, file_a), (name_b, file_b) = state["dck"]
+        lazy = prepare_card_loading(env, [env.deck_dir("Constructed") / f for f in (file_a, file_b)], log=log)
         with tempfile.TemporaryDirectory(prefix="deckanvil-check-") as tmp:
             log_path = Path(tmp) / "sim.log"
             t = run_chunk(env, file_a, file_b, (name_a, name_b), 1, "Constructed", False, log_path, 300)
             text = log_path.read_text(encoding="utf-8", errors="replace")
             if t.decided + t.draws < 1:
                 raise CheckFailed("Forge sim 打不完一局（deckanvil forge-sim 用的就是這個）", "forge", _tail(text))
+            missing = unsupported_cards(text)
+            if missing:  # 試打的牌組都是一般的牌：找不到就是 Forge 讀卡片腳本出了問題
+                raise CheckFailed(f"Forge 找不到牌組裡的牌：{'、'.join(missing)}"
+                                  + (f"（{LAZY_HINT}）" if lazy else ""), "forge", _tail(text))
             try:  # forge-sim 的對局分析靠解析這份 log：Forge 改了 log 格式就會讀不出東西
                 parsed = parse_log(log_path, [env.deck_dir("Constructed")])
             except Exception as e:  # noqa: BLE001
@@ -321,7 +328,8 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
                                   f"解析出 {len(games)} 局、玩家 {parsed.players}、"
                                   f"{games[0].rounds if games else 0} 輪", "deckanvil", _tail(text))
         g = games[0]
-        return f"{g.rounds} 輪，" + ("平手" if g.winner is None else f"{parsed.players[g.winner - 1]} 贏")
+        return (f"{g.rounds} 輪，" + ("平手" if g.winner is None else f"{parsed.players[g.winner - 1]} 贏")
+                + ("；只載入用到的卡片腳本" if lazy else "；完整載入卡片腳本"))
 
     def _record(agents: dict | None, out: Path) -> recorder.RecordRun:
         mine, opponent = decks
@@ -340,6 +348,9 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
                 raise CheckFailed(f"錄製器打不完一局：{e}", "deckanvil", _recorder_log(out)) from None
             if len(run.games) != 1:
                 raise CheckFailed(f"錄製器應該錄到 1 局，實際 {len(run.games)} 局", "deckanvil", _recorder_log(out))
+            if run.missing_cards:
+                raise CheckFailed(f"Forge 找不到牌組裡的牌：{'、'.join(run.missing_cards)}"
+                                  + (f"（{LAZY_HINT}）" if env.lazy_cards else ""), "forge", _recorder_log(out))
             g = run.games[0]
             text = read_game_text(out / "games" / g.file)
             if g.steps < 10 or text is None:

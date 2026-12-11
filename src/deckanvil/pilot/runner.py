@@ -8,7 +8,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from ..forge import _ENCODING_ARGS, ForgeEnv, _install_deck, forge_card_index, forge_fingerprint
+from ..forge import (_ENCODING_ARGS, ForgeEnv, _install_deck, forge_card_index, forge_fingerprint, prepare_card_loading,
+                     unsupported_cards)
 from ..scryfall import CardDB
 from ..viewer.recorder import EXIT_DISCONNECTED
 from .backends import Backend
@@ -66,6 +67,7 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend | dict
         name, filename = _install_deck(path, env, "Constructed", db, used, index)
         names.append(name)
         files.append(str((env.deck_dir("Constructed") / filename).resolve()))
+    prepare_card_loading(env, [Path(f) for f in files])
 
     multi = len(backends) > 1
 
@@ -121,6 +123,10 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend | dict
         forge_log.close()
     if bridge.error:
         raise RuntimeError(f"{bridge.error}（Java 輸出：{out_dir / 'forge-stdout.log'}）")
+    missing_cards = unsupported_cards((out_dir / "forge-stdout.log").read_text(encoding="utf-8", errors="replace"))
+    if missing_cards:
+        print(f"警告：Forge 找不到 {'、'.join(missing_cards)}，這些局是少了這些牌打的，結果不能信"
+              f"（Java 輸出：{out_dir / 'forge-stdout.log'}）", flush=True)
     if proc.returncode == EXIT_DISCONNECTED:  # Java 端發現 bridge 斷線，不再開新的一局
         print(f"注意：LLM 連線中斷，只完成 {len(bridge.results)}／{games} 局（Java 輸出：{out_dir / 'forge-stdout.log'}）",
               flush=True)

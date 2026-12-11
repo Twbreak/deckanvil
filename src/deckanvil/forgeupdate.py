@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -415,7 +416,7 @@ def update(env: ForgeEnv, *, channel: str = "release", force: bool = False, chec
     try:
         root = extract(archive, staging, progress=lambda n: log(f"  {n:,} 個檔案"))
         write_info(root, latest)
-        new_env = ForgeEnv(root, env.user_dir, env.java, env.xmx)
+        new_env = dataclasses.replace(env, forge_dir=root)
         db = db or CardDB(cache_dir / "cards.json")
         old_index = None
         if current is not None:
