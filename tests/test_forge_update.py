@@ -1,0 +1,650 @@
+"""Forge 更新相關的測試：三個會妨礙更新的問題，加上 forge-update 的流程和 forge-check 的報修報告。
+
+1. 快取 key 只看 jar 檔名：每日快照的 jar 同名，換了快照卻沿用舊的卡牌索引和錄製器。
+2. 卡牌索引沒讀 forge-user/custom/cards/：自己寫的腳本會被當成「Forge 沒有」擋下來。
+3. 升級是先刪舊版再裝新版：新版改了內部 API 時，舊版已經沒了。
+
+這裡全部不連網、不跑真的 Forge（用假的 jar 和卡片腳本 zip）；真的 Forge 見 test_forge_integration.py。
+"""
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import tarfile
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from deckanvil import forge, forgecheck, forgeupdate
+from deckanvil.forge import (ForgeEnv, builtin_card_index, check_deck, custom_card_index, forge_card_index,
+                             forge_fingerprint, index_cache_path)
+from deckanvil.forgecheck import CheckReport, Step
+from deckanvil.forgeupdate import Installed, Release
+from deckanvil.scryfall import CardDB, CardNotFound
+from deckanvil.viewer import recorder
+from deckanvil.viewer.server import create_app
+
+T0 = 1_760_000_000  # 固定的修改時間，測試才不會因為檔案系統的時間精度不同而不穩
+
+
+def make_forge(folder: Path, version: str = "2.0.16", cards: dict[str, str] | None = None,
+               mtime: int = T0, jar: bytes = b"jar") -> ForgeEnv:
+    """假的 Forge：jar 和 res/cardsfolder/cardsfolder.zip（卡名 → 卡片腳本的其他行）。"""
+    cards = {"Lightning Bolt": "", "Mountain": ""} if cards is None else cards
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("forge-gui-desktop-*.jar"):
+        old.unlink()
+    jar_path = folder / f"forge-gui-desktop-{version}-jar-with-dependencies.jar"
+    jar_path.write_bytes(jar)
+    zp = folder / "res" / "cardsfolder" / "cardsfolder.zip"
+    zp.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zp, "w") as z:
+        for name, extra in cards.items():
+            z.writestr(f"{name[0].lower()}/{name.lower().replace(' ', '_')}.txt", f"Name:{name}\n{extra}")
+    os.utime(jar_path, (mtime, mtime))
+    os.utime(zp, (mtime, mtime))
+    return ForgeEnv(folder, folder.parent / "forge-user")
+
+
+def write_custom(env: ForgeEnv, name: str, extra: str = "") -> Path:
+    p = env.user_dir / "custom" / "cards" / name[0].lower() / f"{name.lower().replace(' ', '_')}.txt"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(f"Name:{name}\nManaCost:1 G\nTypes:Creature Bear\nPT:2/2\n{extra}", encoding="utf-8")
+    return p
+
+
+# ================================================================ 1. 快取 key：每日快照的 jar 同名
+
+
+def test_same_named_snapshot_gets_new_fingerprint_and_index(tmp_path: Path):
+    """換了一版每日快照（jar 同名、卡片腳本多了新牌）：指紋、索引快取檔都要換，新牌要查得到。"""
+    cache = tmp_path / "cache"
+    env = make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", {"Old Card": ""}, mtime=T0)
+    fp1, path1 = forge_fingerprint(env), index_cache_path(env, cache)
+    assert "new card" not in forge_card_index(env, cache)
+
+    make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", {"Old Card": "", "New Card": ""}, mtime=T0 + 86400)
+    assert forge_fingerprint(env) != fp1
+    assert index_cache_path(env, cache) != path1
+    assert check_deck(["New Card"], forge_card_index(env, cache)) == ([], [])
+    assert sorted(p.name for p in cache.glob("forge_cards_*.json")) == sorted([path1.name, index_cache_path(env, cache).name])
+
+
+def test_fingerprint_changes_when_only_jar_changes(tmp_path: Path):
+    env = make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", jar=b"build 1")
+    fp = forge_fingerprint(env)
+    make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", jar=b"build 2, a bit longer")
+    assert forge_fingerprint(env) != fp
+
+
+def test_fingerprint_survives_folder_rename(tmp_path: Path):
+    """forge-update 在 forge.staging/ 建好索引、編譯好錄製器，改名成 forge/ 之後要繼續用，不能重建。"""
+    env = make_forge(tmp_path / "forge.staging")
+    before = (forge_fingerprint(env), index_cache_path(env, tmp_path).name, recorder.recorder_key(env))
+    (tmp_path / "forge.staging").rename(tmp_path / "forge")
+    moved = ForgeEnv(tmp_path / "forge", env.user_dir)
+    assert (forge_fingerprint(moved), index_cache_path(moved, tmp_path).name, recorder.recorder_key(moved)) == before
+
+
+def test_legacy_index_named_by_jar_only_is_ignored(tmp_path: Path):
+    """以前的快取檔只用 jar 檔名命名，可能是別的快照建的：不能再拿來用。"""
+    cache = tmp_path / "cache"
+    env = make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", {"New Card": ""})
+    cache.mkdir()
+    (cache / f"forge_cards_{env.jar.stem}.json").write_text(json.dumps({"stale card": []}), encoding="utf-8")
+    index = forge_card_index(env, cache)
+    assert "new card" in index and "stale card" not in index
+
+
+def test_recorder_recompiles_for_new_snapshot(tmp_path: Path):
+    env = make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", mtime=T0)
+    key = recorder.recorder_key(env)
+    make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", {"Another": ""}, mtime=T0 + 60)
+    assert recorder.recorder_key(env) != key
+
+
+def test_pilot_build_recompiles_for_new_snapshot(tmp_path: Path, monkeypatch):
+    """deckanvil pilot 自己編譯 tools/agent-pilot：以前只看原始碼的時間，換 Forge 版本不會重新編譯。"""
+    from deckanvil.pilot import runner
+
+    tool = tmp_path / "agent-pilot"
+    (tool / "src").mkdir(parents=True)
+    (tool / "src" / "A.java").write_text("class A {}", encoding="utf-8")
+    monkeypatch.setattr(runner, "TOOL_DIR", tool)
+    calls = []
+    monkeypatch.setattr(runner.subprocess, "run",
+                        lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    env = make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", mtime=T0)
+    runner.compile_java(env)
+    runner.compile_java(env)
+    assert len(calls) == 1  # 同一版不重編
+    make_forge(tmp_path / "forge", "2.0.17-SNAPSHOT", {"Another": ""}, mtime=T0 + 60)
+    runner.compile_java(env)
+    assert len(calls) == 2
+
+
+# ================================================================ 2. 自己寫的卡片腳本（forge-user/custom/cards/）
+
+
+def test_custom_cards_are_not_reported_missing(tmp_path: Path):
+    env = make_forge(tmp_path / "forge", cards={"Mountain": ""})
+    assert check_deck(["Brand New Bear"], forge_card_index(env, tmp_path / "cache"))[0] == ["Brand New Bear"]
+    write_custom(env, "Brand New Bear")
+    assert check_deck(["Brand New Bear", "Mountain"], forge_card_index(env, tmp_path / "cache")) == ([], [])
+
+
+def test_custom_cards_picked_up_without_restart(tmp_path: Path):
+    """內建卡牌的索引記在記憶體裡，但自己寫的腳本每次重讀：viewer 不用重開就看得到新加的。"""
+    env = make_forge(tmp_path / "forge")
+    cache = tmp_path / "cache"
+    first = forge_card_index(env, cache)
+    write_custom(env, "Brand New Bear")
+    assert "brand new bear" not in first and "brand new bear" in forge_card_index(env, cache)
+
+
+def test_builtin_script_wins_over_custom(tmp_path: Path):
+    """同名時以 Forge 內建的為準（包括 AI:RemoveDeck 標記）；自己寫的 AI 標記也讀得到。"""
+    env = make_forge(tmp_path / "forge", cards={"Weird Card": "AI:RemoveDeck:All\n"})
+    write_custom(env, "Weird Card")
+    write_custom(env, "Hard Combo", "AI:RemoveDeck:All\n")
+    index = forge_card_index(env, tmp_path / "cache")
+    assert index["weird card"] == ["All"]
+    assert check_deck(["Hard Combo"], index) == ([], ["Hard Combo"])
+    assert set(custom_card_index(env)) == {"weird card", "hard combo"}
+
+
+def test_index_result_is_a_copy(tmp_path: Path):
+    """呼叫端改回傳的 dict 不能弄髒記憶體裡的索引。"""
+    env = make_forge(tmp_path / "forge")
+    forge_card_index(env, tmp_path / "cache")["junk"] = []
+    assert "junk" not in forge_card_index(env, tmp_path / "cache")
+
+
+def test_viewer_deck_check_accepts_custom_card_without_restart(tmp_path: Path, monkeypatch):
+    env = make_forge(tmp_path / "forge", cards={"Mountain": ""})
+    db = CardDB(tmp_path / "cards.json")
+    db.cards = {"mountain": {"name": "Mountain", "type_line": "Basic Land — Mountain", "mana_cost": ""},
+                "brand new bear": {"name": "Brand New Bear", "type_line": "Creature — Bear", "mana_cost": "{1}{G}"}}
+
+    def ensure(names):
+        missing = [n for n in names if n not in db]
+        if missing:
+            raise CardNotFound("、".join(missing))
+
+    monkeypatch.setattr(db, "ensure", ensure)
+    client = TestClient(create_app(tmp_path, env, db))
+    text = "Deck\n36 Mountain\n4 Brand New Bear\n"
+    assert client.post("/api/decks/check", json={"text": text}).json()["forge_missing"] == ["Brand New Bear"]
+    write_custom(env, "Brand New Bear")
+    r = client.post("/api/decks/check", json={"text": text}).json()
+    assert r["forge_checked"] is True and r["forge_missing"] == []
+
+
+def test_custom_scripts_that_became_official(tmp_path: Path):
+    env = make_forge(tmp_path / "forge", cards={"Brand New Bear": "", "Mountain": ""})
+    official = write_custom(env, "Brand New Bear")
+    write_custom(env, "Still Missing")
+    assert forgeupdate.custom_now_official(env, builtin_card_index(env, tmp_path / "cache")) == [official]
+
+
+# ================================================================ 3. 升級：先檢查、通過才換，舊版留著可以換回來
+
+
+def _release(channel="release", version="2.0.17", data=b"", digest=True) -> Release:
+    asset = f"forge-installer-{version}.tar.bz2"
+    return Release(channel=channel, tag="forge-" + version if channel == "release" else "daily-snapshots",
+                   asset=asset, url=f"https://example.invalid/{asset}", size=len(data), published="2026-12-10T00:00:00Z",
+                   digest="sha256:" + hashlib.sha256(data).hexdigest() if digest and data else None)
+
+
+class FakeResponse(io.BytesIO):
+    headers: dict = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def fake_opener(routes: dict[str, bytes], seen: list | None = None):
+    def opener(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else req
+        if seen is not None:
+            seen.append(url)
+        if url not in routes:
+            raise AssertionError(f"沒預期會連到 {url}")
+        return FakeResponse(routes[url])
+    return opener
+
+
+def forge_tarball(tmp_path: Path, version: str, nested: bool = False, cards=None) -> bytes:
+    """假的 forge-installer-*.tar.bz2：裡面是一份假的 Forge（nested：多包一層資料夾）。"""
+    src = tmp_path / f"src-{version}"
+    make_forge(src, version, cards)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
+        for p in sorted(src.rglob("*")):
+            arc = p.relative_to(src).as_posix()
+            tar.add(p, arcname=f"forge-{version}/{arc}" if nested else arc, recursive=False)
+    shutil.rmtree(src)
+    return buf.getvalue()
+
+
+def test_fetch_release_and_snapshot_pick_installer_asset():
+    assets = [{"name": "forge-installer-2.0.16.jar", "browser_download_url": "u-jar", "size": 1},
+              {"name": "forge-installer-2.0.16.tar.bz2", "browser_download_url": "u-tar", "size": 287,
+               "updated_at": "2026-11-11T01:39:36Z", "digest": "sha256:ab"}]
+    snap = [{"name": "forge-installer-2.0.17-SNAPSHOT-12.09.tar.bz2", "browser_download_url": "old", "size": 1,
+             "updated_at": "2026-12-09T19:00:00Z"},
+            {"name": "forge-installer-2.0.17-SNAPSHOT-12.10.tar.bz2", "browser_download_url": "new", "size": 2,
+             "updated_at": "2026-12-10T19:00:00Z"}]
+    seen = []
+    opener = fake_opener({
+        f"{forgeupdate.API}/releases/latest": json.dumps({"tag_name": "forge-2.0.16", "assets": assets}).encode(),
+        f"{forgeupdate.API}/releases/tags/daily-snapshots": json.dumps({"tag_name": "daily-snapshots",
+                                                                         "published_at": "2025-02-20T00:00:00Z",
+                                                                         "assets": snap}).encode(),
+    }, seen)
+    rel = forgeupdate.fetch_release("release", opener)
+    assert (rel.asset, rel.url, rel.version, rel.digest) == ("forge-installer-2.0.16.tar.bz2", "u-tar", "2.0.16", "sha256:ab")
+    snapshot = forgeupdate.fetch_release("snapshot", opener)
+    assert (snapshot.url, snapshot.version, snapshot.published[:10]) == ("new", "2.0.17-SNAPSHOT-12.10", "2026-12-10")
+    assert seen == [f"{forgeupdate.API}/releases/latest", f"{forgeupdate.API}/releases/tags/daily-snapshots"]
+
+
+def test_fetch_release_without_installer_is_an_error():
+    opener = fake_opener({f"{forgeupdate.API}/releases/latest": json.dumps({"tag_name": "x", "assets": []}).encode()})
+    with pytest.raises(RuntimeError, match="forge-installer"):
+        forgeupdate.fetch_release("release", opener)
+
+
+def test_installed_reads_jar_name_or_info_file(tmp_path: Path):
+    assert forgeupdate.installed(tmp_path / "nothing") is None
+    make_forge(tmp_path / "forge", "2.0.16")
+    assert forgeupdate.installed(tmp_path / "forge") == Installed("2.0.16", "release", None)
+    make_forge(tmp_path / "snap", "2.0.17-SNAPSHOT")
+    assert forgeupdate.installed(tmp_path / "snap").channel == "snapshot"
+    forgeupdate.write_info(tmp_path / "snap", _release("snapshot", "2.0.17-SNAPSHOT-12.10"))
+    assert forgeupdate.installed(tmp_path / "snap") == Installed(
+        "2.0.17-SNAPSHOT-12.10", "snapshot", "forge-installer-2.0.17-SNAPSHOT-12.10.tar.bz2")
+
+
+@pytest.mark.parametrize("current, latest, force, go", [
+    (None, _release(), False, True),  # 還沒裝：直接裝
+    (Installed("2.0.16", "release"), _release(version="2.0.16"), False, False),  # 自己解壓縮的同一版
+    (Installed("2.0.16", "release"), _release(version="2.0.16"), True, True),  # --force 重裝
+    (Installed("2.0.16", "release"), _release(version="2.0.17"), False, True),
+    (Installed("2.0.17-SNAPSHOT", "snapshot"), _release("snapshot", "2.0.17-SNAPSHOT-12.10"), False, True),  # 不知道是哪天的快照
+    (Installed("2.0.17-SNAPSHOT-12.10", "snapshot", "forge-installer-2.0.17-SNAPSHOT-12.10.tar.bz2"),
+     _release("snapshot", "2.0.17-SNAPSHOT-12.10"), False, False),
+    (Installed("2.0.17-SNAPSHOT-12.10", "snapshot", "forge-installer-2.0.17-SNAPSHOT-12.10.tar.bz2"),
+     _release(version="2.0.16"), False, False),  # 快照 → 正式版：不會自動降回去
+    (Installed("2.0.17-SNAPSHOT-12.10", "snapshot", "forge-installer-2.0.17-SNAPSHOT-12.10.tar.bz2"),
+     _release(version="2.0.16"), True, True),
+])
+def test_decide(current, latest, force, go):
+    assert forgeupdate.decide(current, latest, force)[0] is go
+
+
+def test_download_verifies_size_and_digest(tmp_path: Path):
+    data = b"forge" * 1000
+    rel = _release(data=data)
+    path = forgeupdate.download(rel, tmp_path, opener=fake_opener({rel.url: data}))
+    assert path.read_bytes() == data and not list(tmp_path.glob("*.part"))
+    # 已經下載過：不再連網
+    assert forgeupdate.download(rel, tmp_path, opener=fake_opener({})) == path
+
+    path.unlink()
+    with pytest.raises(RuntimeError, match="不完整"):
+        forgeupdate.download(rel, tmp_path, opener=fake_opener({rel.url: data[:-1]}))
+    with pytest.raises(RuntimeError, match="雜湊"):
+        forgeupdate.download(rel, tmp_path, opener=fake_opener({rel.url: b"x" * len(data)}))
+    assert not list(tmp_path.iterdir())  # 壞掉的下載不留下來
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_extract_finds_forge_root(tmp_path: Path, nested: bool):
+    archive = tmp_path / "f.tar.bz2"
+    archive.write_bytes(forge_tarball(tmp_path, "2.0.17", nested=nested))
+    staging = tmp_path / "forge.staging"
+    root = forgeupdate.extract(archive, staging)
+    assert forgeupdate.looks_like_forge(root)
+    # Forge 一定在暫存資料夾底下的子資料夾：換上去時標記檔不會跟著進 forge/
+    assert root.is_relative_to(staging) and root != staging and (staging / forgeupdate.STAGING_MARK).exists()
+    assert not (root / forgeupdate.STAGING_MARK).exists()
+
+
+def test_extract_blocks_path_traversal(tmp_path: Path):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
+        info = tarfile.TarInfo("../evil.txt")
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"evil"))
+    archive = tmp_path / "evil.tar.bz2"
+    archive.write_bytes(buf.getvalue())
+    with pytest.raises(RuntimeError, match="解壓縮"):
+        forgeupdate.extract(archive, tmp_path / "x" / "forge.staging")
+    assert not (tmp_path / "x" / "evil.txt").exists()
+    assert not (tmp_path / "x" / "forge.staging").exists()  # 解到一半的暫存資料夾要清掉
+
+
+def test_extract_rejects_archive_without_forge(tmp_path: Path):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
+        info = tarfile.TarInfo("README.txt")
+        info.size = 2
+        tar.addfile(info, io.BytesIO(b"hi"))
+    archive = tmp_path / "notforge.tar.bz2"
+    archive.write_bytes(buf.getvalue())
+    with pytest.raises(RuntimeError, match="找不到 forge-gui-desktop"):
+        forgeupdate.extract(archive, tmp_path / "forge.staging")
+    assert not (tmp_path / "forge.staging").exists()
+
+
+def test_failed_update_never_deletes_unknown_staging_folder(project, monkeypatch):
+    """forge.staging/ 是使用者自己的資料夾（沒有標記檔）：更新失敗也不能刪它。"""
+    staging = forgeupdate.staging_dir(project.env.forge_dir)
+    staging.mkdir()
+    (staging / "mine.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="不是 forge-update 建的"):
+        run_update(project)
+    assert (staging / "mine.txt").exists()
+    assert forgeupdate.installed(project.env.forge_dir).version == "2.0.16"
+
+
+def test_extract_refuses_unknown_staging_folder(tmp_path: Path):
+    (tmp_path / "forge.staging").mkdir()
+    (tmp_path / "forge.staging" / "mine.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="不是 forge-update 建的"):
+        forgeupdate.extract(tmp_path / "whatever.tar.bz2", tmp_path / "forge.staging")
+    assert (tmp_path / "forge.staging" / "mine.txt").exists()
+
+
+def test_swap_in_keeps_one_backup(tmp_path: Path):
+    forge_dir = tmp_path / "forge"
+    make_forge(tmp_path / "v1", "2.0.15")
+    assert forgeupdate.swap_in(tmp_path / "v1", forge_dir) is None  # 第一次安裝沒有舊版
+    make_forge(tmp_path / "v2", "2.0.16")
+    backup = forgeupdate.swap_in(tmp_path / "v2", forge_dir)
+    assert forgeupdate.installed(forge_dir).version == "2.0.16" and forgeupdate.installed(backup).version == "2.0.15"
+    make_forge(tmp_path / "v3", "2.0.17")
+    forgeupdate.swap_in(tmp_path / "v3", forge_dir)
+    assert forgeupdate.installed(forge_dir).version == "2.0.17" and forgeupdate.installed(backup).version == "2.0.16"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["forge", "forge.previous"]
+
+
+def test_swap_in_restores_old_version_when_new_cannot_move(tmp_path: Path, monkeypatch):
+    forge_dir = tmp_path / "forge"
+    make_forge(forge_dir, "2.0.16")
+    make_forge(tmp_path / "new", "2.0.17")
+    real = forgeupdate._rename
+
+    def flaky(src, dst):
+        if src == tmp_path / "new":
+            raise RuntimeError("被鎖住了")
+        real(src, dst)
+
+    monkeypatch.setattr(forgeupdate, "_rename", flaky)
+    with pytest.raises(RuntimeError, match="鎖住"):
+        forgeupdate.swap_in(tmp_path / "new", forge_dir)
+    assert forgeupdate.installed(forge_dir).version == "2.0.16"
+    assert not (tmp_path / "forge.replacing").exists() and not (tmp_path / "forge.previous").exists()
+
+
+def test_swap_in_refuses_to_delete_unknown_backup(tmp_path: Path):
+    forge_dir = tmp_path / "forge"
+    make_forge(forge_dir, "2.0.16")
+    (tmp_path / "forge.previous").mkdir()
+    (tmp_path / "forge.previous" / "mine.txt").write_text("keep", encoding="utf-8")
+    make_forge(tmp_path / "new", "2.0.17")
+    assert forgeupdate.swap_in(tmp_path / "new", forge_dir) == tmp_path / "forge.replacing"
+    assert forgeupdate.installed(forge_dir).version == "2.0.17"  # 新版已經換上去
+    assert (tmp_path / "forge.previous" / "mine.txt").exists()
+    assert forgeupdate.installed(tmp_path / "forge.replacing").version == "2.0.16"  # 舊版沒丟
+
+
+def test_rollback_round_trip(tmp_path: Path):
+    forge_dir = tmp_path / "forge"
+    with pytest.raises(FileNotFoundError):
+        forgeupdate.rollback(forge_dir)
+    make_forge(forge_dir, "2.0.17")
+    make_forge(tmp_path / "forge.previous", "2.0.16")
+    before, after = forgeupdate.rollback(forge_dir)
+    assert (before.version, after.version) == ("2.0.17", "2.0.16")
+    assert forgeupdate.installed(forge_dir).version == "2.0.16"
+    forgeupdate.rollback(forge_dir)
+    assert forgeupdate.installed(forge_dir).version == "2.0.17"
+    assert forgeupdate.installed(tmp_path / "forge.previous").version == "2.0.16"
+
+
+def _ok_report(env, **kw):
+    return CheckReport(forge_dir=str(env.forge_dir), started="now", steps=[Step("install", "安裝", "ok")])
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch):
+    """假的專案：forge/ 裝著 2.0.16，GitHub 上有 2.0.17。"""
+    monkeypatch.setattr(forgeupdate.shutil, "which", lambda cmd: cmd)  # 測試機不一定有 java
+    env = make_forge(tmp_path / "forge", "2.0.16", {"Mountain": "", "Old Card": ""})
+    data = forge_tarball(tmp_path, "2.0.17", cards={"Mountain": "", "Old Card": "", "New Card": ""})
+    rel = _release(version="2.0.17", data=data)
+    decks = tmp_path / "decks"
+    decks.mkdir()
+    (decks / "mine.txt").write_text("Deck\n36 Mountain\n4 New Card\n", encoding="utf-8")
+    db = CardDB(tmp_path / "cards.json")
+    return SimpleNamespace(root=tmp_path, env=env, rel=rel, data=data, opener=fake_opener({rel.url: data}),
+                           cache=tmp_path / "cache", decks=decks, db=db)
+
+
+def run_update(p, **kw):
+    lines = []
+    kw = {"cache_dir": p.cache, "deck_dir": p.decks, "db": p.db, "release": p.rel, "opener": p.opener,
+          "log": lines.append, "report_dir": p.root / "reports", **kw}
+    return forgeupdate.update(p.env, **kw), lines
+
+
+def test_update_swaps_in_new_version_after_checks(project, monkeypatch):
+    checked = []
+    monkeypatch.setattr(forgeupdate, "run_checks",
+                        lambda env, **kw: checked.append((env.forge_dir.parent.name, kw["staging"])) or _ok_report(env))
+    official = write_custom(project.env, "New Card")  # 2.0.17 內建了
+    write_custom(project.env, "Still Missing")
+    changed, lines = run_update(project)
+    assert changed is True
+    assert checked == [("forge.staging", True)]  # 檢查的是還沒換上去的新版
+    inst = forgeupdate.installed(project.env.forge_dir)
+    assert (inst.version, inst.channel, inst.asset) == ("2.0.17", "release", project.rel.asset)
+    assert forgeupdate.installed(project.root / "forge.previous").version == "2.0.16"
+    assert not (project.root / "forge.staging").exists()
+    assert not list((project.cache / "forge-download").glob("*.tar.bz2"))  # 裝好就刪掉壓縮檔
+    text = "\n".join(lines)
+    assert "--rollback" in text
+    # 自己寫的 New Card 在舊版就算「有」，所以不算新支援；但要提醒可以刪掉自己寫的腳本，Still Missing 不提
+    assert "mine.txt：" not in text
+    assert f"建議刪掉（以官方版本為準）：\n  {official}" in text and "still_missing" not in text
+
+    # 再跑一次：已經是最新，不會下載
+    project.opener = fake_opener({})
+    assert run_update(project)[0] is False
+
+
+def test_update_lists_newly_supported_deck_cards(project, monkeypatch):
+    monkeypatch.setattr(forgeupdate, "run_checks", lambda env, **kw: _ok_report(env))
+    _, lines = run_update(project)
+    assert "  mine.txt：原本 Forge 沒有、現在可以用了：New Card" in lines
+    assert any("新增 1 張" in line for line in lines)
+
+
+def test_update_keeps_old_forge_when_checks_fail(project, monkeypatch):
+    def failing(env, **kw):
+        r = CheckReport(forge_dir=str(env.forge_dir), started="now", staging=True,
+                        steps=[Step("compile", "編譯錄製器與 LLM 駕駛", "fail", detail="編譯不過", blame="deckanvil")])
+        r.path = project.root / "reports" / "forge-check-FAILED.md"
+        return r
+
+    monkeypatch.setattr(forgeupdate, "run_checks", failing)
+    with pytest.raises(RuntimeError) as e:
+        run_update(project)
+    assert "編譯錄製器與 LLM 駕駛（DeckAnvil" in str(e.value) and "forge-check-FAILED.md" in str(e.value)
+    assert forgeupdate.installed(project.env.forge_dir).version == "2.0.16"
+    assert not (project.root / "forge.previous").exists() and not (project.root / "forge.staging").exists()
+    assert list((project.cache / "forge-download").glob("*.tar.bz2"))  # 留著，下次不用重新下載
+
+
+def test_update_with_real_checks_blocks_api_break(project, monkeypatch):
+    """問題 3 的核心：新版 Forge 改了內部 API、錄製器編譯不過 → 不換上去，報告指向 DeckAnvil 要改的檔案。"""
+    monkeypatch.setattr(forgecheck, "_version_line", lambda cmd: 'openjdk version "17.0.18" 2026-01-20')
+    monkeypatch.setattr(recorder, "_javac", lambda env: "javac")
+
+    def broken(env, root):
+        raise RuntimeError("編譯錄製器失敗（Forge 版本可能改了內部 API）：\nReplayRecorder.java:139: error: cannot find symbol")
+
+    monkeypatch.setattr(recorder, "build_recorder", broken)
+    monkeypatch.setattr(forgecheck, "MIN_CARDS", 1)
+    with pytest.raises(RuntimeError, match="沒通過檢查"):
+        run_update(project, test=False)
+    assert forgeupdate.installed(project.env.forge_dir).version == "2.0.16"
+    [report] = (project.root / "reports").glob("*-FAILED.md")
+    text = report.read_text(encoding="utf-8")
+    assert "還沒換上去" in text and "新版沒有換上去，目前的 Forge 照常可以用" in text
+    assert "ReplayRecorder.java:139: error: cannot find symbol" in text and "tools/forge-events" in text
+    data = json.loads(report.with_suffix(".json").read_text(encoding="utf-8"))
+    assert data["ok"] is False and [s["key"] for s in data["steps"] if s["status"] == "fail"] == ["compile"]
+
+
+def test_update_check_only_does_not_download(project):
+    changed, lines = run_update(project, check_only=True, opener=fake_opener({}))
+    assert changed is False and forgeupdate.installed(project.env.forge_dir).version == "2.0.16"
+    assert any("只檢查" in line for line in lines)
+
+
+def test_update_fresh_install(project, monkeypatch):
+    monkeypatch.setattr(forgeupdate, "run_checks", lambda env, **kw: _ok_report(env))
+    shutil.rmtree(project.env.forge_dir)
+    assert run_update(project)[0] is True
+    assert forgeupdate.installed(project.env.forge_dir).version == "2.0.17"
+    assert not (project.root / "forge.previous").exists()
+
+
+def test_update_refuses_non_forge_folder(project):
+    shutil.rmtree(project.env.forge_dir)
+    project.env.forge_dir.mkdir()
+    (project.env.forge_dir / "notes.txt").write_text("mine", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="不敢覆蓋"):
+        run_update(project)
+
+
+def test_cli_rollback_and_errors(project, capsys):
+    from deckanvil.cli import main
+
+    args = ["--forge-dir", str(project.env.forge_dir), "--user-dir", str(project.env.user_dir)]
+    assert main(["forge-update", "--rollback", *args]) == 1  # 沒有舊版：FileNotFoundError → 錯誤訊息
+    make_forge(project.root / "forge.previous", "2.0.15")
+    assert main(["forge-update", "--rollback", *args]) == 0
+    assert "2.0.15" in capsys.readouterr().out
+    assert forgeupdate.installed(project.env.forge_dir).version == "2.0.15"
+
+
+# ================================================================ forge-check：壞了該找誰修
+
+
+@pytest.fixture
+def fake_forge_runs(tmp_path: Path, monkeypatch):
+    """不跑真的 Forge：sim 一定成功；錄製器的行為由測試決定。"""
+    monkeypatch.setattr(forgecheck, "_version_line", lambda cmd: 'openjdk version "17.0.18"')
+    monkeypatch.setattr(recorder, "_javac", lambda env: "javac")
+    monkeypatch.setattr(recorder, "build_recorder", lambda env, root: tmp_path / "classes")
+    monkeypatch.setattr(forgecheck, "MIN_CARDS", 1)
+    monkeypatch.setattr(forgecheck, "_install_deck", lambda p, env, fmt, db, used, index: (p.stem, p.stem + ".dck"))
+
+    def sim(env, a, b, names, games, fmt, quiet, log_path, timeout):
+        log_path.write_text("Game Result: Game 1 ended in 1000 ms. Ai(1)-A has won!\n", encoding="utf-8")
+        return forge.Tally(wins=1)
+
+    monkeypatch.setattr(forgecheck, "run_chunk", sim)
+    import deckanvil.forgelog as forgelog
+    monkeypatch.setattr(forgelog, "parse_log", lambda path, search=None: SimpleNamespace(
+        players=["A", "B"], games=[SimpleNamespace(rounds=6, winner=1)]))
+    decks = []
+    for name in ("a.txt", "b.txt"):
+        (tmp_path / name).write_text("Deck\n40 Mountain\n", encoding="utf-8")
+        decks.append(tmp_path / name)
+    return SimpleNamespace(env=make_forge(tmp_path / "forge"), decks=tuple(decks), cache=tmp_path / "cache",
+                           reports=tmp_path / "reports")
+
+
+def _check(f, **kw):
+    lines = []
+    report = forgecheck.run_checks(f.env, cache_dir=f.cache, db=CardDB(f.cache / "cards.json"), decks=f.decks,
+                                   log=lines.append, report_dir=f.reports, **kw)
+    return report, lines
+
+
+def test_check_blames_deckanvil_when_only_recorder_breaks(fake_forge_runs, monkeypatch):
+    """Forge sim 正常、錄製器和 LLM 駕駛失敗 → 是 DeckAnvil 要跟著改，不是 Forge 壞了。"""
+    def record(env, mine, opponent, **kw):
+        out = kw["out_dir"]
+        out.mkdir(parents=True)
+        (out / "recorder.log").write_text("java.lang.NoSuchMethodError: forge.game.Game.getGameLog()", encoding="utf-8")
+        raise RuntimeError("錄製器失敗（exit code 1）")
+
+    monkeypatch.setattr(recorder, "record_games", record)
+    report, lines = _check(fake_forge_runs)
+    status = {s.key: s.status for s in report.steps}
+    assert status == {"install": "ok", "java": "ok", "index": "ok", "compile": "ok", "decks": "ok", "sim": "ok",
+                      "record": "fail", "pilot": "fail"}
+    assert {s.blame for s in report.failed} == {"deckanvil"}
+    text = report.path.read_text(encoding="utf-8")
+    assert report.path.name.endswith("-FAILED.md")
+    assert "DeckAnvil（要跟著新版 Forge 修改）" in text and "NoSuchMethodError" in text
+    assert "forge-update --rollback" in text  # 已經裝上去的版本：建議換回上一版
+
+
+def test_check_all_ok(fake_forge_runs, monkeypatch):
+    def record(env, mine, opponent, **kw):
+        out = kw["out_dir"]
+        (out / "games").mkdir(parents=True)
+        if kw.get("agents"):
+            (out / "decisions.jsonl").write_text('{"kind": "priority"}\n', encoding="utf-8")
+        return recorder.RecordRun(out, "A", "B", games=[recorder.RecordedGame(0, "game-000.json.gz", 0, 7, 900, 120)])
+
+    monkeypatch.setattr(recorder, "record_games", record)
+    import deckanvil.replaylog as replaylog
+    monkeypatch.setattr(replaylog, "read_game_text", lambda path: "text")
+    report, _ = _check(fake_forge_runs)
+    assert report.ok, report.markdown()
+    assert not report.path.name.endswith("-FAILED.md") and "全部通過" in report.path.read_text(encoding="utf-8")
+
+
+def test_check_without_forge_skips_the_rest(tmp_path: Path):
+    env = ForgeEnv(tmp_path / "no-forge", tmp_path / "forge-user")
+    report = forgecheck.run_checks(env, cache_dir=tmp_path, log=lambda s: None, report_dir=None, games=True)
+    status = {s.key: s.status for s in report.steps}
+    assert status["install"] == "fail" and report.steps[0].blame == "env"
+    assert all(status[k] == "skip" for k in ("index", "decks", "sim", "record", "pilot"))
+
+
+def test_check_flags_incomplete_card_scripts(fake_forge_runs, monkeypatch):
+    monkeypatch.setattr(forgecheck, "MIN_CARDS", 10_000)
+    report, _ = _check(fake_forge_runs, games=False)
+    [failed] = report.failed
+    assert failed.key == "index" and failed.blame == "forge"
+
+
+def test_check_reports_unexpected_exception_with_traceback(fake_forge_runs, monkeypatch):
+    monkeypatch.setattr(recorder, "build_recorder", lambda env, root: 1 / 0)
+    report, _ = _check(fake_forge_runs, games=False)
+    [failed] = report.failed
+    assert failed.key == "compile" and "ZeroDivisionError" in failed.detail and "Traceback" in failed.log
+
+
+@pytest.mark.parametrize("line, major", [('openjdk version "17.0.18" 2026-01-20', 17), ('java version "1.8.0_401"', 8),
+                                         ('openjdk version "21" 2023-09-19', 21), ("javac 17.0.2", 17), ("", None)])
+def test_java_major(line, major):
+    assert forgecheck._java_major(line) == major

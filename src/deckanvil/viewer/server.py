@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from ..cards import forge_name
 from ..deck import parse_deck, parse_deck_text
-from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
+from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index, index_cache_path
 from ..scryfall import API, CardDB, CardNotFound, norm
 from ..printed import PrintedDB
 from ..export import export_markdown
@@ -289,7 +289,6 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     jobs: dict[str, Job] = {}
     cancels: dict[str, threading.Event] = {}
     lock = threading.Lock()
-    forge_index: dict[str, list[str]] = {}
 
     app = FastAPI(title="DeckAnvil viewer")
     if allowed_hosts:
@@ -312,10 +311,10 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return db.get(name).get("type_line") if name in db else None
 
     def index() -> dict[str, list[str]] | None:
+        # 每次都重算：forge-update 換了 Forge 版本、或 custom/cards/ 多了自己寫的腳本，不用重開 viewer
+        # （內建卡牌的索引在 forge 模組裡依版本記在記憶體，這裡只多讀幾個自訂腳本）
         try:
-            if not forge_index:
-                forge_index.update(forge_card_index(env, cache_dir=root / "data" / "cache"))
-            return forge_index
+            return forge_card_index(env, cache_dir=root / "data" / "cache")
         except (FileNotFoundError, OSError):
             return None
 
@@ -519,14 +518,14 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     def forge_current() -> tuple[Path | None, Path | None]:
         """目前 Forge 版本用的索引檔和錄製器編譯資料夾；沒裝 Forge 時都是 None（全部算舊版本）。"""
         try:
-            jar = env.jar
+            index_file = index_cache_path(env, cache_dir)
         except OSError:
             return None, None
         try:
             build = cache_dir / "forge-events" / recorder.recorder_key(env)
         except OSError:
             build = None
-        return cache_dir / f"forge_cards_{jar.stem}.json", build
+        return index_file, build
 
     def battling() -> bool:
         with lock:

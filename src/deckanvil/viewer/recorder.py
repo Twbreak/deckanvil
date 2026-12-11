@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..fileio import write_atomic
-from ..forge import ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card_index, write_summary
+from ..forge import (ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card_index, forge_fingerprint,
+                     write_summary)
 from ..replaylog import GameText, read_game_text, write_text_log
 from ..scryfall import CardDB
 
@@ -85,10 +86,12 @@ def _javac(env: ForgeEnv) -> str:
 
 
 def recorder_key(env: ForgeEnv) -> str:
-    """錄製器這一版的編譯資料夾名稱：原始碼（含 LLM 駕駛）和 Forge jar 的雜湊。"""
+    """錄製器這一版的編譯資料夾名稱：原始碼（含 LLM 駕駛）和這份 Forge 安裝（forge_fingerprint）的雜湊。
+
+    不能只看 jar 檔名：每日快照每一版的 jar 都同名，換了快照要重新編譯，不然會用到舊版 API 編出來的類別。"""
     if not JAVA_SOURCE.exists():
         raise FileNotFoundError(f"找不到錄製器原始碼：{JAVA_SOURCE}")
-    h = hashlib.sha1(JAVA_SOURCE.read_bytes() + env.jar.resolve().name.encode())
+    h = hashlib.sha1(JAVA_SOURCE.read_bytes() + forge_fingerprint(env).encode())
     for f in sorted(PILOT_SOURCES.rglob("*.java")) if PILOT_SOURCES.exists() else []:
         h.update(f.read_bytes())
     return h.hexdigest()[:12]

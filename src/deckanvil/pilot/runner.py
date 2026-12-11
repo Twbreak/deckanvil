@@ -8,7 +8,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from ..forge import _ENCODING_ARGS, ForgeEnv, _install_deck, forge_card_index
+from ..forge import _ENCODING_ARGS, ForgeEnv, _install_deck, forge_card_index, forge_fingerprint
 from ..scryfall import CardDB
 from ..viewer.recorder import EXIT_DISCONNECTED
 from .backends import Backend
@@ -24,9 +24,11 @@ def compile_java(env: ForgeEnv, javac: str = "javac") -> Path:
     sources = sorted(src.rglob("*.java"))
     if not sources:
         raise FileNotFoundError(f"找不到 {src} 裡的 Java 原始碼")
-    stamp = build / ".stamp"
+    stamp = build / ".stamp"  # 內容是編譯時那份 Forge 的指紋：換了 Forge 版本（含每日快照）也要重新編譯
+    fingerprint = forge_fingerprint(env)
     newest = max(p.stat().st_mtime for p in sources)
-    if stamp.exists() and stamp.stat().st_mtime >= newest:
+    if (stamp.exists() and stamp.stat().st_mtime >= newest
+            and stamp.read_text(encoding="utf-8", errors="replace").strip() == fingerprint):
         return build
     build.mkdir(parents=True, exist_ok=True)
     cmd = [javac, "--release", "17", "-encoding", "UTF-8", "-cp", str(env.jar.resolve()),
@@ -34,7 +36,7 @@ def compile_java(env: ForgeEnv, javac: str = "javac") -> Path:
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise RuntimeError("編譯 tools/agent-pilot 失敗：\n" + proc.stdout + proc.stderr)
-    stamp.write_text("ok", encoding="utf-8")
+    stamp.write_text(fingerprint, encoding="utf-8")
     return build
 
 
