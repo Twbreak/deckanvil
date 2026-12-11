@@ -121,7 +121,7 @@ def test_api_decks_check_and_save(client: TestClient, project: Path):
                             {"name": "Soul-Scar Mage", "count": 4, "section": "main", "flag": None},
                             {"name": "Lightning Strike", "count": 4, "section": "main", "flag": None},
                             {"name": "Lightning Strike", "count": 2, "section": "sideboard", "flag": None}],
-                  "cover": "Soul-Scar Mage", "auto": "Soul-Scar Mage", "manual": None, "stale": False, "colors": "R"}
+                  "cover_key": "Test Red", "cover": "Soul-Scar Mage", "auto": "Soul-Scar Mage", "manual": None, "stale": False, "colors": "R"}
     bad = client.post("/api/decks/check", json={"text": ARENA + "1 Not A Real Card\n"}).json()
     assert bad["unknown"] == ["Not A Real Card"]
     assert bad["cards"][-1] == {"name": "Not A Real Card", "count": 1, "section": "sideboard", "flag": "unknown"}
