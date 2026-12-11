@@ -302,7 +302,7 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 | Ollama gemma4:26b（RTX 5070 Ti，實測） | 平均 31 秒（12～77 秒） | 實測 31 次決策 16 分鐘 |
 
 - Forge AI 那一方的思考時間每局只有幾秒，可以忽略。
-- 可以同時跑多局：每局一個 Java 行程（約 3 GB RAM），這台電腦能開 4～6 個。API 會受速率限制，本機模型同時只能跑一個請求比較實際。
+- 可以同時跑多局：每局一個 Java 行程（約 3 GB RAM），這台電腦能開 4～6 個。API 會受速率限制；本機模型看伺服器：Ollama 預設一次處理一個請求，vLLM 可以同時處理很多個。網頁怎麼決定同時跑幾局見第 16 節。
 - 現有 `forge-sim` 的 120 秒逾時會把 LLM 對局判和局，所以有 LLM 駕駛時錄製器的每局上限改成 2 小時（`--timeout 7200`），另外每個決策各自逾時。
 
 ## 10. Log 與輸出
@@ -389,7 +389,7 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對�
 
 `deckanvil viewer` 的網頁可以直接讓 LLM 駕駛：
 
-- **對打頁**：我方、對手各有一個「駕駛」選單，選 Forge AI 或任何一組 LLM 設定；兩邊都選 LLM 就是 LLM 對 LLM。有 LLM 時一次最多 10 局，進度區即時列出每個決策（選擇、理由、秒數、費用、有沒有被引擎拒絕），可以隨時按「停止」，已經打完的局會保留。
+- **對打頁**：我方、對手各有一個「駕駛」選單，選 Forge AI 或任何一組 LLM 設定；兩邊都選 LLM 就是 LLM 對 LLM。有 LLM 時一次最多 10 × 同時局數（第 16 節，最多 100 局），進度區即時列出每個決策（選擇、理由、秒數、費用、有沒有被引擎拒絕），可以隨時按「停止」，已經打完的局會保留。
 - **設定 → LLM 駕駛**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／OpenAI 相容伺服器／Claude API）、伺服器位址（OpenAI 相容）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 不經過網頁。
 - **錄製**：LLM 對局一樣用 `ReplayRecorder` 錄完整回放。`--bridge`／`--agent N` 讓指定座位改用 `AgentSeats` 建立的 LLM 控制器。決策寫在結果資料夾的 `decisions.jsonl`，`log_index` 對應回放的 `steps[].i`，`/api/replay` 會把那一局的決策放在 `decisions` 欄位；每局另有訓練檔（第 10.1 節）。
 - **CLI**：`deckanvil pilot` 也經過同一個錄製器（2026-12-11 起），只駕駛一個座位（`--seat 0` 或 `--seat 1`），LLM 對 LLM 目前要從網頁開。
@@ -401,4 +401,34 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對�
 Claude Code 只負責分析（`.claude/skills/deck-analysis`），不駕駛對局。2026-12-11 曾經加過讓 Claude Code 透過檔案佇列答題的 skill 模式駕駛，同一天移除：它不是需要的用途，而且雙方都選它時，同一個 session 會同時看到兩邊的手牌。
 
 - **匯出分析檔**：`src/deckanvil/export.py` 用 viewer 的 `load_replay` 讀回放（錄製器或文字 log 都可以），輸出 Markdown：分析指示 → 牌表 → 勝負表 → LLM 統計 → 每局逐回合（回合開始列生命、雙方手牌、戰場；略過 PHASE／MANA；牌的實體編號和觸發的附加資訊去掉；玩家名換成「我方／對手」），LLM 決策依 `log_index` 插在對應的 log 前。網頁 `GET /api/export/{run}?game=…`，CLI `deckanvil export`。一局約 1–2 萬字。
+
+## 16. 同時跑幾局（網頁的對打和店家賽）
+
+### 16.1 名額
+
+一局在任何時刻最多只有一個請求在等 LLM：Forge 等回答才繼續，雙方輪流，就算兩邊都是 LLM 也一樣。所以「同時跑 N 局」等於「對那台伺服器最多 N 個同時請求」。名額跟著**伺服器**，不跟著駕駛：
+
+- 伺服器的 key：OpenAI 相容伺服器是 `base_url`、Ollama 是 `ollama_host`、Claude 全部算一個 `claude`。同一台 vLLM 上換指示、換思考強度的好幾個駕駛共用名額。
+- 設定存在 `data/pilot-settings.json` 的 `servers`：`{"http://127.0.0.1:8000/v1": {"backend": "openai", "parallel": 4, "checked": {...}}}`。沒設定過是 1，跟以前一樣。網頁在「設定 → LLM 駕駛」編輯駕駛時改，跟駕駛一起儲存；已經沒有駕駛在用的伺服器會拿掉。
+- viewer 裡一個共用的名額表（`pilot/slots.py` 的 `LlmSlots`，只在記憶體）：對打和店家賽都從這裡拿、用完還。上限每次拿的時候才讀設定，所以改設定對下一個工作就生效；調低時已經在跑的不受影響。「設定 → 對打」列出每台伺服器用了幾個、誰在用。
+- **對打**：要的名額＝min(局數, 上限)；雙方用不同伺服器時兩邊都要拿到，取少的。拿到幾個就同時開幾個 Forge（每個 Forge 一組新的駕駛，`record_games` 的 `agent_factory`）；拿到的比要的少就照拿到的跑並寫在進度；一個都拿不到就拒絕並說明誰在用。局數上限是每個名額 10 局（最多 100 局）。
+- **店家賽**：任何參賽者都可以選 LLM 駕駛。每場比賽要它用到的每台伺服器各 1 個名額；`tourneyrun.MatchQueue` 照（屆, 輪, 桌）挑第一場可以開打的，拿不到名額的有 LLM 比賽先讓後面 Forge 對 Forge 的比賽打。每場有 LLM 的比賽開一條 `PilotBridge`（資料夾是那場比賽的資料夾），送給 Java 的那一行多 `bridge` 和 `agents`；換備牌 LLM 座位也交給 Forge 的 SideboardAdvisor，不問 LLM。
+- Ollama 打完會卸載模型：viewer 建駕駛時關掉自動卸載，名額歸零才卸載，免得還有別的局在用時被卸掉。
+- **命令列的 `rollout`／`eval` 不經過 viewer，不算在名額裡**。所以偵測和開工時會讀 vLLM 的 `/metrics`，看到已經有別的請求在跑就提醒。
+
+### 16.2 怎麼判斷可以同時跑幾局（`pilot/capacity.py`）
+
+「設定 → LLM 駕駛」的「偵測…」。建議值是下面幾項取最小，每一項都寫成一句理由顯示在網頁上：
+
+1. **伺服器設定**（不花資源）
+   - vLLM：`{root}/metrics`（Prometheus 文字）的 `vllm:cache_config_info` 標籤 `num_gpu_blocks × block_size` 是 KV 快取總 token；`vllm:num_requests_running`／`waiting` 看有沒有別人在用；`/v1/models` 的 `max_model_len`。KV 估計＝`floor(KV token × 0.9 ÷ 每題 token)`，每題 token 用範例題實測（vLLM 的 `/tokenize`）的輸入加輸出預估，至少用 16,000 算：實際對局的盤面比範例大，筆記也會越來越長。
+   - llama-server：`{root}/props` 的 `total_slots` 直接當上限。
+   - LM Studio、Ollama、其他：讀不到，只靠實測。
+2. **實測**（勾了才做，約 1～3 分鐘，會佔用顯示卡）：同時送 1、2、4、8、16 題範例決策（上限是其他幾項的最小值），每題一個新的駕駛；系統提示最前面加一段亂數，避免前綴快取讓結果好看得不真實。每一級記牆鐘時間、每題平均和最慢秒數、每分鐘幾題、錯誤；vLLM 另外每 0.5 秒讀一次 `/metrics`。停下來、取上一級的條件：有錯誤或逾時；最慢一題超過駕駛逾時的一半；伺服器開始排隊（`waiting > 0`）；每分鐘題數比上一級多不到 15%。開始前伺服器上已經有請求在跑時先問使用者，測出來會偏低。
+3. **這台電腦的記憶體**：每局一個 Forge，LLM 對局的 Forge 大多在等、CPU 用不多，所以只算記憶體（跟 `sysinfo` 一樣保留 2 GB、每個 Forge 算 `-Xmx`）。
+4. 上限 16。
+
+Claude 不實測（會花錢），只算記憶體，提示上限看 API 用量等級的每分鐘請求數；同時跑越多費用不變，只是比較快。Ollama 可以實測：超過 `OLLAMA_NUM_PARALLEL` 時它會排隊，實測就會看到不再變快。
+
+偵測結果（時間、建議值、理由、有沒有實測）記在 `servers` 的 `checked`，編輯駕駛時顯示在「同時跑幾局」下面；套用之後要按「儲存」才寫入。
 

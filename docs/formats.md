@@ -42,9 +42,9 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-replay/1` | 2026-12 | 第一版（專案改名前寫的是 `mtgsim-replay/1`，內容相同） |
 | `deckanvil-pilot/1` | 2026-12-11 | 第一版 |
 | `deckanvil-decisions/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `decisions.jsonl` 相同 |
-| `deckanvil-run/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `run.json` 相同。同一天新增 `environment`、`pilot_config`（新增欄位，不升版） |
+| `deckanvil-run/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `run.json` 相同。同一天新增 `environment`、`pilot_config`（新增欄位，不升版）。2026-12-12：店家賽每一場的 `run.json` 也會有 LLM 駕駛（`pilots`、`pilot_config`、`decisions`、`pilot_stats`），`tournament` 多 `llm`（雙方的駕駛，Forge 人格是 null）（新增欄位，不升版） |
 | `deckanvil-summary/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `summary.json` 相同。同一天新增 `environment`（只有 `forge-sim` 寫） |
-| `deckanvil-tournament/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `tournament.json` 相同（`version: 1` 保留）。同一天新增 `environment`；同一天改成分區排程：進行中的屆，`swiss`、`playoff` 的同一輪可能只排了一部分（欄位不變，不升版） |
+| `deckanvil-tournament/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `tournament.json` 相同（`version: 1` 保留）。同一天新增 `environment`；同一天改成分區排程：進行中的屆，`swiss`、`playoff` 的同一輪可能只排了一部分（欄位不變，不升版）。2026-12-12：LLM 駕駛參賽，`entrants` 和 `config.lineup` 多 `pilot`（id、名稱、後端、模型；Forge 人格的參賽者沒有這個欄位）（新增欄位，不升版） |
 | `deckanvil-rollout/1` | 2026-12-11 | 第一版 |
 | `deckanvil-job/1` | 2026-12-11 | 第一版 |
 | `deckanvil-bench/1` | 2026-12-11 | 第一版 |

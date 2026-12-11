@@ -44,20 +44,23 @@ def project(tmp_path: Path) -> Path:
 
 
 def make_runner(project: Path, counts=(3, 3, 3), me="decks/green.txt", rounds=5, cut=4, events=3, sideboard=True,
-                pool=FakePool, parallel=2, ai=None) -> TourneyRunner:
-    """counts：紅、藍、綠各幾個人；me 那副的第一個人排第一（「我」）。ai：每個人的人格（照排好的順序），預設都是 Default。"""
+                pool=FakePool, parallel=2, ai=None, pilots=None, slots=None, make_backend=None) -> TourneyRunner:
+    """counts：紅、藍、綠各幾個人；me 那副的第一個人排第一（「我」）。ai：每個人的人格（照排好的順序），預設都是 Default。
+    pilots：每個人的 LLM 駕駛設定（照排好的順序，None 是 Forge 人格）；slots、make_backend 交給 TourneyRunner。"""
     files = ("red.txt", "blue.txt", "green.txt")
     people = [f"decks/{f}" for f, n in zip(files, counts) for _ in range(n)]
     if me in people:
         people.insert(0, people.pop(people.index(me)))
     ai = ai or ["Default"] * len(people)
-    players = [(rel, project / rel, a) for rel, a in zip(people, ai)]
+    pilots = pilots or [None] * len(people)
+    players = [(rel, project / rel, a, pp) for rel, a, pp in zip(people, ai, pilots)]
     cfg = TourneyConfig.build(players, rounds, cut, events, sideboard, seed=11, parallel=parallel)
     job = new_job(cfg, "abc12345", "20261211-120000")
     env = ForgeEnv(project / "forge", project / "forge-user")
     (project / "forge").mkdir(exist_ok=True)
     return TourneyRunner(env, None, project / "results" / job.tournament, cfg, job, cache_dir=project / "cache",
-                         cancel=threading.Event(), prepare_fn=fake_prepare, pool_factory=pool)
+                         cancel=threading.Event(), prepare_fn=fake_prepare, pool_factory=pool, slots=slots,
+                         make_backend=make_backend)
 
 
 def saved(runner: TourneyRunner) -> dict:
@@ -359,3 +362,157 @@ def test_only_one_tournament_at_a_time(client: TestClient):
         assert time.monotonic() < deadline
         time.sleep(0.05)
     assert client.post("/api/tournaments", json=body()).status_code == 200  # 停止後可以再開
+
+
+# ---------------------------------------------------------------- LLM 駕駛參賽
+
+VLLM = {"id": "local", "name": "本機 vLLM", "backend": "openai", "model": "m1", "base_url": "http://127.0.0.1:8000/v1",
+        "stops": "standard"}
+
+
+def forge_backends(made: list | None = None):
+    """不呼叫 LLM 的駕駛（每題都交給 Forge AI），停點照設定。"""
+    from deckanvil.pilot.backends import ForgeBackend
+    from deckanvil.pilot.settings import stop_points
+
+    def make(profile, keep_prompts=False, unload=True):
+        assert unload is False  # 店家賽跟對打一樣：Ollama 等名額都還了才卸載
+        b = ForgeBackend()
+        b.stops = stop_points(profile["stops"])
+        if made is not None:
+            made.append(b)
+        return b
+
+    return make
+
+
+def wait_until(cond, seconds: float = 10.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not cond():
+        assert time.monotonic() < deadline, "等太久"
+        time.sleep(0.02)
+
+
+def test_match_queue_skips_llm_matches_without_slots():
+    from deckanvil.pilot.slots import LlmSlots
+    from deckanvil.viewer.tourneyrun import MatchJob, MatchQueue
+
+    slots = LlmSlots(lambda key: 1)
+    q = MatchQueue(slots)
+
+    def match(name, pilot=None):
+        return MatchJob(0, name, name, (Path("a.dck"), Path("b.dck")), Path(name), 1, 3, -1, False,
+                        pilots=(pilot, None))
+
+    q.put(match("llm-1", VLLM), (0, 1, 0))
+    q.put(match("forge", None), (0, 1, 1))
+    q.put(match("llm-2", VLLM), (0, 1, 2))
+    first = q.take(0.01)
+    assert first.folder == "llm-1" and first.holding == (VLLM["base_url"],)
+    second = q.take(0.01)
+    assert second.folder == "forge"  # 名額滿了：後面 Forge 對 Forge 的先打
+    assert q.take(0.01) is None and q.waiting() == "店家賽用了 1 個"
+    q.release(first)
+    assert first.holding == () and slots.used(VLLM["base_url"]) == 0
+    q.release(first)  # 只還一次
+    third = q.take(0.01)
+    assert third.folder == "llm-2" and q.waiting() is None and len(q) == 0
+    q.release(third)
+
+
+@feature("tournament.llm")
+def test_llm_entrants_play_through_a_bridge_per_match(project: Path):
+    from deckanvil.pilot.settings import stop_points
+    from deckanvil.pilot.slots import LlmSlots
+
+    made = []
+    slots = LlmSlots(lambda key: 2)
+    pilots = [VLLM, None, None, None, None, None]
+    runner = make_runner(project, counts=(2, 2, 2), me="decks/green.txt", rounds=3, cut=0, events=1,
+                         pilots=pilots, slots=slots, make_backend=forge_backends(made))
+    run_job(runner)
+    assert runner.job.status == "done", runner.job.message
+    assert runner.job.llm and "（LLM）剛決定" in runner.job.decision and runner.job.waiting is None
+    assert slots.usage() == {}  # 名額都還了
+    data = saved(runner)
+    assert data["entrants"][0]["pilot"] == {"id": "local", "name": "本機 vLLM", "backend": "openai", "model": "m1"}
+    assert "pilot" not in data["entrants"][1]
+    assert data["config"]["lineup"][0]["pilot"]["id"] == "local" and "pilot" not in data["config"]["lineup"][1]
+    pool = FakePool.instances[-1]
+    llm = [j for j in pool.played if any(j.pilots)]
+    assert len(llm) == 3 and len(made) == 3  # 我每輪一場，每場一個新的駕駛
+    for payload in pool.payloads:
+        assert payload["bridge"].startswith("127.0.0.1:") and payload["timeout"] == tourneyrun.LLM_GAME_TIMEOUT
+        seat = 0 if payload["agents"][0]["seat"] == 0 else 1
+        assert payload["agents"] == [{"seat": seat, "stops": ",".join(stop_points("standard"))}]
+    for j in pool.played:
+        meta = json.loads((j.out_dir / "run.json").read_text(encoding="utf-8"))
+        if not any(j.pilots):
+            assert meta["pilots"] == {"0": "Forge AI", "1": "Forge AI"} and meta["decisions"] is None
+            assert meta["pilot_stats"] is None and not (j.out_dir / "decisions.jsonl").exists()
+            continue
+        seat = 0 if j.pilots[0] else 1
+        assert meta["pilots"][str(seat)] == "本機 vLLM（m1）" and meta["pilots"][str(1 - seat)] == "Forge AI"
+        assert meta["pilot_config"][str(seat)]["backend"] == "forge" and meta["decisions"] == "decisions.jsonl"
+        games = len(meta["games"])
+        assert meta["pilot_stats"][str(seat)]["delegated"] == games  # 每局一題，都交給 Forge AI
+        assert meta["tournament"]["llm"][seat]["name"] == "本機 vLLM" and meta["tournament"]["llm"][1 - seat] is None
+        lines = (j.out_dir / "decisions.jsonl").read_text(encoding="utf-8").splitlines()
+        assert len(lines) == games
+        assert all((j.out_dir / "games" / f"game-{g:03d}.pilot.jsonl.gz").exists() for g in range(games))
+        assert read_run(project / "results", f"{runner.out_dir.name}~{j.folder}")["pilots"][seat] == "本機 vLLM（m1）"
+
+
+@feature("tournament.llm", "tournament.schedule")
+def test_llm_matches_wait_for_slots_while_forge_matches_play(project: Path):
+    from deckanvil.pilot.slots import LlmSlots
+
+    FakePool.instances = []
+    slots = LlmSlots(lambda key: 1)
+    assert slots.acquire([VLLM["base_url"]], 1, "對打") == 1  # 對打佔著唯一的名額
+    runner = make_runner(project, counts=(2, 2, 2), me="decks/green.txt", rounds=3, cut=0, events=2,
+                         pilots=[VLLM, None, None, None, None, None], slots=slots, make_backend=forge_backends())
+    t = threading.Thread(target=run_job, args=(runner,), daemon=True)
+    t.start()
+    wait_until(lambda: runner.job.waiting == "對打用了 1 個")
+    wait_until(lambda: FakePool.instances and len(FakePool.instances[-1].played) >= 4)  # 兩屆第一輪的 Forge 對 Forge
+    pool = FakePool.instances[-1]
+    assert not any(any(j.pilots) for j in pool.played) and runner.job.status == "running"
+    slots.release([VLLM["base_url"]], 1, "對打")
+    t.join(20)
+    assert runner.job.status == "done", runner.job.message
+    assert runner.job.waiting is None and slots.usage() == {}
+    assert sum(any(j.pilots) for j in pool.played) == 6  # 兩屆各三輪，我每輪一場
+    assert saved(runner)["finished"]
+
+
+@feature("tournament.llm")
+def test_start_with_llm_pilots(client: TestClient, project: Path, monkeypatch):
+    from deckanvil.pilot import settings as pilot_settings
+
+    (project / "data").mkdir(exist_ok=True)
+    (project / "data" / "pilot-settings.json").write_text(json.dumps(
+        {"version": 1, "profiles": [VLLM], "servers": {VLLM["base_url"]: {"backend": "openai", "parallel": 2}}}),
+        encoding="utf-8")
+    monkeypatch.setattr(pilot_settings, "make_backend", forge_backends())
+    players = people("blue", *["red"] * 4, *["blue"] * 4)
+    players[3]["pilot"] = "nobody"
+    r = client.post("/api/tournaments", json=body(players=players, events=1))
+    assert r.status_code == 400 and "玩家 4：找不到 LLM 駕駛「nobody」" in r.json()["detail"]
+    players[3]["pilot"] = "forge"
+    players[0]["pilot"] = players[5]["pilot"] = "local"
+    r = client.post("/api/tournaments", json=body(players=players, events=1))
+    assert r.status_code == 200, r.text
+    job = r.json()
+    assert job["llm"] is True
+    deadline = time.monotonic() + 20
+    while (j := client.get(f"/api/tournament-jobs/{job['id']}").json())["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert j["status"] == "done", j["message"]
+    assert "（LLM）剛決定" in j["decision"] and j["waiting"] is None
+    d = client.get(f"/api/tournaments/{j['tournament']}").json()
+    assert [e.get("pilot", {}).get("name") for e in d["entrants"]][:6] == ["本機 vLLM", None, None, None, None,
+                                                                          "本機 vLLM"]
+    assert client.app.state.llm_slots.usage() == {}
+    assert client.get("/api/pilot/servers").json()[0]["used"] == 0

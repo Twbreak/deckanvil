@@ -71,19 +71,32 @@ def recommend(cpus: int, total: int | None, available: int | None, xmx: int | No
     reasons = []
     by_cpu = max(1, cpus // 2)
     reasons.append(f"{cpus} 個邏輯處理器，留一半給系統 → 最多 {by_cpu} 個")
-    per = xmx or 3 * GiB
-    free = available if available is not None else (total // 2 if total else None)
-    by_mem = MAX_PARALLEL
-    if free is not None:
-        by_mem = max(1, (free - RESERVE_BYTES) // per)
-        what = "可用記憶體" if available is not None else "記憶體總量的一半"
-        reasons.append(f"{what} {free / GiB:.1f} GB，保留 2 GB、每個 Forge 最多用 {per / GiB:g} GB → 最多 {by_mem} 個")
-    else:
-        reasons.append("讀不到記憶體大小，只依 CPU 判斷")
+    by_mem, why = memory_cap(total, available, xmx)
+    reasons.append(why if by_mem is not None else "讀不到記憶體大小，只依 CPU 判斷")
+    by_mem = MAX_PARALLEL if by_mem is None else by_mem
     best = max(1, min(by_cpu, by_mem, MAX_PARALLEL))
     if best == MAX_PARALLEL and min(by_cpu, by_mem) > MAX_PARALLEL:
         reasons.append(f"上限 {MAX_PARALLEL} 個")
     return best, reasons
+
+
+def memory_cap(total: int | None, available: int | None, xmx: int | None) -> tuple[int | None, str]:
+    """只看記憶體，最多能同時開幾個 Forge（讀不到記憶體時是 None）和理由。
+
+    每個 Forge 最多用到 -Xmx 設定的量；可用記憶體扣掉保留給系統的 2 GB 再除。讀不到可用量時，用總量的一半。
+    LLM 對局的 Forge 大多在等回答、CPU 用不多，算 LLM 同時跑幾局時只看這一項（見 pilot.capacity）。"""
+    per = xmx or 3 * GiB
+    free = available if available is not None else (total // 2 if total else None)
+    if free is None:
+        return None, "讀不到記憶體大小"
+    n = max(1, (free - RESERVE_BYTES) // per)
+    what = "可用記憶體" if available is not None else "記憶體總量的一半"
+    return n, f"{what} {free / GiB:.1f} GB，保留 2 GB、每個 Forge 最多用 {per / GiB:g} GB → 最多 {n} 個"
+
+
+def forge_memory_cap(xmx_setting: str) -> tuple[int | None, str]:
+    total, available = memory()
+    return memory_cap(total, available, parse_size(xmx_setting))
 
 
 def resources(xmx_setting: str) -> dict:

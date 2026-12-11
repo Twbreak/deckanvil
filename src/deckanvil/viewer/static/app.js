@@ -80,7 +80,10 @@ function showSettings(sub) {
     Translate.availability().then(() => renderTrStatus());
   }
   if (sub === "cache") loadCaches();
-  if (sub === "battle") renderBulkSettings();
+  if (sub === "battle") {
+    renderBulkSettings();
+    renderLlmSlots();
+  }
 }
 document.querySelectorAll("#tab-settings .subtabs button").forEach((b) => b.addEventListener("click", () => showSettings(b.dataset.sub)));
 
@@ -2562,6 +2565,16 @@ let lastRun = null;
 let battleOutput = [];
 let battleJob = null;
 let pilotProfiles = [];
+let pilotServers = {}; // 伺服器 key → 同時跑幾局、用了幾個名額（/api/pilot/profiles 的 servers）
+const MAX_LLM_GAMES = 10; // 每個同時名額最多 10 局（跟 server.MAX_LLM_GAMES 一樣）
+const MAX_LLM_GAMES_CAP = 100;
+// 選的 LLM 駕駛最多同時跑幾局：雙方用不同伺服器時取小的（見 pilot.slots）
+function llmParallel(ids) {
+  const profs = ids.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
+  return profs.length ? Math.max(1, Math.min(...profs.map((p) => pilotServers[p.server]?.parallel || 1))) : 1;
+}
+const llmMaxGames = (ids) => Math.min(MAX_LLM_GAMES_CAP, MAX_LLM_GAMES * llmParallel(ids));
+const battleLlmIds = () => [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].filter((v) => v && v !== "forge");
 
 // ---------- 雙方牌組：代表牌卡片，點一下開選牌視窗（這頁只是選牌組，不顯示卡圖預覽）
 
@@ -2790,6 +2803,27 @@ $("#sysc-ok").addEventListener("click", async () => {
 });
 renderBulkSettings();
 
+// 設定 → 對打：每台 LLM 伺服器同時跑幾局、現在用了幾個名額（唯讀，改要到 LLM 駕駛分頁）
+const holdersText = (holders) => Object.entries(holders || {}).map(([who, n]) => `${who} ${n} 個`).join("、");
+async function renderLlmSlots() {
+  const ul = $("#llm-slots");
+  let list;
+  try {
+    list = await api("/api/pilot/servers");
+  } catch (e) {
+    ul.replaceChildren(el("li", { class: "empty", text: "讀不到：" + e.message }));
+    return;
+  }
+  ul.replaceChildren(
+    ...(list.length ? list.map((s) => el("li", { "data-key": s.key },
+      el("span", { class: "label", text: s.label }),
+      el("span", {}, `同時 ${s.parallel} 局`,
+        s.used ? el("span", { class: "used", text: `，使用中 ${s.used}（${holdersText(s.holders)}）` }) : "，目前沒有在用"),
+    )) : [el("li", { class: "empty", text: "還沒有 LLM 駕駛。" })]),
+  );
+}
+$("#llm-slots-edit").addEventListener("click", () => showSettings("pilot"));
+
 // ---------- 局數：常用的幾個按鈕＋自訂欄位；最多 50 局，打開大量對局 1000 局；LLM 駕駛最多 10 局
 
 function syncGames() {
@@ -2802,10 +2836,15 @@ function syncGames() {
     b.disabled = g > max;
     b.hidden = g > 50 && g > max; // 100／500／1000 只在大量對局時出現
   }
-  const llm = [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].some((v) => v && v !== "forge");
+  const llm = battleLlmIds();
   const k = Math.max(1, n || 0);
   let text = `${k} 局，Forge AI 每局約 1～3 秒`;
-  if (llm) text = `${k} 局，預估 ${k * 10}～${k * 20} 分鐘`;
+  if (llm.length) {
+    // 同時跑 par 局，分成 rounds 輪，每輪 10～20 分鐘
+    const par = Math.min(llmParallel(llm), k);
+    const rounds = Math.ceil(k / par);
+    text = `${k} 局，預估 ${rounds * 10}～${rounds * 20} 分鐘` + (par > 1 ? `（同時跑 ${par} 局）` : "");
+  }
   else if (k > 20) {
     // 每局 1～3 秒，加上每個 Forge 載入卡牌資料的時間
     const procs = forgeProcesses(k);
@@ -2833,9 +2872,12 @@ for (const b of document.querySelectorAll(".bt-chips button")) {
 
 async function loadPilotOptions() {
   try {
-    pilotProfiles = (await api("/api/pilot/profiles")).profiles;
+    const data = await api("/api/pilot/profiles");
+    pilotProfiles = data.profiles;
+    pilotServers = data.servers || {};
   } catch {
     pilotProfiles = [];
+    pilotServers = {};
   }
   for (const [id, key] of [["#battle-mine-pilot", "deckanvil.minePilot"], ["#battle-opp-pilot", "deckanvil.oppPilot"]]) {
     const sel = $(id);
@@ -2850,10 +2892,11 @@ async function loadPilotOptions() {
 }
 
 function updatePilotNote() {
-  const llm = [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].filter((v) => v && v !== "forge");
+  const llm = battleLlmIds();
   const note = $("#battle-pilot-note");
   const games = $("#battle-games");
-  games.max = llm.length ? 10 : bulkOn() ? 1000 : 50;
+  const llmMax = llmMaxGames(llm);
+  games.max = llm.length ? llmMax : bulkOn() ? 1000 : 50;
   if (Number(games.value) > Number(games.max)) games.value = games.max;
   if (llm.length && Number(games.value) > 3 && !games.dataset.touched) games.value = 1;
   syncGames();
@@ -2869,8 +2912,12 @@ function updatePilotNote() {
   const profs = llm.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
   const claude = profs.some((p) => p.backend === "claude");
   const localBoth = profs.length === 2 && profs.every((p) => p.backend !== "claude");
+  const par = llmParallel(llm);
   note.textContent =
-    "LLM 駕駛一局大約 10～20 分鐘（每次決策幾秒到一分鐘），一次最多 10 局，可以隨時按「停止」。" +
+    "LLM 駕駛一局大約 10～20 分鐘（每次決策幾秒到一分鐘），" +
+    (par > 1 ? `同時跑 ${par} 局，一次最多 ${llmMax} 局（每個同時名額 ${MAX_LLM_GAMES} 局）` : `一次最多 ${llmMax} 局`) +
+    "，可以隨時按「停止」。" +
+    (par === 1 ? "要同時跑好幾局，到「設定 → LLM 駕駛」調「同時跑幾局」。" : "") +
     (claude ? "Claude API 按用量計費，Sonnet 5.5 一局約 $1。" : "") +
     (localBoth ? "兩邊都用本機模型，會輪流使用顯示卡，速度再慢一倍。" : "") +
     (profs.some((p) => p.stops === "full") ? "停點設成「完整」，決策次數約為精簡的 2.5～3 倍，時間和費用也一樣。"
@@ -3004,7 +3051,7 @@ async function followBattle(job) {
   try {
     while (job.status === "running") {
       const [w, l, d] = job.wins;
-      $("#battle-msg").textContent = `${job.done} / ${job.total} 局　我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}　${job.message}`;
+      $("#battle-msg").textContent = `${job.done} / ${job.total} 局　我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}　${job.message}${job.note ? `（${job.note}）` : ""}`;
       $("#battle-bar").style.width = `${(100 * job.done) / job.total}%`;
       battleOutput = job.output;
       renderBattleOutput();
@@ -3067,6 +3114,13 @@ const TN_AI_LABELS = { Default: "預設", Cautious: "謹慎", Reckless: "莽撞"
 const TN_DEFAULT_AI = "Default";
 const tnAiLabel = (id) => TN_AI_LABELS[id] || id;
 let tnAis = [{ id: TN_DEFAULT_AI, label: tnAiLabel(TN_DEFAULT_AI) }];
+// LLM 駕駛（設定 → LLM 駕駛）：任何參賽者都可以選，跟 Forge 人格放在同一個選單（值是 llm:<駕駛 id>）
+let tnPilots = [];
+let tnPilotServers = {};
+const TN_LLM = "llm:";
+const tnPilotOf = (p) => (p.pilot ? tnPilots.find((x) => x.id === p.pilot) || null : null);
+// 結果頁的人格欄：LLM 參賽者寫駕駛名稱
+const tnWho = (e) => (e.pilot ? `LLM：${e.pilot.name}` : tnAiLabel(e.ai));
 
 const tnClampCount = (n) => Math.max(1, Math.min(TN_MAX, Math.floor(Number(n)) || 1));
 
@@ -3090,8 +3144,8 @@ function loadTnSetup() {
     const people = entries.flatMap((e) => Array.from({ length: tnClampCount(e.count) }, () => e.deck));
     const k = people.indexOf(me);
     if (k > 0) people.unshift(...people.splice(k, 1));
-    lineup = people.slice(0, TN_MAX).map((deck) => ({ deck, ai: TN_DEFAULT_AI }));
-    if (!lineup.length) lineup = Array.from({ length: TN_DEFAULT_PLAYERS }, () => ({ deck: null, ai: TN_DEFAULT_AI }));
+    lineup = people.slice(0, TN_MAX).map((deck) => ({ deck, ai: TN_DEFAULT_AI, pilot: null }));
+    if (!lineup.length) lineup = Array.from({ length: TN_DEFAULT_PLAYERS }, () => ({ deck: null, ai: TN_DEFAULT_AI, pilot: null }));
     if (old) {
       store("deckanvil.tourney.pool", JSON.stringify(pool));
       store("deckanvil.tourney.lineup", JSON.stringify(lineup));
@@ -3106,8 +3160,12 @@ function loadTnSetup() {
   lineup = lineup
     .filter((p) => p && typeof p === "object")
     .slice(0, TN_MAX)
-    .map((p) => ({ deck: typeof p.deck === "string" && pool.includes(p.deck) ? p.deck : null, ai: typeof p.ai === "string" && p.ai ? p.ai : TN_DEFAULT_AI }));
-  if (!lineup.length) lineup = [{ deck: null, ai: TN_DEFAULT_AI }];
+    .map((p) => ({
+      deck: typeof p.deck === "string" && pool.includes(p.deck) ? p.deck : null,
+      ai: typeof p.ai === "string" && p.ai ? p.ai : TN_DEFAULT_AI,
+      pilot: typeof p.pilot === "string" && p.pilot ? p.pilot : null,
+    }));
+  if (!lineup.length) lineup = [{ deck: null, ai: TN_DEFAULT_AI, pilot: null }];
   return [pool, lineup];
 }
 let [tnPool, tnLineup] = loadTnSetup();
@@ -3152,6 +3210,13 @@ async function showTournament() {
     if (list.length) tnAis = list;
   } catch {
     // 讀不到就只有預設人格
+  }
+  try {
+    const r = await api("/api/pilot/profiles");
+    tnPilots = r.profiles || [];
+    tnPilotServers = r.servers || {};
+  } catch {
+    tnPilots = []; // 讀不到就只能選 Forge 人格（選了駕駛的人會顯示「找不到的駕駛」）
   }
   renderTnSetup();
   if (tnDetailId) openTournament(tnDetailId, { keep: true });
@@ -3211,13 +3276,26 @@ function renderTnLineup() {
       saveTnSetup();
       renderTnSetup();
     });
+    // 人格／駕駛：Forge 人格的值是人格名稱，LLM 駕駛的值是 llm:<駕駛 id>；選 LLM 時人格留著（換回 Forge 時用）
     const known = tnAis.some((a) => a.id === p.ai);
-    const ai = el("select", { "aria-label": `${who}的人格` },
-      ...(known ? [] : [el("option", { value: p.ai, text: `${tnAiLabel(p.ai)}（Forge 沒有）` })]),
-      ...tnAis.map((a) => el("option", { value: a.id, text: a.label })));
-    ai.value = p.ai;
+    const lost = p.pilot && !tnPilotOf(p);
+    const ai = el("select", { "aria-label": `${who}的人格／駕駛`, class: lost ? "missing" : null },
+      el("optgroup", { label: "Forge 人格" },
+        ...(known ? [] : [el("option", { value: p.ai, text: `${tnAiLabel(p.ai)}（Forge 沒有）` })]),
+        ...tnAis.map((a) => el("option", { value: a.id, text: a.label }))),
+      tnPilots.length || lost
+        ? el("optgroup", { label: "LLM 駕駛" },
+          ...(lost ? [el("option", { value: TN_LLM + p.pilot, text: "找不到的駕駛" })] : []),
+          ...tnPilots.map((x) => el("option", { value: TN_LLM + x.id, text: `${x.name}（${x.model}）` })))
+        : null);
+    ai.value = p.pilot ? TN_LLM + p.pilot : p.ai;
     ai.addEventListener("change", () => {
-      p.ai = ai.value;
+      if (ai.value.startsWith(TN_LLM)) p.pilot = ai.value.slice(TN_LLM.length);
+      else {
+        p.pilot = null;
+        p.ai = ai.value;
+      }
+      ai.classList.toggle("missing", !!p.pilot && !tnPilotOf(p));
       saveTnSetup();
       renderTnStructure();
     });
@@ -3256,7 +3334,7 @@ function removeTourneyDeck(i) {
 // 人數：多出來的人從牌組池隨機給一副、人格用預設；變少時從最後面刪（第一個「我」不會被刪）
 function setTnCount(n) {
   const usable = tnPool.filter(tnUsable);
-  while (tnLineup.length < n) tnLineup.push({ deck: usable.length ? tnPick(usable) : null, ai: TN_DEFAULT_AI });
+  while (tnLineup.length < n) tnLineup.push({ deck: usable.length ? tnPick(usable) : null, ai: TN_DEFAULT_AI, pilot: null });
   tnLineup.length = Math.max(1, n);
   saveTnSetup();
   renderTnSetup();
@@ -3277,7 +3355,7 @@ $("#tn-random-decks").addEventListener("click", () => {
   renderTnSetup();
 });
 $("#tn-random-ai").addEventListener("click", () => {
-  for (const p of tnLineup) p.ai = tnPick(tnAis).id; // 每個人（包括我）各抽一種，可以重複
+  for (const p of tnLineup) if (!p.pilot) p.ai = tnPick(tnAis).id; // 每個人（包括我）各抽一種，可以重複；選了 LLM 的不動
   saveTnSetup();
   renderTnLineup();
 });
@@ -3305,6 +3383,7 @@ function renderTnStructure() {
   $("#tn-auto").hidden = tnAuto;
   const bad = tnPool.find((path) => tnLineup.some((p) => p.deck === path) && !tnUsable(path));
   const unpicked = tnLineup.filter((p) => !p.deck).length;
+  const lostAt = tnLineup.findIndex((p) => p.pilot && !tnPilotOf(p));
   const problem = tnProblem(n, rounds, cut);
   const events = Number($("#tn-events").value);
   const eventsOk = Number.isInteger(events) && events >= 1 && events <= TN_MAX_EVENTS;
@@ -3316,13 +3395,32 @@ function renderTnStructure() {
   if (!tnPool.length) say("muted", "先按「＋ 加入牌組」挑牌組池。");
   else if (bad) say("err", `${bad} 不能用（張數不合法或找不到），請移除或先到「牌組」頁修正`);
   else if (unpicked) say("err", `還有 ${unpicked} 個人沒選牌組`);
+  else if (lostAt >= 0) say("err", `${lostAt === 0 ? "我" : `玩家 ${lostAt + 1}`}選的 LLM 駕駛找不到了（可能被刪掉了），請重新選`);
   else if (problem) say("err", problem);
   else if (!eventsOk) say("err", `屆數要在 1～${TN_MAX_EVENTS} 之間`);
   else say("muted", `${rounds === 0 ? `全部 ${n} 人直接單淘汰` : `瑞士 ${rounds} 輪，${cut ? `前 ${cut} 名進決賽圈（單淘汰）` : "不打決賽圈"}`}${tnAuto ? "（MTR 建議）" : ""}`);
   const per = tnMatches(n, rounds, cut);
-  const ok = tnPool.length && !bad && !unpicked && !problem && eventsOk;
-  $("#tn-estimate").textContent = ok ? `每屆 ${per} 場比賽，${events} 屆共 ${per * events} 場；同時開 ${Math.min(parallelSetting(), per * events)} 個 Forge` : "";
+  const ok = tnPool.length && !bad && !unpicked && lostAt < 0 && !problem && eventsOk;
+  $("#tn-estimate").textContent = ok
+    ? `每屆 ${per} 場比賽，${events} 屆共 ${per * events} 場；同時開 ${Math.min(parallelSetting(), per * events)} 個 Forge` + tnLlmEstimate(n, rounds, cut, per, events)
+    : "";
   $("#tn-start").disabled = !!tnJob || !ok;
+}
+
+// 有 LLM 參賽者時的預估：每個 LLM 參賽者每輪最多一場，有 LLM 的比賽要等名額（設定 → LLM 駕駛的「同時跑幾局」）
+function tnLlmEstimate(n, rounds, cut, per, events) {
+  const pilots = tnLineup.map(tnPilotOf).filter(Boolean);
+  if (!pilots.length) return "";
+  const playoff = rounds === 0 ? Math.ceil(Math.log2(n)) : cut ? Math.log2(cut) : 0;
+  const most = Math.min(per, pilots.length * (rounds + playoff)) * events;
+  const servers = [...new Set(pilots.map((p) => p.server))];
+  const slots = servers.reduce((sum, k) => sum + (tnPilotServers[k]?.parallel || 1), 0);
+  const k = Math.max(1, Math.min(parallelSetting(), slots, most));
+  const batches = Math.ceil(most / k);
+  const hours = (min) => Math.round((batches * min) / 6) / 10;
+  return `。有 LLM 駕駛：最多約 ${most} 場有 LLM（每場三戰兩勝約 30～60 分鐘），同時最多 ${k} 場 → 約 ${hours(30)}～${hours(60)} 小時` +
+    (pilots.some((p) => p.backend === "claude") ? "；Claude API 按用量計費，Sonnet 5.5 一場約 $2～3" : "") +
+    (slots === servers.length ? "。要同時打好幾場，到「設定 → LLM 駕駛」調「同時跑幾局」" : "");
 }
 
 $("#tn-add").addEventListener("click", () => openDeckPicker("tourney"));
@@ -3367,7 +3465,7 @@ $("#tn-start").addEventListener("click", async () => {
   const [rounds, cut] = tnStructure();
   const seed = $("#tn-seed").value.trim();
   const body = {
-    players: tnLineup.map((p) => ({ deck: p.deck, ai: p.ai })),
+    players: tnLineup.map((p) => ({ deck: p.deck, ai: p.ai, pilot: p.pilot || "forge" })),
     swiss_rounds: rounds,
     top_cut: cut,
     events: Number($("#tn-events").value),
@@ -3411,7 +3509,7 @@ function renderTnJob(job) {
   const msg = $("#tn-msg");
   if (job.status === "running") {
     msg.className = "muted";
-    msg.textContent = `${job.message}（${job.events_done}／${job.events} 屆）`;
+    msg.textContent = `${job.message}（${job.events_done}／${job.events} 屆）` + (job.waiting ? `；等 LLM 名額（${job.waiting}）` : "");
   } else if (job.status === "done") {
     msg.className = job.warning ? "warn" : "ok";
     msg.textContent = `${job.message}・亂數種子 ${job.seed}${job.warning ? `。注意：${job.warning}` : ""}`;
@@ -3421,6 +3519,8 @@ function renderTnJob(job) {
   }
   // 只列每場比賽的結果；Forge 自己的輸出在 tournament.log
   $("#tn-output").textContent = job.output.filter((l) => l.startsWith("[deckanvil]")).slice(-12).map((l) => l.slice(12)).join("\n");
+  $("#tn-decision").hidden = !(job.status === "running" && job.decision);
+  $("#tn-decision").textContent = job.decision || "";
   $("#tn-view").hidden = !job.events_done;
 }
 
@@ -3885,7 +3985,7 @@ function tnEventSection(d) {
             String(r.place),
             el("span", {}, r.name, r.cut && ev.swiss_rounds ? el("span", { class: "rc-tag", text: "決賽圈" }) : null),
             d.decks[r.deck].name,
-            ...(hasAi ? [tnAiLabel(d.entrants[r.player]?.ai)] : []),
+            ...(hasAi ? [tnWho(d.entrants[r.player] || {})] : []),
             String(r.points),
             `${r.wins}-${r.losses}-${r.draws}`,
             tnPct1(r.omw),
@@ -3916,7 +4016,7 @@ function tnPairingRow(d, p, label) {
       p.seeds?.[seat] ? el("span", { class: "muted small", text: `(${p.seeds[seat]}) ` }) : null,
       e.name,
       tnHasAi(d)
-        ? el("span", { class: "muted small", text: `（${d.decks[e.deck].name}・${tnAiLabel(e.ai)}）` })
+        ? el("span", { class: "muted small", text: `（${d.decks[e.deck].name}・${tnWho(e)}）` })
         : e.me
           ? el("span", { class: "muted", text: `（${d.decks[e.deck].name}）` })
           : null,
@@ -3974,6 +4074,10 @@ let pilotCurrent = null; // 選中的 id
 let pilotPicking = false; // 正在選「要用哪一種 LLM」
 let pilotCatalog = null;
 let pilotLoaded = false; // 第一次打開分頁才讀檔，之後切回來只更新模型清單，不蓋掉編輯中的內容
+// 同時跑幾局跟著伺服器（同一台伺服器的駕駛共用，見 pilot.slots）
+let pilotServerSaved = {}; // 伺服器 key → {parallel, checked, used, holders, label}（伺服器上存好的）
+let pilotServerEdit = {}; // 伺服器 key → 畫面上改了、還沒存的同時局數
+const MAX_LLM_PARALLEL = 16; // 跟 settings.MAX_LLM_PARALLEL 一樣
 
 const BACKEND_LABELS = { ollama: "本機模型（Ollama）", openai: "OpenAI 相容伺服器", claude: "Claude API" };
 const BACKEND_SHORT = { ollama: "Ollama", openai: "OpenAI 相容", claude: "Claude API" };
@@ -4017,6 +4121,8 @@ async function loadPilotSettings() {
     const data = await api("/api/pilot/profiles");
     pilotSaved = data.profiles;
     pilotEdit = data.profiles.map((p) => ({ ...p }));
+    pilotServerSaved = data.servers || {};
+    pilotServerEdit = {};
     $("#pilot-path").textContent = data.path;
     pilotLoaded = true;
     // 設定檔裡壞掉的設定伺服器會先略過，在這裡說明（按「儲存」後就會從檔案移除）
@@ -4184,8 +4290,42 @@ function fillPilotForm() {
     ? "填伺服器載入模型時設定的 context 長度（LM Studio 的 Context Length、llama-server 的 -c），至少 16384。只用來決定 AI 報告能送多少資料；這裡改了不會改到伺服器。"
     : "一次決策約 4,000～7,000 token，16384 就夠；調大會多用顯示卡記憶體。";
   $("#pf-timeout").value = p.timeout;
+  fillParallel(p);
   updateModelHint();
   updateDirty();
+}
+
+// 跟 settings.server_key 一樣：OpenAI 相容伺服器和 Ollama 是位址（去掉結尾的 /），Claude 全部算同一個
+function serverKeyOf(p) {
+  const strip = (u) => (u || "").trim().replace(/\/+$/, "");
+  if (p.backend === "claude") return "claude";
+  if (p.backend === "openai") return strip(p.base_url) || DEFAULT_BASE_URL;
+  return strip(p.ollama_host) || DEFAULT_HOST;
+}
+const serverParallel = (key) => pilotServerEdit[key] ?? pilotServerSaved[key]?.parallel ?? 1;
+const shortTime = (iso) => (iso ? iso.replace("T", " ").slice(5, 16).replace("-", "/") : "");
+
+function fillParallel(p) {
+  const key = serverKeyOf(p);
+  const sel = $("#pf-parallel");
+  if (!sel.options.length) sel.replaceChildren(...Array.from({ length: MAX_LLM_PARALLEL }, (_, i) => el("option", { value: String(i + 1), text: `${i + 1} 局` })));
+  sel.value = String(serverParallel(key));
+  sel.dataset.key = key;
+  const s = pilotServerSaved[key];
+  $("#pf-parallel-hint").textContent =
+    (p.backend === "claude" ? "所有 Claude 駕駛共用" : `這台伺服器（${key}）的所有駕駛共用`) +
+    "；對打和店家賽加起來最多同時這麼多局用到它，有 LLM 的對打一次最多「同時局數 × 10」局。" +
+    (p.backend === "claude" ? "上限看你的 API 用量等級；同時跑越多費用不變，只是比較快。" : "") +
+    (p.backend === "ollama" ? "Ollama 預設同時處理的請求數有限，要同時跑好幾局時要調 OLLAMA_NUM_PARALLEL。" : "") +
+    (s?.used ? `目前用了 ${s.used} 個（${holdersText(s.holders)}）。` : "");
+  const box = $("#pf-parallel-check");
+  const c = s?.checked;
+  box.hidden = !c;
+  if (c) {
+    box.replaceChildren(el("details", {},
+      el("summary", { text: `上次偵測 ${shortTime(c.time)}：建議 ${c.recommended} 局${c.probe ? "（有實測）" : "（只讀伺服器設定）"}` }),
+      el("ul", {}, ...(c.reasons || []).map((t) => el("li", { text: t })))));
+  }
 }
 
 function updateModelHint() {
@@ -4216,6 +4356,7 @@ function readPilotForm() {
   const p = currentPilot();
   if (!p || $("#pilot-form").hidden) return;
   const before = JSON.stringify(p);
+  const keyBefore = serverKeyOf(p);
   const model = $("#pf-model").value;
   const name = $("#pf-name").value.trim();
   if (name !== p.name) p._autoName = false;
@@ -4232,6 +4373,14 @@ function readPilotForm() {
   });
   if (p._autoName) p.name = uniqueName(autoName(p), p);
   if (JSON.stringify(p) !== before) p._dirty = true;
+  // 同時跑幾局：換了伺服器位址時選單還是舊伺服器的值，等 fillPilotForm 重填，不要算到新伺服器上
+  const key = serverKeyOf(p);
+  if (key === keyBefore && $("#pf-parallel").dataset.key === key) {
+    const n = Number($("#pf-parallel").value) || 1;
+    if (n !== serverParallel(key)) p._dirty = true;
+    if (n === (pilotServerSaved[key]?.parallel ?? 1)) delete pilotServerEdit[key];
+    else pilotServerEdit[key] = n;
+  }
 }
 
 $("#pilot-form").addEventListener("input", (e) => {
@@ -4297,10 +4446,11 @@ $("#pilot-picker-cancel").addEventListener("click", () => {
 
 const stripPilot = (p) => Object.fromEntries(Object.entries(p).filter(([k]) => !k.startsWith("_")));
 
-// 只存目前這一組；其他還沒存的改動留在畫面上
-async function putPilots(profiles) {
-  const data = await api("/api/pilot/profiles", { method: "PUT", body: { profiles: profiles.map(stripPilot) } });
+// 只存目前這一組；其他還沒存的改動留在畫面上。servers：{伺服器 key: {parallel}}，同時局數一起存
+async function putPilots(profiles, servers = null) {
+  const data = await api("/api/pilot/profiles", { method: "PUT", body: { profiles: profiles.map(stripPilot), servers } });
   pilotSaved = data.profiles;
+  if (data.servers) pilotServerSaved = data.servers;
   return data.profiles;
 }
 
@@ -4314,9 +4464,12 @@ $("#pilot-form").addEventListener("submit", async (e) => {
     return;
   }
   const next = pilotSaved.some((x) => x.id === p.id) ? pilotSaved.map((x) => (x.id === p.id ? p : x)) : [...pilotSaved, p];
+  const key = serverKeyOf(p);
   try {
-    const saved = await putPilots(next);
+    const saved = await putPilots(next, { [key]: { parallel: serverParallel(key) } });
+    delete pilotServerEdit[key];
     Object.assign(p, saved.find((x) => x.id === p.id), { _new: false, _dirty: false });
+    fillParallel(p);
     $("#pf-msg").textContent = "已儲存，可以到「對打」頁選這個駕駛了。";
     updateDirty();
   } catch (err) {
@@ -4345,6 +4498,119 @@ $("#pf-delete").addEventListener("click", async () => {
 window.addEventListener("beforeunload", (e) => {
   if (pilotEdit.some((p) => p._dirty)) e.preventDefault();
 });
+
+// ---------- 偵測可以同時跑幾局（pilot.capacity）。關掉對話框時偵測還在跑，再打開接著看
+
+let capRunning = false;
+let capKey = null; // 這次偵測的伺服器 key
+let capRecommended = 0;
+
+function capReset(p) {
+  capKey = serverKeyOf(p);
+  capRecommended = 0;
+  $("#cap-server").textContent = p.backend === "claude" ? "Claude API" : capKey;
+  $("#cap-intro").hidden = false;
+  const claude = p.backend === "claude";
+  $("#cap-probe-row").hidden = claude;
+  $("#cap-probe").checked = !claude;
+  for (const id of ["#cap-busy", "#cap-progress", "#cap-levels", "#cap-result", "#cap-force", "#cap-apply"]) $(id).hidden = true;
+  $("#cap-start").hidden = false;
+  $("#cap-levels tbody").replaceChildren();
+}
+
+$("#pf-detect").addEventListener("click", () => {
+  readPilotForm();
+  updateDirty();
+  const p = currentPilot();
+  if (!p) return;
+  if (!capRunning) capReset(p);
+  $("#cap-dialog").showModal();
+});
+$("#cap-cancel").addEventListener("click", () => $("#cap-dialog").close());
+$("#cap-start").addEventListener("click", () => startCapacity(false));
+$("#cap-force").addEventListener("click", () => startCapacity(true));
+$("#cap-apply").addEventListener("click", () => {
+  const p = currentPilot();
+  $("#cap-dialog").close();
+  if (!p || !capRecommended) return;
+  if (serverKeyOf(p) !== capKey) {
+    $("#pf-msg").textContent = "伺服器位址改過了，這次偵測的建議值沒有套用。";
+    return;
+  }
+  $("#pf-parallel").value = String(capRecommended);
+  readPilotForm();
+  updateDirty();
+  $("#pf-msg").textContent = `已套用建議值 ${capRecommended} 局，按「儲存」才會生效。`;
+});
+
+function capLevelRow(lv) {
+  const note = lv.errors?.length ? `${lv.errors.length} 題出錯` : lv.waiting ? `伺服器排隊（${lv.waiting} 題在等）` : "";
+  return el("tr", {}, el("td", { text: String(lv.n) }), el("td", { text: `${lv.mean} 秒` }), el("td", { text: `${lv.slowest} 秒` }),
+    el("td", { text: String(lv.per_min) }), el("td", { text: note }));
+}
+
+function capRender(job) {
+  $("#cap-progress").hidden = job.status !== "running";
+  $("#cap-progress").textContent = job.message;
+  $("#cap-levels").hidden = !job.levels.length;
+  $("#cap-levels tbody").replaceChildren(...job.levels.map(capLevelRow));
+  if (job.status === "running") return;
+  const box = $("#cap-result");
+  box.hidden = false;
+  box.classList.toggle("err", job.status !== "done");
+  if (job.status !== "done") {
+    box.textContent = "偵測失敗：" + job.message;
+    return;
+  }
+  capRecommended = job.recommended || 0;
+  box.replaceChildren(
+    el("b", { text: capRecommended ? `建議同時跑 ${capRecommended} 局` : "沒辦法建議" }),
+    el("ul", {}, ...job.reasons.map((t) => el("li", { text: t }))),
+    ...job.warnings.map((t) => el("div", { class: "warn", text: "⚠ " + t })),
+  );
+  $("#cap-apply").hidden = !capRecommended;
+  $("#cap-apply").textContent = `套用 ${capRecommended} 局`;
+  // 伺服器記下了這次的結果，畫面上的「上次偵測」也跟著更新
+  pilotServerSaved[capKey] = { ...(pilotServerSaved[capKey] || { parallel: 1, used: 0, holders: {} }),
+    checked: { time: job.time, recommended: job.recommended, probe: job.probe, reasons: job.reasons } };
+  const p = currentPilot();
+  if (p && serverKeyOf(p) === capKey && !$("#pilot-form").hidden) fillParallel(p);
+}
+
+async function startCapacity(force) {
+  const p = currentPilot();
+  if (!p || capRunning) return;
+  $("#cap-start").hidden = $("#cap-force").hidden = $("#cap-busy").hidden = true;
+  $("#cap-result").hidden = true;
+  $("#cap-progress").hidden = false;
+  $("#cap-progress").textContent = "讀伺服器設定…";
+  capRunning = true;
+  try {
+    let job = await api("/api/pilot/capacity", { method: "POST", body: { profile: stripPilot(p), probe: $("#cap-probe").checked, force } });
+    if (job.status === "busy") {
+      $("#cap-progress").hidden = true;
+      $("#cap-busy").hidden = false;
+      $("#cap-busy").textContent = `伺服器上現在有 ${job.busy} 個請求在跑，可能是別人在用；這時候實測，測出來的數字會偏低。等它空下來再測比較準。`;
+      $("#cap-force").hidden = false;
+      return;
+    }
+    $("#cap-intro").hidden = true;
+    while (job.status === "running") {
+      capRender(job);
+      await new Promise((r) => setTimeout(r, 700));
+      job = await api(`/api/pilot/capacity/${job.id}`);
+    }
+    capRender(job);
+  } catch (e) {
+    $("#cap-progress").hidden = true;
+    $("#cap-result").hidden = false;
+    $("#cap-result").classList.add("err");
+    $("#cap-result").textContent = "偵測失敗：" + e.message;
+    $("#cap-start").hidden = false;
+  } finally {
+    capRunning = false;
+  }
+}
 
 $("#pf-test").addEventListener("click", async (e) => {
   readPilotForm();

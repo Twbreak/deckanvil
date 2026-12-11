@@ -386,6 +386,84 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
                 raise CheckFailed(f"LLM 駕駛看到了對手沒公開的手牌（{len(leaks)} 處）：{shown}", "deckanvil")
         return f"{n} 個決策（不呼叫 LLM，全部交給 Forge AI），訓練檔沒有洩漏對手的手牌"
 
+    def check_tourney_pilot(s: Step) -> str:
+        """店家賽的 --serve 模式：一場三戰兩勝、開換備牌，座位 0 是 LLM 駕駛（不呼叫 LLM）。
+        同一組 LobbyPlayer 要連打好幾局，每局都要經過 bridge（AgentSeats 的座位清單、hello、game_over）。"""
+        import queue
+        import gzip
+
+        from .pilot import records
+        from .pilot.backends import ForgeBackend
+        from .pilot.bridge import PilotBridge
+        from .pilot.settings import stop_points
+        from .viewer.tourneyrun import ForgePool, MatchJob
+
+        dck = tuple((env.deck_dir("Constructed") / f).resolve() for _, f in state["dck"])
+        prepare_card_loading(env, list(dck), log=log)
+
+        def open_bridge(job: MatchJob) -> PilotBridge:
+            backend = ForgeBackend()
+            backend.stops = stop_points("standard")
+            bridge = PilotBridge({0: backend}, job.out_dir)
+            bridge.start()
+            return bridge
+
+        with tempfile.TemporaryDirectory(prefix="deckanvil-check-") as tmp:
+            out = Path(tmp) / "match"
+            (out / "games").mkdir(parents=True)
+            profile = {"id": "forge-check", "name": "forge-check", "backend": "forge", "model": None}
+            job = MatchJob(0, "r1-m01", "forge-check", dck, out, 1, 3, -1, True, pilots=(profile, None))
+            inbox: queue.Queue = queue.Queue()
+            pool = ForgePool(env, state["classes"], 1, inbox, 300, open_bridge=open_bridge)
+            output: list[str] = []
+            games: list[dict] = []
+            match = None
+            deadline = time.monotonic() + 900
+            try:
+                pool.submit(job, (0,))
+                while match is None and time.monotonic() < deadline:
+                    try:
+                        kind, _, data = inbox.get(timeout=1)
+                    except queue.Empty:
+                        if not any(t.is_alive() for t in pool.threads):  # 工作執行緒自己當掉了，不必等到逾時
+                            raise CheckFailed("店家賽的 Forge 行程池停了", "deckanvil", _tail("\n".join(output)))
+                        continue
+                    if kind == "output":
+                        output.append(data)
+                    elif kind == "game":
+                        games.append(data)
+                    elif kind == "match":
+                        match = data
+                        job.handled.set()
+                    elif kind in ("fatal", "retry"):
+                        raise CheckFailed(f"店家賽的 Forge 行程出錯：{data}", "deckanvil", _tail("\n".join(output)))
+            finally:
+                pool.close()
+            log_text = _tail("\n".join(output))
+            if match is None:
+                raise CheckFailed("店家賽的 LLM 座位 15 分鐘還打不完一場", "deckanvil", log_text)
+            if match.get("error"):
+                raise CheckFailed(f"店家賽的 LLM 座位打不完一場：{match['error']}", "deckanvil", log_text)
+            decisions = out / "decisions.jsonl"
+            lines = [json.loads(x) for x in decisions.open(encoding="utf-8")] if decisions.exists() else []
+            played = sorted(g["index"] for g in games)
+            asked = sorted({x["game"] for x in lines})
+            if len(played) < 2 or asked != played:
+                raise CheckFailed(f"店家賽的 LLM 座位不對：打了 {len(played)} 局，有決策的是第 {asked} 局"
+                                  "（每一局都要經過 bridge）", "deckanvil", log_text)
+            missing = [g for g in played if not records.record_path(out, g).exists()]
+            if missing:
+                raise CheckFailed(f"店家賽的 LLM 座位沒有寫出第 {missing} 局的訓練檔", "deckanvil", log_text)
+            with gzip.open(out / "games" / games[0]["file"], "rt", encoding="utf-8") as f:
+                name = json.load(f)["players"][0]["name"]
+            if not name.startswith("Pilot("):
+                raise CheckFailed(f"座位 0 應該是 LLM 駕駛，回放裡的玩家是 {name}", "deckanvil", log_text)
+            if (job.pilot_stats or {}).get("0", {}).get("delegated", 0) < len(lines):
+                raise CheckFailed(f"決策統計不對：{job.pilot_stats}", "deckanvil", log_text)
+            swaps = sum(len(x) for g in games for x in (g.get("sideboard") or []))
+        return (f"三戰兩勝打了 {len(played)} 局、{len(lines)} 個決策都經過 bridge（不呼叫 LLM），"
+                f"換備牌 {swaps} 張次")
+
     log(f"檢查 Forge{f'（{label}）' if label else ''}：{env.forge_dir}")
     step("install", "Forge 安裝與設定檔", check_install)
     step("java", "Java／JDK", check_java)
@@ -396,6 +474,8 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
         step("sim", "Forge sim 試打一局＋解析 log（forge-sim、對局分析）", check_sim, ("decks", "java"))
         step("record", "錄製器試打一局（網頁對打、回放）", check_record, ("decks", "compile"))
         step("pilot", "LLM 駕駛流程試打一局（不呼叫 LLM）", check_pilot, ("decks", "compile"))
+        step("tourney_pilot", "店家賽 LLM 座位試打一場（三戰兩勝、換備牌，不呼叫 LLM）", check_tourney_pilot,
+             ("decks", "compile"))
     if report_dir is not None:
         report.path = write_report(report, report_dir)
     return report

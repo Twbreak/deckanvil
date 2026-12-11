@@ -202,6 +202,9 @@ class OllamaBackend(Backend):
     """本機模型（Ollama /api/chat）。用 format 傳 JSON schema 強制輸出格式；免費，但打牌品質比較差。"""
 
     name = "ollama"
+    # close() 時要不要請 Ollama 卸載模型。viewer 平行跑好幾局（或對打和店家賽同時用同一個 Ollama）時改成 False，
+    # 等那個 Ollama 的名額都還回來才卸載（unload_ollama），不然先打完的那局會把別人正在用的模型卸掉
+    unload = True
 
     def __init__(self, model: str = "gemma4:26b", effort: str = "medium", instructions: str = "",
                  host: str = "http://127.0.0.1:11434", num_ctx: int = 16384, timeout: float = 300.0,
@@ -259,10 +262,8 @@ class OllamaBackend(Backend):
 
     def close(self) -> None:
         # 打完就卸載模型，把 VRAM 還給其他程式
-        try:
-            self._post("/api/generate", {"model": self.model, "keep_alive": 0}, timeout=30)
-        except (RuntimeError, OSError):
-            pass
+        if self.unload:
+            unload_ollama(self.host, self.model)
 
     def start_game(self, hello: dict) -> None:
         self.notes = ""
@@ -304,6 +305,20 @@ class OllamaBackend(Backend):
             self.notes = str(data["notes"])[:600]
         return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
                         seconds=secs, prompt=text if self.keep_prompts else None, response=response)
+
+
+def unload_ollama(host: str, model: str) -> None:
+    """請 Ollama 卸載模型（keep_alive 0）。連不到就算了。"""
+    import urllib.request
+
+    req = urllib.request.Request(host.rstrip("/") + "/api/generate",
+                                 data=json.dumps({"model": model, "keep_alive": 0}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            r.read()
+    except OSError:
+        pass
 
 
 class OpenAICompatBackend(Backend):

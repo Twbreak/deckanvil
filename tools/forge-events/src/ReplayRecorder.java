@@ -29,6 +29,9 @@ import forge.gui.GuiBase;
 import forge.model.FModel;
 import forge.player.GamePlayerUtil;
 import deckanvil.pilot.AgentSeats;
+import deckanvil.pilot.LobbyPlayerAgent;
+import deckanvil.pilot.PlayerControllerAgent;
+import deckanvil.pilot.StopPoints;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -69,10 +72,13 @@ import java.util.zip.GZIPOutputStream;
  *
  * --serve：店家賽用。載入一次卡牌資料後，從 stdin 一行讀一場比賽（JSON），打完再讀下一場：
  *   {"id": "t01-r1-m01", "decks": ["a.dck", "b.dck"], "out": "比賽的 games 資料夾", "seed": 123,
- *    "maxGames": 3, "winsNeeded": 2, "sideboard": false, "first": -1, "timeout": 120}
+ *    "maxGames": 3, "winsNeeded": 2, "sideboard": false, "first": -1, "timeout": 120,
+ *    "bridge": "127.0.0.1:port", "agents": [{"seat": 0, "stops": "own:MAIN1,..."}]}
  * 同一個 Match 連打到有人贏 winsNeeded 局或打滿 maxGames 局（第二局起由上一局的輸家先手）。
- * sideboard：第二局起雙方用 Forge 的 SideboardAdvisor 看對手牌組換備牌。
+ * sideboard：第二局起雙方用 Forge 的 SideboardAdvisor 看對手牌組換備牌（LLM 座位也一樣，不問 LLM）。
  * first：第一局由哪個座位先手（決賽圈的高種子）；-1 是擲硬幣。
+ * bridge／agents（選填）：這場有 LLM 駕駛，agents 列出的座位透過 bridge 問 Python 端（每場一條連線，打完送 bye）。
+ * 開下一局前 bridge 已經斷線就不再打，這場回報 error「LLM 連線中斷」，已經打完的局照算。
  * stdout 每局印一行、整場打完印一行，都是「DECKANVIL 」加 JSON（type 是 game／match），開始收工作前印 type=ready。
  */
 public class ReplayRecorder {
@@ -250,14 +256,45 @@ public class ReplayRecorder {
         int timeout = job.has("timeout") ? job.get("timeout").getAsInt() : 120;
 
         forge.util.MyRandom.setRandom(new java.util.Random(seed));
+        AgentSeats agents = serveAgents(job);
+        try {
+            playMatch(id, job, decks, out, seed, maxGames, winsNeeded, sideboard, first, timeout, agents);
+        } finally {
+            if (agents != null) agents.close();  // 送 bye，Python 端的 bridge 收到就結束
+        }
+    }
+
+    /** 這場的 LLM 座位（"bridge"、"agents"）；沒有就是 null。 */
+    static AgentSeats serveAgents(JsonObject job) throws java.io.IOException {
+        if (!job.has("bridge") || job.get("bridge").isJsonNull()) return null;
+        java.util.Set<Integer> seats = new java.util.TreeSet<>();
+        Map<Integer, StopPoints> stops = new java.util.HashMap<>();
+        for (var a : job.getAsJsonArray("agents")) {
+            JsonObject o = a.getAsJsonObject();
+            int seat = o.get("seat").getAsInt();
+            seats.add(seat);
+            if (o.has("stops") && !o.get("stops").getAsString().isBlank()) {
+                stops.put(seat, StopPoints.parse(o.get("stops").getAsString()));
+            }
+        }
+        if (seats.isEmpty()) return null;
+        return new AgentSeats(job.get("bridge").getAsString(), seats, stops);
+    }
+
+    static void playMatch(String id, JsonObject job, List<Deck> decks, Path out, long seed, int maxGames,
+                          int winsNeeded, boolean sideboard, int first, int timeout, AgentSeats agents) throws Exception {
         com.google.gson.JsonArray ai = job.has("ai") && job.get("ai").isJsonArray() ? job.getAsJsonArray("ai") : null;
         List<RegisteredPlayer> players = new ArrayList<>();
         for (int i = 0; i < decks.size(); i++) {
-            String name = "Ai(" + (i + 1) + ")-" + decks.get(i).getName();
-            // 人格（AI 設定檔，res/ai/*.ai）：有指定就用指定的，沒有就跟一般對打一樣用 Forge 偏好設定裡選的那個
+            String deckName = decks.get(i).getName();
+            String name = "Ai(" + (i + 1) + ")-" + deckName;
+            // 人格（AI 設定檔，res/ai/*.ai）：有指定就用指定的，沒有就跟一般對打一樣用 Forge 偏好設定裡選的那個；
+            // LLM 座位的人格是它交給 Forge AI 的決策用的
             String profile = ai != null && i < ai.size() && !ai.get(i).isJsonNull() ? ai.get(i).getAsString()
                     : ((LobbyPlayerAi) GamePlayerUtil.createAiPlayer(name, i)).getAiProfile();
-            TourneyLobby lp = new TourneyLobby(name, sideboard, first);
+            LobbyPlayerAi lp = agents != null && agents.isAgent(i)
+                    ? new TourneyAgentLobby("Pilot(" + (i + 1) + ")-" + deckName, agents, i, sideboard, first)
+                    : new TourneyLobby(name, sideboard, first);
             lp.setAiProfile(profile);
             RegisteredPlayer rp = new RegisteredPlayer(decks.get(i));
             rp.setPlayer(lp);
@@ -271,14 +308,26 @@ public class ReplayRecorder {
         int[] wins = {0, 0};
         int draws = 0;
         int g = 0;
+        String error = null;
         while (g < maxGames && wins[0] < winsNeeded && wins[1] < winsNeeded) {
+            if (agents != null && !agents.isConnected()) {
+                // 不然後面幾局會變成 Forge AI 對 Forge AI，卻還標成 LLM 駕駛
+                System.err.println("[agent] bridge 已經斷線，這場停在第 " + g + " 局");
+                error = "LLM 連線中斷";
+                break;
+            }
             forge.util.MyRandom.setRandom(new java.util.Random(gameSeed(seed, g)));
             List<Map<String, Integer>> before = new ArrayList<>();
             for (RegisteredPlayer rp : players) before.add(mainCounts(rp.getDeck()));
+            if (agents != null) {
+                agents.newGame();  // 新的座位清單；同一組 LobbyPlayer 重新登記
+                for (int i = 0; i < players.size(); i++) agents.register(i, players.get(i).getPlayer());
+            }
             Game game = match.createGame();
             Recorder rec = new Recorder(game, decks);
             game.getGameLog().addObserver(rec);
             game.setNoGUIUser();
+            if (agents != null) agents.startGame(game, g, seed, decks);
             long t0 = System.currentTimeMillis();
             Thread th = new Thread(() -> {
                 try {
@@ -306,6 +355,7 @@ public class ReplayRecorder {
                 rec.write(w, ms, g, seed);
             }
             Integer win = rec.winnerSeat();
+            if (agents != null) agents.gameOver(game, g, ms, rec.timedOut, rec.error, null);
             if (win == null) draws++;
             else wins[win]++;
             List<List<String>> swaps = new ArrayList<>();
@@ -328,7 +378,7 @@ public class ReplayRecorder {
         m.put("id", id);
         m.put("wins", List.of(wins[0], wins[1]));
         m.put("draws", draws);
-        m.put("error", null);
+        m.put("error", error);
         emit(m);
     }
 
@@ -380,41 +430,94 @@ public class ReplayRecorder {
             this.lobby = lobby;
         }
 
-        /** 換備牌：沒打開就不換；打開時用 SideboardAdvisor 看對手上一局的主牌組換（不必開 Monte Carlo）。 */
         @Override
         public List<PaperCard> sideboard(Deck deck, GameType gameType, String message) {
-            if (!lobby.sideboard || !deck.has(DeckSection.Sideboard)) return null;
-            List<PaperCard> main = deck.get(DeckSection.Main).toFlatList();
-            List<PaperCard> side = deck.get(DeckSection.Sideboard).toFlatList();
-            Match match = getGame().getMatch();
-            List<List<PaperCard>> opponents = new ArrayList<>();
-            List<String> names = new ArrayList<>();
-            for (RegisteredPlayer rp : match.getPlayers()) {
-                if (rp == player.getRegisteredPlayer()) continue;
-                List<PaperCard> known = match.getPlayedMain(rp);
-                if (known != null && !known.isEmpty()) {
-                    opponents.add(known);
-                    names.add(rp.getPlayer().getName());
-                }
-            }
-            if (opponents.isEmpty()) return null;
-            SideboardAdvisor.Result plan = SideboardAdvisor.advise(player, main, side, opponents, names,
-                    SideboardAdvisor.maxSwapsFor(main.size()));
-            if (plan.swaps.isEmpty()) return null;
-            List<PaperCard> next = new ArrayList<>(main);
-            for (SideboardAdvisor.Swap s : plan.swaps) {
-                if (next.remove(s.out)) next.add(s.in);
-            }
-            return next;
+            return tourneySideboard(getGame(), getPlayer(), deck, lobby.sideboard);
         }
 
-        /** 第一局有指定先手（決賽圈的高種子）就照指定；之後照 Forge：上一局的輸家選，AI 一律先手。 */
         @Override
         public Player chooseStartingPlayer(boolean isFirstGame) {
-            List<Player> ps = new ArrayList<>(getGame().getPlayers());
-            if (isFirstGame && lobby.first >= 0 && lobby.first < ps.size()) return ps.get(lobby.first);
-            return super.chooseStartingPlayer(isFirstGame);
+            Player p = tourneyFirst(getGame(), isFirstGame, lobby.first);
+            return p != null ? p : super.chooseStartingPlayer(isFirstGame);
         }
+    }
+
+    /** 店家賽的 LLM 參賽者：決策交給 agent（PlayerControllerAgent），換備牌和第一局先後手跟 Forge 參賽者一樣。 */
+    static class TourneyAgentLobby extends LobbyPlayerAgent {
+        final AgentSeats agents;
+        final int seat;
+        final boolean sideboard;
+        final int first;
+
+        TourneyAgentLobby(String name, AgentSeats agents, int seat, boolean sideboard, int first) {
+            super(name, agents.bridge(), null, agents.stops(seat));
+            this.agents = agents;
+            this.seat = seat;
+            this.sideboard = sideboard;
+            this.first = first;
+        }
+
+        @Override
+        public Player createIngamePlayer(Game game, int id) {
+            Player p = new Player(getName(), game, id);
+            p.setFirstController(new TourneyAgentController(game, p, this));
+            return p;
+        }
+    }
+
+    static class TourneyAgentController extends PlayerControllerAgent {
+        final TourneyAgentLobby lobby;
+
+        TourneyAgentController(Game game, Player p, TourneyAgentLobby lobby) {
+            // 座位清單用這一局的（同一個 LobbyPlayer 會連打好幾局）
+            super(game, p, lobby, lobby.agents.bridge(), lobby.agents.currentSeats(), lobby.agents.stops(lobby.seat));
+            this.lobby = lobby;
+        }
+
+        @Override
+        public List<PaperCard> sideboard(Deck deck, GameType gameType, String message) {
+            return tourneySideboard(getGame(), getPlayer(), deck, lobby.sideboard);
+        }
+
+        @Override
+        public Player chooseStartingPlayer(boolean isFirstGame) {
+            Player p = tourneyFirst(getGame(), isFirstGame, lobby.first);
+            return p != null ? p : super.chooseStartingPlayer(isFirstGame);
+        }
+    }
+
+    /** 換備牌：沒打開就不換；打開時用 SideboardAdvisor 看對手上一局的主牌組換（不必開 Monte Carlo）。 */
+    static List<PaperCard> tourneySideboard(Game game, Player player, Deck deck, boolean enabled) {
+        if (!enabled || !deck.has(DeckSection.Sideboard)) return null;
+        List<PaperCard> main = deck.get(DeckSection.Main).toFlatList();
+        List<PaperCard> side = deck.get(DeckSection.Sideboard).toFlatList();
+        Match match = game.getMatch();
+        List<List<PaperCard>> opponents = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (RegisteredPlayer rp : match.getPlayers()) {
+            if (rp == player.getRegisteredPlayer()) continue;
+            List<PaperCard> known = match.getPlayedMain(rp);
+            if (known != null && !known.isEmpty()) {
+                opponents.add(known);
+                names.add(rp.getPlayer().getName());
+            }
+        }
+        if (opponents.isEmpty()) return null;
+        SideboardAdvisor.Result plan = SideboardAdvisor.advise(player, main, side, opponents, names,
+                SideboardAdvisor.maxSwapsFor(main.size()));
+        if (plan.swaps.isEmpty()) return null;
+        List<PaperCard> next = new ArrayList<>(main);
+        for (SideboardAdvisor.Swap s : plan.swaps) {
+            if (next.remove(s.out)) next.add(s.in);
+        }
+        return next;
+    }
+
+    /** 第一局有指定先手（決賽圈的高種子）就照指定，回傳那個玩家；其他情況回傳 null，照 Forge（上一局的輸家選，AI 一律先手）。 */
+    static Player tourneyFirst(Game game, boolean isFirstGame, int first) {
+        List<Player> ps = new ArrayList<>(game.getPlayers());
+        if (isFirstGame && first >= 0 && first < ps.size()) return ps.get(first);
+        return null;
     }
 
     /** 第 g 局的亂數種子（splitmix64）：相鄰局號的種子差很多，java.util.Random 的前幾個數才不會相關。 */

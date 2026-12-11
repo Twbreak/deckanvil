@@ -35,7 +35,10 @@ from ..printed import PrintedDB
 from ..export import export_markdown
 from ..fileio import write_atomic
 from .. import report as ai_report
+from ..pilot import capacity as pilot_capacity
 from ..pilot import settings as pilot_settings
+from ..pilot.backends import unload_ollama
+from ..pilot.slots import LlmSlots
 from . import caches, recorder, sysinfo, tourneyapi
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, cover_key, describe_cover
@@ -48,7 +51,8 @@ DECK_DIR = "decks"  # 牌組都放這裡；對打時雙方各自挑，沒有分�
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 MAX_GAMES = 50
 MAX_BULK_GAMES = 1000  # 「設定 → 對打」打開大量對局後的上限（只限 Forge AI 對 Forge AI）
-MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘
+MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘：每個同時名額（設定頁的「同時跑幾局」）最多 10 局
+MAX_LLM_GAMES_CAP = 100  # 不管同時跑幾局，一次最多這麼多局
 MAX_DECISIONS = 400  # 每個工作保留的決策筆數
 MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前端過濾
 IMAGE_VERSIONS = {"normal", "art_crop"}  # normal：完整卡圖（含畫家與版權行）；art_crop：牌桌縮圖
@@ -237,6 +241,13 @@ class GlossaryText(BaseModel):
 
 class PilotProfiles(BaseModel):
     profiles: list[dict]
+    servers: dict | None = None  # {伺服器 key: {"parallel": N}}：同時跑幾局（見 pilot.slots）
+
+
+class CapacityRequest(BaseModel):
+    profile: dict  # 要偵測的駕駛（可以是還沒儲存的）
+    probe: bool = True  # 實際送測試題
+    force: bool = False  # 伺服器上已經有別的請求在跑也照測
 
 
 class ReportSettings(BaseModel):
@@ -261,6 +272,7 @@ class Job:
     warning: str | None = None  # 完成了但有狀況，例如 LLM 連線中斷、提早結束
     analysis: str | None = None  # 打完自動跑的對局分析："ready"，或失敗原因
     processes: int = 1  # 同時跑幾個 Forge
+    note: str | None = None  # 開始時的狀況，例如 LLM 名額不夠、這次同時跑比較少局
 
 
 def card_info(db: CardDB, name: str) -> dict | None:
@@ -313,8 +325,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     jobs: dict[str, Job] = {}
     cancels: dict[str, threading.Event] = {}
     lock = threading.Lock()
+    # LLM 名額：每台伺服器同時幾局，對打和店家賽共用（上限每次拿的時候從設定讀）
+    slots = LlmSlots(lambda key: pilot_settings.server_parallel(root, key))
 
     app = FastAPI(title="DeckAnvil viewer")
+    app.state.llm_slots = slots  # 測試用：模擬店家賽佔著名額
     if allowed_hosts:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
@@ -808,18 +823,89 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     # ---------------------------------------------------------------- LLM 駕駛設定
 
+    def servers_info(profiles: list[dict]) -> dict[str, dict]:
+        """每台伺服器：同時跑幾局、上次偵測、現在用了幾個名額、誰在用。駕駛用到的伺服器，加上正在用名額的。"""
+        saved = pilot_settings.load_servers(root)
+        usage = slots.usage()
+        out: dict[str, dict] = {}
+        backends = {pilot_settings.server_key(p): p["backend"] for p in profiles}
+        for key in list(backends) + [k for k in usage if k not in backends]:
+            backend = backends.get(key) or saved.get(key, {}).get("backend") or ""
+            s, u = saved.get(key, {}), usage.get(key, {})
+            out[key] = {"key": key, "backend": backend, "label": pilot_settings.server_label(key, backend),
+                        "parallel": s.get("parallel", 1), "checked": s.get("checked"),
+                        "used": u.get("used", 0), "holders": u.get("holders", {})}
+        return out
+
+    def with_servers(profiles: list[dict]) -> list[dict]:
+        return [dict(p, server=pilot_settings.server_key(p)) for p in profiles]
+
     @app.get("/api/pilot/profiles")
     def pilot_profiles() -> dict:
         problems: list[str] = []
-        return {"profiles": pilot_settings.load_profiles(root, problems),
+        profiles = pilot_settings.load_profiles(root, problems)
+        return {"profiles": with_servers(profiles), "servers": servers_info(profiles),
                 "path": str(pilot_settings.settings_path(root).relative_to(root)), "problems": problems}
 
     @app.put("/api/pilot/profiles")
     def save_pilot_profiles(body: PilotProfiles) -> dict:
         try:
-            return {"profiles": pilot_settings.save_profiles(root, body.profiles)}
+            profiles = pilot_settings.save_profiles(root, body.profiles, body.servers)
         except pilot_settings.SettingsError as e:
             raise HTTPException(400, str(e)) from None
+        return {"profiles": with_servers(profiles), "servers": servers_info(profiles)}
+
+    @app.get("/api/pilot/servers")
+    def pilot_servers() -> list[dict]:
+        """設定 → 對打的「LLM 同時跑幾局」清單。"""
+        return list(servers_info(pilot_settings.load_profiles(root)).values())
+
+    # ---------------------------------------------------------------- 偵測可以同時跑幾局
+
+    capacity_jobs: dict[str, pilot_capacity.CapacityJob] = {}
+
+    @app.post("/api/pilot/capacity")
+    def start_capacity(body: CapacityRequest) -> dict:
+        """讀伺服器設定，勾了實測就同時送好幾題範例（背景執行，用 GET 查進度）。伺服器上已經有請求在跑
+        （可能是別人在用）時先回 busy，網頁問過使用者、帶 force 再送一次才測。"""
+        try:
+            profile = pilot_settings.normalize(body.profile)
+        except pilot_settings.SettingsError as e:
+            raise HTTPException(400, str(e)) from None
+        key = pilot_settings.server_key(profile)
+        with lock:
+            if any(j.status == "running" for j in capacity_jobs.values()):
+                raise HTTPException(409, "已經在偵測了，等它跑完")
+        info = pilot_capacity.read_server(profile)
+        probe = body.probe and profile["backend"] != "claude"
+        if probe and info.busy and not body.force:
+            return {"status": "busy", "busy": info.busy, "key": key}
+        job = pilot_capacity.CapacityJob(uuid.uuid4().hex[:8], key, probe=probe)
+        with lock:
+            if any(j.status == "running" for j in capacity_jobs.values()):
+                raise HTTPException(409, "已經在偵測了，等它跑完")
+            capacity_jobs[job.id] = job
+
+        def work() -> None:
+            pilot_capacity.run_job(job, profile, memory=sysinfo.forge_memory_cap(env.xmx),
+                                   make_backend=pilot_settings.make_backend, info=info)
+            if job.status == "done":
+                try:
+                    pilot_settings.record_check(root, key, profile["backend"],
+                                                {"time": job.time, "recommended": job.recommended,
+                                                 "probe": job.probe, "reasons": job.reasons})
+                except OSError:
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+        return job.to_json()
+
+    @app.get("/api/pilot/capacity/{job_id}")
+    def capacity_status(job_id: str) -> dict:
+        job = capacity_jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "找不到這次偵測")
+        return job.to_json()
 
     @app.get("/api/pilot/models")
     def pilot_models(host: str = pilot_settings.DEFAULT_OLLAMA_HOST,
@@ -1004,17 +1090,42 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         except pilot_settings.SettingsError as e:
             raise HTTPException(400, str(e)) from None
         llm_seats = [s for s, pid in pilot_ids.items() if pid != "forge"]
-        if llm_seats and body.games > MAX_LLM_GAMES:
-            raise HTTPException(400, f"有 LLM 駕駛時一次最多 {MAX_LLM_GAMES} 局（每局約 10～20 分鐘）")
-        if not body.bulk and body.games > MAX_GAMES:
+        profiles = {s: pilot_settings.find_profile(root, pilot_ids[s]) for s in llm_seats}
+        keys = sorted({pilot_settings.server_key(p) for p in profiles.values()})  # 用到的 LLM 伺服器
+        note = None
+        if llm_seats:
+            # 同時跑幾局看設定（雙方不同伺服器取小的）；局數上限是每個名額 10 局
+            limit = min(slots.limit(k) for k in keys)
+            max_games = min(MAX_LLM_GAMES_CAP, MAX_LLM_GAMES * limit)
+            if body.games > max_games:
+                raise HTTPException(400, f"有 LLM 駕駛時一次最多 {max_games} 局（同時跑 {limit} 局 × 每局 {MAX_LLM_GAMES} 局，"
+                                         f"最多 {MAX_LLM_GAMES_CAP} 局；每局約 10～20 分鐘）")
+        elif not body.bulk and body.games > MAX_GAMES:
             raise HTTPException(400, f"一次最多 {MAX_GAMES} 局；要打更多局，先到「設定 → 對打」打開「大量對局」")
-        parallel = body.parallel if body.bulk and not llm_seats else 1
+        granted = 0
+        if llm_seats:
+            want = min(body.games, limit)
+            busy = {k: (slots.free(k), slots.busy_text(k)) for k in keys}  # 拿之前誰在用，寫進說明
+            granted = slots.acquire(keys, want, "對打")
+            if granted == 0:
+                k = next((k for k in keys if slots.free(k) == 0), keys[0])
+                label = pilot_settings.server_label(k, next(p["backend"] for p in profiles.values()
+                                                            if pilot_settings.server_key(p) == k))
+                raise HTTPException(409, f"{label} 同時 {slots.limit(k)} 局的名額都在用（{slots.busy_text(k)}），"
+                                         "等它空出來，或到「設定 → LLM 駕駛」調高同時跑幾局")
+            if granted < want:
+                k = min(keys, key=lambda k: busy[k][0])
+                note = f"LLM 名額只剩 {granted} 個（{busy[k][1]}），這次同時跑 {granted} 局"
+            parallel = granted
+            processes = granted
+        else:
+            parallel = body.parallel if body.bulk else 1
+            processes = len(recorder.split_games(body.games, parallel))
         job = Job(uuid.uuid4().hex[:8], body.games, seed=body.seed if body.seed is not None else recorder.new_seed(),
-                  pilots=labels, llm=bool(llm_seats), processes=len(recorder.split_games(body.games, parallel)))
+                  pilots=labels, llm=bool(llm_seats), processes=processes, note=note)
         cancel = threading.Event()
-        with lock:  # 檢查和登記在同一段鎖裡，同時送出兩場 LLM 對局時只有一場會成功
-            if job.llm and any(j.llm and j.status == "running" for j in jobs.values()):
-                raise HTTPException(409, "已經有一場 LLM 對局在跑，請等它結束或先停止")
+        decision_lock = threading.Lock()  # 平行好幾局時，決策從好幾個 bridge 的執行緒來
+        with lock:
             jobs[job.id] = job
             cancels[job.id] = cancel
 
@@ -1037,9 +1148,22 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             add_output(line)
 
         def on_decision(ev) -> None:
-            job.decisions = (job.decisions + [ev])[-MAX_DECISIONS:]
+            with decision_lock:
+                job.decisions = (job.decisions + [ev])[-MAX_DECISIONS:]
             side = "我方" if ev.seat == 0 else "對手"
             job.message = f"第 {ev.game + 1} 局，第 {ev.turn or 0} 回合：{side} LLM 剛決定「{ev.choice}」（{ev.seconds:.0f} 秒）"
+
+        released = []
+
+        def free_slots() -> None:
+            """還 LLM 名額（只還一次）。在改 job.status 之前還，網頁看到結束時名額已經空出來。"""
+            if granted and not released:
+                released.append(True)
+                slots.release_and_unload(keys, granted, "對打", profiles.values())
+
+        def make_agents() -> dict:
+            """每個 Forge 行程一組新的駕駛（筆記是每局各自的）；Ollama 等名額都還了才卸載。"""
+            return {s: pilot_settings.make_backend(profiles[s], unload=False) for s in llm_seats}
 
         def work() -> None:
             agents = {}
@@ -1047,16 +1171,19 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 job.message = "準備牌組、編譯錄製器…"
                 if llm_seats:
                     job.message = "載入 LLM 設定…"
-                    for s in llm_seats:
-                        agents[s] = pilot_settings.make_backend(pilot_settings.find_profile(root, pilot_ids[s]))
+                    agents = make_agents()
                     job.message = starting
+                if note:
+                    add_output(f"[deckanvil] {note}")
                 run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=job.seed,
                                             on_game=on_game, on_output=on_output,
                                             cache_dir=root / "data" / "cache",
                                             out_dir=results / f"replay-{_stamp()}-{job.id}",
                                             timeout=7200 if agents else 120,
                                             agents=agents or None, pilots=dict(enumerate(labels)),
+                                            agent_factory=make_agents if agents else None,
                                             on_decision=on_decision, cancel=cancel, parallel=parallel)
+                free_slots()  # LLM 打完了，分析不需要名額
                 job.run_id = run.out_dir.name if run.games else None
                 if run.games:  # 打完就跑基本數據分析，分析畫面打開時直接讀快取
                     job.message = "分析對局…"
@@ -1066,11 +1193,19 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                                else f"完成 {len(run.games)} 局")
                 job.warning = run.warning
             except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
+                free_slots()
                 job.status = "error"
                 job.message = str(e)
                 add_output(*traceback.format_exc().splitlines())
+            finally:
+                free_slots()
 
-        threading.Thread(target=work, daemon=True).start()
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except BaseException:
+            if granted:
+                slots.release(keys, granted, "對打")
+            raise
         return asdict(job)
 
     @app.get("/api/jobs")
@@ -1091,7 +1226,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     # 店家賽分頁（tourneyapi.py）。trash／recycle_problem 用的時候才查：測試會換掉這兩個
     tourney_running = tourneyapi.register(app, root=root, env=env, db=db, covers=covers, deck_path=deck_path,
                                           trash=lambda p: trash(p), recycle_problem=lambda p: recycle_problem(p),
-                                          stamp=_stamp)
+                                          stamp=_stamp, slots=slots)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
