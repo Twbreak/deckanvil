@@ -10,11 +10,13 @@ import re
 import threading
 from pathlib import Path
 
-from ..deck import Deck, parse_deck
+from ..deck import Deck, parse_deck_text
 from ..fileio import write_atomic
 from ..scryfall import CardDB, norm
 
 WUBRG = "WUBRG"
+# 對打錄的結果在資料夾的 decks/ 留一份牌表，檔名是「座位-原檔名」（recorder.py）
+_SEAT_PREFIX = re.compile(r"^[01]-")
 
 
 def _faces(card: dict) -> list[dict]:
@@ -87,11 +89,23 @@ def deck_colors(deck: Deck, db: CardDB) -> str:
     return "".join(c for c in WUBRG if c in solid)
 
 
+def cover_key(deck: Deck, stem: str = "", snapshot: bool = False) -> str:
+    """手動代表牌記錄用的鍵：牌表的 Name；沒有 Name 時用檔名（不含副檔名）。
+
+    Arena 匯出的牌表只有 Deck 段落、沒有 Name，也要能指定。deck 要用 default_name="" 讀，才分得出有沒有 Name。
+    snapshot：檔案是結果資料夾裡的牌表副本，檔名前面的座位編號要去掉，才會跟 decks/ 裡的原檔對得上。
+    新牌組還沒存檔又沒有 Name 時回傳空字串（不能指定）。
+    """
+    if deck.name.strip():
+        return deck.name.strip()
+    return _SEAT_PREFIX.sub("", stem, count=1) if snapshot else stem
+
+
 class CoverOverrides:
     """手動指定的代表牌，存在 data/deck-covers.json：{牌組名稱: 卡名}。
 
     依牌組名稱記錄：結果資料夾裡的牌表副本、forge-sim 留下的 .dck 都帶著同一個名稱，
-    舊結果的封面也會跟著換。檔案被別的程式改了也會重新讀。
+    舊結果的封面也會跟著換。牌表沒有 Name 時用檔名（cover_key）。檔案被別的程式改了也會重新讀。
     """
 
     def __init__(self, path: Path) -> None:
@@ -143,11 +157,13 @@ def _in_deck(deck: Deck, card: str) -> bool:
     return any(front(e.name) == front(card) for e in deck.main + deck.commander)
 
 
-def describe_cover(deck: Deck, db: CardDB, overrides: CoverOverrides | None = None) -> dict:
+def describe_cover(deck: Deck, db: CardDB, overrides: CoverOverrides | None = None, key: str | None = None) -> dict:
     """{"cover": 封面用的牌, "auto": 自動挑的牌, "manual": 手動指定的牌（沒有或已經不在牌表裡時是 None）,
-    "stale": 手動指定了但那張牌不在牌表裡, "colors": 顏色}"""
+    "stale": 手動指定了但那張牌不在牌表裡, "colors": 顏色}
+
+    key：手動指定記錄用的鍵（cover_key），沒給就用 deck.name。"""
     auto = pick_cover(deck, db)
-    wanted = overrides.get(deck.name) if overrides else None
+    wanted = overrides.get(deck.name if key is None else key) if overrides else None
     manual = wanted if wanted and _in_deck(deck, wanted) else None
     return {"cover": manual or auto, "auto": auto, "manual": manual, "stale": bool(wanted and not manual),
             "colors": deck_colors(deck, db)}
@@ -163,20 +179,22 @@ class DeckCovers:
         self.overrides = overrides
         self._cache: dict[tuple, dict] = {}
 
-    def get(self, path: Path | None) -> dict:
+    def get(self, path: Path | None, snapshot: bool = False) -> dict:
+        """snapshot：path 是結果資料夾裡的牌表副本（見 cover_key）。"""
         if path is None:
             return dict(self.EMPTY)
         try:
-            key = (str(path), path.stat().st_mtime, len(self.db.cards),
+            key = (str(path), snapshot, path.stat().st_mtime, len(self.db.cards),
                    self.overrides.version() if self.overrides else None)
         except OSError:
             return dict(self.EMPTY)
         if key not in self._cache:
             try:
-                deck = parse_deck(path)
+                deck = parse_deck_text(path.read_text(encoding="utf-8-sig"), default_name="")
             except (OSError, ValueError, UnicodeDecodeError):
                 return dict(self.EMPTY)
             if len(self._cache) > 500:  # 檔案一直改的話舊的 key 會累積
                 self._cache.clear()
-            self._cache[key] = describe_cover(deck, self.db, self.overrides)
+            self._cache[key] = describe_cover(deck, self.db, self.overrides,
+                                              key=cover_key(deck, path.stem, snapshot))
         return dict(self._cache[key])

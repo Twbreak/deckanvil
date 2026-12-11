@@ -140,6 +140,31 @@ def test_set_and_reset_cover(page: Page, site: Site):
     assert json.loads((site.root / "data" / "deck-covers.json").read_text(encoding="utf-8")) == {}
 
 
+@feature("decks.cover.filename")
+def test_set_cover_without_deck_name(page: Page, site: Site):
+    """Arena 匯出的牌表只有 Deck 段落、沒有 Name：依檔名記錄，一樣能換代表牌。"""
+    arena = "Deck\n24 Mountain\n16 Soul-Scar Mage\n16 Lightning Strike\n4 Kumano Faces Kakkazan\n"
+    (site.root / "decks" / "arena.txt").write_text(arena, encoding="utf-8")
+    page.reload()
+    page.wait_for_function("typeof showTab === 'function'")
+    open_deck(page, "arena")
+    expect(page.locator(".dv-cover-name")).to_contain_text("Soul-Scar Mage")
+    expect(page.locator("#dv-cover-msg")).to_contain_text("依檔名記錄")
+    tile = page.locator(".dv-card", has_text="Lightning Strike").first
+    tile.hover()
+    tile.locator(".dv-pick").click()
+    expect(page.locator(".dv-cover-name")).to_contain_text("Lightning Strike")
+    covers = json.loads((site.root / "data" / "deck-covers.json").read_text(encoding="utf-8"))
+    assert covers == {"arena": "Lightning Strike"}
+    page.click("#dd-back")
+    expect(card(page, "arena")).to_contain_text("手動代表牌")  # 牌組庫的封面跟著換
+    expect(card(page, "Test Red")).not_to_contain_text("手動代表牌")
+    card(page, "arena").click()
+    page.get_by_role("button", name=re.compile("改回自動")).click()
+    expect(page.locator(".dv-cover-name")).to_contain_text("Soul-Scar Mage")
+    assert json.loads((site.root / "data" / "deck-covers.json").read_text(encoding="utf-8")) == {}
+
+
 # ---------------------------------------------------------------- 分組
 
 

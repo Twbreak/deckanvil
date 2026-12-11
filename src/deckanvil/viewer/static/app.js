@@ -2252,7 +2252,8 @@ async function checkDeck() {
     return;
   }
   try {
-    const r = await api("/api/decks/check", { method: "POST", body: { text } });
+    // 帶上檔案路徑：牌表沒有 Name（例如 Arena 匯出只有 Deck）時，手動代表牌用檔名記錄
+    const r = await api("/api/decks/check", { method: "POST", body: { text, path: deckPath } });
     if ($("#deck-text").value !== text) return; // 檢查途中又改了牌表（或換了一副），等下一次
     const ok = !r.problem && !r.unknown.length && !r.forge_missing.length;
     // replaceChildren 收到 null 會印出 "null"，沒有的項目要先濾掉
@@ -2394,9 +2395,9 @@ const frontName = (name) => (name || "").split(" // ")[0].toLowerCase();
 
 async function setDeckCover(card) {
   const r = deckView;
-  if (!r?.name) return;
+  if (!r?.cover_key) return;
   try {
-    await api("/api/deck-covers", { method: "PUT", body: { deck: r.name, card } });
+    await api("/api/deck-covers", { method: "PUT", body: { deck: r.cover_key, card } });
   } catch (e) {
     $("#dv-cover-msg").textContent = "沒有存成功：" + e.message;
     return;
@@ -2477,7 +2478,7 @@ function renderDeckView() {
   const body = $("#dv-body");
   $("#dv-stale").hidden = true;
   if (!r) return;
-  const canPick = !!r.name;
+  const canPick = !!r.cover_key;
   const groups = new Map(DECK_GROUPS.map(([key]) => [key, []]));
   for (const c of r.cards) groups.get(deckCategory(c)).push(c);
   const byCost = (a, b) => (cardInfo[a.name]?.cmc ?? 99) - (cardInfo[b.name]?.cmc ?? 99) || a.name.localeCompare(b.name);
@@ -2509,9 +2510,11 @@ function renderDeckView() {
         el("div", {
           class: "muted small dv-hint",
           id: "dv-cover-msg",
-          text: canPick
-            ? "在下面的牌上按「設為代表牌」可以換。依牌組名稱記錄，回放頁用這副牌的結果也會換。"
-            : "牌表沒有 Name（About 段落），不能指定代表牌。",
+          text: !canPick
+            ? "牌表沒有 Name（About 段落），存檔之後才能指定代表牌。"
+            : r.name
+              ? "在下面的牌上按「設為代表牌」可以換。依牌組名稱記錄，回放頁用這副牌的結果也會換。"
+              : "在下面的牌上按「設為代表牌」可以換。牌表沒有 Name，依檔名記錄：改了檔名或另存新檔要重新指定。",
         }),
       ),
       el("div", { class: "dv-stats" }, manaCurve(r.cards), el("div", { class: "small", text: `主牌 ${r.main}：${summary}` })),

@@ -16,7 +16,7 @@ import urllib.request
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -38,7 +38,7 @@ from .. import report as ai_report
 from ..pilot import settings as pilot_settings
 from . import caches, recorder, sysinfo
 from .runimport import ImportProblem, import_zip
-from .covers import CoverOverrides, DeckCovers, describe_cover
+from .covers import CoverOverrides, DeckCovers, cover_key, describe_cover
 from .deckgroups import DeckGroups, GroupProblem
 from .runs import list_runs, load_replay, read_run, replay_gzip, valid_run_id
 from .runs import _safe as safe_run_dir
@@ -111,6 +111,8 @@ class CardImages:
 
 class DeckText(BaseModel):
     text: str
+    # 牌組頁目前的牌組檔案（新增時沒有）：牌表沒有 Name 時，手動代表牌用檔名記錄
+    path: str | None = Field(None, max_length=300)
 
 
 class GoldfishRequest(BaseModel):
@@ -140,7 +142,7 @@ class DeckRef(BaseModel):
 
 
 class DeckCover(BaseModel):
-    deck: str = Field(min_length=1, max_length=200)  # 牌組名稱（牌表的 Name）
+    deck: str = Field(min_length=1, max_length=200)  # 牌組名稱（牌表的 Name，沒有就是檔名；見 covers.cover_key）
     card: str | None = Field(None, max_length=200)  # None＝改回自動挑選
 
 
@@ -409,6 +411,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             return "missing" if fname in missing else "weak" if fname in weak else None
 
         # 牌組頁的組成圖：每張牌的段落和問題標記，卡牌資料另外用 /api/cards 拿
+        key = cover_key(deck, PurePosixPath(body.path).stem if body.path else "")
         cards = [{"name": e.name, "count": e.count, "section": section, "flag": flag(e.name)}
                  for section, group in (("commander", deck.commander), ("main", deck.main), ("sideboard", deck.sideboard))
                  for e in group]
@@ -422,7 +425,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             "forge_missing": missing,
             "ai_weak": weak,
             "cards": cards,
-            **describe_cover(deck, db, covers.overrides),
+            "cover_key": key,  # 「設為代表牌」送出用；空字串＝不能指定（新牌組還沒存檔又沒有 Name）
+            **describe_cover(deck, db, covers.overrides, key=key),
         }
 
     @app.post("/api/goldfish")
@@ -657,7 +661,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     def with_covers(run: dict) -> dict:
         for p in run["pairings"]:  # 牌表路徑換成代表牌和顏色，網頁不需要知道檔案在哪
-            p["decks"] = [covers.get(path) for path in p.pop("deck_paths")]
+            # 結果資料夾裡的是牌表副本，檔名前面多了座位編號（沒有 Name 的牌組用檔名記代表牌）
+            p["decks"] = [covers.get(path, snapshot=path is not None and path.is_relative_to(results))
+                          for path in p.pop("deck_paths")]
         return run
 
     @app.get("/api/runs")

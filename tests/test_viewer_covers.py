@@ -3,7 +3,7 @@ from pathlib import Path
 
 from deckanvil.deck import parse_deck_text
 from deckanvil.scryfall import CardDB
-from deckanvil.viewer.covers import CoverOverrides, DeckCovers, deck_colors, describe_cover, pick_cover
+from deckanvil.viewer.covers import CoverOverrides, DeckCovers, cover_key, deck_colors, describe_cover, pick_cover
 from deckanvil.viewer.runs import list_runs, run_deck_paths
 
 from test_viewer_server import CARDS, client, project  # noqa: F401 — pytest fixtures
@@ -172,6 +172,42 @@ def test_api_deck_cover_changes_decks_and_runs(client, project: Path):  # noqa: 
     # 快取裡沒有的牌、空的牌組名稱不收
     assert client.put("/api/deck-covers", json={"deck": "Test Red", "card": "Not A Real Card"}).status_code == 400
     assert client.put("/api/deck-covers", json={"deck": "", "card": "Lightning Strike"}).status_code == 422
+
+
+def test_cover_key_falls_back_to_filename():
+    arena = parse_deck_text("Deck\n4 Soul-Scar Mage\n20 Mountain\n", default_name="")  # Arena 匯出：沒有 Name
+    named = parse_deck_text("About\nName Test Red\n\nDeck\n4 Soul-Scar Mage\n", default_name="")
+    assert cover_key(named, "red") == "Test Red"
+    assert cover_key(arena, "紅先鋒") == "紅先鋒"
+    assert cover_key(arena, "0-紅先鋒", snapshot=True) == "紅先鋒"  # 結果資料夾裡的副本：去掉座位編號
+    assert cover_key(arena, "0-紅先鋒") == "0-紅先鋒"  # decks/ 裡的檔案本來就叫這個名字
+    assert cover_key(arena) == ""  # 新牌組還沒存檔：不能指定
+
+
+def test_api_deck_cover_without_name(client, project: Path):  # noqa: F811
+    arena = "Deck\n20 Mountain\n4 Soul-Scar Mage\n4 Lightning Strike\n"
+    (project / "decks" / "紅先鋒.txt").write_text(arena, encoding="utf-8")
+    rec = project / "results" / "replay-20261210-120000"
+    (rec / "decks").mkdir()
+    (rec / "decks" / "0-紅先鋒.txt").write_text(arena, encoding="utf-8")  # 對打留下的牌表副本
+    meta = json.loads((rec / "run.json").read_text(encoding="utf-8"))
+    meta["deck_snapshots"] = ["decks/0-紅先鋒.txt"]
+    (rec / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def check(**extra):
+        return client.post("/api/decks/check", json={"text": arena, **extra}).json()
+
+    r = check(path="decks/紅先鋒.txt")
+    assert (r["name"], r["cover_key"], r["cover"], r["manual"]) == ("", "紅先鋒", "Soul-Scar Mage", None)
+    assert check()["cover_key"] == ""  # 新牌組還沒存檔
+
+    assert client.put("/api/deck-covers", json={"deck": "紅先鋒", "card": "Lightning Strike"}).status_code == 200
+    assert check(path="decks/紅先鋒.txt")["manual"] == "Lightning Strike"
+    decks = {d["path"]: d for d in client.get("/api/decks").json()}
+    assert (decks["decks/紅先鋒.txt"]["cover"], decks["decks/紅先鋒.txt"]["manual"]) == ("Lightning Strike", "Lightning Strike")
+    assert decks["decks/red.txt"]["manual"] is None  # 有 Name 的牌組不受影響
+    runs = {x["id"]: x for x in client.get("/api/runs").json()}
+    assert runs["replay-20261210-120000"]["pairings"][0]["decks"][0]["manual"] == "Lightning Strike"
 
 
 def test_run_deck_paths_only_trusts_files_inside_project(tmp_path: Path):
