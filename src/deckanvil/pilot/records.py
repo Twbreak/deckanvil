@@ -119,6 +119,8 @@ def training_view(run_dir: Path, seat: int) -> Iterator[dict]:
 _CARD_ID_KEYS = {"id", "card", "source", "attacker", "blocker", "defender", "attached_to", "ref"}
 # 請求最外層的這些欄位不是卡牌（id 是決策編號）
 _REQUEST_META = {"type", "id", "seat", "kind", "attempt", "log_index", "error"}
+# 重問時附上的上一次回答（previous）是 bridge 的回答訊息：type、id（決策編號）是訊息本身的欄位，不是卡牌
+_ANSWER_META = {"type", "id"}
 
 
 def _card_ids(x, path: str) -> Iterator[tuple[int, str]]:
@@ -187,6 +189,8 @@ def decision_leaks(obs: dict, state: dict, seat: int, own_deck: set[str]) -> lis
     if not hidden:
         return []
     body = {k: v for k, v in obs.items() if k not in _REQUEST_META}
+    if isinstance(body.get("previous"), dict):
+        body["previous"] = {k: v for k, v in body["previous"].items() if k not in _ANSWER_META}
     leaks = [{"card": hidden[cid], "card_id": cid, "where": path.lstrip(".")}
              for cid, path in _card_ids(body, "") if cid in hidden]
     # 名稱：obs 裡看得到的牌、公開區域、最近的公開 log、自己的牌表都可以合法提到這個名稱

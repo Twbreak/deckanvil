@@ -329,7 +329,7 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對�
 
 - `id` 跟 `decisions.jsonl` 的 `id` 一樣，可以對起來；重問的決策 `attempt` 會加 1，`obs` 裡有 `error`／`previous`。
 - 讀取：`deckanvil.pilot.records` 的 `read_game`、`iter_decisions`。重組：`rebuild_prompt(decision, start)` 是送給模型的那一則訊息，`rebuild_system(start)` 是系統提示，都照 `prompt.py`，跟當時送出的逐字相同（`tests/test_pilot_records.py` 驗證）。
-- 資訊邊界：訓練用 `training_view(run, seat)`，只有那個座位看得到的東西（開局訊息、每個決策的 `obs`、筆記、模型回應、答案，加上一局結束時公開的勝負）。回放有雙方手牌，是全知資訊，只給教練復盤用。`find_leaks(run)` 拿回放對照每個 `obs`，找出對手沒公開的手牌（id 出現在任何地方，或名稱出現在 `card_texts`、候選目標說明卻不是公開的牌）；`deckanvil forge-check` 的 LLM 駕駛試打每次都會跑這項檢查（停點全開）。
+- 資訊邊界：訓練用 `training_view(run, seat)`，只有那個座位看得到的東西（開局訊息、每個決策的 `obs`、筆記、模型回應、答案，加上一局結束時公開的勝負）。回放有雙方手牌，是全知資訊，只給教練復盤用。`find_leaks(run)` 拿回放對照每個 `obs`，找出對手沒公開的手牌（id 出現在任何地方，或名稱出現在 `card_texts`、候選目標說明卻不是公開的牌；請求最外層和重問時附上的上一次回答 `previous` 裡的 `id` 是決策編號，不算）；`deckanvil forge-check` 的 LLM 駕駛試打每次都會跑這項檢查（停點全開）。
 - 版本規則和變更紀錄見 [formats.md](formats.md)。
 
 ## 11. 原型範圍與步驟
