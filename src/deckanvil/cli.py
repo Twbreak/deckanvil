@@ -341,7 +341,7 @@ def cmd_pilot(args: argparse.Namespace) -> int:
         raise FileNotFoundError(f"{env.forge_dir} 沒有 forge.profile.properties，請先執行 deckanvil forge-setup")
     try:
         backend = make_backend(args.pilot, args.model, args.effort, keep_prompts=args.keep_prompts,
-                               ollama_host=args.ollama_host)
+                               ollama_host=args.ollama_host, base_url=args.base_url)
     except RuntimeError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 1
@@ -439,10 +439,14 @@ def build_parser() -> argparse.ArgumentParser:
     pl = sub.add_parser("pilot", help="讓 LLM 駕駛一方，對 Forge AI 打（原型，見 docs/agent-pilot.md）")
     pl.add_argument("deck", type=Path, help="LLM 駕駛的牌組")
     pl.add_argument("opponent", type=Path, help="Forge AI 駕駛的對手牌組")
-    pl.add_argument("--pilot", choices=["claude", "ollama", "forge"], default="claude",
-                    help="決策後端：claude（Claude API）、ollama（本機模型）或 forge（全部交給 Forge AI，測流程用）")
-    pl.add_argument("--model", help="模型名稱（claude 預設 claude-sonnet-5-5，ollama 預設 gemma4:26b）")
+    pl.add_argument("--pilot", choices=["claude", "ollama", "openai", "forge"], default="claude",
+                    help="決策後端：claude（Claude API）、ollama（本機模型）、openai（OpenAI 相容伺服器，例如 LM Studio、"
+                         "llama-server）或 forge（全部交給 Forge AI，測流程用）")
+    pl.add_argument("--model", help="模型名稱（claude 預設 claude-sonnet-5-5，ollama 預設 gemma4:26b，openai 一定要指定）")
     pl.add_argument("--ollama-host", default="http://127.0.0.1:11434", help="Ollama 位址（預設本機 11434）")
+    pl.add_argument("--base-url", default="http://127.0.0.1:1234/v1",
+                    help="OpenAI 相容伺服器的位址，要包含 /v1（預設 LM Studio 的 http://127.0.0.1:1234/v1；"
+                         "llama-server 是 http://127.0.0.1:8080/v1）")
     pl.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default="medium",
                     help="思考深度（預設 medium）")
     pl.add_argument("--stops", choices=["minimal", "standard", "full"], default="minimal",

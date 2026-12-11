@@ -2786,11 +2786,11 @@ function updatePilotNote() {
   note.hidden = false;
   const profs = llm.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
   const claude = profs.some((p) => p.backend === "claude");
-  const ollamaBoth = profs.length === 2 && profs.every((p) => p.backend === "ollama");
+  const localBoth = profs.length === 2 && profs.every((p) => p.backend !== "claude");
   note.textContent =
     "LLM 駕駛一局大約 10～20 分鐘（每次決策幾秒到一分鐘），一次最多 10 局，可以隨時按「停止」。" +
     (claude ? "Claude API 按用量計費，Sonnet 5.5 一局約 $1。" : "") +
-    (ollamaBoth ? "兩邊都用同一台電腦的 Ollama，會輪流使用顯示卡，速度再慢一倍。" : "") +
+    (localBoth ? "兩邊都用本機模型，會輪流使用顯示卡，速度再慢一倍。" : "") +
     (profs.some((p) => p.stops === "full") ? "停點設成「完整」，決策次數約為精簡的 2.5～3 倍，時間和費用也一樣。"
       : profs.some((p) => p.stops === "standard") ? "停點設成「加強」，決策次數約為精簡的 1.5 倍。" : "");
 }
@@ -2981,9 +2981,11 @@ let pilotPicking = false; // 正在選「要用哪一種 LLM」
 let pilotCatalog = null;
 let pilotLoaded = false; // 第一次打開分頁才讀檔，之後切回來只更新模型清單，不蓋掉編輯中的內容
 
-const BACKEND_LABELS = { ollama: "本機模型（Ollama）", claude: "Claude API" };
-const DEFAULT_TIMEOUT = { ollama: 300, claude: 120 };
+const BACKEND_LABELS = { ollama: "本機模型（Ollama）", openai: "OpenAI 相容伺服器", claude: "Claude API" };
+const BACKEND_SHORT = { ollama: "Ollama", openai: "OpenAI 相容", claude: "Claude API" };
+const DEFAULT_TIMEOUT = { ollama: 300, openai: 300, claude: 120 };
 const DEFAULT_HOST = "http://127.0.0.1:11434";
+const DEFAULT_BASE_URL = "http://127.0.0.1:1234/v1";
 // 伺服器讀不到時的備用（正常會用 /api/pilot/models 回傳的 stop_levels，含說明和停點清單）
 const FALLBACK_STOP_LEVELS = [
   { id: "minimal", label: "精簡", description: "", point_labels: [] },
@@ -3041,16 +3043,23 @@ async function loadPilotSettings() {
 }
 
 async function loadCatalog() {
-  const host = currentPilot()?.backend === "ollama" ? currentPilot().ollama_host : pilotEdit.find((p) => p.backend === "ollama")?.ollama_host || DEFAULT_HOST;
+  const cur = currentPilot();
+  const pick = (backend, key, fallback) => (cur?.backend === backend ? cur[key] : pilotEdit.find((p) => p.backend === backend)?.[key]) || fallback;
+  const host = pick("ollama", "ollama_host", DEFAULT_HOST);
+  const baseUrl = pick("openai", "base_url", DEFAULT_BASE_URL);
   try {
-    pilotCatalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}`);
+    pilotCatalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}&base_url=${encodeURIComponent(baseUrl)}`);
   } catch (e) {
-    pilotCatalog = { ollama: { ok: false, error: e.message, models: [] }, claude: { models: [], credentials: { ok: false, hint: e.message } }, efforts: [] };
+    pilotCatalog = { ollama: { ok: false, error: e.message, models: [] }, openai: { ok: false, error: e.message, models: [], base_url: baseUrl },
+      claude: { models: [], credentials: { ok: false, hint: e.message } }, efforts: [] };
   }
+  pilotCatalog.openai ||= { ok: false, error: "這個 viewer 是更新前啟動的，重新啟動 viewer 後才能用 OpenAI 相容伺服器", models: [], base_url: baseUrl };
   const o = pilotCatalog.ollama;
+  const oa = pilotCatalog.openai;
   const c = pilotCatalog.claude.credentials;
   const set = (key, ok, text) => Object.assign(document.querySelector(`[data-status="${key}"]`), { className: `type-status${ok ? " ok" : ""}`, textContent: text });
   set("ollama", o.ok && o.models.length, !o.ok ? "✗ 連不到 Ollama，要先安裝並打開它" : o.models.length ? `✓ 找到 ${o.models.length} 個模型` : "✗ Ollama 裡還沒有模型");
+  set("openai", oa.ok && oa.models.length, oa.ollama ? `✗ ${oa.base_url} 是 Ollama` : !oa.ok ? `✗ 連不到 ${oa.base_url}` : oa.models.length ? `✓ ${oa.base_url} 有 ${oa.models.length} 個模型` : "✗ 伺服器上還沒有模型");
   set("claude", c.ok, c.ok ? `✓ 已偵測到憑證（${c.source}）` : "✗ 還沒有 API 憑證");
 }
 
@@ -3077,7 +3086,7 @@ function renderPilotList() {
           { type: "button", "aria-current": p.id === pilotCurrent && !pilotPicking ? "true" : "false", onclick: () => selectPilot(p.id) },
           p.name || "（未命名）",
           p._dirty ? el("span", { class: "dirty", text: "●未儲存" }) : null,
-          el("span", { class: "sub", text: `${p.backend === "claude" ? "Claude API" : "Ollama"}・${p.model || "還沒選模型"}`
+          el("span", { class: "sub", text: `${BACKEND_SHORT[p.backend] || p.backend}・${p.model || "還沒選模型"}`
             + (p.stops && p.stops !== "minimal" ? `・停點${stopLevels().find((x) => x.id === p.stops)?.label || p.stops}` : "") }),
         ),
       ),
@@ -3101,6 +3110,7 @@ function ollamaModel(id) {
 
 function autoName(p) {
   if (p.backend === "claude") return (pilotCatalog?.claude.models.find((m) => m.id === p.model)?.label || p.model).replace(/（.*$/, "");
+  if (p.backend === "openai") return p.model ? `${p.model}（OpenAI 相容）` : "OpenAI 相容伺服器";
   return p.model ? `本機 ${p.model}` : "本機模型";
 }
 
@@ -3114,6 +3124,8 @@ function modelOptions(p) {
   const opts = [];
   if (p.backend === "claude") {
     for (const m of pilotCatalog?.claude.models || []) opts.push(el("option", { value: m.id, text: m.label }));
+  } else if (p.backend === "openai") {
+    for (const m of pilotCatalog?.openai?.models || []) opts.push(el("option", { value: m.id, text: m.id }));
   } else {
     for (const m of pilotCatalog?.ollama.models || []) opts.push(el("option", { value: m.id, text: `${m.id}（${m.params || "?"}，${m.size_gb} GB）` }));
   }
@@ -3122,9 +3134,11 @@ function modelOptions(p) {
   return opts;
 }
 
-// 思考強度的選項依後端和模型而定：Ollama 的 gpt-oss 分 low／medium／high，其他會思考的模型只有開／關
+// 思考強度的選項依後端和模型而定：Ollama 的 gpt-oss 分 low／medium／high，其他會思考的模型只有開／關；
+// OpenAI 相容伺服器看不出模型會不會思考，一律給 low／medium／high（模型不會思考時伺服器端會略過）
 function effortOptions(p) {
   if (p.backend === "claude") return [["low", "low（最快、最便宜）"], ["medium", "medium（建議）"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max（最慢、最貴）"]];
+  if (p.backend === "openai") return [["low", "low（最快）"], ["medium", "medium（建議）"], ["high", "high（最慢）"]];
   const m = ollamaModel(p.model);
   if (!m?.thinking) return null;
   if (p.model.startsWith("gpt-oss")) return [["low", "low（最快）"], ["medium", "medium（建議）"], ["high", "high（最慢）"]];
@@ -3136,16 +3150,20 @@ function fillPilotForm() {
   const form = $("#pilot-form");
   $("#pf-test-result").hidden = true;
   $("#pf-kind").textContent = BACKEND_LABELS[p.backend];
-  form.classList.toggle("is-claude", p.backend === "claude");
+  for (const b of Object.keys(BACKEND_LABELS)) form.classList.toggle(`is-${b}`, p.backend === b);
 
   // 這個後端現在能不能用
   const o = pilotCatalog?.ollama;
+  const oa = pilotCatalog?.openai;
   const c = pilotCatalog?.claude.credentials;
   let warn = null;
   if (p.backend === "ollama" && o && !o.ok)
     warn = [`連不到 Ollama（${p.ollama_host}）。先安裝並打開 Ollama，再重新整理這頁；如果 Ollama 在別台電腦，到「進階設定」改位址。`];
   else if (p.backend === "ollama" && o && !o.models.length)
     warn = ["Ollama 裡還沒有模型。在終端機執行 ", el("code", { text: "ollama pull gemma4:26b" }), "（或其他模型）下載後，重新整理這頁。"];
+  else if (p.backend === "openai" && oa && !oa.ok)
+    warn = [oa.ollama ? oa.error : `連不到 ${p.base_url}：先打開 LM Studio 的伺服器（Developer → Start Server）或 llama-server，再重新整理這頁；位址要包含 /v1。`];
+  else if (p.backend === "openai" && oa && !oa.models.length) warn = ["伺服器上還沒有模型：先在 LM Studio 下載並載入模型（或用 llama-server 的 -m 指定），再重新整理這頁。"];
   else if (p.backend === "claude" && c && !c.ok) warn = [c.hint || "沒有偵測到 Claude API 憑證。"];
   $("#pf-warn").hidden = !warn;
   if (warn) $("#pf-warn").replaceChildren(...warn);
@@ -3159,13 +3177,18 @@ function fillPilotForm() {
     if (!efforts.some(([v]) => v === p.effort)) efforts.push([p.effort, p.effort]);
     $("#pf-effort").replaceChildren(...efforts.map(([v, t]) => el("option", { value: v, text: t })));
     $("#pf-effort").value = p.effort;
-    $("#pf-effort-hint").textContent = p.backend === "claude" ? "想得越多越慢、越貴，通常也打得越好。" : "思考會慢一些，通常打得比較好。";
+    $("#pf-effort-hint").textContent = p.backend === "claude" ? "想得越多越慢、越貴，通常也打得越好。"
+      : p.backend === "openai" ? "會思考的模型（例如 gpt-oss）才有差別；不會思考的模型自動略過這個設定。" : "思考會慢一些，通常打得比較好。";
   }
   showStops(p.stops || "minimal");
   $("#pf-name").value = p.name;
   $("#pf-instructions").value = p.instructions || "";
   $("#pf-host").value = p.ollama_host;
+  $("#pf-base-url").value = p.base_url || DEFAULT_BASE_URL;
   $("#pf-ctx").value = p.num_ctx;
+  $("#pf-ctx-hint").textContent = p.backend === "openai"
+    ? "填伺服器載入模型時設定的 context 長度（LM Studio 的 Context Length、llama-server 的 -c），至少 16384。只用來決定 AI 報告能送多少資料；這裡改了不會改到伺服器。"
+    : "一次決策約 4,000～7,000 token，16384 就夠；調大會多用顯示卡記憶體。";
   $("#pf-timeout").value = p.timeout;
   updateModelHint();
   updateDirty();
@@ -3181,6 +3204,8 @@ function updateModelHint() {
       text = `${m.params || "?"} 參數、${m.quant || "?"} 量化、${m.size_gb} GB${m.thinking ? "，會先思考再回答" : "，不會思考"}。`;
       if (m.size_gb > 15) text += "顯示卡記憶體比檔案小時，有一部分會改用 CPU 跑，速度會變慢。";
     } else if (!p.model) text = "選一個已下載的模型。";
+  } else if (p.backend === "openai") {
+    text = p.model ? "伺服器上的模型。context 長度要在伺服器那邊設成 16384 以上，不然長一點的盤面會被截斷。" : "選一個伺服器上的模型。";
   } else if (p.backend === "claude") {
     text = "Sonnet 是速度和品質的平衡點；Opus 打得最好但約貴一倍；Haiku 最便宜。";
   }
@@ -3205,6 +3230,7 @@ function readPilotForm() {
     model,
     effort: $("#pf-effort").closest(".field").hidden ? p.effort : $("#pf-effort").value,
     ollama_host: $("#pf-host").value.trim() || DEFAULT_HOST,
+    base_url: $("#pf-base-url").value.trim() || DEFAULT_BASE_URL,
     num_ctx: Number($("#pf-ctx").value) || 16384,
     timeout: Number($("#pf-timeout").value) || DEFAULT_TIMEOUT[p.backend],
     instructions: $("#pf-instructions").value,
@@ -3215,7 +3241,7 @@ function readPilotForm() {
 }
 
 $("#pilot-form").addEventListener("input", (e) => {
-  if (e.target.id === "pf-model" || e.target.id === "pf-host") return; // change 事件處理
+  if (["pf-model", "pf-host", "pf-base-url"].includes(e.target.id)) return; // change 事件處理
   readPilotForm();
   if (e.target.id === "pf-stops") showStops(currentPilot().stops);
   updateDirty();
@@ -3230,23 +3256,26 @@ $("#pf-model").addEventListener("change", () => {
   fillPilotForm();
 });
 
-$("#pf-host").addEventListener("change", async () => {
-  readPilotForm();
-  updateDirty();
-  await loadCatalog();
-  fillPilotForm();
-});
+for (const id of ["#pf-host", "#pf-base-url"]) {
+  $(id).addEventListener("change", async () => {
+    readPilotForm();
+    updateDirty();
+    await loadCatalog();
+    fillPilotForm();
+  });
+}
 
 function addPilot(backend) {
-  const firstOllama = pilotCatalog?.ollama.models[0]?.id || "";
+  const first = { ollama: pilotCatalog?.ollama.models[0]?.id, openai: pilotCatalog?.openai?.models[0]?.id, claude: "claude-sonnet-5-5" };
   const p = {
     id: Math.random().toString(36).slice(2, 10),
     backend,
-    model: backend === "claude" ? "claude-sonnet-5-5" : firstOllama,
+    model: first[backend] || "",
     effort: "medium",
     num_ctx: 16384,
     timeout: DEFAULT_TIMEOUT[backend],
     ollama_host: DEFAULT_HOST,
+    base_url: pilotCatalog?.openai?.base_url || DEFAULT_BASE_URL,
     instructions: "",
     stops: "minimal",
     _new: true,
@@ -3332,7 +3361,7 @@ $("#pf-test").addEventListener("click", async (e) => {
   const box = $("#pf-test-result");
   btn.disabled = true;
   box.hidden = false;
-  box.replaceChildren(el("span", { class: "muted", text: p.backend === "ollama" ? "試問中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" : "試問中…" }));
+  box.replaceChildren(el("span", { class: "muted", text: p.backend === "claude" ? "試問中…" : "試問中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" }));
   try {
     const r = await api("/api/pilot/test", { method: "POST", body: stripPilot(p) });
     if (r.error && !r.choice) {

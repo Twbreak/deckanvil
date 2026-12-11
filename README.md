@@ -372,7 +372,7 @@ uv run deckanvil analyze results/forge-20261210-211013
 
 基本數據分析是程式算的；把統計「詮釋」成輸贏原因、每張牌的評價和換牌建議，交給 LLM：
 
-- **網頁**：分析畫面最下方的「AI 分析報告」選一組 LLM（跟「設定 → LLM 駕駛」共用，可以用本機 Ollama 模型或 Claude API），按「產生 AI 報告」。報告是目前這個視角的：只送這副牌的統計、它和對手的牌表、它的關鍵局，存成該結果的 `analysis/ai-report--<牌組>.md`，寫作過程會即時顯示。換到另一方的視角可以再產生一份。舊版留下的 `analysis/ai-report.md` 會顯示在第一副牌的視角。
+- **網頁**：分析畫面最下方的「AI 分析報告」選一組 LLM（跟「設定 → LLM 駕駛」共用，可以用本機 Ollama 模型、OpenAI 相容伺服器或 Claude API），按「產生 AI 報告」。報告是目前這個視角的：只送這副牌的統計、它和對手的牌表、它的關鍵局，存成該結果的 `analysis/ai-report--<牌組>.md`，寫作過程會即時顯示。換到另一方的視角可以再產生一份。舊版留下的 `analysis/ai-report.md` 會顯示在第一副牌的視角。
 - **預設 prompt**：已經內建一份（結論、勝率與信心、怎麼贏怎麼輸、每張牌評價、換牌建議、怎麼驗證、限制，以及解讀陷阱）。展開「Prompt」可以修改，改過的版本會存在 `data/report-settings.json`，按「還原預設 prompt」回到內建版本。統計報告、雙方牌表與卡牌內容、關鍵局紀錄會自動接在 prompt 後面。
 - **本機模型的長度限制**：Context 至少用 16K。放不下時關鍵局只送開頭和結尾，頁面會說明截斷了哪些；想讓模型看更多就到「設定 → LLM 駕駛」調大 Context 長度（需要更多顯示卡記憶體）。Claude API 不會截斷，但會計費。
 
@@ -387,6 +387,8 @@ uv run deckanvil analyze results/forge-20261210-211013
 ```powershell
 # 本機模型（Ollama，免費，每次決策約 30 秒）
 uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot ollama
+# OpenAI 相容伺服器（LM Studio、llama.cpp 的 llama-server、vLLM…；context 長度在伺服器設成 16384 以上）
+uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot openai --base-url http://127.0.0.1:1234/v1 --model <伺服器上的模型名稱>
 # Claude API（先 ant auth login 或設定 ANTHROPIC_API_KEY；預設 claude-sonnet-5-5、effort medium）
 uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot claude
 # 不呼叫 LLM，只測流程；加 --keep-prompts 可以看 LLM 會收到的 prompt
@@ -436,7 +438,7 @@ src/deckanvil/
   forgecheck.py   Forge 健康檢查與報修報告（forge-check）
   forgelog.py   逐局解析 Forge 完整對局紀錄
   analyze.py    對局分析：統計與報告
-  pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／forge）、網頁設定
+  pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／openai／forge）、網頁設定
   export.py     匯出給 AI 分析的 Markdown
   cli.py        命令列
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）

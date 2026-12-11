@@ -678,7 +678,9 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .pf-warn code { user-select: all; }
 .pf-advanced summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .pf-advanced-grid { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--border); }
-.pilot-form.is-claude .ollama-only { display: none; }
+.pilot-form:not(.is-ollama) .ollama-only,
+.pilot-form:not(.is-openai) .openai-only,
+.pilot-form.is-claude .local-only { display: none; }
 .pf-stops input[type="range"] { width: 100%; accent-color: var(--accent); margin: 4px 0 0; }
 .stops-scale { display: flex; justify-content: space-between; font-size: 12px; }
 .stops-scale button { border: 0; background: none; padding: 0 2px; color: var(--muted); }

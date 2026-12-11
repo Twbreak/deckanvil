@@ -276,6 +276,11 @@
                 <span>免費，用你的顯示卡跑。一次決策幾秒到一分鐘，一局約 10～20 分鐘。</span>
                 <span class="type-status" data-status="ollama">檢查中…</span>
               </button>
+              <button type="button" class="pilot-type" data-backend="openai">
+                <b>OpenAI 相容伺服器</b>
+                <span>LM Studio、llama.cpp（llama-server）、vLLM 等。免費，用你的顯示卡跑；context 長度在伺服器那邊設定。</span>
+                <span class="type-status" data-status="openai">檢查中…</span>
+              </button>
               <button type="button" class="pilot-type" data-backend="claude">
                 <b>Claude API</b>
                 <span>按用量計費（Sonnet 5.5 一局約 $1）。需要 Anthropic 的 API 憑證。</span>
@@ -292,6 +297,10 @@
               <span id="pf-dirty" class="pf-dirty" hidden>尚未儲存</span>
             </div>
             <div id="pf-warn" class="pf-warn" hidden></div>
+            <label class="field openai-only">伺服器位址
+              <input id="pf-base-url" placeholder="http://127.0.0.1:1234/v1">
+              <span class="hint">要包含 /v1。LM Studio 預設 http://127.0.0.1:1234/v1，llama-server 預設 http://127.0.0.1:8080/v1。Ollama 請改用「本機模型（Ollama）」。</span>
+            </label>
             <label class="field">模型
               <select id="pf-model"></select>
               <span id="pf-model-hint" class="hint"></span>
@@ -323,7 +332,7 @@
               <summary>進階設定</summary>
               <div class="pf-advanced-grid">
                 <label class="field ollama-only">Ollama 位址 <input id="pf-host"><span class="hint">本機是 http://127.0.0.1:11434</span></label>
-                <label class="field ollama-only">Context 長度 <input id="pf-ctx" type="number" min="4096" max="131072" step="1024"><span class="hint">一次決策約 4,000～7,000 token，16384 就夠；調大會多用顯示卡記憶體。</span></label>
+                <label class="field local-only">Context 長度 <input id="pf-ctx" type="number" min="4096" max="131072" step="1024"><span id="pf-ctx-hint" class="hint"></span></label>
                 <label class="field">每次決策逾時（秒） <input id="pf-timeout" type="number" min="10" max="3600"><span class="hint">超過這個秒數，這一步交給 Forge AI 決定。</span></label>
               </div>
             </details>

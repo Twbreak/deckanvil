@@ -1,4 +1,4 @@
-"""AI 分析報告：把對局分析的統計和關鍵局交給 LLM（本機 Ollama 或 Claude API），寫成牌組分析與換牌建議。
+"""AI 分析報告：把對局分析的統計和關鍵局交給 LLM（本機 Ollama、OpenAI 相容伺服器或 Claude API），寫成牌組分析與換牌建議。
 
 基本數據分析（analyze.py）由程式算，這裡只負責「詮釋」。用哪一組 LLM、用什麼 prompt 存在
 data/report-settings.json；prompt 沒改過就用 DEFAULT_PROMPT。
@@ -280,6 +280,48 @@ def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[st
     return {"text": "".join(text), "usage": usage, "cost": 0.0, "truncated": truncated}
 
 
+def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None]) -> dict:
+    """OpenAI 相容伺服器（LM Studio、llama-server…），用串流邊寫邊顯示。"""
+    from .pilot import openai_compat as oc
+
+    base = profile["base_url"]
+    if oc.detect_ollama(base):
+        raise ReportError(oc.OLLAMA_HINT)
+    body = {"model": profile["model"], "stream": True, "stream_options": {"include_usage": True},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "max_tokens": OUTPUT_TOKENS * 2, "reasoning_effort": oc.reasoning_effort(profile.get("effort") or "medium")}
+    text, thinking, usage, truncated = [], 0, {}, False
+    timeout = max(float(profile.get("timeout") or 300), 300)
+    try:
+        # 逾時是「多久沒收到任何資料」，不是整份報告的時間
+        resp, _ = oc.open_chat(base, body, timeout)
+        with resp:
+            for event in oc.stream_events(resp):
+                if event.get("usage"):
+                    u = event["usage"]
+                    usage = {"input_tokens": u.get("prompt_tokens", 0), "output_tokens": u.get("completion_tokens", 0)}
+                for choice in event.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    # 思考內容：llama-server／LM Studio 放 reasoning_content，有些伺服器叫 reasoning
+                    think = delta.get("reasoning_content") or delta.get("reasoning")
+                    if think:
+                        thinking += len(think)
+                        on_progress("".join(text), f"思考中…（{thinking} 字）")
+                    if delta.get("content"):
+                        text.append(delta["content"])
+                        on_progress("".join(text), "撰寫中…")
+                    if choice.get("finish_reason") == "length":
+                        truncated = True
+    except oc.CompatError as e:
+        raise ReportError(f"OpenAI 相容伺服器：{e}") from e
+    except TimeoutError as e:
+        raise ReportError(f"伺服器超過 {timeout:.0f} 秒沒有回應（模型太大或電腦太忙），"
+                          "可以在「設定 → LLM 駕駛」調長逾時或換小一點的模型") from e
+    except OSError as e:
+        raise ReportError(f"連不到 {base}：{e}") from e
+    return {"text": "".join(text), "usage": usage, "cost": 0.0, "truncated": truncated}
+
+
 def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None]) -> dict:
     import anthropic
 
@@ -311,14 +353,14 @@ def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_c
     """產生 AI 分析報告，寫到 report_path(results, deck)。回傳 {path, text, seconds, usage, cost, notes}。
 
     deck：哪副牌的視角（slug）。legacy：這副牌是第一副牌，寫好後刪掉舊版的 ai-report.md，不然讀到的會是舊的。"""
-    if profile["backend"] not in ("ollama", "claude"):
-        raise ReportError(f"不支援的後端：{profile['backend']}（只能用本機模型或 Claude API）")
+    runners = {"ollama": _run_ollama, "openai": _run_openai, "claude": _run_claude}
+    if profile["backend"] not in runners:
+        raise ReportError(f"不支援的後端：{profile['backend']}（只能用本機模型、OpenAI 相容伺服器或 Claude API）")
     system = (prompt or "").strip() or DEFAULT_PROMPT
     user, notes = build_input(results, budget_for(profile), cards_cache, deck)
-    on_progress("", "送出資料，等模型回應…" + ("（第一次要把模型載入顯示卡）" if profile["backend"] == "ollama" else ""))
+    on_progress("", "送出資料，等模型回應…" + ("" if profile["backend"] == "claude" else "（第一次要把模型載入顯示卡）"))
     t0 = time.perf_counter()
-    run = _run_ollama if profile["backend"] == "ollama" else _run_claude
-    out = run(profile, system, user, on_progress)
+    out = runners[profile["backend"]](profile, system, user, on_progress)
     seconds = time.perf_counter() - t0
     text = out["text"].strip()
     if not text:

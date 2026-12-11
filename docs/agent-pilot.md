@@ -1,6 +1,6 @@
 # Agent 駕駛（agent-pilot）設計
 
-> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama` 三個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。`human` 後端與第二階段決策還沒做。Claude Code 不駕駛對局，只用來分析（見第 15 節）。
+> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama`、`openai`（OpenAI 相容伺服器）四個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。`human` 後端與第二階段決策還沒做。Claude Code 不駕駛對局，只用來分析（見第 15 節）。
 > 依據：Forge 2.0.16 原始碼（tag `forge-2.0.16`）、`results/` 裡現有的 Forge 對局 log、Claude API 現行文件（2026-11 版）。
 
 ## 1. 目標與定位
@@ -217,8 +217,18 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 - 預設模型 `gemma4:26b`，用 `--model` 換；`--ollama-host` 指定別台機器。有思考能力的模型會自動開 `think`（gpt-oss 吃 `--effort` 的 low／medium／high，其他模型 `low` 以外都開）。
 - 系統提示（含牌表）每次都一樣、放在最前面，Ollama 會重用這段前綴的 KV 快取。
 - 一批對局打完會呼叫 `keep_alive: 0` 卸載模型，把 VRAM 還回來。
-- OpenAI 相容端點（LM Studio、llama.cpp server）還沒做。
+- 不要改用 Ollama 的 OpenAI 相容端點（`/v1`）：那裡沒辦法設定 context 長度，詳見 7.3。
 - 實測（第 13 節）：免費，但每次決策約 30 秒，比 API 慢；打牌品質比 Forge AI 差。適合用來跑流程，或比較「小模型 vs 大模型 vs Forge AI」，不適合大量重複測試。
+
+### 7.3 `openai`：OpenAI 相容伺服器（LM Studio、llama.cpp 的 llama-server、vLLM…）
+
+- 用 `/v1/chat/completions` 加上 `response_format`（`json_schema`，跟 Ollama、Claude 同一份 schema）。這是本機伺服器之間的共同介面，換伺服器不用改程式。只用標準函式庫，不需要 openai SDK。
+- `--base-url` 要包含 `/v1`（LM Studio 預設 `http://127.0.0.1:1234/v1`，llama-server 預設 `http://127.0.0.1:8080/v1`），`--model` 一定要指定（伺服器上 `/v1/models` 列出的名稱）。
+- `--effort` 轉成 `reasoning_effort`（xhigh／max 當成 high）。不會思考的模型收到這個欄位時，有的伺服器回 400，這時拿掉再送一次，這局之後就不再送；llama-server 會直接忽略。
+- **context 長度在伺服器那邊設定**：LM Studio 載入模型時的 Context Length、llama-server 的 `-c`。至少 16384，不然長一點的盤面會被截斷。設定頁的「Context 長度」只用來決定 AI 報告能送多少資料。
+- **不接 Ollama**：連到 Ollama 時直接請使用者改用 `ollama` 後端。Ollama 的 `/v1` 不能指定 context 長度，用預設的 4096 載入模型，而且它啟動 llama-server 時加了 `--context-shift`，超過的部分會從前面默默丟掉（2026-12-11 實測：約 1.5 萬 token 的 prompt 只剩 2,051 token，模型答不出開頭的內容，也沒有任何錯誤）。
+- 不送 API key：本機伺服器預設不需要。如果從網頁設定「讀哪個環境變數當金鑰」，別的網站可以透過 viewer 把金鑰送到任意網址，所以先不做。
+- 拿 Ollama 下載的模型檔（`T:\Ollama\model\blobs\…`）給 llama-server 用時要注意：Ollama 的 GGUF 裡 chat template 可能只寫一個名稱（例如 `mistral-v7-tekken`），llama-server 預設開 Jinja，會把這串文字原樣當成 prompt（`prompt_tokens` 只有 8）。要加 `--no-jinja --chat-template <名稱>`。從 Hugging Face 或 LM Studio 下載的 GGUF 沒有這個問題。
 
 ## 8. 無效回應怎麼處理
 
@@ -341,12 +351,28 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 - 沒測到：阻擋（對手攻擊時我方都沒有能擋的生物）、重問流程。
 - 另外：這台的 `gpt-oss:20b` 模型檔在 Ollama 0.32.9 載入失敗（`tensor ... size overflow`），可能要重新 `ollama pull`。
 
+### 2026-12-11：升級 Ollama 0.40.21 後重跑，加上 OpenAI 相容後端
+
+同一組牌、`--seed 1`，LLM 駕駛 Mono Red 對 Forge AI 的 Azorius Control。兩局都是 Forge AI 獲勝，都沒有重問、也沒有退回 Forge AI。
+
+| | 12-10：gemma4:26b（Ollama 0.32.9） | gemma4:26b（Ollama 0.40.21，原生 API） | ministral-3:14b（llama-server，`openai` 後端） |
+|---|---|---|---|
+| 決策次數 | 31 | 26 | 36 |
+| 每次決策 平均／中位數／最慢 | 30.6／28.9／77 秒 | 27.7／27.5／46 秒 | 5.4／5.4／8.4 秒 |
+| 整局 | 28 回合，16 分鐘 | 22 回合，12.1 分鐘 | 28 回合，3.3 分鐘 |
+| 顯示卡 | 一部分在 CPU（17 GB 模型） | 27% CPU／73% GPU | 全部在 GPU（約 10 GB） |
+
+- 升級只快了約一成：時間幾乎都花在思考上（平均輸出約 1,800 token，含思考）。新版把「思考＋JSON schema」改成一次生成（Ollama PR #18479），最慢的一步從 77 秒降到 46 秒。想再快，要關掉思考（effort low）或換小模型。
+- **新版 Ollama 在這張卡（RTX 5070 Ti）上不穩**：gemma4:26b 連續三次載入失敗，暖機時 CUDA 的 flash attention 核心初始化錯誤（`fattn-mma-f16`：`CUDA error: shared object initialization failed`），llama-server 結束碼 0xc0000409；第四次載入成功，卻卡在一個 42 token 的請求上（顯示卡使用率 3%）。之後再載入就正常了。`OLLAMA_FLASH_ATTENTION` 本來就是 false，但 Ollama 還是傳 `--flash-attn auto`，沒辦法用環境變數關掉。整個放得進顯示卡的 ministral-3:14b 沒遇到。
+- ministral-3:14b 快五倍，格式也完全沒問題，但比較常讀錯牌：以為 Eidolon of the Great Revel 能破壞 Portable Hole、把雙方生命記錯。gemma4:26b 的理由比較短，但比較少這種錯誤。
+- `openai` 後端實際接的是 Ollama 附的 llama-server（`--no-jinja --chat-template mistral-v7-tekken -c 16384 -ngl 99`，原因見 7.3），設定頁的「試問一題」也通過（3.8 秒，答對）。
+
 ## 14. 網頁整合（分支 claude/pilot-web）
 
 `deckanvil viewer` 的網頁可以直接讓 LLM 駕駛：
 
 - **對打頁**：我方、對手各有一個「駕駛」選單，選 Forge AI 或任何一組 LLM 設定；兩邊都選 LLM 就是 LLM 對 LLM。有 LLM 時一次最多 10 局，進度區即時列出每個決策（選擇、理由、秒數、費用、有沒有被引擎拒絕），可以隨時按「停止」，已經打完的局會保留。
-- **設定 → LLM 駕駛**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／Claude API）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 不經過網頁。
+- **設定 → LLM 駕駛**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／OpenAI 相容伺服器／Claude API）、伺服器位址（OpenAI 相容）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 不經過網頁。
 - **錄製**：LLM 對局一樣用 `ReplayRecorder` 錄完整回放。`--bridge`／`--agent N` 讓指定座位改用 `AgentSeats` 建立的 LLM 控制器。決策寫在結果資料夾的 `decisions.jsonl`，`log_index` 對應回放的 `steps[].i`，`/api/replay` 會把那一局的決策放在 `decisions` 欄位（回放畫面還沒顯示）。
 - **CLI**：`deckanvil pilot` 只駕駛一個座位（`--seat 0` 或 `--seat 1`），LLM 對 LLM 目前要從網頁開。
 

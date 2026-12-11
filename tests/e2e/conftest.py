@@ -232,6 +232,14 @@ def site(tmp_path: Path, monkeypatch) -> Site:
     monkeypatch.setattr(viewer_server.pilot_settings, "ollama_models", lambda host="": {
         "ok": True, "models": [{"id": "llama-test:8b", "size_gb": 4.9, "params": "8B", "quant": "Q4_K_M", "thinking": False}]})
     monkeypatch.setattr(viewer_server.pilot_settings, "claude_credentials", lambda: {"ok": True, "source": "測試用憑證"})
+    compat = viewer_server.pilot_settings.openai_compat
+
+    def openai_models(base_url=""):  # OpenAI 相容伺服器：位址是 Ollama 的 11434 埠時回報「這是 Ollama」
+        if ":11434" in base_url:
+            return {"ok": False, "ollama": True, "error": compat.OLLAMA_HINT, "models": [{"id": "llama-test:8b"}]}
+        return {"ok": True, "models": [{"id": "local-model"}]}
+
+    monkeypatch.setattr(compat, "list_models", openai_models)
     app = create_app(root, ForgeEnv(root / "no-forge", root / "forge-user"), db)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))

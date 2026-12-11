@@ -1,7 +1,7 @@
 """LLM 駕駛設定：存在 data/pilot-settings.json 的多組設定（profile），以及模型清單、憑證狀態、測試。
 
 網頁的「設定」分頁讀寫這裡。API key 不經過這裡：Claude 用 `ant auth login` 或環境變數
-ANTHROPIC_API_KEY，這裡只回報有沒有偵測到。
+ANTHROPIC_API_KEY，這裡只回報有沒有偵測到；OpenAI 相容伺服器不送 API key（見 openai_compat）。
 """
 
 from __future__ import annotations
@@ -17,11 +17,12 @@ import uuid
 from pathlib import Path
 
 from ..fileio import write_atomic
-from .backends import PRICES, Backend, ClaudeBackend, OllamaBackend
+from . import openai_compat
+from .backends import PRICES, Backend, ClaudeBackend, OllamaBackend, OpenAICompatBackend
 from .bridge import describe_choice
 from .sample import SAMPLE_HELLO, SAMPLE_REQUEST, SAMPLE_EXPECTED
 
-BACKENDS = ("ollama", "claude")
+BACKENDS = ("ollama", "openai", "claude")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CLAUDE_MODELS = [
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5（預設，速度與品質平衡）"},
@@ -29,6 +30,8 @@ CLAUDE_MODELS = [
     {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5（最便宜、最快）"},
 ]
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
+DEFAULT_BASE_URL = openai_compat.DEFAULT_BASE_URL
+DEFAULT_TIMEOUT = {"ollama": 300, "openai": 300, "claude": 120}
 
 # 停點：拿到優先權時要不要問 LLM。格式見 tools/agent-pilot 的 StopPoints.java：
 # own:階段／opp:階段（堆疊是空的、自己／對手回合的這個步驟）、stack:opp／stack:own（回應對手／自己的咒語）、all。
@@ -145,6 +148,10 @@ def normalize(x: dict) -> dict:
         raise SettingsError(f"「{name}」的停點等級 {stops} 不正確（可用 {'、'.join(STOP_LEVEL_IDS)}）")
     if not re.match(r"^https?://", host):
         raise SettingsError(f"「{name}」的 Ollama 位址要以 http:// 或 https:// 開頭")
+    try:
+        base_url = openai_compat.check_base_url(str(x.get("base_url") or DEFAULT_BASE_URL))
+    except ValueError:
+        raise SettingsError(f"「{name}」的伺服器位址要以 http:// 或 https:// 開頭") from None
 
     def num(key: str, default: int, lo: int, hi: int) -> int:
         try:
@@ -160,8 +167,9 @@ def normalize(x: dict) -> dict:
         "model": model,
         "effort": effort,
         "num_ctx": num("num_ctx", 16384, 4096, 131072),
-        "timeout": num("timeout", {"ollama": 300, "claude": 120}[backend], 10, 3600),
+        "timeout": num("timeout", DEFAULT_TIMEOUT[backend], 10, 3600),
         "ollama_host": host.rstrip("/"),
+        "base_url": base_url,
         "instructions": str(x.get("instructions") or "")[:4000],
         "stops": stops,
     }
@@ -184,6 +192,10 @@ def _make_backend(profile: dict, keep_prompts: bool) -> Backend:
     if profile["backend"] == "claude":
         return ClaudeBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                              timeout=float(profile["timeout"]), keep_prompts=keep_prompts)
+    if profile["backend"] == "openai":
+        return OpenAICompatBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
+                                   base_url=profile["base_url"], timeout=float(profile["timeout"]),
+                                   keep_prompts=keep_prompts)
     return OllamaBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                          host=profile["ollama_host"], num_ctx=profile["num_ctx"], timeout=float(profile["timeout"]),
                          keep_prompts=keep_prompts)
@@ -236,9 +248,10 @@ def claude_credentials() -> dict:
             "hint": "沒有偵測到憑證：安裝 ant 後執行 ant auth login，或設定環境變數 ANTHROPIC_API_KEY 後重新啟動 viewer"}
 
 
-def model_catalog(host: str = DEFAULT_OLLAMA_HOST) -> dict:
+def model_catalog(host: str = DEFAULT_OLLAMA_HOST, base_url: str = DEFAULT_BASE_URL) -> dict:
     return {
         "ollama": ollama_models(host),
+        "openai": {**openai_compat.list_models(base_url), "base_url": base_url},
         "claude": {"models": CLAUDE_MODELS, "credentials": claude_credentials(),
                    "prices": {k: {"input": v[0], "output": v[1]} for k, v in PRICES.items()}},
         "efforts": list(EFFORTS),
