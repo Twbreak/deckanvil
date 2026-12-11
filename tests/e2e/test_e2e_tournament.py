@@ -645,6 +645,19 @@ def test_llm_estimate_follows_stop_level(page: Page, forge, llm, site: Site):
     expect(estimate).to_contain_text("停點有「完整」，決策次數約為精簡的 2.5～3 倍")
 
 
+@feature("tournament.llm")
+def test_llm_vs_llm_counts_double_in_the_estimate(page: Page, forge, llm, site: Site):
+    """兩個 LLM 參賽者可能碰頭：那場只佔一個名額，但要問兩倍的決策，時間照兩場算。"""
+    make_ai(site, "Default")
+    setup(page, ["red"] * 3 + ["blue"] * 3)
+    ai_select(page, 0).select_option("llm:local")
+    ai_select(page, 1).select_option("llm:local")
+    page.fill("#tn-events", "1")
+    expect(page.locator("#tn-estimate")).to_contain_text(  # 6 人單淘汰 5 場，兩人最多各打 3 場、最多碰頭 1 場
+        "最多約 5 場有 LLM（每場三戰兩勝約 30～60 分鐘；其中最多約 1 場兩邊都是 LLM，要問兩倍的決策，時間加倍），"
+        "同時最多 2 場 → 約 1.5～3 小時")
+
+
 @feature("tournament.llm", "tournament.random", "tournament.schedule")
 def test_llm_pilots_can_enter_the_tournament(page: Page, forge, llm, site: Site):
     make_ai(site, "Default", "Reckless")
