@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import gzip
 import json
+import os
 import re
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
@@ -63,19 +64,22 @@ def run_deck_paths(run_dir: Path, meta: dict) -> list[Path | None]:
     原始路徑找不到時（例如牌組從舊的 gauntlet/ 搬進 decks/），改找專案 decks/ 裡同檔名的牌表。
     找不到的那一方是 None。"""
     root = run_dir.resolve()
-    project_decks = root.parent.parent / "decks"  # <專案>/results/<結果>/ → <專案>/decks/
+    project = root.parent.parent  # <專案>/results/<結果>/ → <專案>/
+    project_decks = project / "decks"
     snaps = meta.get("deck_snapshots") or []
     files = meta.get("deck_files") or []
     out: list[Path | None] = []
     for seat in (0, 1):
         found = None
         if seat < len(snaps) and isinstance(snaps[seat], str):
-            p = (run_dir / snaps[seat]).resolve()
-            if p.is_relative_to(root) and p.is_file():
+            p = Path(os.path.normpath(root / snaps[seat]))  # 先用字串擋掉跑出結果資料夾的（理由同下）
+            if p.is_relative_to(root) and (p := p.resolve()).is_relative_to(root) and p.is_file():
                 found = p
         if found is None and seat < len(files) and isinstance(files[seat], str):
-            p = Path(files[seat])
-            if p.is_file():
+            # 只信專案資料夾裡的檔案，而且先用字串判斷、不碰檔案系統：匯入別人給的結果時，run.json
+            # 可能指到任何地方，\\主機\分享 這種路徑光是檢查存不存在，Windows 就會連過去（可能送出 NTLM 雜湊）
+            p = Path(os.path.normpath(files[seat]))
+            if p.is_absolute() and p.is_relative_to(project) and p.is_file():
                 found = p
             else:  # 路徑是錄製時的絕對路徑，Windows 錄的是反斜線分隔
                 moved = project_decks / PureWindowsPath(files[seat]).name
@@ -161,7 +165,9 @@ def _safe(results: Path, run: str) -> Path:
     if not _GAME_ID.match(run) or run.startswith("."):
         raise FileNotFoundError(run)
     d = (results / run).resolve()
-    if d.parent != results.resolve() or not d.is_dir():
+    # 名稱要跟資料夾完全一樣：Windows 會吃掉結尾的點、不分大小寫，「replay-x.」「REPLAY-X」都會開到 replay-x，
+    # 用網址的 id 當 key 的檢查（同一份 AI 報告只跑一次、產生中不能刪）就會被繞過
+    if d.parent != results.resolve() or d.name != run or not d.is_dir():
         raise FileNotFoundError(run)
     return d
 

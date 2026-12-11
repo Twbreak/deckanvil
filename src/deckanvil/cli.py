@@ -227,12 +227,17 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
     if not (env.forge_dir / "forge.profile.properties").exists():
         env.write_profile()
     mine = _deck_files(args.decks)
-    opponents = _deck_files(args.vs) if args.vs else _default_opponents(mine)
+    if args.vs:
+        opponents = _deck_files(args.vs)
+    else:
+        opponents = _default_opponents(mine)
+        print(f"沒有指定 --vs，對手是 decks/ 裡其他 {len(opponents)} 副牌組：" + "、".join(p.stem for p in opponents))
     out_dir = Path("results") / f"forge-{dt.datetime.now():%Y%m%d-%H%M%S}"
     start = time.perf_counter()
     results = run_gauntlet(env, mine, opponents, games=args.games, chunk=args.chunk,
                            parallel=args.parallel, fmt=args.format, quiet=args.quiet,
-                           timeout=args.timeout, out_dir=out_dir, db=CardDB())
+                           timeout=args.timeout, out_dir=out_dir, db=CardDB(),
+                           skip_bad_opponents=not args.vs)  # 自動挑的對手有一副壞掉不該讓整批停下
     write_summary(results, out_dir)
 
     rows = []

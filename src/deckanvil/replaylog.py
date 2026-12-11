@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 from .deck import parse_deck, to_dck_text
+from .fileio import write_atomic
 
 # GameLogEntryType 列舉名稱 → forge-sim log 的類別名稱
 CAPTIONS = {
@@ -132,9 +133,7 @@ def ensure_text_log(results: Path) -> Path:
         ids.append(path.name.removesuffix(".json.gz"))
         text += game_lines(data, len(ids))
     (out / "games.json").write_text(json.dumps(ids), encoding="utf-8")
-    tmp = log.with_suffix(".tmp")
-    tmp.write_text("\n".join(text) + "\n", encoding="utf-8")
-    tmp.replace(log)
+    write_atomic(log, "\n".join(text) + "\n")
     return out
 
 

@@ -28,6 +28,7 @@ from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index
 from ..scryfall import API, CardDB, CardNotFound, norm
 from ..printed import PrintedDB
 from ..export import export_markdown
+from ..fileio import write_atomic
 from .. import report as ai_report
 from ..pilot import settings as pilot_settings
 from . import caches, recorder
@@ -93,10 +94,7 @@ class CardImages:
                 return None
             finally:
                 time.sleep(0.1)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(".part")
-            tmp.write_bytes(data)
-            tmp.replace(target)
+            write_atomic(target, data)  # 同一張圖同時被兩個請求下載時，各寫各的暫存檔
             return target
 
 
@@ -423,10 +421,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         if text.strip() == default_glossary().strip():  # 跟預設一樣就不另存，之後預設更新時會跟著更新
             glossary_path.unlink(missing_ok=True)
         else:
-            glossary_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = glossary_path.with_suffix(".tmp")
-            tmp.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
-            tmp.replace(glossary_path)
+            write_atomic(glossary_path, text.rstrip("\n") + "\n")
         return glossary()
 
     @app.delete("/api/glossary")
@@ -526,11 +521,10 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     def run_busy(run: str) -> str | None:
         """還在寫入的結果不能刪：對打錄製中（資料夾名稱結尾是工作 id），或正在產生 AI 分析報告。"""
         with lock:
-            recording = any(j.status == "running" and run.endswith(f"-{j.id}") for j in jobs.values())
-        if recording:
-            return "還在錄製中"
-        if report_jobs.get(run, {}).get("status") == "running":
-            return "正在產生 AI 分析報告"
+            if any(j.status == "running" and run.endswith(f"-{j.id}") for j in jobs.values()):
+                return "還在錄製中"
+            if report_jobs.get(run, {}).get("status") == "running":
+                return "正在產生 AI 分析報告"
         return None
 
     @app.post("/api/runs/download")
@@ -687,8 +681,6 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(404, "找不到這個結果") from None
         if not (d / "analysis" / "report.md").exists():
             raise HTTPException(400, "這個結果還沒有基本數據分析，先打開分析頁讓它算完")
-        if report_jobs.get(run, {}).get("status") == "running":
-            raise HTTPException(409, "這個結果的 AI 報告正在產生中")
         try:
             profile = pilot_settings.find_profile(root, body.profile or "")
         except pilot_settings.SettingsError as e:
@@ -696,7 +688,10 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         ai_report.save_settings(root, profile["id"], body.prompt)  # 記住這次的選擇
         job = {"status": "running", "text": "", "message": "準備資料…", "profile": profile["name"],
                "model": profile["model"], "started": time.time()}
-        report_jobs[run] = job
+        with lock:  # 檢查和登記在同一段鎖裡：同時按兩次（或兩個分頁）只會開一份，Claude 不會重複計費
+            if report_jobs.get(d.name, {}).get("status") == "running":
+                raise HTTPException(409, "這個結果的 AI 報告正在產生中")
+            report_jobs[d.name] = job
 
         def progress(text: str, message: str) -> None:
             job["text"], job["message"] = text, message
@@ -715,13 +710,13 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     @app.get("/api/analysis/{run}/ai-report")
     def ai_report_status(run: str) -> dict:
-        job = report_jobs.get(run)
-        if job:
-            return {**job, "elapsed": round(time.time() - job["started"])}
         try:
             d = safe_run_dir(results, run)
         except FileNotFoundError:
             raise HTTPException(404, "找不到這個結果") from None
+        job = report_jobs.get(d.name)
+        if job:
+            return {**job, "elapsed": round(time.time() - job["started"])}
         saved = ai_report.read_report(d)
         return {"status": "saved", **saved} if saved else {"status": "none"}
 

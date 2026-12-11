@@ -1727,7 +1727,13 @@ function renderDeckList() {
 }
 
 async function loadDeckText(path) {
-  const d = await api(`/api/decks/${path}`);
+  let d;
+  try { // 每一段都要編碼：檔名有 # 或 % 時，沒編碼的網址會被截斷或解錯
+    d = await api(`/api/decks/${path.split("/").map(encodeURIComponent).join("/")}`);
+  } catch (e) {
+    $("#deck-result").replaceChildren(el("p", { class: "err", text: `讀不到 ${path}：${e.message}` }));
+    return;
+  }
   $("#deck-text").value = d.text;
   $("#deck-filename").value = path.split("/").pop().replace(/\.[^.]+$/, "");
   deckPath = path;

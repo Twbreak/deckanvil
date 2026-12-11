@@ -139,3 +139,54 @@ def test_battle_runs_analysis_when_done(tmp_path, monkeypatch):
         time.sleep(0.05)
     assert job["status"] == "done" and job["analysis"] == "ready", job
     assert (tmp_path / "results" / job["run_id"] / "analysis" / "report.md").exists()
+
+
+def test_ai_report_starts_only_once_per_run(tmp_path, monkeypatch):
+    # 同時按好幾次、或用「forge-test.」「FORGE-TEST」這種 Windows 會開到同一個資料夾的網址，都只能跑一份（Claude 會計費）
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    client = make_client(tmp_path)
+    client.get("/api/analysis/forge-test")  # 先算基本數據分析
+    release, calls = threading.Event(), []
+
+    def slow(*a):
+        calls.append(1)
+        release.wait(5)
+        return {"text": "# AI 結論", "usage": {}, "cost": 0.0}
+
+    monkeypatch.setattr(report, "_run_ollama", slow)
+    with ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(lambda _: client.post("/api/analysis/forge-test/ai-report",
+                                                    json={"profile": "loc"}).status_code, range(8)))
+    assert sorted(codes) == [200] + [409] * 7
+    for alias in ("forge-test.", "FORGE-TEST"):
+        assert client.post(f"/api/analysis/{alias}/ai-report", json={"profile": "loc"}).status_code == 404
+    # 產生中不能刪
+    r = client.post("/api/runs/delete", json={"ids": ["forge-test"]}).json()
+    assert r["deleted"] == [] and "AI" in r["skipped"][0]["reason"]
+    release.set()
+    for _ in range(100):
+        if client.get("/api/analysis/forge-test/ai-report").json()["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert len(calls) == 1
+
+
+def test_build_input_keeps_losses_first_when_budget_is_tight(tmp_path):
+    # 長度只夠放幾局時，要放排在前面的輸局，不是把長度都留給最後一局勝局
+    an = tmp_path / "run" / "analysis"
+    (an / "key-games").mkdir(parents=True)
+    (an / "report.md").write_text("# 統計\n", encoding="utf-8")
+    (an / "analysis.json").write_text(json.dumps({"decks": []}), encoding="utf-8")
+    for i in range(10):
+        (an / "key-games" / f"loss-{i:02d}.txt").write_text(f"輸局 {i}\n" + "x" * 5000, encoding="utf-8")
+    (an / "key-games" / "win-fastest.txt").write_text("勝局\n" + "y" * 5000, encoding="utf-8")
+    head, _ = report.build_input(tmp_path / "run", 10_000_000)
+    head_len = len(head.split("## loss-00")[0])
+
+    text, notes = report.build_input(tmp_path / "run", head_len + 3 * 2100 + 200)
+    assert "## loss-00" in text and "## loss-01" in text and "## loss-02" in text
+    assert "## win-fastest" not in text and "## loss-03" not in text
+    assert sum("略過關鍵局" in n for n in notes) == 8
+    assert sum("太長" in n for n in notes) == 3

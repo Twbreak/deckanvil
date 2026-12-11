@@ -683,7 +683,9 @@ function games(deck) {
 // ------------------------------------------------------------------ AI 分析報告
 // 基本數據分析是程式自動算的；AI 報告要手動按，用「設定 → LLM 駕駛」裡的本機模型或 Claude API 寫。
 
-const AiRep = { settings: null, timer: null };
+// owner：目前畫面上那一份 AI 報告區塊。切牌組分頁、重新分析會重建畫面，舊區塊的輪詢回來時
+// 要直接結束，不能去清新區塊的 timer（以前會清掉，畫面就卡在「已經 N 秒」）
+const AiRep = { settings: null, timer: null, owner: null };
 
 async function aiSettings() {
   if (!AiRep.settings) AiRep.settings = await api("/api/report/settings");
@@ -692,6 +694,8 @@ async function aiSettings() {
 
 function aiReport(data) {
   const run = data.run;
+  const me = (AiRep.owner = {});
+  clearTimeout(AiRep.timer); // 舊區塊排好的下一次輪詢不用再跑，新區塊會自己開始
   const status = el("p", { class: "muted small" });
   const body = el("div", { class: "ai-report" });
   const sel = el("select", { "aria-label": "用哪一組 LLM 寫報告" });
@@ -713,17 +717,18 @@ function aiReport(data) {
       renderMarkdown(rep.text));
   };
 
+  const current = () => AiRep.owner === me && Ana.data?.run === run; // 畫面重建過或換了結果就不再更新
   const poll = async () => {
+    if (!current()) return;
     clearTimeout(AiRep.timer);
-    if (Ana.data?.run !== run) return; // 換了結果就不再更新
     let job;
     try {
       job = await api(`/api/analysis/${encodeURIComponent(run)}/ai-report`);
     } catch (e) {
-      status.textContent = "讀取失敗：" + e.message;
+      if (current()) status.textContent = "讀取失敗：" + e.message;
       return;
     }
-    if (Ana.data?.run !== run) return;
+    if (!current()) return;
     startBtn.disabled = job.status === "running";
     if (job.status === "running") {
       status.textContent = `${job.profile}（${job.model}）：${job.message}　已經 ${job.elapsed} 秒`;

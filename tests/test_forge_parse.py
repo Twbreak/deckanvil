@@ -122,3 +122,37 @@ def test_forge_sim_default_opponents_are_other_decks(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="--vs"):
         _default_opponents([Path("decks/a.txt"), Path("decks/b.txt"), Path("decks/c.dck")])
 
+
+
+def test_default_opponents_skip_broken_decks_but_mine_must_be_valid(tmp_path, monkeypatch):
+    # 沒給 --vs 時對手是 decks/ 裡全部牌組：其中一副有問題就略過那副，不讓整批停下
+    from deckanvil import forge
+
+    env = forge.ForgeEnv(tmp_path / "forge", tmp_path / "user")
+    paths = {}
+    for name in ("mine", "good", "short"):
+        paths[name] = tmp_path / f"{name}.txt"
+        paths[name].write_text("Deck\n40 Island\n", encoding="utf-8")
+
+    def install(path, env, fmt, db, used, index):
+        if path.stem == "short":
+            raise ValueError(f"{path.name}：主牌只有 30 張（至少要 40 張）")
+        return path.stem, f"deckanvil_{path.stem}.dck"
+
+    monkeypatch.setattr(forge, "forge_card_index", lambda env: {})
+    monkeypatch.setattr(forge, "_install_deck", install)
+    monkeypatch.setattr(forge.shutil, "copyfile", lambda *a: None)
+    monkeypatch.setattr(forge, "run_chunk", lambda *a: forge.Tally(wins=a[4]))
+    kw = dict(games=2, chunk=2, parallel=1, fmt="Constructed", quiet=True, timeout=10, db=None)
+
+    results = forge.run_gauntlet(env, [paths["mine"]], [paths["good"], paths["short"]],
+                                 out_dir=tmp_path / "out1", skip_bad_opponents=True, **kw)
+    assert [(m.deck, m.opponent) for m in results] == [("mine", "good")]
+    with pytest.raises(ValueError, match="short.txt"):  # 明確用 --vs 指定的對手有問題：照樣報錯
+        forge.run_gauntlet(env, [paths["mine"]], [paths["good"], paths["short"]], out_dir=tmp_path / "out2", **kw)
+    with pytest.raises(ValueError, match="short.txt"):  # 我方牌組有問題一定報錯
+        forge.run_gauntlet(env, [paths["short"]], [paths["good"]], out_dir=tmp_path / "out3",
+                           skip_bad_opponents=True, **kw)
+    with pytest.raises(ValueError, match="沒有可以用的對手"):
+        forge.run_gauntlet(env, [paths["mine"]], [paths["short"]], out_dir=tmp_path / "out4",
+                           skip_bad_opponents=True, **kw)

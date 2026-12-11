@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .deck import Deck, parse_deck
+from .fileio import write_atomic
 
 DEFAULT_PROMPT = """你是 Magic: The Gathering 的牌組分析師。使用者用 Forge 的 AI（或 LLM）讓自己的牌組和對手對打了很多局，程式已經算好統計，接在後面給你。請根據這些資料寫一份牌組分析報告和換牌建議。
 
@@ -48,6 +49,7 @@ DEFAULT_PROMPT = """你是 Magic: The Gathering 的牌組分析師。使用者�
 # 每個 token 大約幾個字元（資料是中英混合、英文 log 為主，抓保守一點）
 CHARS_PER_TOKEN = 2.2
 OUTPUT_TOKENS = 4096
+MIN_GAME_CHARS = 2000  # 一局關鍵局至少送這麼多字，再少就看不出經過，不如略過
 
 
 class ReportError(RuntimeError):
@@ -79,11 +81,7 @@ def save_settings(root: Path, profile: str | None, prompt: str | None) -> dict:
     data = {"profile": profile or None,
             # 跟預設一樣就存 None，之後預設 prompt 改進時會自動跟著更新
             "prompt": None if not prompt or prompt == DEFAULT_PROMPT.strip() else prompt[:20000]}
-    p = settings_path(root)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(p)
+    write_atomic(settings_path(root), json.dumps(data, ensure_ascii=False, indent=2))
     return data
 
 
@@ -156,14 +154,17 @@ def build_input(results: Path, budget_chars: int, cards_cache: Path | None = Non
         return head[:budget_chars], notes
     out = [head, "", "# 關鍵局的精簡紀錄", "（[我方] 是分析的牌組，[對手] 是對手；Turn N 是雙方合計的回合數）"]
     used = len("\n\n".join(out))
-    # 輸局排前面；剩下的長度平均分給每一局，寧可每局都看到一部分，也不要只看到一局
+    # 輸局排前面。先算放得下幾局（每局至少 MIN_GAME_CHARS 字），放不下的從排在後面的略過，
+    # 再把長度平均分給要放的局；短的局用不完的長度留給後面的局。
+    # （以前是平均分給所有局、分不到就略過，結果排在前面的輸局全被略過，長度都留給最後一局勝局）
     files = sorted((an / "key-games").glob("*.txt"), key=lambda f: ("loss" not in f.stem, f.stem))
+    fit = max(0, (budget_chars - used - 200) // (MIN_GAME_CHARS + 50))  # 50：標題和截斷說明
+    for f in files[fit:]:
+        notes.append(f"長度不夠，略過關鍵局 {f.stem}")
+    files = files[:fit]
     for i, f in enumerate(files):
         text = f.read_text(encoding="utf-8").strip()
-        room = (budget_chars - used - 200) // (len(files) - i)
-        if room < 2000:
-            notes.append(f"長度不夠，略過關鍵局 {f.stem}")
-            continue
+        room = max(MIN_GAME_CHARS, (budget_chars - used - 200) // (len(files) - i))
         if len(text) > room:  # 留開頭（調度、前幾回合）和結尾（怎麼輸的），略過中間
             head = text[:room // 2].rsplit("\n", 1)[0]
             tail = text[-(room - len(head)):].split("\n", 1)[-1]

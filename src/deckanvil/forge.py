@@ -296,12 +296,25 @@ def dck_filename(stem: str, used: set[str]) -> str:
 
 def run_gauntlet(env: ForgeEnv, mine: list[Path], opponents: list[Path], *, games: int, chunk: int,
                  parallel: int, fmt: str, quiet: bool, timeout: int, out_dir: Path,
-                 db: CardDB) -> list[Matchup]:
+                 db: CardDB, skip_bad_opponents: bool = False) -> list[Matchup]:
+    """skip_bad_opponents：對手牌組有問題（張數不夠、Forge 沒有的牌）時略過那副並印出原因，不整批停下。
+    用在沒給 --vs、對手是 decks/ 裡所有其他牌組的時候；我方牌組和明確指定的對手有問題還是直接報錯。"""
     env.deck_dir(fmt).mkdir(parents=True, exist_ok=True)
     (out_dir / "logs").mkdir(parents=True, exist_ok=True)
     used: set[str] = set()
     index = forge_card_index(env)
-    installed = {p: _install_deck(p, env, fmt, db, used, index) for p in dict.fromkeys([*mine, *opponents])}
+    testing = {p.resolve() for p in mine}
+    installed: dict[Path, tuple[str, str]] = {}
+    for p in dict.fromkeys([*mine, *opponents]):
+        try:
+            installed[p] = _install_deck(p, env, fmt, db, used, index)
+        except (OSError, ValueError) as e:
+            if not skip_bad_opponents or p.resolve() in testing:
+                raise
+            print(f"略過對手牌組 {e}", flush=True)
+    opponents = [o for o in opponents if o in installed]
+    if not opponents:
+        raise ValueError("沒有可以用的對手牌組（上面列出了各自的問題）")
     # 留一份這次用的 .dck 在結果資料夾：forge-user 裡的檔案下次對打會被改寫，分析舊結果時要用當時的牌表
     (out_dir / "decks").mkdir(parents=True, exist_ok=True)
     for _, filename in installed.values():

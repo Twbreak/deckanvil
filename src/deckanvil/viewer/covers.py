@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from ..deck import Deck, parse_deck
+from ..fileio import write_atomic
 from ..scryfall import CardDB, norm
 
 WUBRG = "WUBRG"
@@ -132,10 +133,7 @@ class CoverOverrides:
                 data[deck_name.strip()] = card.strip()
             else:
                 data.pop(deck_name.strip(), None)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            tmp.replace(self.path)
+            write_atomic(self.path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
             self._stamp = None
 
 

@@ -16,6 +16,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from ..fileio import write_atomic
 from .backends import PRICES, Backend, ClaudeBackend, OllamaBackend
 from .bridge import describe_choice
 from .sample import SAMPLE_HELLO, SAMPLE_REQUEST, SAMPLE_EXPECTED
@@ -118,11 +119,7 @@ def save_profiles(root: Path, profiles: list[dict]) -> list[dict]:
     names = [x["name"] for x in clean]
     if len(set(names)) != len(names):
         raise SettingsError("設定名稱重複，請換一個名字")
-    p = settings_path(root)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"version": 1, "profiles": clean}, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(p)
+    write_atomic(settings_path(root), json.dumps({"version": 1, "profiles": clean}, ensure_ascii=False, indent=2))
     return clean
 
 

@@ -172,3 +172,21 @@ def test_api_deck_cover_changes_decks_and_runs(client, project: Path):  # noqa: 
     # 快取裡沒有的牌、空的牌組名稱不收
     assert client.put("/api/deck-covers", json={"deck": "Test Red", "card": "Not A Real Card"}).status_code == 400
     assert client.put("/api/deck-covers", json={"deck": "", "card": "Lightning Strike"}).status_code == 422
+
+
+def test_run_deck_paths_only_trusts_files_inside_project(tmp_path: Path):
+    # 匯入別人給的結果：run.json 的路徑可能指到專案外面或網路分享，不能去讀（也不能去檢查存不存在）
+    project = tmp_path / "proj"
+    run = project / "results" / "replay-20261210-120000"
+    run.mkdir(parents=True)
+    (project / "decks").mkdir()
+    inside = project / "decks" / "mine.txt"
+    inside.write_text("Deck\n40 Island\n", encoding="utf-8")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("Deck\n40 Island\n", encoding="utf-8")
+    assert run_deck_paths(run, {"deck_files": [str(inside), str(outside)]}) == [inside, None]
+    assert run_deck_paths(run, {"deck_files": [str(project / "decks" / ".." / ".." / "secret.txt")]}) == [None, None]
+    assert run_deck_paths(run, {"deck_snapshots": [str(outside)]}) == [None, None]
+    # 網路路徑：只拿檔名去專案 decks/ 找
+    assert run_deck_paths(run, {"deck_files": ["\\\\evil-host\\share\\mine.txt"]}) == [inside, None]
+    assert run_deck_paths(run, {"deck_snapshots": ["\\\\evil-host\\share\\x.txt"]}) == [None, None]
