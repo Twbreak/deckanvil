@@ -24,6 +24,7 @@ from deckanvil.viewer.tourneyrun import ForgePool, TourneyConfig, TourneyRunner,
 
 import fake_tourney
 from fake_tourney import FakePool, fake_prepare
+from featuremark import feature
 
 
 def deck(name: str) -> str:
@@ -102,6 +103,18 @@ def test_earlier_events_are_queued_first(project: Path):
         assert priority[0] == job.event
         assert priority[1] == (p.round if p.stage == "swiss" else t.swiss_rounds + p.round)
     assert len(list((runner.out_dir / "matches").iterdir())) == runner.job.total
+
+
+@feature("tournament.schedule")
+def test_one_forge_finishes_each_event_before_the_next(project: Path):
+    """FakePool 只有一個工作執行緒：前面的屆一直有比賽可排（同一區打完就往下排），Forge 又等這場處理完才拿下一場，
+    所以第 1 屆每一場都在第 2 屆之前打。"""
+    FakePool.instances = []
+    runner = make_runner(project, events=2)
+    run_job(runner)
+    played = [job.event for job in FakePool.instances[-1].played]
+    assert len(played) == runner.job.total
+    assert played == sorted(played)
 
 
 def test_cancel_keeps_finished_events(project: Path):

@@ -8,18 +8,23 @@ from collections import Counter
 import pytest
 
 from deckanvil.tournament import (FLOOR, Pairing, Result, Tournament, _pair_players, bracket_order,
-                                  expected_matches, recommended_structure, structure_problem, summarize)
+                                  expected_matches, recommended_structure, stage_label, structure_problem, summarize)
+from featuremark import feature
 
 
-def play(t: Tournament, decide) -> list[Pairing]:
-    """一直排下一輪、回報結果到整屆打完。decide(pairing) 回傳 Result。回傳依序打過的比賽。"""
+def play(t: Tournament, decide, rng: random.Random | None = None) -> list[Pairing]:
+    """一直排、回報結果到整屆打完。decide(pairing) 回傳 Result。回傳依序打過的比賽。
+
+    rng 沒給：每次把排好的比賽全部回報。rng 給了：每次隨機挑一場排好的回報，模擬打完的順序不一定。"""
     played = []
+    t.advance()
     while not t.finished:
-        batch = t.advance()
-        assert batch or t.finished, "沒有比賽可以打，整屆卻還沒結束"
-        for p in batch:
+        pending = t.pending()
+        assert pending, "沒有比賽可以打，整屆卻還沒結束"
+        for p in [rng.choice(pending)] if rng else pending:
             t.report(p.id, decide(p), run=f"run-{p.id}")
             played.append(p)
+        t.advance()
     return played
 
 
@@ -33,6 +38,28 @@ def random_results(seed: int):
         return rng.choice([Result((2, 0)), Result((2, 1)), Result((0, 2)), Result((1, 2))])
 
     return decide
+
+
+def fixed_results(seed: int):
+    """結果只跟比賽編號和雙方有關（跟回報的順序無關）。"""
+
+    def decide(p: Pairing) -> Result:
+        rng = random.Random(f"{seed}:{p.id}:{p.players}")
+        if p.stage == "swiss" and rng.random() < 0.08:
+            return Result((1, 1), 1)
+        return rng.choice([Result((2, 0)), Result((2, 1)), Result((0, 2)), Result((1, 2))])
+
+    return decide
+
+
+def play_swiss(t: Tournament, decide) -> list[Pairing]:
+    """把瑞士輪打完，回傳決賽圈第一批要打的比賽（還沒回報）。"""
+    batch = t.advance()
+    while batch and batch[0].stage == "swiss":
+        for p in batch:
+            t.report(p.id, decide(p))
+        batch = t.advance()
+    return batch
 
 
 @pytest.mark.parametrize("players,expected", [
@@ -93,17 +120,19 @@ def test_points_and_tiebreakers_follow_mtr():
     assert st[2].ogw == pytest.approx((9 / 15 + 10 / 15) / 2)
 
 
+@pytest.mark.parametrize("in_order", [True, False])
 @pytest.mark.parametrize("players", [5, 6, 7, 8, 9, 10, 13, 16, 17, 24, 31, 32, 33, 47, 64])
-def test_whole_events_are_consistent(players):
+def test_whole_events_are_consistent(players, in_order):
     rounds, cut = recommended_structure(players)
     for seed in range(3):
         t = Tournament(1, players, rounds, cut, seed=seed)
-        played = play(t, random_results(seed))
+        played = play(t, random_results(seed), None if in_order else random.Random(seed))
         assert len(played) == expected_matches(players, rounds, cut)
         assert len(t.swiss) == rounds
-        for rnd in t.swiss:  # 每輪每個人剛好出現一次
+        for rnd in t.swiss:  # 每輪每個人剛好出現一次，奇數人時剛好一個輪空
             seats = [p for pr in rnd for p in pr.players if p is not None]
             assert sorted(seats) == list(range(players))
+            assert sum(pr.bye for pr in rnd) == players % 2
         byes = [pr.players[0] for rnd in t.swiss for pr in rnd if pr.bye]
         assert len(byes) == len(set(byes))  # 同一個人不會輪空兩次
         meetings = Counter(frozenset(pr.players) for rnd in t.swiss for pr in rnd if not pr.bye)
@@ -153,11 +182,14 @@ def test_playoff_rounds_and_final_placement():
 def test_small_event_is_single_elimination_with_byes():
     t = Tournament(1, 5, 0, 5, seed=2)
     first = t.advance()
-    assert len(first) == 1 and first[0].seeds == [4, 5]  # 1～3 號種子輪空
+    # 1～3 號種子輪空；2、3 號的四強不用等 4 對 5，馬上可以打
+    assert [p.seeds for p in first] == [[4, 5], [2, 3]]
     assert sum(p.bye for p in t.playoff[0]) == 3
-    assert t.advance() == []  # 這輪還沒打完
-    assert [p.id for p in t.pending()] == [first[0].id]
+    assert [stage_label(t, p) for p in first] == ["八強", "四強"]
+    assert t.advance() == []  # 1 號種子的四強要等 4 對 5 打完
+    assert [p.id for p in t.pending()] == [p.id for p in first]
     t.report(first[0].id, Result((2, 1)))
+    assert [p.seeds for p in t.advance()] == [[1, 4]]
     play(t, random_results(2))
     assert sum(1 for p in t.pairings() if not p.bye) == 4
     assert len(t.playoff) == 3
@@ -210,3 +242,108 @@ def test_summary_over_many_events():
     assert rows["Strong"]["top_cut"] > rows["Weak"]["top_cut"]
     assert [r["name"] for r in s["decks"]][0] == "Strong"  # 依平均名次排
     assert summarize(entrants, decks, [])["me"] is None
+
+
+# ---------------------------------------------------------------- 分區排程
+
+
+@feature("tournament.schedule")
+def test_round_two_pairs_two_tables_as_soon_as_both_finish():
+    t = Tournament(1, 16, 5, 4, seed=1)
+    first = t.advance()
+    assert [p.id for p in first] == [f"r1-m{k:02d}" for k in range(1, 9)]
+    m1, m2, m3, m4 = first[:4]
+    t.report(m1.id, Result((2, 0)))
+    assert t.advance() == []  # 同一區的第 2 桌還沒打完
+    t.report(m2.id, Result((1, 2)))
+    second = t.advance()  # 第 3～8 桌都還在打，第 1、2 桌的人先往下打：勝對勝、負對負
+    assert [p.id for p in second] == ["r2-m01", "r2-m02"]
+    assert set(second[0].players) == {m1.players[0], m2.players[1]}
+    assert set(second[1].players) == {m1.players[1], m2.players[0]}
+    t.report(m4.id, Result((2, 0)))
+    t.report(m3.id, Result((2, 1), 0))
+    assert [p.id for p in t.advance()] == ["r2-m03", "r2-m04"]  # 桌號照區的順序，不照誰先配
+    assert [p.id for p in t.swiss[1]] == ["r2-m01", "r2-m02", "r2-m03", "r2-m04"]
+
+
+@feature("tournament.schedule")
+def test_pods_grow_until_the_whole_field():
+    t = Tournament(1, 16, 5, 4, seed=4)
+    decide = fixed_results(4)
+
+    def finish(rnd: int, tables) -> None:
+        for k in tables:
+            p = t.pairing(f"r{rnd}-m{k:02d}")
+            t.report(p.id, decide(p))
+
+    t.advance()
+    finish(1, range(1, 9))
+    assert len(t.advance()) == 8
+    finish(2, [1, 2, 3])
+    assert t.advance() == []  # 第 3 輪 8 人一區＝第 2 輪的第 1～4 桌
+    finish(2, [4])
+    third = t.advance()
+    assert [p.id for p in third] == ["r3-m01", "r3-m02", "r3-m03", "r3-m04"]
+    pod = {x for k in range(1, 5) for x in t.pairing(f"r2-m{k:02d}").players}
+    assert {x for p in third for x in p.players} == pod
+    finish(2, range(5, 9))
+    assert [p.id for p in t.advance()] == ["r3-m05", "r3-m06", "r3-m07", "r3-m08"]
+    finish(3, range(1, 8))
+    assert t.advance() == []  # 第 4 輪已經是整場一區，要等第 3 輪 8 桌都打完
+    finish(3, [8])
+    assert len(t.advance()) == 8
+
+
+@feature("tournament.schedule")
+def test_odd_field_has_one_bye_per_round_inside_the_odd_pod():
+    t = Tournament(1, 9, 5, 4, seed=6)
+    first = t.advance()
+    bye = t.pairing("r1-bye").players[0]
+    for p in first[:2]:  # 第 1、2 桌一區（4 人）：不用管輪空那區
+        t.report(p.id, Result((2, 0)))
+    assert [p.id for p in t.advance()] == ["r2-m01", "r2-m02"]
+    for p in first[2:]:  # 第 3、4 桌和輪空的人一區（5 人）：排名最低、還沒輪空過的人輪空
+        t.report(p.id, Result((0, 2)))
+    assert [p.id for p in t.advance()] == ["r2-m03", "r2-m04"]
+    second_bye = t.pairing("r2-bye").players[0]
+    assert second_bye != bye and second_bye in {first[2].players[0], first[3].players[0]}
+
+
+@feature("tournament.schedule")
+@pytest.mark.parametrize("players", [9, 12, 16, 17, 24, 33])
+def test_pairings_do_not_depend_on_finish_order(players):
+    rounds, cut = recommended_structure(players)
+
+    def run(rng: random.Random | None) -> dict:
+        t = Tournament(1, players, rounds, cut, seed=8)
+        play(t, fixed_results(8), rng)
+        return t.to_json()
+
+    assert run(None) == run(random.Random(1)) == run(random.Random(2))
+
+
+@feature("tournament.schedule")
+def test_playoff_match_starts_when_its_two_feeders_finish():
+    t = Tournament(1, 17, 5, 8, seed=3)
+    qf = play_swiss(t, fixed_results(3))
+    assert [p.id for p in qf] == ["p1-m01", "p1-m02", "p1-m03", "p1-m04"]
+    assert stage_label(t, qf[0]) == "八強"
+    t.report(qf[0].id, Result((2, 0)))  # 1 號種子贏
+    assert t.advance() == []
+    t.report(qf[1].id, Result((0, 2)))  # 5 號種子贏
+    semi = t.advance()  # 八強第 3、4 場還在打，四強第 1 場先打
+    assert [p.id for p in semi] == ["p2-m01"] and semi[0].seeds == [1, 5]
+    assert semi[0].players == [qf[0].players[0], qf[1].players[1]]
+    assert stage_label(t, semi[0]) == "四強"  # 這一輪只排了一場，還是四強
+    t.report(semi[0].id, Result((2, 1)))
+    assert t.advance() == [] and not t.finished  # 決賽要等另一場四強
+    for p in qf[2:]:
+        t.report(p.id, Result((2, 0)))
+    semi2 = t.advance()
+    assert [p.id for p in semi2] == ["p2-m02"]
+    t.report(semi2[0].id, Result((0, 2)))
+    final = t.advance()
+    assert [p.id for p in final] == ["p3-m01"] and stage_label(t, final[0]) == "決賽"
+    t.report(final[0].id, Result((2, 0)))
+    assert t.advance() == [] and t.finished
+    assert t.final_order()[0] == semi[0].players[0]

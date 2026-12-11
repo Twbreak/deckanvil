@@ -3628,10 +3628,23 @@ function tnDeckSection(d) {
   );
 }
 
-// 決賽圈第 r 輪的名稱（跟 tournament.stage_label 一樣）
+// 決賽圈的籤表大小：進決賽圈的人數往上取 2 的次方（跟 Tournament.bracket_size 一樣）
+function tnBracketSize(ev) {
+  let size = 1;
+  while (size < ev.top_cut) size *= 2;
+  return size;
+}
+
+// 決賽圈第 r 輪的名稱（跟 tournament.stage_label 一樣）：看籤表，不看這一輪現在排了幾場（可能只排了一部分）
 function tnStageLabel(ev, stage, r) {
   if (stage === "swiss") return `第 ${r} 輪`;
-  return { 2: "決賽", 4: "四強", 8: "八強" }[ev.playoff[r - 1].length * 2] || `決賽圈第 ${r} 輪`;
+  return { 2: "決賽", 4: "四強", 8: "八強" }[tnBracketSize(ev) >> (r - 1)] || `決賽圈第 ${r} 輪`;
+}
+
+// 這一輪還有幾桌沒排（同一區的上一輪還沒打完）：瑞士輪每輪 ⌈人數/2⌉ 桌（含輪空），決賽圈第 r 輪是籤表/2^r 場
+function tnUnscheduled(ev, stage, r, pairings) {
+  const expected = stage === "swiss" ? Math.ceil(ev.players / 2) : tnBracketSize(ev) >> r;
+  return Math.max(0, expected - pairings.length);
 }
 
 function tnEventSection(d) {
@@ -3676,6 +3689,14 @@ function tnEventSection(d) {
   );
   const pairings = picked ? (picked[0] === "swiss" ? ev.swiss : ev.playoff)[picked[1] - 1] : [];
   const label = picked ? tnStageLabel(ev, ...picked) : "";
+  const missing = picked ? tnUnscheduled(ev, ...picked, pairings) : 0;
+  const missingNote = !missing
+    ? null
+    : el("p", {
+        class: "muted small",
+        id: "tn-unscheduled",
+        text: picked[0] === "swiss" ? `還有 ${missing} 桌要等同一區打完上一輪才排` : `還有 ${missing} 場等前一輪打完才排`,
+      });
   return el(
     "div",
     { class: "panel", id: "tn-event" },
@@ -3701,6 +3722,7 @@ function tnEventSection(d) {
     el("h4", { text: "對戰" }),
     roundChips,
     el("ul", { class: "tn-pairings", id: "tn-pairings" }, ...pairings.map((p) => tnPairingRow(d, p, label))),
+    missingNote,
   );
 }
 
