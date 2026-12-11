@@ -7,15 +7,13 @@ import datetime as dt
 import subprocess
 import sys
 import time
-from collections import Counter
 from pathlib import Path
 
 from . import goldfish
 from .cards import SimDeck, forge_name, load_sim_deck
 from .deck import parse_deck, to_dck_text
 from .forge import ForgeEnv, run_gauntlet, write_summary
-from .mana import COLORS
-from .scryfall import CardDB, CardNotFound, norm
+from .scryfall import CardDB, CardNotFound
 from .stats import wilson
 from .tables import pct, render
 
@@ -40,119 +38,75 @@ def _deck_files(paths: list[Path]) -> list[Path]:
 
 
 def _print_deck_summary(sd: SimDeck) -> None:
-    pairs = list(zip(sd.cards, sd.counts))
-    lands = sum(n for c, n in pairs if c.is_land)
-    mdfc = sum(n for c, n in pairs if c.mdfc_land)
-    extra = f"，指揮官 {len(sd.commander)} 張" if sd.commander else ""
-    print(f"牌組：{sd.name}（主牌 {sd.size} 張{extra}）")
-    if sd.size not in (40, 60, 99, 100):
-        print(f"  注意：主牌 {sd.size} 張，請確認牌表格式（沒有段落標題的純文字牌表，空行之後會被當成備牌）")
-    print(f"  地 {lands} 張" + (f"，另有 {mdfc} 張背面是地的雙面牌" if mdfc else ""))
-
-    curve: Counter[int] = Counter()
-    for c, n in pairs:
-        if not c.is_land:
-            curve[min(c.mv, 7)] += n
+    st = goldfish.deck_stats(sd)
+    extra = f"，指揮官 {st['commander']} 張" if st["commander"] else ""
+    print(f"牌組：{st['name']}（主牌 {st['size']} 張{extra}）")
+    if st["size_warning"]:
+        print(f"  注意：主牌 {st['size']} 張，請確認牌表格式（沒有段落標題的純文字牌表，空行之後會被當成備牌）")
+    print(f"  地 {st['lands']} 張" + (f"，另有 {st['mdfc_lands']} 張背面是地的雙面牌" if st["mdfc_lands"] else ""))
     print("  法術力曲線（非地）：")
-    for mv in range(8):
+    for mv, n in enumerate(st["curve"]):
         label = "7+" if mv == 7 else str(mv)
-        print(f"    {label:>2} | {curve[mv]:>2} {'#' * curve[mv]}".rstrip())
-
-    needs_c = any("C" in pip for c in sd.cards for cost in c.spell_costs for pip in cost.pips)
-    shown = [col for col in COLORS if col in sd.colors] + (["C"] if needs_c else [])
-    sources = [
-        f"{col} {sum(n for c, n in pairs if (c.is_land or c.mdfc_land) and col in c.land_colors)}"
-        for col in shown
-    ]
-    print("  顏色來源（能產該色的地，含雙面地）：" + "  ".join(sources))
-    rocks = [f"{n}x {c.name}" for c, n in pairs if c.mana_source]
-    if rocks:
-        print("  非地法術力來源：" + "、".join(rocks))
+        print(f"    {label:>2} | {n:>2} {'#' * n}".rstrip())
+    print("  顏色來源（能產該色的地，含雙面地）：" + "  ".join(f"{x['color']} {x['count']}" for x in st["sources"]))
+    if st["rocks"]:
+        print("  非地法術力來源：" + "、".join(f"{x['count']}x {x['name']}" for x in st["rocks"]))
 
 
 def _resolve_needs(exprs: list[str], db: CardDB, sd: SimDeck) -> tuple[goldfish.Need, ...]:
     """把條件裡的卡名對到 Scryfall 正式名稱（雙面牌只打正面名稱也認得）。"""
-    known = {c.key for c in [*sd.cards, *sd.commander]}
-    needs = []
-    for expr in exprs:
-        need = goldfish.Need.parse(expr)
-        groups = []
-        for group in need.groups:
-            resolved = set()
-            for name in group:
-                key = norm(db.get(name)["name"]) if name in db else name
-                if key not in known:
-                    print(f"  注意：條件裡的「{name}」不在主牌裡，這組條件不會成立")
-                resolved.add(key)
-            groups.append(frozenset(resolved))
-        needs.append(goldfish.Need(need.label, tuple(groups)))
-    return tuple(needs)
+    needs, notes = goldfish.resolve_needs(exprs, lambda n: db.get(n)["name"] if n in db else None, sd)
+    for note in notes:
+        print(f"  注意：{note}")
+    return needs
 
 
 def _print_goldfish(results: list[goldfish.Result], labels: list[str], sd: SimDeck) -> None:
-    T = results[0].turns
+    rep = goldfish.report(results, labels, sd)
+    T = rep["turns"]
     turn_headers = ["", *[f"T{t}" for t in range(1, T + 1)]]
 
     print("\n【調度】")
-    rows = [[f"留 {size} 張", *[pct(r.rate(r.hand_sizes[size])) for r in results]] for size in (7, 6, 5)]
-    rows.append(["4 張以下", *[pct(r.rate(sum(v for k, v in r.hand_sizes.items() if k <= 4))) for r in results]])
-    print(render(["", *labels], rows))
-    opening: Counter[int] = Counter()
-    for r in results:
-        opening.update(r.opening_lands)
-    total = sum(opening.values())
+    print(render(["", *labels], [[m["label"], *map(pct, m["rates"])] for m in rep["mulligan"]]))
     print("\n起手 7 張的地數分布（調度前）")
-    print(render(["地數", *map(str, range(8))], [["比例", *[pct(opening[k] / total) for k in range(8)]]]))
+    print(render(["地數", *map(str, range(8))], [["比例", *map(pct, rep["opening_lands"])]]))
 
     print("\n【上地】第 t 回合時場上有 t 張地的機率")
-    print(render(turn_headers, [[lb, *[pct(r.rate(r.land_drop[t])) for t in range(1, T + 1)]]
-                                for r, lb in zip(results, labels)]))
+    print(render(turn_headers, [[lb, *map(pct, rates)] for rates, lb in zip(rep["land_drop"], labels)]))
     rows = []
-    if T >= goldfish.SCREW_TURN:
-        rows.append([f"卡地：第 {goldfish.SCREW_TURN} 回合地只有 2 張以下", *[pct(r.rate(r.screw)) for r in results]])
-    if T >= goldfish.FLOOD_TURN:
-        rows.append([f"爆地：第 {goldfish.FLOOD_TURN} 回合手上多 2 張以上用不到的地", *[pct(r.rate(r.flood)) for r in results]])
+    if rep["screw"]:
+        rows.append([f"卡地：第 {rep['screw']['turn']} 回合地只有 2 張以下", *map(pct, rep["screw"]["rates"])])
+    if rep["flood"]:
+        rows.append([f"爆地：第 {rep['flood']['turn']} 回合手上多 2 張以上用不到的地", *map(pct, rep["flood"]["rates"])])
     if rows:
         print()
         print(render(["", *labels], rows))
 
     print("\n【法術力使用】每回合用法術力值高的先放（貪婪法）")
-    for r, lb in zip(results, labels):
+    for m, lb in zip(rep["mana"], labels):
         print(f"（{lb}）")
         print(render(turn_headers, [
-            ["平均用掉法術力", *[f"{r.mana_spent[t] / r.games:.2f}" for t in range(1, T + 1)]],
-            ["有施放咒語", *[pct(r.rate(r.cast_any[t])) for t in range(1, T + 1)]],
-            ["法術力全用光", *[pct(r.rate(r.used_all[t])) for t in range(1, T + 1)]],
+            ["平均用掉法術力", *[f"{x:.2f}" for x in m["spent"]]],
+            ["有施放咒語", *map(pct, m["cast_any"])],
+            ["法術力全用光", *map(pct, m["used_all"])],
         ]))
-    upto = min(4, T)
-    print(f"前 {upto} 回合累計用掉的法術力：" + "　".join(
-        f"{lb} {sum(r.mana_spent[1:upto + 1]) / r.games:.2f}" for r, lb in zip(results, labels)))
+    upto = rep["spent_upto"]
+    print(f"前 {upto['turns']} 回合累計用掉的法術力：" + "　".join(
+        f"{lb} {v:.2f}" for v, lb in zip(upto["values"], labels)))
 
     print("\n【顏色到位率】地數夠的前提下，第 MV 回合只靠地能不能付出這張牌的顏色（低於 90% 標 !）")
-    cards = {c.name: c for c in [*sd.cards, *sd.commander]}
-    rows, perfect = [], 0
-    for name in sorted(results[0].color_ok, key=lambda n: (cards[n].mv, n)):
-        rates = []
-        for r in results:
-            ok, tries = r.color_ok[name]
-            rates.append(ok / tries if tries else None)
-        known = [x for x in rates if x is not None]
-        if known and min(known) >= 0.9995:
-            perfect += 1
-            continue
-        flag = "!" if known and min(known) < 0.9 else ""
-        c = cards[name]
-        rows.append([flag, name, c.mv, c.cost_text, *["-" if x is None else pct(x) for x in rates]])
+    colors = rep["colors"]
+    rows = [["!" if c["low"] else "", c["name"], c["mv"], c["cost"], *["-" if x is None else pct(x) for x in c["rates"]]]
+            for c in colors["rows"]]
     if rows:
         print(render(["", "卡名", "MV", "費用", *labels], rows, align="llrl" + "r" * len(labels)))
-    print(f"其餘 {perfect} 張牌顏色 100% 到位" if rows else f"全部 {perfect} 張牌顏色都 100% 到位")
+    print(f"其餘 {colors['perfect']} 張牌顏色 100% 到位" if rows else f"全部 {colors['perfect']} 張牌顏色都 100% 到位")
 
-    if results[0].need_seen:
+    if rep["needs"]:
         print("\n【湊齊條件】到第 t 回合為止（含起手）已經抓到的機率")
-        for need in results[0].need_seen:
-            print(f"條件：{need}")
-            print(render(turn_headers, [[lb, *[pct(r.rate(r.need_seen[need][t])) for t in range(1, T + 1)]]
-                                        for r, lb in zip(results, labels)]))
+        for need in rep["needs"]:
+            print(f"條件：{need['label']}")
+            print(render(turn_headers, [[lb, *map(pct, rates)] for rates, lb in zip(need["rates"], labels)]))
 
 
 def cmd_goldfish(args: argparse.Namespace) -> int:

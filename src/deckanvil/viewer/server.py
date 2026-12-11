@@ -26,7 +26,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from ..cards import forge_name
+from .. import goldfish
+from ..cards import forge_name, load_sim_deck
 from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index, index_cache_path
 from ..scryfall import API, CardDB, CardNotFound, norm
@@ -38,6 +39,7 @@ from ..pilot import settings as pilot_settings
 from . import caches, recorder, sysinfo
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, describe_cover
+from .deckgroups import DeckGroups, GroupProblem
 from .runs import list_runs, load_replay, read_run, replay_gzip, valid_run_id
 from .runs import _safe as safe_run_dir
 
@@ -111,10 +113,30 @@ class DeckText(BaseModel):
     text: str
 
 
+class GoldfishRequest(BaseModel):
+    text: str
+    games: int = Field(20000, ge=1000, le=100_000)
+    turns: int = Field(7, ge=1, le=12)
+    on: str = Field("both", pattern="^(play|draw|both)$")  # 先手／後手／兩者
+    keep_min: int = Field(2, ge=0, le=7)  # 7 張起手留下的地數範圍
+    keep_max: int = Field(5, ge=0, le=7)
+    needs: list[str] = Field(default_factory=list, max_length=8)  # 湊齊條件，例如「A|B + C」
+    seed: int | None = None
+
+
 class SaveDeck(BaseModel):
     text: str
     filename: str | None = None
     overwrite: bool = False
+    path: str | None = None  # 編輯現有的牌組：直接存回這個檔案（decks/xxx.txt），不看 filename／overwrite
+
+
+class DeckGroupsBody(BaseModel):
+    groups: list = Field(max_length=500)  # 內容由 deckgroups.normalize 檢查
+
+
+class DeckRef(BaseModel):
+    path: str = Field(min_length=1, max_length=300)
 
 
 class DeckCover(BaseModel):
@@ -319,6 +341,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             return None
 
     covers = DeckCovers(db, CoverOverrides(root / "data" / "deck-covers.json"))
+    groups = DeckGroups(root / "data" / "deck-groups.json")
+
+    def deck_files() -> set[str]:
+        d = root / DECK_DIR
+        return {f"{DECK_DIR}/{f.name}" for f in d.iterdir() if f.suffix.lower() in DECK_SUFFIXES} if d.is_dir() else set()
 
     def deck_path(rel: str) -> Path:
         p = (root / rel).resolve()
@@ -398,6 +425,36 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             **describe_cover(deck, db, covers.overrides),
         }
 
+    @app.post("/api/goldfish")
+    def run_goldfish(body: GoldfishRequest) -> dict:
+        """抽牌模擬（跟 deckanvil goldfish 同一套）：調度、上地、法術力使用、顏色到位率、湊齊條件。
+
+        純 Python 計算，2 萬局先後手各一次約幾秒；FastAPI 會放到執行緒裡跑，不會卡住其他請求太久。"""
+        deck = parse_deck_text(body.text, default_name="")
+        if not (deck.main or deck.commander):
+            raise HTTPException(400, "沒有讀到主牌，請貼上 Arena 格式的牌表（Deck 段落）")
+        if body.keep_min > body.keep_max:
+            raise HTTPException(400, "起手留地的範圍：最少不能比最多大")
+        if any(len(n) > 300 for n in body.needs):
+            raise HTTPException(400, "湊齊條件太長了")
+        try:
+            sd = load_sim_deck(deck, db)
+        except CardNotFound:
+            unknown = [e.name for e in deck.main + deck.commander if e.name not in db]
+            raise HTTPException(400, f"Scryfall 找不到：{'、'.join(unknown)}，先按「檢查」確認牌表") from None
+        except OSError as e:
+            raise HTTPException(502, f"連不上 Scryfall：{e}") from None
+        needs, notes = goldfish.resolve_needs(body.needs, lambda n: db.get(n)["name"] if n in db else None, sd)
+        sides = {"play": [True], "draw": [False], "both": [True, False]}[body.on]
+        labels = ["先手" if s else "後手" for s in sides]
+        started = time.perf_counter()
+        results = [goldfish.run(sd, goldfish.Config(games=body.games, turns=body.turns, on_play=s,
+                                                    keep7=(body.keep_min, body.keep_max), needs=needs,
+                                                    seed=body.seed))
+                   for s in sides]
+        return {"deck": goldfish.deck_stats(sd), "notes": notes, "keep": [body.keep_min, body.keep_max],
+                "seconds": round(time.perf_counter() - started, 2), **goldfish.report(results, labels, sd)}
+
     @app.put("/api/deck-covers")
     def set_deck_cover(body: DeckCover) -> dict:
         """手動指定代表牌（依牌組名稱記錄，回放頁用這副牌的結果也會換）；card 是 null 就改回自動挑選。"""
@@ -411,6 +468,10 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         deck = parse_deck_text(body.text, default_name="")
         if not deck.main:
             raise HTTPException(400, "牌表沒有主牌")
+        if body.path is not None:  # 編輯：存回原檔（副檔名照舊），檔案已經不在就不存，免得默默多出一副
+            path = deck_path(body.path)
+            write_atomic(path, body.text.replace("\r\n", "\n").strip() + "\n")
+            return {"path": body.path, "name": deck.name or path.stem}
         stem = _safe_filename(body.filename or deck.name or "deck").removesuffix(".txt")
         path = root / DECK_DIR / f"{stem}.txt"
         if path.exists() and not body.overwrite:
@@ -419,6 +480,31 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         text = body.text.replace("\r\n", "\n").strip() + "\n"
         path.write_text(text, encoding="utf-8")
         return {"path": f"{DECK_DIR}/{path.name}", "name": deck.name or stem}
+
+    @app.post("/api/decks/delete")
+    def delete_deck(body: DeckRef) -> dict:
+        """把牌表檔移到資源回收筒，順便從分組拿掉（代表牌依牌組名稱記錄，留著：同名的牌組重新存回來還會用）。"""
+        path = deck_path(body.path)
+        if problem := recycle_problem(path):
+            raise HTTPException(409, f"{problem}，刪掉就救不回來，請自己到檔案總管刪除")
+        try:
+            trash(path)
+        except OSError as e:
+            raise HTTPException(500, f"移到資源回收筒失敗：{e}") from None
+        groups.forget(body.path)
+        return {"deleted": body.path}
+
+    @app.get("/api/deck-groups")
+    def deck_groups() -> dict:
+        exists = deck_files()  # 在檔案總管刪掉、改名的牌組不列出來（下次存分組時就從檔案清掉）
+        return {"groups": [{**g, "decks": [d for d in g["decks"] if d in exists]} for g in groups.all()]}
+
+    @app.put("/api/deck-groups")
+    def save_deck_groups(body: DeckGroupsBody) -> dict:
+        try:
+            return {"groups": groups.save(body.groups)}
+        except GroupProblem as e:
+            raise HTTPException(400, str(e)) from None
 
     printed = {lang: PrintedDB(root / "data" / "cache" / f"cards-{lang}.json", lang) for lang in CARD_LANGS}
 
