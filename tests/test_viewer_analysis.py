@@ -78,3 +78,20 @@ def test_analysis_api_has_both_perspectives(tmp_path):
     assert [g["winner"] for g in b["games"]] == [1, 2]  # B 的視角：第 1 局 B 贏
     assert [g["opponent"] for g in b["games"]] == [A, A]
     assert all(k["replay"] for k in b["key_games"])
+
+
+def test_static_scripts_do_not_redeclare_globals():
+    # 頁面上的腳本共用全域：後載入的同名 function 會默默蓋掉前面的
+    # （analysis.js 曾經多了一個 pickDeck，對打頁的選牌視窗就點不動了）
+    import re
+
+    static = Path(__file__).parents[1] / "src" / "deckanvil" / "viewer" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    seen: dict[str, str] = {}
+    for name in re.findall(r'<script src="/static/([\w.-]+\.js)"', html):
+        text = (static / name).read_text(encoding="utf-8")
+        for m in re.finditer(r"^(?:async\s+)?function\s+(\w+)|^(?:const|let|var|class)\s+(\w+)", text, re.M):
+            ident = m.group(1) or m.group(2)
+            assert ident not in seen, f"{ident} 在 {seen[ident]} 和 {name} 都有宣告"
+            seen[ident] = name
+    assert "pickDeck" in seen and "showAnalysis" in seen

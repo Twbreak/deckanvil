@@ -377,7 +377,7 @@ function showAnalysis(run, hint, key) {
 // 「Blue Wall（deckanvil_b）」「Mono Red（座位 2）」→ 結果列表裡的名稱
 const stripLabel = (name) => (name || "").replace(/（[^（）]*）$/, "");
 
-function pickDeck(decks, prevSlug) {
+function anaPickDeck(decks, prevSlug) {
   const hint = Ana.hint;
   Ana.hint = null;
   if (hint) {
@@ -407,7 +407,7 @@ async function anaLoad(refresh = false) {
     await loadCardInfo(analysisCardNames(data)).catch(() => {}); // 卡名預覽用；讀不到就只是沒有預覽
     if (seq !== anaSeq) return;
     const prev = Ana.data?.run === run ? Ana.data.decks[Ana.deck]?.slug : null;
-    Ana.deck = pickDeck(data.decks, prev);
+    Ana.deck = anaPickDeck(data.decks, prev);
     Ana.data = data;
     renderAnalysis();
   } catch (e) {
