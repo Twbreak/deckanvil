@@ -443,7 +443,13 @@ async function loadRuns(selectId, view) {
     return;
   }
   // 依建立時間排序（資料夾名稱 replay-／forge- 開頭不同，照名稱排會把兩種分開）
+  const old = new Map(runs.map((r) => [r.id, r]));
   runs = data.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
+  for (const r of runs) {
+    // 清單只有摘要；已經讀過每一局、局數也沒變（不是錄製中）的結果直接沿用，不用重讀
+    const prev = old.get(r.id);
+    if (prev?.games && prev.games.length === r.game_count) r.games = prev.games;
+  }
   await loadCardInfo(runs.flatMap((r) => r.pairings.flatMap((p) => p.decks.map((d) => d.cover)))).catch(() => {});
   if (selectId && runs.some((r) => r.id === selectId)) return enterRun(selectId, null, false, view);
   if (runId && !runs.some((r) => r.id === runId)) {
@@ -757,7 +763,7 @@ function confirmDelete() {
         "li",
         {},
         el("span", { class: "rgc-name", text: r.pairings.map(pairingTitle).join("、") || r.id }),
-        el("span", { class: "muted small", text: [`${dayLabel(r.created)} ${timeLabel(r.created)}`.trim(), `${r.games.length} 局`, r.id].join("・") }),
+        el("span", { class: "muted small", text: [`${dayLabel(r.created)} ${timeLabel(r.created)}`.trim(), `${r.game_count} 局`, r.id].join("・") }),
       ),
     ),
   );
@@ -1003,8 +1009,22 @@ function clearReplay() {
   $("#detail").replaceChildren(el("p", { class: "muted small", text: "點一張牌看詳細資料。" }));
 }
 
+// 每一局的清單：/api/runs 只有摘要（大量對局累積多了，全部的局一起送會很慢），進結果時才讀這一個結果的
+function loadRunGames(run) {
+  if (run.games) return Promise.resolve(run);
+  run.loading ??= api(`/api/runs/${encodeURIComponent(run.id)}`)
+    .then((d) => {
+      run.games = d.games;
+      run.game_count = d.game_count;
+      run.pairings = d.pairings; // 錄製中的結果，局數可能比清單新；標頭的勝負要跟左邊的局對得上
+      return run;
+    })
+    .finally(() => delete run.loading);
+  return run.loading;
+}
+
 function gameInPairing(run, p, gameId) {
-  const g = run.games.find((x) => x.id === gameId);
+  const g = run.games?.find((x) => x.id === gameId);
   return !!g && (g.players || run.players || []).join("\n") === p.players.join("\n");
 }
 
@@ -1038,7 +1058,7 @@ function setRunView(view, { openFirst = true } = {}) {
 document.querySelectorAll("#run-view [data-view]").forEach((b) => b.addEventListener("click", () => setRunView(b.dataset.view)));
 
 // idx：從結果列表點的是第幾組對戰；openFirst：回放畫面沒有在看這組的局就開第一局；view：沒給就用上次看的畫面
-function enterRun(id, idx = null, openFirst = false, view = runView) {
+async function enterRun(id, idx = null, openFirst = false, view = runView) {
   const run = runs.find((r) => r.id === id);
   if (!run) return;
   const same = runId === id;
@@ -1049,6 +1069,13 @@ function enterRun(id, idx = null, openFirst = false, view = runView) {
   store("deckanvil.run", id);
   hidePreview();
   replayTab.classList.remove("browsing");
+  renderRun();
+  try {
+    await loadRunGames(run);
+  } catch {
+    return; // renderRun 已經在局的清單顯示讀不到
+  }
+  if (runId !== id || browsing()) return; // 讀的時候已經換到別的結果或回到列表
   renderRun();
   setRunView(view, { openFirst });
   const p = run.pairings[pairingIdx];
@@ -1116,6 +1143,14 @@ function renderRun() {
   }
   if (run.approximate) sum.append(el("div", { class: "warn", text: "文字 log：盤面為近似重建" }));
   const list = $("#game-list");
+  if (!run.games) {
+    list.replaceChildren(el("li", { class: "muted small", text: "讀取中…" }));
+    loadRunGames(run).then(
+      () => runId === run.id && renderRun(),
+      (e) => runId === run.id && list.replaceChildren(el("li", { class: "empty", text: "讀不到這個結果的對局：" + e.message })),
+    );
+    return;
+  }
   const multi = run.pairings.length > 1; // 只有一組對戰時，上面的標頭已經寫了雙方牌組
   let lastPlayers = "";
   list.replaceChildren(
@@ -1160,7 +1195,11 @@ async function openGame(runId, gameId) {
   stop();
   const seq = ++openSeq;
   const run = runs.find((r) => r.id === runId);
-  current = { run: runId, game: gameId, number: (run?.games.findIndex((g) => g.id === gameId) ?? -1) + 1 };
+  if (run && !run.games) {
+    await loadRunGames(run).catch(() => {});
+    if (seq !== openSeq) return;
+  }
+  current = { run: runId, game: gameId, number: (run?.games?.findIndex((g) => g.id === gameId) ?? -1) + 1 };
   // 開的局屬於另一組對戰時（例如從分析畫面跳過來、在列表點別組的局），標頭跟著換成那一組
   const pi = run ? run.pairings.findIndex((p) => gameInPairing(run, p, gameId)) : -1;
   if (pi >= 0 && pi !== pairingIdx) {
@@ -2491,7 +2530,7 @@ $("#battle-analysis").addEventListener("click", () => showBattleRun("analysis"))
 $("#battle-view").addEventListener("click", async () => {
   await showBattleRun("replay");
   const run = runs.find((r) => r.id === lastRun);
-  if (run?.games.length) openGame(run.id, run.games[0].id);
+  if (run?.games?.length) openGame(run.id, run.games[0].id);
 });
 
 // ------------------------------------------------------------------ 設定 → LLM 駕駛

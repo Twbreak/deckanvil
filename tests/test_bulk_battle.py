@@ -13,7 +13,7 @@ from deckanvil.replaylog import ensure_text_log, game_files, replay_ids, write_t
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer import recorder, sysinfo
 from deckanvil.viewer.recorder import record_games, recorder_command, split_games
-from deckanvil.viewer.runs import list_runs
+from deckanvil.viewer.runs import read_run
 
 from test_viewer_server import _replay, client, project  # noqa: F401 — pytest fixture
 
@@ -41,7 +41,7 @@ def test_game_1000_sorts_after_game_999(tmp_path: Path):
     ensure_text_log(run)
     assert replay_ids(run) == ["game-000", "game-100", "game-999", "game-1000", "game-1001"]
     # 沒有 run.json（錄到一半中斷）時，結果列表也照局號排
-    assert [g["id"] for g in list_runs(tmp_path)[0]["games"]][-3:] == ["game-999", "game-1000", "game-1001"]
+    assert [g["id"] for g in read_run(tmp_path, "replay-x")["games"]][-3:] == ["game-999", "game-1000", "game-1001"]
 
 
 def test_incremental_text_log_matches_full_conversion(tmp_path: Path):

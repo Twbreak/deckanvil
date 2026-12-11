@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -38,7 +38,7 @@ from ..pilot import settings as pilot_settings
 from . import caches, recorder, sysinfo
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, describe_cover
-from .runs import list_runs, load_replay, valid_run_id
+from .runs import list_runs, load_replay, read_run, replay_gzip, valid_run_id
 from .runs import _safe as safe_run_dir
 
 STATIC = Path(__file__).parent / "static"
@@ -570,13 +570,25 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(400, f"不能這樣清除：{kind}（{scope}）")
         return {"removed": removed, **cache_report()}
 
+    def with_covers(run: dict) -> dict:
+        for p in run["pairings"]:  # 牌表路徑換成代表牌和顏色，網頁不需要知道檔案在哪
+            p["decks"] = [covers.get(path) for path in p.pop("deck_paths")]
+        return run
+
     @app.get("/api/runs")
-    def runs() -> list[dict]:
-        out = list_runs(results, user_dir=env.user_dir)
-        for run in out:  # 牌表路徑換成代表牌和顏色，網頁不需要知道檔案在哪
-            for p in run["pairings"]:
-                p["decks"] = [covers.get(path) for path in p.pop("deck_paths")]
-        return out
+    def runs() -> JSONResponse:
+        """所有結果的摘要（不含每一局）；每一局的清單在 /api/runs/{run}。
+
+        直接回 JSONResponse：資料本來就是 JSON 型別，不用再過一次 FastAPI 的 jsonable_encoder。"""
+        return JSONResponse([with_covers(r) for r in list_runs(results, user_dir=env.user_dir)])
+
+    @app.get("/api/runs/{run}")
+    def run_detail(run: str) -> JSONResponse:
+        """一個結果的完整資料：摘要加上每一局（games）。"""
+        try:
+            return JSONResponse(with_covers(read_run(results, run, user_dir=env.user_dir)))
+        except FileNotFoundError:
+            raise HTTPException(404, "找不到這個結果") from None
 
     @app.get("/api/export/{run}")
     def export(run: str, game: list[str] | None = Query(None)) -> Response:
@@ -689,9 +701,14 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return {"deleted": deleted, "skipped": skipped}
 
     @app.get("/api/replay/{run}/{game}")
-    def replay(run: str, game: str) -> dict:
+    def replay(run: str, game: str, request: Request) -> Response:
         try:
-            return load_replay(results, run, game, type_of=type_of)
+            gz = replay_gzip(results, run, game)
+            if gz is not None and "gzip" in request.headers.get("accept-encoding", ""):
+                # 錄製器的 gz 原封不動送出去，瀏覽器自己解壓（每個瀏覽器都送 Accept-Encoding: gzip）
+                return Response(gz.read_bytes(), media_type="application/json",
+                                headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+            return JSONResponse(load_replay(results, run, game, type_of=type_of))
         except FileNotFoundError:
             raise HTTPException(404, "找不到這一局") from None
 
@@ -1004,6 +1021,14 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
     else:
         allowed = list(dict.fromkeys([*LOCAL_HOSTS, f"[{host}]" if ":" in host else host]))
     app = create_app(root, env, allowed_hosts=allowed)
+
+    def warm_runs() -> None:  # 第一次列結果要把每個 run.json 讀一遍（結果多時要一兩秒），開網頁前先在背景讀好
+        try:
+            list_runs(root / "results", user_dir=env.user_dir)
+        except Exception:  # noqa: BLE001 — 只是預先讀，失敗了打開結果頁時會再讀一次
+            pass
+
+    threading.Thread(target=warm_runs, daemon=True).start()
     url = f"http://{host}:{port}/"
     print(f"DeckAnvil viewer：{url}（Ctrl+C 結束）")
     if open_browser:

@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from .deck import Deck, parse_deck
-from .viewer.runs import _safe, list_runs, load_decisions, load_replay, run_deck_paths
+from .viewer.runs import _safe, load_decisions, load_replay, read_run, run_deck_paths
 
 SKIP_KINDS = {"PHASE", "MANA"}
 SIDE = ["我方", "對手"]
@@ -177,9 +177,7 @@ def export_markdown(results: Path, run_id: str, games: list[str] | None = None,
                     max_games: int = DEFAULT_MAX_GAMES, type_of=lambda name: None) -> tuple[str, str]:
     """回傳 (檔名, Markdown 內容)。找不到結果時丟 FileNotFoundError。"""
     run_dir = _safe(results, run_id)
-    run = next((r for r in list_runs(results) if r["id"] == run_id), None)
-    if run is None:
-        raise FileNotFoundError(run_id)
+    run = read_run(results, run_id)
     meta = {}
     if (run_dir / "run.json").exists():
         meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))

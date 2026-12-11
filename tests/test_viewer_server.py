@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from deckanvil.forge import ForgeEnv
 from deckanvil.scryfall import CardDB, CardNotFound
 from deckanvil.viewer.recorder import parse_progress, recorder_command
-from deckanvil.viewer.runs import list_runs, load_replay
+from deckanvil.viewer.runs import list_runs, load_replay, read_run
 from deckanvil.viewer.server import create_app
 
 from test_viewer_textlog import LOG
@@ -85,7 +85,9 @@ def client(project: Path, monkeypatch) -> TestClient:
 def test_list_runs_and_load(project: Path):
     runs = list_runs(project / "results")
     assert [r["id"] for r in runs] == ["replay-20261210-120000", "forge-20261210-110000"]
-    rec, log = runs
+    assert all("games" not in r for r in runs)  # 清單只有摘要，每一局用 read_run 拿
+    assert [r["game_count"] for r in runs] == [1, 2]
+    rec, log = (read_run(project / "results", r["id"]) for r in runs)
     assert rec["kind"] == "replay" and rec["games"] == [{"id": "game-000", "winner": 0, "turns": 1, "steps": 1}]
     assert log["kind"] == "forge-log" and [g["id"] for g in log["games"]] == ["a__vs__b__000.0", "a__vs__b__000.1"]
     assert load_replay(project / "results", rec["id"], "game-000")["source"] == "forge-events"
@@ -491,3 +493,71 @@ def test_import_corrupted_entry_leaves_nothing_behind(client: TestClient, projec
     r = _import(client, data).json()
     assert r["imported"] == [] and r["skipped"][0]["id"] == "replay-bad" and "讀不出來" in r["skipped"][0]["reason"]
     assert sorted(p.name for p in (project / "results").iterdir()) == sorted([REC, LOG_RUN])
+
+
+# ------------------------------------------------------------------ 結果清單：摘要＋快取、單一結果、gz 直送
+
+
+def test_run_list_cache_follows_run_json_and_deletes(project: Path):
+    results = project / "results"
+    rec = results / "replay-20261210-120000"
+    assert {r["id"]: r["game_count"] for r in list_runs(results)}["replay-20261210-120000"] == 1
+    # 錄製中 run.json 會一直更新：清單要讀到新的局數（不能一直用快取）
+    meta = json.loads((rec / "run.json").read_text(encoding="utf-8"))
+    meta["games"].append({"index": 1, "file": "game-001.json.gz", "winner": 1, "turns": 2, "ms": 10, "steps": 3})
+    (rec / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    [summary] = [r for r in list_runs(results) if r["id"] == rec.name]
+    assert summary["game_count"] == 2 and summary["pairings"][0]["losses"] == 1
+    assert [g["id"] for g in read_run(results, rec.name)["games"]] == ["game-000", "game-001"]
+    # 改了清單拿到的資料，不能改到快取
+    summary["pairings"][0]["deck_paths"].append("x")
+    summary["players"] = ["改掉"]
+    again = next(r for r in list_runs(results) if r["id"] == rec.name)
+    assert again["players"] == ["A", "B"] and len(again["pairings"][0]["deck_paths"]) == 2
+    # 刪掉的結果從清單和快取消失
+    shutil.rmtree(rec)
+    assert [r["id"] for r in list_runs(results)] == ["forge-20261210-110000"]
+    with pytest.raises(FileNotFoundError):
+        read_run(results, rec.name)
+
+
+def test_run_list_cache_follows_new_log_files(project: Path):
+    results = project / "results"
+    logs = results / "forge-20261210-110000" / "logs"
+    assert next(r for r in list_runs(results) if r["kind"] == "forge-log")["game_count"] == 2
+    (logs / "a__vs__b__001.log").write_text(LOG, encoding="utf-8")
+    assert next(r for r in list_runs(results) if r["kind"] == "forge-log")["game_count"] == 4
+
+
+def test_api_runs_summary_and_detail(client: TestClient):
+    runs = client.get("/api/runs").json()
+    assert [r["game_count"] for r in runs] == [1, 2] and all("games" not in r for r in runs)
+    assert client.get("/api/runs").json() == runs  # 第二次走快取，代表牌（decks）還在
+    assert all("decks" in p and "deck_paths" not in p for r in runs for p in r["pairings"])
+    detail = client.get("/api/runs/forge-20261210-110000").json()
+    assert [g["id"] for g in detail["games"]] == ["a__vs__b__000.0", "a__vs__b__000.1"]
+    assert detail["pairings"][0]["decks"] and detail["game_count"] == 2
+    for bad in ("nope", "..", "replay-20261210-120000."):
+        assert client.get(f"/api/runs/{bad}").status_code == 404
+
+
+def test_api_replay_sends_recorded_gzip_as_is(client: TestClient, project: Path):
+    url = "/api/replay/replay-20261210-120000/game-000"
+    gz = (project / "results" / "replay-20261210-120000" / "games" / "game-000.json.gz").read_bytes()
+    r = client.get(url)
+    assert r.status_code == 200 and r.headers["content-encoding"] == "gzip"
+    assert r.json() == _replay() and int(r.headers["content-length"]) == len(gz)
+    # 不收 gzip 的客戶端拿到一般的 JSON
+    plain = client.get(url, headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers and plain.json() == _replay()
+    assert client.get("/api/replay/replay-20261210-120000/game-999").status_code == 404
+
+
+def test_api_replay_merges_decisions_instead_of_raw_gzip(client: TestClient, project: Path):
+    rec = project / "results" / "replay-20261210-120000"
+    (rec / "decisions.jsonl").write_text(json.dumps(
+        {"game": 0, "seat": 0, "log_index": 0, "kind": "main", "choice": "Mountain", "reason": "上地",
+         "status": "ok"}, ensure_ascii=False) + "\n", encoding="utf-8")
+    r = client.get("/api/replay/replay-20261210-120000/game-000")
+    assert "content-encoding" not in r.headers
+    assert [d["choice"] for d in r.json()["decisions"]] == ["Mountain"]

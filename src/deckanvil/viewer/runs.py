@@ -12,6 +12,7 @@ import gzip
 import json
 import os
 import re
+import threading
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
@@ -112,8 +113,161 @@ def _pairing(players: list, games: list[dict], deck_paths: list[Path | None]) ->
             "draws": sum(g["winner"] not in (0, 1) for g in games), "deck_paths": deck_paths}
 
 
+def _game_id(file: str) -> str:
+    """run.json 的 file（game-XXX.json.gz）→ 局 id。不用 Path：1000 局的結果一次要算 1000 個，Path 太慢。"""
+    return file.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".json.gz")
+
+
+def _read_replay_run(d: Path) -> dict:
+    summary = _read_json(d / "summary.json") or {}
+    meta = _read_json(d / "run.json") or {}
+    games = [{"id": _game_id(g["file"]), "winner": g["winner"], "turns": g["turns"], "steps": g["steps"]}
+             for g in meta.get("games", [])]
+    if not games:  # 沒有 run.json（例如被中斷）就直接看檔案
+        games = [{"id": f.name.removesuffix(".json.gz"), "winner": None, "turns": None, "steps": None}
+                 for f in game_files(d)]
+    pilots = meta.get("pilots") or {}
+    players = [meta.get("deck"), meta.get("opponent")]
+    return {"id": d.name, "kind": "replay", "approximate": False, "created": _created(d, meta, summary),
+            "players": players,
+            "pilots": [pilots.get("0", "Forge AI"), pilots.get("1", "Forge AI")],
+            "cancelled": bool(meta.get("cancelled")),
+            "matchups": summary.get("matchups", []), "games": games,
+            "pairings": [_pairing(players, games, run_deck_paths(d, meta))]}
+
+
+def _read_log_run(d: Path, user_dir: Path | None) -> dict:
+    summary = _read_json(d / "summary.json") or {}
+    games = []
+    players: list[str] = []
+    groups: dict[tuple, dict] = {}  # (我方, 對手) → 這組對戰的局和牌表
+    search = [p for p in (d / "decks", user_dir) if p]
+    for log in sorted((d / "logs").glob("*.log")):
+        for g in log_games(log):
+            names = [_strip_ai(p) for p in g.players]
+            players = players or names
+            game = {"id": f"{log.stem}.{g.index}", "winner": g.winner, "turns": None,
+                    "steps": len(g.lines), "players": names}
+            games.append(game)
+            group = groups.get(tuple(names))
+            if group is None:
+                group = groups[tuple(names)] = {"games": [], "decks": _log_deck_paths(log, search)}
+            group["games"].append(game)
+    return {"id": d.name, "kind": "forge-log", "approximate": True, "created": _created(d, summary),
+            "players": players, "matchups": summary.get("matchups", []), "games": games,
+            "pairings": [_pairing(list(k), v["games"], v["decks"]) for k, v in groups.items()]}
+
+
+def _stat(p: Path) -> tuple[int, int] | None:
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _entries(d: Path) -> dict[str, os.DirEntry]:
+    """資料夾裡的項目。用 scandir：Windows 列目錄時就帶回修改時間和大小，之後 entry.stat() 不用再問檔案系統，
+    比每個檔案各 stat 一次快很多（結果一多，清單的時間幾乎都花在 stat 上）。"""
+    try:
+        with os.scandir(d) as it:
+            return {e.name: e for e in it}
+    except OSError:
+        return {}
+
+
+def _estat(e: os.DirEntry | None) -> tuple[int, int] | None:
+    if e is None:
+        return None
+    try:
+        st = e.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _is_dir(e: os.DirEntry | None) -> bool:
+    try:
+        return e is not None and e.is_dir()
+    except OSError:
+        return False
+
+
+def _kind(entries: dict[str, os.DirEntry]) -> str | None:
+    if _is_dir(entries.get("games")):
+        return "replay"
+    if _is_dir(entries.get("logs")):
+        return "forge-log"
+    return None
+
+
+def _signature(d: Path, kind: str, entries: dict[str, os.DirEntry], shared: tuple) -> tuple:
+    """結果資料夾「有沒有變」的指紋：裡面讀到的檔案只要有一個變了，指紋就不一樣。
+
+    錄製中 run.json 每 2 秒更新一次，指紋跟著變，清單就會讀到最新的局數。
+    shared 是每個結果都一樣的部分：專案 decks/（舊結果的牌表可能是從那裡找到的）、
+    forge-user 的牌組資料夾（forge-sim 找 .dck）和 user_dir 本身。"""
+    if kind == "replay":
+        return (kind, _estat(entries.get("run.json")), _estat(entries.get("summary.json")),
+                _estat(entries.get("games")), shared[0])
+    logs = tuple(sorted((name, _estat(e)) for name, e in _entries(d / "logs").items() if name.endswith(".log")))
+    return (kind, logs, _estat(entries.get("summary.json")), _estat(entries.get("decks")), *shared)
+
+
+def _shared(results: Path, user_dir: Path | None) -> tuple:
+    user_decks = _stat(user_dir / "decks" / "constructed") if user_dir else None
+    return (_stat(results.parent / "decks"), user_decks, str(user_dir))
+
+
+# 結果資料夾 → (指紋, 讀好的完整資料)。清單每次只比對指紋，沒變就不重讀 run.json／log：
+# 大量對局累積多了以後（例如 200 個 1000 局的結果），每次打開結果頁都重讀全部要好幾秒
+_cache: dict[str, tuple[tuple, dict]] = {}
+_cache_lock = threading.Lock()
+
+
+def _key(d: Path) -> str:
+    return os.path.normcase(os.path.abspath(d))  # 不用 resolve()：每個結果都要算，resolve 在 Windows 要開檔
+
+
+def _run_record(d: Path, user_dir: Path | None = None, shared: tuple | None = None) -> dict | None:
+    """一個結果資料夾的完整資料（含每一局），沒變就用快取。不是結果資料夾回傳 None。
+
+    回傳的是快取裡的那一份，呼叫的人不能改它（要改請用 _summary／_detail 複製出來的）。"""
+    entries = _entries(d)
+    kind = _kind(entries)
+    if kind is None:
+        return None
+    key = _key(d)
+    sig = _signature(d, kind, entries, shared if shared is not None else _shared(d.parent, user_dir))
+    with _cache_lock:
+        hit = _cache.get(key)
+    if hit and hit[0] == sig:
+        return hit[1]
+    record = _read_replay_run(d) if kind == "replay" else _read_log_run(d, user_dir)
+    with _cache_lock:
+        _cache[key] = (sig, record)
+    return record
+
+
+def _copy_pairings(record: dict) -> list[dict]:
+    return [dict(p, deck_paths=list(p["deck_paths"])) for p in record["pairings"]]
+
+
+def _summary(record: dict) -> dict:
+    """清單用的摘要：不含每一局（games）和 summary.json 的對局表，多一個 game_count。"""
+    out = {k: v for k, v in record.items() if k not in ("games", "matchups", "pairings")}
+    out["game_count"] = len(record["games"])
+    out["pairings"] = _copy_pairings(record)
+    return out
+
+
+def _detail(record: dict) -> dict:
+    return dict(record, game_count=len(record["games"]), pairings=_copy_pairings(record),
+                games=list(record["games"]))
+
+
 def list_runs(results: Path, user_dir: Path | None = None) -> list[dict]:
-    """每個結果資料夾一筆，新的在前。
+    """每個結果資料夾一筆摘要，新的在前；每一局的清單用 read_run 拿。
 
     pairings：結果裡的每一組對戰（forge-sim 一批可以有好幾組），deck_paths 是雙方牌表檔案（可能是 None），
     網頁用來挑代表牌。user_dir 是 forge-user，舊的 forge-sim 結果沒有留 .dck 副本時去那裡找。
@@ -121,45 +275,28 @@ def list_runs(results: Path, user_dir: Path | None = None) -> list[dict]:
     runs = []
     if not results.is_dir():
         return runs
-    for d in sorted((p for p in results.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True):
-        summary = _read_json(d / "summary.json") or {}
-        if (d / "games").is_dir():
-            meta = _read_json(d / "run.json") or {}
-            games = []
-            for g in meta.get("games", []):
-                games.append({"id": Path(g["file"]).name.removesuffix(".json.gz"), "winner": g["winner"],
-                              "turns": g["turns"], "steps": g["steps"]})
-            if not games:  # 沒有 run.json（例如被中斷）就直接看檔案
-                games = [{"id": f.name.removesuffix(".json.gz"), "winner": None, "turns": None, "steps": None}
-                         for f in game_files(d)]
-            pilots = meta.get("pilots") or {}
-            players = [meta.get("deck"), meta.get("opponent")]
-            runs.append({"id": d.name, "kind": "replay", "approximate": False, "created": _created(d, meta, summary),
-                         "players": players,
-                         "pilots": [pilots.get("0", "Forge AI"), pilots.get("1", "Forge AI")],
-                         "cancelled": bool(meta.get("cancelled")),
-                         "matchups": summary.get("matchups", []), "games": games,
-                         "pairings": [_pairing(players, games, run_deck_paths(d, meta))]})
-        elif (d / "logs").is_dir():
-            games = []
-            players: list[str] = []
-            groups: dict[tuple, dict] = {}  # (我方, 對手) → 這組對戰的局和牌表
-            search = [p for p in (d / "decks", user_dir) if p]
-            for log in sorted((d / "logs").glob("*.log")):
-                for g in log_games(log):
-                    names = [_strip_ai(p) for p in g.players]
-                    players = players or names
-                    game = {"id": f"{log.stem}.{g.index}", "winner": g.winner, "turns": None,
-                            "steps": len(g.lines), "players": names}
-                    games.append(game)
-                    group = groups.get(tuple(names))
-                    if group is None:
-                        group = groups[tuple(names)] = {"games": [], "decks": _log_deck_paths(log, search)}
-                    group["games"].append(game)
-            runs.append({"id": d.name, "kind": "forge-log", "approximate": True, "created": _created(d, summary),
-                         "players": players, "matchups": summary.get("matchups", []), "games": games,
-                         "pairings": [_pairing(list(k), v["games"], v["decks"]) for k, v in groups.items()]})
+    seen = set()
+    shared = _shared(results, user_dir)
+    dirs = sorted((e.name for e in _entries(results).values() if _is_dir(e)), reverse=True)
+    for name in dirs:
+        d = results / name
+        record = _run_record(d, user_dir, shared)
+        if record is not None:
+            seen.add(_key(d))
+            runs.append(_summary(record))
+    parent = _key(results)
+    with _cache_lock:  # 刪掉的結果不要一直留在快取裡
+        for key in [k for k in _cache if os.path.dirname(k) == parent and k not in seen]:
+            del _cache[key]
     return runs
+
+
+def read_run(results: Path, run: str, user_dir: Path | None = None) -> dict:
+    """一個結果的完整資料（摘要＋每一局 games＋summary.json 的 matchups）。找不到丟 FileNotFoundError。"""
+    record = _run_record(_safe(results, run), user_dir)
+    if record is None:
+        raise FileNotFoundError(run)
+    return _detail(record)
 
 
 def valid_run_id(run: str) -> bool:
@@ -200,6 +337,20 @@ def load_replay(results: Path, run: str, game: str, type_of=lambda name: None) -
         if i < len(games):
             return replay_from_text(games[i], type_of=type_of)
     raise FileNotFoundError(game)
+
+
+def replay_gzip(results: Path, run: str, game: str) -> Path | None:
+    """錄製器的回放檔（game-XXX.json.gz），沒有 LLM 決策要合併進去時回傳路徑，否則 None。
+
+    gz 裡就是網頁要的 JSON，可以原封不動送出去（Content-Encoding: gzip）：一局解開約 800 KB，
+    在伺服器解壓、解析、再編碼一次要幾十毫秒，原封不動送只要讀檔。"""
+    d = _safe(results, run)
+    if not _GAME_ID.match(game):
+        raise FileNotFoundError(game)
+    gz = d / "games" / f"{game}.json.gz"
+    if gz.is_file() and not (d / "decisions.jsonl").exists():
+        return gz
+    return None
 
 
 def load_decisions(run_dir: Path, game: int) -> list[dict]:
