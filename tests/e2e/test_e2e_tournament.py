@@ -37,20 +37,43 @@ def add_deck(page: Page, filename: str) -> None:
     expect(dialog).to_be_hidden()
 
 
-def row(page: Page, deck: str):
-    return page.locator(f'#tn-entries tr[data-deck="{deck}"]')
+def pool_row(page: Page, deck: str):
+    return page.locator(f'#tn-pool tr[data-deck="{deck}"]')
 
 
-def set_count(page: Page, deck: str, n: int) -> None:
-    row(page, deck).locator('input[type="number"]').fill(str(n))
+def player(page: Page, k: int):
+    return page.locator(f'#tn-lineup tr[data-player="{k}"]')
 
 
-def setup(page: Page, red: int, blue: int) -> None:
+def deck_select(page: Page, k: int):
+    return player(page, k).locator("select").first
+
+
+def ai_select(page: Page, k: int):
+    return player(page, k).locator("select").nth(1)
+
+
+def lineup_values(page: Page, which: int = 0) -> list[str]:
+    return [r.locator("select").nth(which).input_value() for r in page.locator("#tn-lineup tr").all()]
+
+
+def make_ai(site: Site, *names: str) -> None:
+    """假的 Forge 人格檔（res/ai/*.ai），人格選單照這些列。"""
+    d = site.root / "no-forge" / "res" / "ai"
+    d.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        (d / f"{n}.ai").write_text("PLAY_AGGRO=false\n", encoding="utf-8")
+
+
+def setup(page: Page, lineup: list[str]) -> None:
+    """牌組池放紅、藍，參賽者照 lineup（檔名，第一個是我）。"""
     open_tournament(page)
     add_deck(page, "red.txt")
     add_deck(page, "blue.txt")
-    set_count(page, "decks/red.txt", red)
-    set_count(page, "decks/blue.txt", blue)
+    page.fill("#tn-count", str(len(lineup)))
+    expect(page.locator("#tn-lineup tr")).to_have_count(len(lineup))
+    for k, d in enumerate(lineup):
+        deck_select(page, k).select_option(f"decks/{d}.txt")
 
 
 def expect_structure(page: Page, rounds: str, cut: str) -> None:
@@ -58,56 +81,129 @@ def expect_structure(page: Page, rounds: str, cut: str) -> None:
     expect(page.locator("#tn-cut")).to_have_value(cut)
 
 
-@feature("tournament.entries")
-def test_entries_are_picked_counted_and_remembered(page: Page):
+@feature("tournament.pool")
+def test_pool_is_picked_used_and_remembered(page: Page):
     open_tournament(page)
-    expect(page.locator("#tn-entries")).to_contain_text("還沒有參賽牌組")
+    expect(page.locator("#tn-pool")).to_contain_text("牌組池是空的")
+    expect(page.locator("#tn-structure")).to_have_text("先按「＋ 加入牌組」挑牌組池。")
     expect(page.locator("#tn-start")).to_be_disabled()
+    expect(page.locator("#tn-random-decks")).to_be_disabled()
     add_deck(page, "red.txt")
-    expect(row(page, "decks/red.txt")).to_contain_text("Test Red")
-    expect(row(page, "decks/red.txt").locator('input[type="radio"]')).to_be_checked()  # 第一副自動是「我」
+    expect(pool_row(page, "decks/red.txt")).to_contain_text("Test Red")
+    expect(pool_row(page, "decks/red.txt")).to_contain_text("8 人")  # 還沒選牌組的人先用剛加入的這副
+    expect(page.locator("#tn-start")).to_be_enabled()
     page.click("#tn-add")
     dialog = page.locator("#deck-picker")
+    expect(dialog.locator("#dp-title")).to_have_text("加入牌組池")
     expect(dialog.locator(".dk", has_text="Tiny")).to_have_class(re.compile(r"\bblocked\b"))  # 張數不合法
     expect(dialog.locator(".dk", has_text="red.txt")).to_contain_text("已經加入")
     dialog.locator(".dk", has_text="blue.txt").click()
     expect(dialog).to_be_hidden()
-    set_count(page, "decks/red.txt", 3)
-    set_count(page, "decks/blue.txt", 4)
-    expect(page.locator("#tn-players")).to_have_text("共 7 人")
-    row(page, "decks/blue.txt").locator('input[type="radio"]').check()
+    expect(pool_row(page, "decks/blue.txt")).to_contain_text("0 人")
+    deck_select(page, 2).select_option("decks/blue.txt")
+    expect(pool_row(page, "decks/red.txt")).to_contain_text("7 人")
+    expect(pool_row(page, "decks/blue.txt")).to_contain_text("1 人")
 
     page.reload()
     open_tournament(page)
-    expect(page.locator("#tn-entries tr[data-deck]")).to_have_count(2)
-    expect(row(page, "decks/red.txt").locator('input[type="number"]')).to_have_value("3")
-    expect(row(page, "decks/blue.txt").locator('input[type="radio"]')).to_be_checked()
-    row(page, "decks/blue.txt").get_by_role("button", name="移除 Test Blue").click()
-    expect(page.locator("#tn-entries tr[data-deck]")).to_have_count(1)
-    expect(row(page, "decks/red.txt").locator('input[type="radio"]')).to_be_checked()  # 「我」移到剩下的那副
-    expect(page.locator("#tn-players")).to_have_text("共 3 人")
+    expect(page.locator("#tn-pool tr[data-deck]")).to_have_count(2)
+    expect(deck_select(page, 2)).to_have_value("decks/blue.txt")
+    pool_row(page, "decks/blue.txt").get_by_role("button", name="移除 Test Blue").click()
+    expect(page.locator("#tn-pool tr[data-deck]")).to_have_count(1)
+    expect(deck_select(page, 2)).to_have_value("")  # 用它的人變成還沒選
+    expect(deck_select(page, 2)).to_have_class(re.compile(r"\bmissing\b"))
+    expect(page.locator("#tn-structure")).to_have_text("還有 1 個人沒選牌組")
+    expect(page.locator("#tn-start")).to_be_disabled()
+    deck_select(page, 2).select_option("decks/red.txt")
+    expect(page.locator("#tn-start")).to_be_enabled()
+
+
+@feature("tournament.entries")
+def test_lineup_rows_follow_the_count_and_old_settings_move_over(page: Page):
+    open_tournament(page)
+    add_deck(page, "red.txt")
+    add_deck(page, "blue.txt")
+    rows = page.locator("#tn-lineup tr")
+    expect(rows).to_have_count(8)
+    expect(player(page, 0)).to_contain_text("我")
+    expect(player(page, 1)).to_contain_text("玩家 2")
+    expect(deck_select(page, 0).locator("option")).to_have_text(["Test Red", "Test Blue"])  # 只能從牌組池選
+    page.fill("#tn-count", "12")
+    expect(rows).to_have_count(12)
+    assert set(lineup_values(page)) <= {"decks/red.txt", "decks/blue.txt"}  # 新的人從牌組池隨機給
+    assert lineup_values(page, 1) == ["Default"] * 12
+    deck_select(page, 0).select_option("decks/blue.txt")
+    page.fill("#tn-count", "6")
+    expect(rows).to_have_count(6)
+    expect(deck_select(page, 0)).to_have_value("decks/blue.txt")  # 從最後面刪，我還在
+    page.reload()
+    open_tournament(page)
+    expect(page.locator("#tn-count")).to_have_value("6")
+    expect(rows).to_have_count(6)
+
+    # 舊版的設定（每副牌組設人數、我用哪一副）搬過來：我用的那副排第一
+    page.evaluate("""() => {
+      localStorage.removeItem('deckanvil.tourney.pool');
+      localStorage.removeItem('deckanvil.tourney.lineup');
+      localStorage.setItem('deckanvil.tourney.entries', JSON.stringify([{deck: 'decks/red.txt', count: 3}, {deck: 'decks/blue.txt', count: 2}]));
+      localStorage.setItem('deckanvil.tourney.me', 'decks/blue.txt');
+    }""")
+    page.reload()
+    open_tournament(page)
+    expect(page.locator("#tn-pool tr[data-deck]")).to_have_count(2)
+    expect(rows).to_have_count(5)
+    assert lineup_values(page) == ["decks/blue.txt", "decks/red.txt", "decks/red.txt", "decks/red.txt", "decks/blue.txt"]
+    assert page.evaluate("localStorage.getItem('deckanvil.tourney.entries')") is None
+
+
+@feature("tournament.random")
+def test_random_buttons_deal_decks_and_personalities_to_everyone(page: Page, site: Site):
+    make_ai(site, "Default", "Reckless", "Cautious")
+    open_tournament(page)
+    add_deck(page, "red.txt")
+    page.fill("#tn-count", "10")
+    assert lineup_values(page) == ["decks/red.txt"] * 10
+    add_deck(page, "blue.txt")
+    expect(page.locator("#tn-random-decks")).to_be_enabled()
+    page.evaluate("Math.random = () => 0.999")  # 固定抽到最後一個：每個人（包括我）都換成藍、莽撞
+    page.click("#tn-random-decks")
+    assert lineup_values(page) == ["decks/blue.txt"] * 10
+    expect(pool_row(page, "decks/blue.txt")).to_contain_text("10 人")
+    page.click("#tn-random-ai")
+    assert lineup_values(page, 1) == ["Reckless"] * 10
+    page.evaluate("Math.random = () => 0.1")  # 抽到第一個
+    page.click("#tn-random-decks")
+    page.click("#tn-random-ai")
+    assert lineup_values(page) == ["decks/red.txt"] * 10
+    assert lineup_values(page, 1) == ["Default"] * 10
+    deck_select(page, 0).select_option("decks/blue.txt")  # 抽完還能手動改
+    ai_select(page, 0).select_option("Cautious")
+    page.reload()
+    open_tournament(page)
+    expect(page.locator("#tn-lineup tr")).to_have_count(10)
+    assert lineup_values(page) == ["decks/blue.txt"] + ["decks/red.txt"] * 9
+    assert lineup_values(page, 1) == ["Cautious"] + ["Default"] * 9
+    page.click("#tn-random-decks")  # 真的隨機：每個人都從牌組池裡抽
+    assert set(lineup_values(page)) <= {"decks/red.txt", "decks/blue.txt"}
 
 
 @feature("tournament.structure")
 def test_rounds_and_top_cut_follow_mtr_and_can_be_changed(page: Page):
-    setup(page, 4, 4)
+    setup(page, ["red"] * 4 + ["blue"] * 4)
     expect_structure(page, "0", "8")
     expect(page.locator("#tn-cut")).to_be_disabled()
     expect(page.locator("#tn-structure")).to_have_text("全部 8 人直接單淘汰（MTR 建議）")
-    for red, blue, expected in ((4, 5, ("5", "4")), (12, 5, ("5", "8")), (28, 5, ("6", "8"))):
-        set_count(page, "decks/red.txt", red)
-        set_count(page, "decks/blue.txt", blue)
+    for n, expected in ((9, ("5", "4")), (17, ("5", "8")), (33, ("6", "8"))):
+        page.fill("#tn-count", str(n))
         expect_structure(page, *expected)
     expect(page.locator("#tn-structure")).to_have_text("瑞士 6 輪，前 8 名進決賽圈（單淘汰）（MTR 建議）")
     expect(page.locator("#tn-estimate")).to_contain_text("每屆 103 場比賽")  # 6 輪 × 16 場 + 7 場
 
-    set_count(page, "decks/red.txt", 2)
-    set_count(page, "decks/blue.txt", 2)
+    page.fill("#tn-count", "4")
     expect(page.locator("#tn-structure")).to_contain_text("參賽人數要在 5～64 人之間")
     expect(page.locator("#tn-start")).to_be_disabled()
 
-    set_count(page, "decks/red.txt", 4)
-    set_count(page, "decks/blue.txt", 5)
+    page.fill("#tn-count", "9")
     page.fill("#tn-rounds", "4")
     page.select_option("#tn-cut", "8")
     expect(page.locator("#tn-auto")).to_be_visible()
@@ -126,8 +222,7 @@ def wait_done(page: Page) -> None:
 
 @feature("tournament.start", "tournament.sideboard", "tournament.summary", "tournament.events")
 def test_start_follow_and_read_the_results(page: Page, forge, errors, site: Site):
-    setup(page, 4, 5)
-    row(page, "decks/blue.txt").locator('input[type="radio"]').check()
+    setup(page, ["blue"] + ["red"] * 4 + ["blue"] * 4)
     page.fill("#tn-events", "2")
     expect(page.locator("#tn-sideboard")).not_to_be_checked()  # 預設不換備牌
     page.check("#tn-sideboard")
@@ -137,9 +232,9 @@ def test_start_follow_and_read_the_results(page: Page, forge, errors, site: Site
     with page.expect_request(lambda r: r.url.endswith("/api/tournaments") and r.method == "POST") as req:
         page.click("#tn-start")
     body = req.value.post_data_json
-    assert body == {"entries": [{"deck": "decks/red.txt", "count": 4}, {"deck": "decks/blue.txt", "count": 5}],
-                    "me": "decks/blue.txt", "swiss_rounds": 5, "top_cut": 4, "events": 2, "sideboard": True,
-                    "seed": 42, "parallel": 3}
+    lineup = ["blue"] + ["red"] * 4 + ["blue"] * 4
+    assert body == {"players": [{"deck": f"decks/{d}.txt", "ai": "Default"} for d in lineup],
+                    "swiss_rounds": 5, "top_cut": 4, "events": 2, "sideboard": True, "seed": 42, "parallel": 3}
     wait_done(page)
     expect(page.locator("#tn-msg")).to_contain_text("完成 2 屆")
     expect(page.locator("#tn-msg")).to_contain_text("亂數種子 42")
@@ -165,6 +260,8 @@ def test_start_follow_and_read_the_results(page: Page, forge, errors, site: Site
     expect(event.locator("#tn-events-chips button").first).to_have_attribute("aria-pressed", "true")
     expect(event.locator("table tbody tr")).to_have_count(9)
     expect(event.locator("table tbody tr.me")).to_have_count(1)
+    expect(event.locator("table thead")).to_contain_text("牌組")
+    expect(event.locator("table tbody tr.me")).to_contain_text("Test Blue")
     rounds = event.locator("#tn-round-chips button")
     expect(rounds).to_have_text(["第 1 輪", "第 2 輪", "第 3 輪", "第 4 輪", "第 5 輪", "四強", "決賽"])
     expect(rounds.last).to_have_attribute("aria-pressed", "true")
@@ -188,7 +285,7 @@ def test_start_follow_and_read_the_results(page: Page, forge, errors, site: Site
 
 @feature("tournament.replay", "tournament.history")
 def test_match_replays_and_history(page: Page, forge):
-    setup(page, 3, 2)
+    setup(page, ["red"] * 3 + ["blue"] * 2)
     page.fill("#tn-events", "1")
     page.click("#tn-start")
     wait_done(page)
@@ -225,7 +322,7 @@ def test_match_replays_and_history(page: Page, forge):
 @feature("tournament.start")
 def test_stop_keeps_finished_events(page: Page, forge):
     forge.delay = 0.15
-    setup(page, 3, 2)
+    setup(page, ["red"] * 3 + ["blue"] * 2)
     page.fill("#tn-events", "20")
     page.click("#tn-start")
     expect(page.locator("#tn-cancel")).to_be_visible()
@@ -240,7 +337,7 @@ def test_stop_keeps_finished_events(page: Page, forge):
 @feature("tournament.resume")
 def test_reload_resumes_following(page: Page, forge):
     forge.gate = threading.Event()
-    setup(page, 3, 2)
+    setup(page, ["red"] * 3 + ["blue"] * 2)
     page.fill("#tn-events", "1")
     page.click("#tn-start")
     expect(page.locator("#tn-cancel")).to_be_visible()
@@ -257,7 +354,7 @@ def test_reload_resumes_following(page: Page, forge):
 
 @feature("tournament.delete")
 def test_delete_moves_the_tournament_to_trash(page: Page, forge, site: Site):
-    setup(page, 3, 2)
+    setup(page, ["red"] * 3 + ["blue"] * 2)
     page.fill("#tn-events", "1")
     page.click("#tn-start")
     wait_done(page)
@@ -350,7 +447,7 @@ def slice_counts(page: Page, key: str) -> dict[str, int]:
 
 @feature("tournament.share")
 def test_deck_share_pies(page: Page, forge, site: Site):
-    setup(page, 4, 5)
+    setup(page, ["red"] * 4 + ["blue"] * 5)
     page.fill("#tn-events", "2")
     page.click("#tn-start")
     wait_done(page)
@@ -419,6 +516,65 @@ def test_deck_share_pies_fold_small_decks_into_others(page: Page, site: Site):
     assert list(field.values()) == [9, 8, 7, 6, 5, 4, 6]  # 最後一塊是「其他」：3 + 2 + 1
     expect(pie(page, "field").locator(".tn-pie-labels")).to_contain_text("其他（3 副）")
     assert pie(page, "field").locator(".tn-pie-slice title").last.text_content() == \
-        "其他（3 副）：6 人（13%）\n牌組 7、牌組 8、牌組 9"
+        "其他（3 副）：6 人（13%）\n牌組 7 3 人、牌組 8 2 人、牌組 9 1 人"
     assert slice_counts(page, "champ") == {"": 1}  # 冠軍是「牌組 9」，在「其他」裡
 
+
+
+@feature("tournament.ai", "tournament.events")
+def test_personalities_are_listed_sent_and_shown(page: Page, forge, site: Site):
+    make_ai(site, "Reckless", "Default", "Cautious")
+    setup(page, ["red"] * 3 + ["blue"] * 2)
+    expect(ai_select(page, 0).locator("option")).to_have_text(["預設", "謹慎", "莽撞"])
+    ai_select(page, 0).select_option("Reckless")
+    ai_select(page, 3).select_option("Cautious")
+    page.fill("#tn-events", "1")
+    with page.expect_request(lambda r: r.url.endswith("/api/tournaments") and r.method == "POST") as req:
+        page.click("#tn-start")
+    assert [p["ai"] for p in req.value.post_data_json["players"]] == ["Reckless", "Default", "Default", "Cautious",
+                                                                      "Default"]
+    wait_done(page)
+    page.click("#tn-view")
+    event = page.locator("#tn-event")
+    expect(event.locator("table thead")).to_contain_text("人格")
+    expect(event.locator("table tbody tr.me")).to_contain_text("莽撞")
+    expect(event.locator("table tbody tr", has_text="玩家 4")).to_contain_text("謹慎")
+    page.locator("#tn-round-chips button").first.click()
+    expect(page.locator("#tn-pairings")).to_contain_text("（Test Red・莽撞）")
+
+
+RED_B = """About
+Name Test Red B
+
+Deck
+24 Mountain
+16 Soul-Scar Mage
+12 Lightning Strike
+4 Kumano Faces Kakkazan
+4 Opt
+"""
+
+
+@feature("tournament.themes", "tournament.share")
+def test_similar_decks_are_one_slice(page: Page, forge, site: Site):
+    (site.root / "decks" / "red2.txt").write_text(RED_B, encoding="utf-8")  # 紅改了幾張的版本
+    page.reload()
+    open_tournament(page)
+    for f in ("red.txt", "red2.txt", "blue.txt"):
+        add_deck(page, f)
+    lineup = ["red"] * 3 + ["red2"] * 2 + ["blue"] * 4
+    page.fill("#tn-count", str(len(lineup)))
+    for k, d in enumerate(lineup):
+        deck_select(page, k).select_option(f"decks/{d}.txt")
+    page.fill("#tn-events", "1")
+    page.click("#tn-start")
+    wait_done(page)
+    page.click("#tn-view")
+    slices = pie(page, "field").locator(".tn-pie-slice")
+    expect(slices).to_have_count(2)  # 兩副紅合成一塊
+    assert [(s.get_attribute("data-decks"), s.get_attribute("data-count")) for s in slices.all()] == \
+        [("decks/red.txt|decks/red2.txt", "5"), ("decks/blue.txt", "4")]
+    expect(pie(page, "field").locator(".tn-pie-labels")).to_contain_text("Test Red 等 2 副")
+    assert slices.first.locator("title").text_content() == "Test Red 等 2 副：5 人（56%）\nTest Red 3 人、Test Red B 2 人"
+    expect(page.locator("#tn-themes")).to_contain_text("Test Red、Test Red B 算同一個主題")
+    expect(page.locator("#tn-decks tbody tr")).to_have_count(3)  # 表格還是每副牌一列

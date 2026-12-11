@@ -1,4 +1,4 @@
-"""店家賽分頁的 API：開始／進度／停止、歷史清單、一次店家賽的詳細結果、刪除。"""
+"""店家賽分頁的 API：開始／進度／停止、歷史清單、一次店家賽的詳細結果、刪除、Forge 的人格清單。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from ..deck import parse_deck
 from ..forge import ForgeEnv, deck_size_problem
 from ..scryfall import CardDB
-from ..tournament import MAX_PLAYERS, MIN_PLAYERS, structure_problem
+from ..tournament import structure_problem
 from . import recorder, tourneyrun
 from .runs import valid_run_id
 
@@ -21,14 +21,13 @@ MAX_EVENTS = 100
 MAX_PARALLEL = 8  # 跟 sysinfo.MAX_PARALLEL 一樣
 
 
-class TourneyEntry(BaseModel):
+class TourneyPlayer(BaseModel):
     deck: str
-    count: int
+    ai: str = tourneyrun.DEFAULT_AI  # Forge 的人格（res/ai/*.ai 的檔名）
 
 
 class TourneyRequest(BaseModel):
-    entries: list[TourneyEntry]
-    me: str | None = None
+    players: list[TourneyPlayer]  # 每個參賽者一個，第一個是「我」
     swiss_rounds: int
     top_cut: int
     events: int = 10
@@ -57,35 +56,40 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
             raise HTTPException(404, "找不到這次店家賽")
         return d
 
+    @app.get("/api/tournament-ai")
+    def ai_list() -> list[dict]:
+        """Forge 有哪些人格，給參賽者的人格選單用。"""
+        return [{"id": n, "label": tourneyrun.AI_LABELS.get(n, n)} for n in tourneyrun.ai_profiles(env)]
+
     @app.post("/api/tournaments")
     def start(body: TourneyRequest) -> dict:
-        if not body.entries:
-            raise HTTPException(400, "還沒有加入參賽牌組")
-        seen: set[str] = set()
-        entries = []
-        for e in body.entries:
-            if e.deck in seen:
-                raise HTTPException(400, f"{e.deck} 重複加入了，請改人數")
-            seen.add(e.deck)
-            if not 1 <= e.count <= MAX_PLAYERS:
-                raise HTTPException(400, f"{e.deck}：人數要在 1～{MAX_PLAYERS} 之間")
-            p = deck_path(e.deck)
-            if problem := deck_size_problem(parse_deck(p)):
-                raise HTTPException(400, f"{e.deck}：{problem}，請先到「牌組」頁修正")
-            entries.append((e.deck, p, e.count))
-        if body.me is not None and body.me not in seen:
-            raise HTTPException(400, "「我」用的牌組不在參賽牌組裡")
-        players = sum(n for _, _, n in entries)
-        if problem := structure_problem(players, body.swiss_rounds, body.top_cut):
+        if not body.players:
+            raise HTTPException(400, "還沒有參賽者")
+        if problem := structure_problem(len(body.players), body.swiss_rounds, body.top_cut):
             raise HTTPException(400, problem)
+        profiles = set(tourneyrun.ai_profiles(env))
+        paths: dict[str, Path] = {}
+        players = []
+        for k, e in enumerate(body.players):
+            who = "我" if k == 0 else f"玩家 {k + 1}"
+            if not e.deck:
+                raise HTTPException(400, f"{who}：還沒選牌組")
+            if e.ai not in profiles:
+                raise HTTPException(400, f"{who}：Forge 沒有「{e.ai}」這個人格")
+            if e.deck not in paths:
+                p = deck_path(e.deck)
+                if problem := deck_size_problem(parse_deck(p)):
+                    raise HTTPException(400, f"{e.deck}：{problem}，請先到「牌組」頁修正")
+                paths[e.deck] = p
+            players.append((e.deck, paths[e.deck], e.ai))
         if not 1 <= body.events <= MAX_EVENTS:
             raise HTTPException(400, f"屆數要在 1～{MAX_EVENTS} 之間")
         if not 1 <= body.parallel <= MAX_PARALLEL:
             raise HTTPException(400, f"同時開的 Forge 要在 1～{MAX_PARALLEL} 個之間")
         if body.seed is not None and not 1 <= body.seed < 2**31 - 1:
             raise HTTPException(400, "亂數種子要是正整數")
-        cfg = tourneyrun.TourneyConfig(entries, body.me, body.swiss_rounds, body.top_cut, body.events, body.sideboard,
-                                       body.seed if body.seed is not None else recorder.new_seed(), body.parallel)
+        cfg = tourneyrun.TourneyConfig.build(players, body.swiss_rounds, body.top_cut, body.events, body.sideboard,
+                                             body.seed if body.seed is not None else recorder.new_seed(), body.parallel)
         job = tourneyrun.new_job(cfg, uuid.uuid4().hex[:8], stamp())
         cancel = threading.Event()
         with lock:
@@ -144,6 +148,9 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
     def detail(tid: str) -> dict:
         d = tournament_dir(tid)
         data = mark_interrupted(dict(tourneyrun.read_tournament(d)), live())
+        if "themes" not in data:  # 加上主題以前打的店家賽：用資料夾裡的牌表副本現算
+            data["themes"] = tourneyrun.deck_themes([d / x["snapshot"] for x in data.get("decks", [])],
+                                                    [x.get("count", 0) for x in data.get("decks", [])])
         data["decks"] = [dict(x, **covers.get(d / x["snapshot"], snapshot=True)) for x in data.get("decks", [])]
         return data
 

@@ -29,9 +29,11 @@ from pathlib import Path
 from .. import schemas
 from ..environment import environment
 from ..fileio import write_atomic
+from ..deck import parse_deck
 from ..forge import (ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card_index, prepare_card_loading,
                      unsupported_cards, write_summary)
 from ..scryfall import CardDB
+from ..themes import group_themes
 from ..tournament import Pairing, Result, Tournament, event_rows, expected_matches, stage_label, summarize
 from . import recorder
 from .runs import NESTED_SEP
@@ -44,11 +46,28 @@ PLAYOFF_GAMES = 5  # 決賽圈不能平手：逾時的局重打，最多五局�
 SAVE_SECONDS = 2.0  # tournament.json 最多每幾秒寫一次（每一屆打完一定寫）
 MAX_OUTPUT_LINES = 300
 
+# Forge 的人格（res/ai/*.ai）：顯示用的中文名稱，也是選單的順序；不在這裡的照檔名排在後面
+AI_LABELS = {"Default": "預設", "Cautious": "謹慎", "Reckless": "莽撞", "Experimental": "實驗", "Hard": "困難",
+             "Hardest": "最難"}
+DEFAULT_AI = "Default"
+
+
+def ai_profiles(env: ForgeEnv) -> list[str]:
+    """Forge 有哪些人格（res/ai 裡的 .ai 檔名）。找不到 Forge 時只有 Default。"""
+    try:
+        names = {p.stem for p in (env.forge_dir / "res" / "ai").glob("*.ai") if p.is_file()}
+    except OSError:
+        names = set()
+    if not names:
+        return [DEFAULT_AI]
+    known = [n for n in AI_LABELS if n in names]
+    return known + sorted(names - set(known))
+
 
 @dataclass
 class TourneyConfig:
-    entries: list[tuple[str, Path, int]]  # (牌組路徑 decks/x.txt, 實際檔案, 人數)
-    me: str | None  # 「我」用哪一副（entries 裡的路徑）；那副牌的第一個座位是我
+    decks: list[tuple[str, Path]]  # 用到的牌組 (路徑 decks/x.txt, 實際檔案)，不重複，依第一次出現的順序
+    lineup: list[tuple[int, str]]  # 每個參賽者 (decks 的索引, 人格)；第一個是「我」
     swiss_rounds: int
     top_cut: int
     events: int
@@ -57,9 +76,34 @@ class TourneyConfig:
     parallel: int = 3
     timeout: int = GAME_TIMEOUT
 
+    @classmethod
+    def build(cls, players: list[tuple[str, Path, str]], *args, **kw) -> TourneyConfig:
+        """players：每個參賽者 (牌組路徑, 實際檔案, 人格)，第一個是「我」。"""
+        decks: list[tuple[str, Path]] = []
+        index: dict[str, int] = {}
+        lineup = []
+        for rel, path, ai in players:
+            if rel not in index:
+                index[rel] = len(decks)
+                decks.append((rel, path))
+            lineup.append((index[rel], ai))
+        return cls(decks, lineup, *args, **kw)
+
     @property
     def players(self) -> int:
-        return sum(n for _, _, n in self.entries)
+        return len(self.lineup)
+
+    @property
+    def me(self) -> str | None:
+        """「我」用的牌組路徑。"""
+        return self.decks[self.lineup[0][0]][0] if self.lineup else None
+
+    def counts(self) -> list[int]:
+        """每副牌組有幾個人用。"""
+        out = [0] * len(self.decks)
+        for d, _ in self.lineup:
+            out[d] += 1
+        return out
 
 
 @dataclass
@@ -92,6 +136,7 @@ class MatchJob:
     max_games: int
     first: int  # 第一局誰先手；-1 是擲硬幣
     sideboard: bool
+    ai: tuple[str, str] = (DEFAULT_AI, DEFAULT_AI)  # 雙方的人格
     attempts: int = 0
     # 主執行緒處理完這場（新解鎖的比賽都送進佇列）才 set；Forge 等它才拿下一場，免得先拿到後面的屆
     handled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
@@ -99,13 +144,13 @@ class MatchJob:
     def payload(self, timeout: int) -> dict:
         return {"id": self.folder, "decks": [str(d) for d in self.decks], "out": str((self.out_dir / "games").resolve()),
                 "seed": self.seed, "maxGames": self.max_games, "winsNeeded": 2, "sideboard": self.sideboard,
-                "first": self.first, "timeout": timeout}
+                "first": self.first, "timeout": timeout, "ai": list(self.ai)}
 
 
 @dataclass
 class Prepared:
     classes: Path | None  # 編譯好的錄製器
-    decks: list[tuple[str, Path]]  # 每副牌的 (顯示名稱, .dck)，順序跟 TourneyConfig.entries 一樣
+    decks: list[tuple[str, Path]]  # 每副牌的 (顯示名稱, .dck)，順序跟 TourneyConfig.decks 一樣
 
 
 def event_seed(seed: int, k: int) -> int:
@@ -278,6 +323,7 @@ class TourneyRunner:
         self.environment = environment(env)
         self.decks: list[dict] = []
         self.entrants: list[dict] = []
+        self.themes: list[dict] = []
         self.events: list[Tournament] = []
         self.dck: list[Path] = []
         self.games: dict[str, list[dict]] = {}  # 比賽資料夾 → 打完的局
@@ -291,19 +337,17 @@ class TourneyRunner:
     def _setup(self) -> Prepared:
         cfg = self.cfg
         self.job.message = "準備牌組、編譯錄製器…"
-        prepared = (self.prepare_fn or prepare)(self.env, [p for _, p, _ in cfg.entries], self.db, self.cache_dir)
+        prepared = (self.prepare_fn or prepare)(self.env, [p for _, p in cfg.decks], self.db, self.cache_dir)
         (self.out_dir / "decks").mkdir(parents=True, exist_ok=True)
-        for i, ((rel, path, count), (name, dck)) in enumerate(zip(cfg.entries, prepared.decks)):
+        counts = cfg.counts()
+        for i, ((rel, path), (name, dck)) in enumerate(zip(cfg.decks, prepared.decks)):
             snap = f"decks/{i}-{path.name}"
             shutil.copyfile(path, self.out_dir / snap)
-            self.decks.append({"name": name, "file": rel, "snapshot": snap, "count": count})
+            self.decks.append({"name": name, "file": rel, "snapshot": snap, "count": counts[i]})
             self.dck.append(dck)
-        me_deck = next((i for i, (rel, _, _) in enumerate(cfg.entries) if rel == cfg.me), None)
-        for d, deck in enumerate(self.decks):
-            for k in range(deck["count"]):
-                me = d == me_deck and k == 0
-                name = "我" if me else deck["name"] if deck["count"] == 1 else f"{deck['name']} #{k + 1}"
-                self.entrants.append({"name": name, "deck": d, "me": me})
+        for k, (d, ai) in enumerate(cfg.lineup):  # 第一個是「我」，其他人照順序叫玩家 2、玩家 3…
+            self.entrants.append({"name": "我" if k == 0 else f"玩家 {k + 1}", "deck": d, "me": k == 0, "ai": ai})
+        self.themes = deck_themes([self.out_dir / x["snapshot"] for x in self.decks], counts)
         self.events = [Tournament(k + 1, cfg.players, cfg.swiss_rounds, cfg.top_cut, event_seed(cfg.seed, k))
                        for k in range(cfg.events)]
         return prepared
@@ -318,8 +362,9 @@ class TourneyRunner:
             and self.error is None, "cancelled": self.cancel.is_set(), "running": not final, "error": self.error,
             "config": {"players": cfg.players, "swiss_rounds": cfg.swiss_rounds, "top_cut": cfg.top_cut,
                        "events": cfg.events, "sideboard": cfg.sideboard, "seed": cfg.seed, "parallel": cfg.parallel,
-                       "me": cfg.me, "entries": [{"deck": rel, "count": n} for rel, _, n in cfg.entries]},
-            "decks": self.decks, "entrants": self.entrants,
+                       "me": cfg.me, "entries": [{"deck": rel, "count": n} for (rel, _), n in zip(cfg.decks, cfg.counts())],
+                       "lineup": [{"deck": cfg.decks[d][0], "ai": ai} for d, ai in cfg.lineup]},
+            "decks": self.decks, "entrants": self.entrants, "themes": self.themes,
             "events": [dict(t.to_json(), rows=event_rows(t, self.entrants) if t.swiss or t.playoff else [])
                        for t in self.events],
             "summary": summarize(self.entrants, self.decks, self.events),
@@ -361,7 +406,7 @@ class TourneyRunner:
             "finished": True, "cancelled": False, "error": error,
             "tournament": {"id": self.out_dir.name, "event": job.event + 1, "match": p.id, "stage": p.stage,
                            "round": p.round, "players": [self.entrants[a]["name"], self.entrants[b]["name"]],
-                           "seeds": p.seeds, "sideboard": job.sideboard},
+                           "ai": list(job.ai), "seeds": p.seeds, "sideboard": job.sideboard},
             "games": games,
         }, ensure_ascii=False, indent=2))
 
@@ -380,7 +425,8 @@ class TourneyRunner:
             job = MatchJob(k, p.id, folder, (self.dck[self.entrants[p.players[0]]["deck"]],
                                              self.dck[self.entrants[p.players[1]]["deck"]]),
                            out, t.match_seed(p.id), PLAYOFF_GAMES if playoff else SWISS_GAMES,
-                           0 if playoff else -1, self.cfg.sideboard)
+                           0 if playoff else -1, self.cfg.sideboard,
+                           (self.entrants[p.players[0]]["ai"], self.entrants[p.players[1]]["ai"]))
             stage_round = t.swiss_rounds + p.round if playoff else p.round
             pool.submit(job, (k, stage_round, order))
         return len(pairings)
@@ -458,6 +504,17 @@ class TourneyRunner:
             self.job.events_done += 1
             self.save(force=True)
         return self._submit(pool, t, new)
+
+
+def deck_themes(paths: list[Path], counts: list[int]) -> list[dict]:
+    """把參賽牌組依主牌相似度分成主題（見 themes.py）。讀不到的牌表自己一個主題。"""
+    decks = []
+    for p in paths:
+        try:
+            decks.append(parse_deck(p))
+        except (OSError, ValueError):
+            decks.append(None)
+    return group_themes(decks, counts)
 
 
 def new_job(cfg: TourneyConfig, job_id: str, stamp: str) -> TourneyJob:

@@ -210,14 +210,26 @@
     <div id="tn-home" class="tn-home">
       <div class="panel tn-setup">
         <h2>模擬店家賽</h2>
-        <p class="muted small">挑參賽的牌組和每副幾個人，標出哪一個是你。瑞士輪三戰兩勝（勝 3 分、平 1 分，同分比 OMW%、GW%、OGW%），前幾名進單淘汰的決賽圈；輪數和決賽圈人數依人數照 MTR 建議帶入，也可以自己改。每場比賽都錄下完整回放，可以連打好幾屆看名次分布。</p>
+        <p class="muted small">先挑這次店家可能出現的牌組（牌組池），再設定有幾個人來、每個人用哪一副牌、用哪一種 Forge 人格；第一個人是你。瑞士輪三戰兩勝（勝 3 分、平 1 分，同分比 OMW%、GW%、OGW%），前幾名進單淘汰的決賽圈；輪數和決賽圈人數依人數照 MTR 建議帶入，也可以自己改。每場比賽都錄下完整回放，可以連打好幾屆看名次分布。</p>
+        <h3 class="tn-sub">牌組池</h3>
         <table class="tn-entries">
-          <thead><tr><th>牌組</th><th class="num">人數</th><th class="tn-me-col">我</th><th></th></tr></thead>
-          <tbody id="tn-entries"></tbody>
+          <thead><tr><th>牌組</th><th class="num">幾個人用</th><th></th></tr></thead>
+          <tbody id="tn-pool"></tbody>
         </table>
         <button type="button" id="tn-add" aria-haspopup="dialog">＋ 加入牌組</button>
+        <h3 class="tn-sub">參賽者</h3>
+        <div class="tn-lineup-tools">
+          <label class="field inline">人數 <input id="tn-count" type="number" min="1" max="64"></label>
+          <button type="button" id="tn-random-decks" title="每個人（包括我）從牌組池各抽一副，可以重複">🎲 隨機分配牌組</button>
+          <button type="button" id="tn-random-ai" title="每個人（包括我）各抽一種人格，可以重複">🎲 隨機分配人格</button>
+        </div>
+        <div class="tn-lineup-wrap">
+          <table class="tn-entries tn-lineup">
+            <thead><tr><th class="num">#</th><th>參賽者</th><th>牌組</th><th>人格</th></tr></thead>
+            <tbody id="tn-lineup"></tbody>
+          </table>
+        </div>
         <div class="bt-options tn-options">
-          <span id="tn-players" class="tn-players"></span>
           <label class="field inline">瑞士輪 <input id="tn-rounds" type="number" min="0" max="15"> 輪</label>
           <label class="field inline">決賽圈 <select id="tn-cut"></select></label>
           <button type="button" id="tn-auto" class="link small" hidden>改回建議值</button>
