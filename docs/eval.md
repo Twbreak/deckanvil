@@ -1,6 +1,6 @@
-# 評測指令（deckanvil eval）
+# 評測指令（deckanvil eval）和配對比較（deckanvil compare）
 
-拿一份固定的評測組，換不同的駕駛跑，輸出格式一樣的指標，可以直接比較。給訓練專案評測每一版模型用（[training-interface.md](training-interface.md) 的 E1）。
+拿一份固定的評測組，換不同的駕駛跑，輸出格式一樣的指標，可以直接比較（[training-interface.md](training-interface.md) 的 E1）；再用 `deckanvil compare` 把兩次評測逐局對起來，看新模型是不是真的變強（E2）。三個基準駕駛的跑法見最後一節（E3）。
 
 ```
 uv run deckanvil eval benches/example.json --pilot forge
@@ -38,7 +38,7 @@ uv run deckanvil eval benches/example.json --pilot profile:claude-sonnet --name 
 |---|---|
 | `forge` | Forge AI 本身。E3 的基準之一。 |
 | `profile:<id>` | 網頁「設定」分頁存的 LLM 設定（`data/pilot-settings.json`）。 |
-| 駕駛設定 JSON 檔 | 欄位跟網頁的 LLM 設定一樣，跟任務檔 `policies` 裡的一樣：`backend`、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`。例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`。`backend` 寫 `forge` 時走 LLM 駕駛的流程，但每題都交給 Forge AI，測流程用。 |
+| 駕駛設定 JSON 檔 | 欄位跟網頁的 LLM 設定一樣，跟任務檔 `policies` 裡的一樣：`backend`、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`。例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`。`backend` 寫 `forge` 時走 LLM 駕駛的流程，但每題都交給 Forge AI，測流程用；寫 `pass` 是什麼都不做的駕駛（一律讓過、不攻擊、不阻擋），當「一定比較弱」的對照組。駕駛設定檔可以放在 `benches/pilots/`，不會進 repo。 |
 
 `--name` 幫這次評測取名字，沒給時 Forge AI 是 `forge`，LLM 是模型名稱。
 
@@ -108,3 +108,73 @@ LLM 駕駛的每個決策請求叫一個「決策點」。Forge 判定答案不�
 ### 每一局（`games`）
 
 用（`deck`、`opponent`、`seat`、`game`）就能把兩次評測的同一局對起來。同一份評測組種子固定，同一局的牌序一樣，給之後的配對比較（E2）用。
+
+## 配對比較（`deckanvil compare`）
+
+```
+uv run deckanvil compare results/eval-trained-student results/eval-trained-forge results/eval-trained-base results/eval-trained-claude
+uv run deckanvil compare results/eval-trained-student results/eval-trained-base --json compare.json
+```
+
+第一個是要比的結果（例如新模型），後面每一個都跟它比。可以給評測結果資料夾或 `eval.json`。
+
+- **配對**：用（受測牌組、對手、座位、局號）把兩邊的每一局對起來。同一份評測組種子固定，同一局的牌序一樣：抽到爛牌的局兩邊通常都輸，逐局對照比只比總勝率更快看出真正的差距。
+- **得分差**：每局贏 1、平 0.5、輸 0，算平均得分差（A − B）和 95% 信賴區間（配對 t 區間，截在 -1～1 之間）。
+- **配對檢定**：只看兩邊結果不一樣的局，數 A 比較好、B 比較好各幾局，用二項分布算雙尾 p 值（McNemar 精確檢定，也叫符號檢定）。**p < 0.05 才判定有差異**，否則印「看不出差異」：可能真的差不多，也可能局數不夠，要加局數再比。
+- 每組配對、每個座位也各算一份。
+- 種子不同就拒絕。牌表內容（雜湊）不同、或只有一邊有的局不配對，列在「沒配到」。還沒打完的評測也可以比，只比已經打完的局，並提醒。
+- 兩邊有 LLM 決策時，順便列出合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。
+
+Forge AI 是確定性的：同一個種子的同一局，跑幾次都一模一樣，所以 Forge AI 跟自己比，得分差一定是 0。LLM 駕駛有隨機性，同一個模型跑兩次也會有一些局結果不同，這就是信賴區間和檢定要處理的雜訊。
+
+`--json` 另存的比較結果（`deckanvil-compare/1`）：
+
+```jsonc
+{
+  "schema": "deckanvil-compare/1",
+  "subject": "results/eval-trained-student",
+  "comparisons": [{                     // 每個基準一份
+    "bench": {"name", "seed", "b_name"},
+    "a": {"path", "name", "label", "status", "games_done", "decisions"},   // decisions：合法率等，Forge AI 是 null
+    "b": {...},
+    "unpaired": {"a_only", "b_only", "decks_changed"},
+    "paired": 80,
+    "result": {"a": {...}, "b": {...}}, // 配對到的局的勝負，欄位跟 eval.json 的 result 一樣
+    "score": {"a", "b", "diff", "ci95": [下限, 上限]},
+    "sign_test": {"a_better", "b_better", "same", "p"},
+    "verdict": "a",                     // a／b：p < 0.05 時比較強的那邊；看不出差異是 null
+    "pairings": [{"deck", "deck_name", "opponent", "opponent_name", ...跟上面一樣的統計...}],
+    "by_seat": {"0": {...}, "1": {...}}
+  }]
+}
+```
+
+## 基準駕駛（E3）
+
+每一份評測組都先跑三個基準，之後每個新模型都用 `deckanvil compare` 跟它們比。名字固定用 `forge`、`base`、`claude`，結果就在固定的位置 `results/eval-<評測組>-forge|base|claude/`：
+
+```
+uv run deckanvil eval benches/trained.json --pilot forge --name forge -p 4
+uv run deckanvil eval benches/trained.json --pilot benches/pilots/vllm-gemma-4-12b.json --name base -p 4
+uv run deckanvil eval benches/trained.json --pilot profile:claude-sonnet --name claude -p 4
+```
+
+| 基準 | 駕駛 | 說明 |
+|---|---|---|
+| `forge` | Forge AI | 不花錢、幾分鐘跑完；確定性的，跑一次就好 |
+| `base` | 還沒微調的基底模型 | 經 OpenAI 相容後端接 vLLM（例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`）；A1 的策略介面做好後也可以接 |
+| `claude` | Claude 駕駛 | 網頁「設定」存的 Claude 設定。要花 API 費用：Sonnet 5.5 medium 每局約 $0.88（估計方式見 [agent-pilot.md](agent-pilot.md) 第 9 節），80 局約 $70 |
+
+- 基準要在評測組定下來之後各跑一次；評測組改了（牌組、局數以外的設定），基準也要重跑。
+- 換了基底模型或 Claude 設定時，用新的 `--name`（例如 `base-gemma5`），舊的基準留著。
+- `pass`（什麼都不做）不是基準，是驗證評測和比較有沒有用的對照組：任何正常駕駛跟它比都要明顯比較強。
+
+範例評測組（`benches/example.json`，20 局）跑過的結果（2026-12-12），可以拿來估正式評測組要幾局：
+
+| 比較 | 結果 | compare 的判定 |
+|---|---|---|
+| `forge` 對 `pass` | 11 勝 9 敗對 0 勝 20 敗 | Forge AI 明顯比較強（p = 0.001） |
+| `base`（gemma-4-12b）對 `forge` | 14 勝 6 敗對 11 勝 9 敗；gemma 合法率 99.8%、每個決策平均 38 秒 | 看不出差異（得分差 +0.15，95% 信賴區間 -0.16～+0.46，p = 0.51） |
+| 同一個 gemma 跑兩次（4 局的小評測組） | 4 勝 0 敗對 2 勝 2 敗 | 看不出差異（p = 0.5），這是對的 |
+
+最後一列說明局數少時，同一個駕駛的勝率也會從 50% 跳到 100%；20 局要分出 gemma 和 Forge AI 也還不夠，正式評測組要多打幾局。

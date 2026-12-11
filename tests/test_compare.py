@@ -1,0 +1,181 @@
+"""配對比較 deckanvil compare（需求 E2）和 pass 駕駛（E2 完成條件要的「明顯比較弱的駕駛」）。
+
+完成條件：同一個駕駛跑兩次，差異落在信賴區間內；換掉一個明顯比較弱的駕駛，差異看得出來。
+統計的部分用固定種子產生的假 eval.json 測；接到真的評測結果的部分用 fake_rollout 跑評測再比。
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+
+import pytest
+
+from deckanvil import cli
+from deckanvil.compare import CompareError, compare, compare_all, load_eval, sign_test, t95
+from deckanvil.pilot.backends import PassBackend
+from deckanvil.rollout import load_job, pilot_name
+from featuremark import feature
+
+from test_eval import go, write_bench
+from test_rollout import proj, write_job  # noqa: F401 — 同一個假專案
+
+DECKS = ["decks/a.txt", "decks/b.txt"]
+OPP = "decks/x.txt"
+
+
+def fake_eval(folder: Path, results: dict[tuple, str], *, seed: int = 7, name: str = "p", status: str = "done",
+              sha1: dict[str, str] | None = None) -> Path:
+    """寫一份只有比較會用到的欄位的 eval.json。results：(受測牌組, 座位, 局號) → win／loss／draw。"""
+    sha1 = sha1 or {}
+    games = [{"deck": d, "opponent": OPP, "seat": s, "game": g, "group": f"m-{s}", "result": r, "turns": 10, "ms": 1}
+             for (d, s, g), r in sorted(results.items())]
+    data = {"schema": "deckanvil-eval/1", "status": status, "games_done": len(games),
+            "bench": {"name": "bench", "seed": seed,
+                      "decks": [{"path": d, "name": Path(d).stem, "sha1": sha1.get(d, "s-" + d)} for d in DECKS],
+                      "opponents": [{"path": OPP, "name": "x", "sha1": sha1.get(OPP, "s-x")}]},
+            "pilot": {"name": name, "label": name, "config": None}, "decisions": None, "games": games}
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "eval.json").write_text(json.dumps(data), encoding="utf-8")
+    return folder
+
+
+def simulate(strength: float, luck: dict[tuple, float], rng: random.Random) -> dict[tuple, str]:
+    """每一局有自己的「牌運」（同一個種子兩邊一樣）；駕駛越強越容易贏，另外加上駕駛自己的隨機性。"""
+    out = {}
+    for k, u in luck.items():
+        x = strength + u + rng.gauss(0, 0.25)
+        out[k] = "win" if x > 0.15 else "loss" if x < -0.15 else "draw"
+    return out
+
+
+def luck_table(n_games: int = 20) -> dict[tuple, float]:
+    rng = random.Random(42)
+    return {(d, s, g): rng.gauss(0, 0.6) for d in DECKS for s in (0, 1) for g in range(n_games)}
+
+
+@feature("cli.compare")
+def test_same_pilot_twice_is_within_the_interval(tmp_path):
+    """完成條件 1：同一個駕駛跑兩次（駕駛本身有隨機性），差異落在信賴區間內、檢定看不出差異。"""
+    luck = luck_table()
+    for trial in range(5):  # 換幾組隨機性都一樣
+        a = load_eval(fake_eval(tmp_path / f"a{trial}", simulate(0.0, luck, random.Random(100 + trial))))
+        b = load_eval(fake_eval(tmp_path / f"b{trial}", simulate(0.0, luck, random.Random(200 + trial))))
+        c = compare(a, b)
+        lo, hi = c["score"]["ci95"]
+        assert c["paired"] == 80 and lo <= 0 <= hi and c["verdict"] is None, (trial, c["score"], c["sign_test"])
+
+
+@feature("cli.compare")
+def test_weaker_pilot_shows_up(tmp_path):
+    """完成條件 2：換掉一個明顯比較弱的駕駛，差異看得出來。"""
+    luck = luck_table()
+    a = load_eval(fake_eval(tmp_path / "a", simulate(0.0, luck, random.Random(1)), name="model"))
+    b = load_eval(fake_eval(tmp_path / "b", simulate(-0.8, luck, random.Random(2)), name="weak"))
+    c = compare(a, b)
+    assert c["verdict"] == "a" and c["sign_test"]["p"] < 0.001 and c["score"]["ci95"][0] > 0
+    assert c["result"]["a"]["win_rate"] > c["result"]["b"]["win_rate"]
+    back = compare(b, a)  # 反過來比：B 比較強
+    assert back["verdict"] == "b" and back["score"]["diff"] == -c["score"]["diff"]
+
+
+@feature("cli.compare")
+def test_identical_results(tmp_path):
+    games = {(d, s, g): ["win", "loss", "draw"][g % 3] for d in DECKS for s in (0, 1) for g in range(6)}
+    c = compare(load_eval(fake_eval(tmp_path / "a", games)), load_eval(fake_eval(tmp_path / "b", games)))
+    assert c["score"] == {"a": 0.5, "b": 0.5, "diff": 0.0, "ci95": [0.0, 0.0]}
+    assert c["sign_test"] == {"a_better": 0, "b_better": 0, "same": 24, "p": 1.0} and c["verdict"] is None
+    # 每組配對、每個座位也各算一份
+    assert [(p["deck"], p["paired"]) for p in c["pairings"]] == [("decks/a.txt", 12), ("decks/b.txt", 12)]
+    assert c["pairings"][0]["deck_name"] == "a" and set(c["by_seat"]) == {"0", "1"}
+
+
+@feature("cli.compare")
+def test_sign_test_and_t_values():
+    assert sign_test(0, 0) == 1.0
+    assert sign_test(5, 0) == pytest.approx(0.0625)  # 5 局全是 A 比較好：2 × (1/2)^5
+    assert sign_test(6, 0) == pytest.approx(0.03125)
+    assert sign_test(8, 2) == sign_test(2, 8) == pytest.approx(2 * (1 + 10 + 45) / 1024)
+    assert t95(1) == 12.706 and t95(30) == 2.042
+    assert t95(40) == pytest.approx(2.021, abs=0.003) and t95(120) == pytest.approx(1.980, abs=0.002)
+
+
+@feature("cli.compare")
+def test_only_matching_games_are_paired(tmp_path):
+    a = load_eval(fake_eval(tmp_path / "a", {("decks/a.txt", 0, g): "win" for g in range(10)}))
+    b = load_eval(fake_eval(tmp_path / "b", {("decks/a.txt", 0, g): "loss" for g in range(4)}))
+    c = compare(a, b)
+    assert c["paired"] == 4 and c["unpaired"] == {"a_only": 6, "b_only": 0, "decks_changed": 0}
+    # 牌表內容改過的局不配對
+    changed = load_eval(fake_eval(tmp_path / "c", {("decks/a.txt", 0, g): "loss" for g in range(4)},
+                                  sha1={"decks/a.txt": "other"}))
+    with pytest.raises(CompareError, match="一局都配不起來"):
+        compare(a, changed)
+    with pytest.raises(CompareError, match="種子不同"):
+        compare(a, load_eval(fake_eval(tmp_path / "d", {("decks/a.txt", 0, 0): "win"}, seed=8)))
+    (tmp_path / "e").mkdir()
+    (tmp_path / "e" / "eval.json").write_text('{"schema": "deckanvil-rollout/1"}', encoding="utf-8")
+    with pytest.raises(CompareError, match="不是評測結果"):
+        load_eval(tmp_path / "e")
+    with pytest.raises(CompareError, match="讀不到"):
+        load_eval(tmp_path / "nope")
+
+
+@feature("cli.compare")
+def test_cli_compare_against_several_baselines(tmp_path, capsys):
+    luck = luck_table(10)
+    new = fake_eval(tmp_path / "new", simulate(0.0, luck, random.Random(1)), name="new")
+    weak = fake_eval(tmp_path / "weak", simulate(-0.8, luck, random.Random(2)), name="weak")
+    half = fake_eval(tmp_path / "half", {k: v for k, v in simulate(0.0, luck, random.Random(3)).items() if k[2] < 5},
+                     name="half", status="incomplete")
+    out = tmp_path / "cmp.json"
+    assert cli.main(["compare", str(new), str(weak), str(half / "eval.json"), "--json", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "A：new  對上  B：weak" in text and "A 比較強" in text and "得分差" in text
+    assert "只有 A 有 20 局" in text and "B 還沒打完" in text and "受測牌組" in text
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["schema"] == "deckanvil-compare/1" and len(data["comparisons"]) == 2
+    assert [c["b"]["name"] for c in data["comparisons"]] == ["weak", "half"]
+    assert cli.main(["compare", str(new)]) == 2
+    assert "至少要兩份" in capsys.readouterr().err
+    assert cli.main(["compare", str(new), str(tmp_path / "nope")]) == 2
+    assert "讀不到" in capsys.readouterr().err
+
+
+@feature("cli.compare", "pilot.pass")
+def test_compare_real_eval_results(proj):
+    """接到真的評測結果：同一份評測組用 Forge AI 和 pass 駕駛各跑一次再比（假 Forge 的勝負只看局號，所以一樣）。"""
+    root, env = proj
+    bench = write_bench(root, decks=["decks/red.txt"], games=4)
+    (root / "pass.json").write_text('{"backend": "pass"}', encoding="utf-8")
+    go(root, env, bench, "forge")
+    weak = go(root, env, bench, "pass.json", name="pass")
+    assert weak["pilot"]["label"] == "pass（什麼都不做）" and weak["decisions"]["legal_rate"] == 1.0
+    data = compare_all(root / "results" / "eval-bench-forge", [root / "results" / "eval-bench-pass"])
+    c = data["comparisons"][0]
+    assert c["paired"] == 8 and c["score"]["diff"] == 0.0 and c["a"]["name"] == "forge" and c["b"]["name"] == "pass"
+    assert c["a"]["decisions"] is None and c["b"]["decisions"]["legal_rate"] == 1.0
+
+
+@feature("pilot.pass")
+def test_pass_pilot_answers():
+    b = PassBackend()
+    actions = [{"id": "a1", "kind": "land"}, {"id": "pass"}]
+    assert b.decide({"kind": "priority", "actions": actions}).answer == {"action": "pass"}
+    assert b.decide({"kind": "mulligan"}).answer == {"keep": True}
+    assert b.decide({"kind": "attack"}).answer == {"attacks": []}
+    assert b.decide({"kind": "block"}).answer == {"blocks": []}
+    assert b.decide({"kind": "tuck"}).answer["delegate"] is True  # 選牌放牌庫底交給 Forge AI
+    assert b.decide({"kind": "priority", "actions": [{"id": "a1"}]}).answer["delegate"] is True
+
+
+@feature("pilot.pass")
+def test_pass_pilot_in_job_files(proj):
+    root, _ = proj
+    job = load_job(write_job(root, games=1, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"],
+                                                       "pilots": ["policy:weak", "forge"]}],
+                             policies={"weak": {"backend": "pass", "stops": "full"}}), root)
+    profile = job.groups[0].profiles[0]
+    assert profile == {"id": "weak", "name": "weak", "backend": "pass", "stops": "full"}
+    assert pilot_name(profile) == "weak（什麼都不做）"

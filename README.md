@@ -428,7 +428,15 @@ uv run deckanvil rollout jobs/student-vs-forge.json
 uv run deckanvil eval benches/example.json --pilot forge
 ```
 
-`--pilot` 可以是 `forge`（Forge AI，當基準）、`profile:<id>`（網頁存的 LLM 設定）或駕駛設定 JSON 檔。結果在 `results/eval-<評測組>-<駕駛名>/eval.json`，中斷後再執行同樣的指令會接著跑。評測組格式和每個指標的定義見 [docs/eval.md](docs/eval.md)。
+`--pilot` 可以是 `forge`（Forge AI，當基準）、`profile:<id>`（網頁存的 LLM 設定）或駕駛設定 JSON 檔。結果在 `results/eval-<評測組>-<駕駛名>/eval.json`，中斷後再執行同樣的指令會接著跑。
+
+兩次評測用 `deckanvil compare` 逐局配對比較，一次可以跟好幾個基準比：
+
+```powershell
+uv run deckanvil compare results/eval-example-base results/eval-example-forge
+```
+
+印出兩邊的勝率、平均得分差和 95% 信賴區間，以及只看結果不同的局的配對檢定（p < 0.05 才判定哪邊比較強）。評測組格式、每個指標的定義、三個基準駕駛的跑法見 [docs/eval.md](docs/eval.md)。
 
 ## 匯出分析檔（給任何 AI 分析）
 
@@ -471,6 +479,7 @@ src/deckanvil/
   export.py     匯出給 AI 分析的 Markdown
   rollout.py    批次指令：任務檔、好幾組配對平行跑、續跑（rollout）
   evaluate.py   評測指令：評測組、受測駕駛、勝率和決策指標（eval）
+  compare.py    兩次評測逐局配對比較：得分差、信賴區間、配對檢定（compare）
   environment.py  結果記下的執行環境（DeckAnvil commit、Forge 版本）
   schemas.py    每種輸出檔的格式名稱和版本（變更紀錄在 docs/formats.md）
   cli.py        命令列
@@ -483,6 +492,6 @@ tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
 docs/formats.md  所有輸出檔的格式與版本紀錄
 docs/rollout.md  批次指令的任務檔與續跑規則
-docs/eval.md     評測指令：評測組格式、受測駕駛、指標的定義
+docs/eval.md     評測和配對比較：評測組格式、受測駕駛、指標和檢定的定義、基準駕駛
 .claude/skills/ Claude Code skill（deck-analysis：寫分析報告）
 ```
