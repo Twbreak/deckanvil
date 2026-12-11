@@ -261,6 +261,26 @@ def test_reload_resumes_following_the_battle(page: Page, forge: FakeForge):
     expect(page.locator("#battle-view")).to_be_visible()
 
 
+@feature("battle.pilots")
+def test_llm_estimate_follows_stop_level(page: Page, site: Site):
+    """停點越多，一局要問的決策越多、打越久：預估時間乘上倍數，超過兩小時改寫小時。"""
+    profiles = [{"id": "full", "name": "完整停點", "backend": "claude", "model": "claude-sonnet-5-5", "stops": "full"},
+                {"id": "std", "name": "加強停點", "backend": "claude", "model": "claude-sonnet-5-5", "stops": "standard"}]
+    (site.root / "data" / "pilot-settings.json").write_text(json.dumps(
+        {"version": 1, "profiles": profiles, "servers": {"claude": {"backend": "claude", "parallel": 2}}}), encoding="utf-8")
+    open_battle(page)
+    page.select_option("#battle-mine-pilot", "std")
+    note = page.locator("#battle-pilot-note")
+    expect(note).to_contain_text("一局大約 15～30 分鐘")
+    expect(note).to_contain_text("停點有「加強」，決策次數約為精簡的 1.5 倍")
+    expect(page.locator("#bt-estimate")).to_have_text("1 局，預估 15～30 分鐘")
+    page.select_option("#battle-opp-pilot", "full")  # 兩邊不一樣時照多的那邊算
+    expect(note).to_contain_text("一局大約 25～60 分鐘")
+    expect(note).to_contain_text("停點有「完整」")
+    page.click('.bt-chips button[data-games="20"]')
+    expect(page.locator("#bt-estimate")).to_have_text("20 局，預估 4.2～10 小時（同時跑 2 局）")
+
+
 def llm_settings(site: Site, claude_parallel: int) -> None:
     """預設的兩個駕駛，Claude 設定成同時跑 claude_parallel 局；駕駛換成不呼叫 API 的假駕駛。"""
     profiles = [{"id": "claude-sonnet", "name": "Claude Sonnet 5.5", "backend": "claude", "model": "claude-sonnet-5-5"}]

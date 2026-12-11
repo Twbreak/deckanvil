@@ -22,6 +22,7 @@ vllm:num_requests_running{engine="0",model_name="gemma-4-12b"} %(running)d
 vllm:num_requests_waiting{engine="0",model_name="gemma-4-12b"} %(waiting)d
 vllm:kv_cache_usage_perc{engine="0",model_name="gemma-4-12b"} 0.25
 vllm:cache_config_info{block_size="16",cache_dtype="auto",engine="0",num_gpu_blocks="12500",prefix_caching="True"} 1.0
+vllm:num_preemptions_total{engine="0",model_name="gemma-4-12b"} %(preempt)d
 """
 
 
@@ -37,6 +38,8 @@ class FakeVllm:
         self.inflight = 0
         self.max_inflight = 0
         self.systems: list[str] = []
+        self.bodies: list[dict] = []
+        self.preempt = 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -58,7 +61,7 @@ class FakeVllm:
                     return self._json(200, {"data": [{"id": "gemma-4-12b", "max_model_len": 32768}]})
                 if self.path == "/metrics" and fake.vllm:
                     with fake.lock:
-                        text = METRICS % {"running": fake.running, "waiting": fake.waiting}
+                        text = METRICS % {"running": fake.running, "waiting": fake.waiting, "preempt": fake.preempt}
                     return self._send(200, text.encode(), "text/plain")
                 if self.path == "/props" and fake.props_slots:
                     return self._json(200, {"total_slots": fake.props_slots})
@@ -66,13 +69,15 @@ class FakeVllm:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if self.path == "/tokenize":
-                    return self._json(200, {"count": 3200, "max_model_len": 32768})
+                if self.path == "/tokenize":  # 假的 tokenizer：兩個字一個 token
+                    chars = sum(len(m["content"]) for m in body["messages"])
+                    return self._json(200, {"count": chars // 2, "max_model_len": 32768})
                 with fake.lock:
                     fake.inflight += 1
                     fake.max_inflight = max(fake.max_inflight, fake.inflight)
                     over = fake.fail_over is not None and fake.inflight > fake.fail_over
                     fake.systems.append(body["messages"][0]["content"][:40])
+                    fake.bodies.append(body)
                     fake.waiting += 1
                 try:
                     if over:
@@ -84,9 +89,11 @@ class FakeVllm:
                         time.sleep(fake.delay)
                         with fake.lock:
                             fake.running -= 1
+                    chars = sum(len(m["content"]) for m in body["messages"])
                     self._json(200, {"choices": [{"index": 0, "message": {"content": json.dumps(ANSWER)},
                                                   "finish_reason": "stop"}],
-                                     "usage": {"prompt_tokens": 3500, "completion_tokens": 500}})
+                                     "usage": {"prompt_tokens": chars // 2,
+                                               "completion_tokens": body.get("max_tokens") or 500}})
                 finally:
                     with fake.lock:
                         fake.inflight -= 1
@@ -188,8 +195,8 @@ def test_servers_saved_with_profiles(tmp_path):
 
 @feature("settings.pilot.capacity")
 def test_parse_metrics_both_names():
-    m = capacity.parse_metrics(METRICS % {"running": 2, "waiting": 1})
-    assert m == {"running": 2, "waiting": 1, "kv_tokens": 200_000, "kv_usage": 0.25}
+    m = capacity.parse_metrics(METRICS % {"running": 2, "waiting": 1, "preempt": 3})
+    assert m == {"running": 2, "waiting": 1, "kv_tokens": 200_000, "kv_usage": 0.25, "preemptions": 3}
     old = "vllm:gpu_cache_usage_perc{model_name=\"x\"} 0.5\nvllm:num_requests_running{model_name=\"x\"} 0\n"
     assert capacity.parse_metrics(old)["kv_usage"] == 0.5
     assert capacity.parse_metrics("# nothing\nprocess_cpu_seconds_total 1.0\n") is None
@@ -205,59 +212,149 @@ def test_read_server_kinds(vllm):
     assert capacity.read_server(profile(plain.url)).kind == "unknown"
     claude = settings.normalize({"name": "C", "backend": "claude", "model": "claude-haiku-5-5"})
     assert capacity.read_server(claude).kind == "claude"
-    assert capacity.count_prompt_tokens(profile(s.url)) == 3200
+    system, user = capacity.sample_messages(profile(s.url))
+    assert capacity.count_prompt_tokens(profile(s.url)) == (len(system) + len(user)) // 2
+
+
+# ---------------------------------------------------------------- 實際對局的大小
+
+
+def write_decisions(path, model, sizes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        for i, o in sizes:
+            f.write(json.dumps({"schema": "deckanvil-decisions/1", "kind": "priority", "model": model,
+                                "usage": {"input_tokens": i, "output_tokens": o}}) + "\n")
+
+
+@feature("settings.pilot.capacity")
+def test_decision_stats_from_results(tmp_path):
+    results = tmp_path / "results"
+    # 對打的回放、評測的配對、店家賽的比賽都算；別的模型、沒有 usage 的不算
+    write_decisions(results / "replay-1" / "decisions.jsonl", "gemma-4-12b", [(2000, 2000)] * 20)
+    write_decisions(results / "eval-x" / "matches" / "m01" / "decisions.jsonl", "gemma-4-12b",
+                    [(2500, 4000)] * 8 + [(3000, 9000)] * 2)
+    write_decisions(results / "tourney-1" / "matches" / "e01-r1-t1" / "decisions.jsonl", "other-model", [(1, 1)] * 50)
+    (results / "replay-1" / "decisions.jsonl").open("a", encoding="utf-8").write('{"model": "gemma-4-12b"}\nnot json\n')
+    st = capacity.decision_stats(results, "gemma-4-12b")
+    assert st == {"count": 30, "p90_total": 6500, "p90_output": 4000}
+    assert capacity.decision_stats(results, "nobody") is None  # 不到 30 個決策不算數
 
 
 # ---------------------------------------------------------------- 實測
 
+FAST = {"seconds": 0.3, "interval": 0.02}  # 測試用：每一級只送 0.3 秒
+QUEUE = {"seconds": 0.8, "interval": 0.02}  # 要看出排隊的測試送久一點，排隊的時間才會比收尾長
+
+
+@feature("settings.pilot.capacity")
+def test_probe_prompt_is_padded_to_game_size(vllm):
+    s = vllm()
+    p = profile(s.url)
+    base_system, base_user = capacity.sample_messages(p)
+    base = (len(base_system) + len(base_user)) // 2
+    assert base < capacity.PROBE_INPUT  # 範例題比實際對局小
+    system, user = capacity.probe_prompt(p, tokenize=True)
+    assert system == base_system and "容量測試：下面重複一次盤面" in user
+    assert abs((len(system) + len(user)) // 2 - capacity.PROBE_INPUT) < 60
+    # 沒有 /tokenize：用字數估
+    _, user2 = capacity.probe_prompt(p, tokenize=False)
+    assert abs((len(system) + len(user2)) / capacity.CHARS_PER_TOKEN - capacity.PROBE_INPUT) < 60
+
 
 @feature("settings.pilot.capacity")
 def test_probe_finds_server_limit(vllm):
-    s = vllm(slots=4, delay=0.3)
+    s = vllm(slots=4, delay=0.2)
+    p = profile(s.url)
     seen = []
-    best, why, levels = capacity.probe(profile(s.url), 16, settings.make_backend,
-                                       metrics=lambda: capacity.read_metrics(s.url), on_level=seen.append)
+    system, user = capacity.probe_prompt(p, tokenize=True)
+    best, why, levels = capacity.probe(p, 16, system, user, vllm=True, metrics=lambda: capacity.read_metrics(s.url),
+                                       on_level=seen.append, **QUEUE)
     assert best == 4
     assert [lv.n for lv in levels] == [1, 2, 4, 8] and seen == levels
-    assert "同時 8 題" in why
-    assert levels[0].tokens == 4000 and not levels[0].errors
-    # 每題的系統提示前面都有不一樣的亂數，前綴快取不會把它們當成同一題
-    assert len({x for x in s.systems}) == len(s.systems)
+    assert "同時 8 題時伺服器開始排隊" in why
+    first = levels[0]
+    assert first.output_tokens == capacity.PROBE_OUTPUT and first.requests >= 2 and not first.errors
+    assert levels[2].tok_s > levels[1].tok_s * 1.5 > first.tok_s * 2  # 4 題以內每秒輸出的 token 跟著題數變多
+    assert levels[3].queue_avg > capacity.QUEUE_AVG
+    # 直接打 /chat/completions：vLLM 固定輸出長度；每題的系統提示前面都有不一樣的亂數，前綴快取不會共用
+    assert all(b["max_tokens"] == b["min_tokens"] == capacity.PROBE_OUTPUT for b in s.bodies)
+    assert len(set(s.systems)) == len(s.systems)
+
+
+def test_probe_without_queue_info_needs_two_levels_without_gain(vllm):
+    s = vllm(slots=4, delay=0.2, vllm=False)  # 不是 vLLM：讀不到排隊，靠吞吐量判斷
+    p = profile(s.url)
+    best, why, levels = capacity.probe(p, 16, *capacity.probe_prompt(p, tokenize=False), **FAST)
+    assert best == 4 and [lv.n for lv in levels] == [1, 2, 4, 8, 16]
+    assert "連續兩級都沒有變快" in why and "比同時 4 題" in why
+    assert not any("min_tokens" in b for b in s.bodies)
+
+
+def test_probe_keeps_going_after_one_noisy_level(monkeypatch):
+    """同時 2 題剛好沒變快（雜訊），4 題又明顯變快：用 4，不要停在 1。"""
+    speed = {1: 77, 2: 80, 4: 230, 8: 240, 16: 250}
+    monkeypatch.setattr(capacity, "run_level", lambda profile, n, system, user, **kw: capacity.Level(
+        n, requests=n, tok_s=speed[n], per_req=speed[n] / n, decide=10))
+    best, why, levels = capacity.probe(profile("http://x/v1"), 16, "s", "u")
+    assert best == 4 and [lv.n for lv in levels] == [1, 2, 4, 8, 16] and "連續兩級" in why
+    # 測到上限時最後一級剛好沒變快：照樣用前面最好的
+    best, why, levels = capacity.probe(profile("http://x/v1"), 8, "s", "u")
+    assert best == 4 and "比同時 4 題的 230 個多不到 15%" in why
 
 
 def test_probe_stops_on_errors_and_cap(vllm):
-    s = vllm(slots=8, delay=0.2, fail_over=2)
-    best, why, levels = capacity.probe(profile(s.url), 16, settings.make_backend)
+    s = vllm(slots=8, delay=0.1, fail_over=2)
+    p = profile(s.url)
+    best, why, levels = capacity.probe(p, 16, "s", "u", **FAST)
     assert best == 2 and "出錯" in why and [lv.n for lv in levels] == [1, 2, 4]
-    s2 = vllm(slots=8, delay=0.2)
-    best, why, levels = capacity.probe(profile(s2.url), 3, settings.make_backend)
-    assert best == 2 and [lv.n for lv in levels] == [1, 2] and "上限 3" in why
+    s2 = vllm(slots=8, delay=0.1)
+    best, why, levels = capacity.probe(profile(s2.url), 3, "s", "u", **FAST)
+    assert best == 3 and [lv.n for lv in levels] == [1, 2, 3] and "上限 3" in why
 
 
-def test_stop_reason_slow_and_queue():
-    prev = capacity.Level(2, per_min=100)
-    assert "逾時" in capacity.stop_reason(capacity.Level(4, slowest=40, per_min=300), prev, 60)
-    assert "排隊" in capacity.stop_reason(capacity.Level(4, slowest=1, per_min=300, waiting=2), prev, 60)
-    assert "15%" in capacity.stop_reason(capacity.Level(4, slowest=1, per_min=110), prev, 60)
-    assert capacity.stop_reason(capacity.Level(4, slowest=1, per_min=180), prev, 60) is None
+def test_stop_reason_queue_and_latency():
+    ok = capacity.Level(4, tok_s=300, per_req=75, decide=50, slowest=30)
+    assert capacity.stop_reason(ok, 300) is None
+    short_queue = capacity.Level(4, tok_s=300, per_req=75, decide=50, waiting=1, queue_avg=0.2, queue_secs=1.0)
+    assert capacity.stop_reason(short_queue, 300) is None  # 短暫排一題是正常的
+    assert "排隊" in capacity.stop_reason(capacity.Level(4, queue_avg=0.8, queue_secs=2), 300)
+    assert "排隊" in capacity.stop_reason(capacity.Level(4, queue_avg=0.3, queue_secs=6), 300)
+    slow = capacity.Level(8, per_req=30, decide=123, slowest=60)
+    assert "三分之一" in capacity.stop_reason(slow, 300)  # 照實際對局的輸出長度估一題要 123 秒
+    assert "一半" in capacity.stop_reason(capacity.Level(8, slowest=160), 300)
+    assert "出錯" in capacity.stop_reason(capacity.Level(8, errors=["503"]), 300)
 
 
 # ---------------------------------------------------------------- 建議值
 
+MEM5 = (5, "可用記憶體 17.0 GB，保留 2 GB、每個 Forge 最多用 3 GB → 最多 5 個")
+HISTORY = {"count": 777, "p90_total": 6495, "p90_output": 3709}
 
-def test_recommend_takes_minimum():
+
+@feature("settings.pilot.capacity")
+def test_recommend_probe_first_kv_as_hint():
     p = profile("http://127.0.0.1:8000/v1")
-    info = capacity.ServerInfo("vllm", kv_tokens=200_000, max_model_len=32768)
-    probed = (8, "測到同時 8 題都還有變快", [capacity.Level(1, tokens=4000)])
-    out = capacity.recommend(p, info, memory=(5, "可用記憶體 17.0 GB，保留 2 GB、每個 Forge 最多用 3 GB → 最多 5 個"),
-                             probed=probed)
-    assert out["recommended"] == 5
-    assert any("KV 快取共 200,000 token" in r and "每題用 16,000 token 算" in r and "最多 11 局" in r
-               for r in out["reasons"])
-    assert any(r.startswith("實測：") for r in out["reasons"])
-    # 沒實測：用 /tokenize 的輸入加預估輸出（medium 3000），一樣至少 16k
-    out = capacity.recommend(p, info, memory=(None, "讀不到記憶體大小"), prompt_tokens=20_000)
-    assert out["recommended"] == capacity.kv_cap(200_000, 23_000) == 7
+    info = capacity.ServerInfo("vllm", kv_tokens=46_080, max_model_len=32768)
+    probed = (4, "同時 8 題時伺服器開始排隊", [capacity.Level(1, requests=2, input_tokens=2500, output_tokens=2000)])
+    out = capacity.recommend(p, info, memory=MEM5, probed=probed, history=HISTORY)
+    assert out["recommended"] == 4  # 實測為準，KV 估計（5 局）只當參考
+    assert any("777 個決策" in r and "P90 是 6,495" in r and "8,119 token" in r and "夠同時 5 局" in r
+               and "只當參考" in r for r in out["reasons"])
+    assert any(r.startswith("實測（每題輸入約 2,500、輸出 2,000 token）") for r in out["reasons"])
+    assert not out["warnings"]
+    # KV 估計比實測少：照實測，但提醒
+    out = capacity.recommend(p, capacity.ServerInfo("vllm", kv_tokens=20_000), memory=MEM5, probed=probed,
+                             history=HISTORY)
+    assert out["recommended"] == 4 and "KV 快取只夠同時 2 局" in out["warnings"][0]
+    # 沒實測：KV 估計是上限；沒有對局紀錄時每題用 8,000
+    out = capacity.recommend(p, info, memory=(None, "讀不到記憶體大小"))
+    assert out["recommended"] == capacity.kv_cap(46_080, 8_000) == 5
+    assert any("還沒有這個模型的對局紀錄，每題先用 8,000 token 算" in r for r in out["reasons"])
+
+
+def test_recommend_other_servers():
+    p = profile("http://127.0.0.1:8000/v1")
     # llama-server 的 slot、伺服器忙的提醒、Claude 不實測
     out = capacity.recommend(p, capacity.ServerInfo("llama-server", slots=3, running=1), memory=(8, "x"))
     assert out["recommended"] == 3 and out["warnings"]
@@ -265,6 +362,7 @@ def test_recommend_takes_minimum():
     out = capacity.recommend(claude, capacity.ServerInfo("claude"), memory=(8, "x"))
     assert out["recommended"] == capacity.CLAUDE_SUGGEST
     # 實測連一題都不成功
+    info = capacity.ServerInfo("vllm", kv_tokens=200_000)
     out = capacity.recommend(p, info, memory=(8, "x"), probed=(0, "同時 1 題時有 1 題出錯", []))
     assert out["recommended"] == 0 and "連一題都問不成功" in out["warnings"][-1]
 
@@ -272,7 +370,7 @@ def test_recommend_takes_minimum():
 def test_run_job_records_progress(vllm):
     s = vllm(slots=2, delay=0.2)
     job = capacity.CapacityJob("j1", s.url, probe=True)
-    capacity.run_job(job, profile(s.url), memory=(6, "可用記憶體 20.0 GB…→ 最多 6 個"), make_backend=settings.make_backend)
+    capacity.run_job(job, profile(s.url), memory=(6, "可用記憶體 20.0 GB…→ 最多 6 個"), history=HISTORY, **QUEUE)
     assert job.status == "done" and job.recommended == 2
     assert [lv["n"] for lv in job.levels] == [1, 2, 4]
-    assert job.info["kind"] == "vllm" and job.time
+    assert job.levels[0]["decide"] > 0 and job.info["kind"] == "vllm" and job.time

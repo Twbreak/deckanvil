@@ -197,6 +197,7 @@ def test_parallel_is_shared_per_server(page: Page, site: Site):
     add_openai_pilot(page)
     expect(page.locator("#pf-parallel")).to_have_value("1")  # 沒設定過是 1
     expect(page.locator("#pf-parallel-hint")).to_contain_text("http://127.0.0.1:1234/v1）的所有駕駛共用")
+    expect(page.locator("#pf-parallel-hint")).to_contain_text("伺服器同時要處理幾個請求，跟停點無關")
     page.select_option("#pf-parallel", "4")
     page.locator("#pilot-form").get_by_role("button", name="儲存").click()
     expect(page.locator("#pf-msg")).to_contain_text("已儲存")
@@ -235,12 +236,16 @@ def test_detect_capacity(page: Page, site: Site, monkeypatch, errors):
     monkeypatch.setattr(sysinfo, "forge_memory_cap",
                         lambda xmx: (6, "可用記憶體 20.0 GB，保留 2 GB、每個 Forge 最多用 3 GB → 最多 6 個"))
 
-    def fake_level(profile, n, make_backend, metrics=None):
+    def fake_level(profile, n, system, user, **kw):
         import time
 
         time.sleep(0.3)
-        return capacity.Level(n, wall=5, mean=5.0, slowest=6.0, per_min={1: 60, 2: 118, 4: 125}.get(n, 125), tokens=4000)
+        speed = {1: 77, 2: 140, 4: 150, 6: 152}[n]  # 2 題以後沒有明顯變快
+        return capacity.Level(n, wall=25, requests=n, mean=24.0, slowest=26.0, tok_s=speed, per_req=75, decide=49,
+                              input_tokens=2500, output_tokens=2000,
+                              waiting=1 if n == 6 else 0, queue_avg=0.1 if n == 6 else 0.0, queue_secs=0.5 if n == 6 else 0.0)
 
+    monkeypatch.setattr(capacity, "probe_prompt", lambda profile, tokenize: ("系統", "盤面"))
     monkeypatch.setattr(capacity, "run_level", fake_level)
     path = site.root / "data" / "pilot-settings.json"
     add_openai_pilot(page)
@@ -255,11 +260,15 @@ def test_detect_capacity(page: Page, site: Site, monkeypatch, errors):
     page.click("#cap-start")
     expect(page.locator("#cap-busy")).to_contain_text("伺服器上現在有 2 個請求在跑")  # 別人在用：先問
     page.click("#cap-force")
-    expect(page.locator("#cap-levels tbody tr")).to_have_count(3)
+    rows = page.locator("#cap-levels tbody tr")
+    expect(rows).to_have_count(4)  # 記憶體夠 6 個 Forge：測 1、2、4、6
+    expect(rows.nth(1)).to_contain_text("140")
+    expect(rows.nth(3)).to_contain_text("排隊平均 0.1 題")  # 短暫排隊不算排隊
     result = page.locator("#cap-result")
     expect(result).to_contain_text("建議同時跑 2 局")
-    expect(result).to_contain_text("KV 快取共 200,000 token")
-    expect(result).to_contain_text("比同時 2 題的 118.0 題多不到 15%")
+    expect(result).to_contain_text("KV 快取共 200,000 token，還沒有這個模型的對局紀錄，每題先用 8,000 token 算 → 夠同時 22 局（有實測，這項只當參考）")
+    expect(result).to_contain_text("實測（每題輸入約 2,500、輸出 2,000 token）")
+    expect(result).to_contain_text("比同時 2 題的 140 個多不到 15%，連續兩級都沒有變快")
     expect(result).to_contain_text("偵測時伺服器上有 2 個請求在跑")
     page.click("#cap-apply")
     expect(dialog).to_be_hidden()

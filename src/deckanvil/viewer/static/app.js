@@ -2574,6 +2574,32 @@ function llmParallel(ids) {
   return profs.length ? Math.max(1, Math.min(...profs.map((p) => pilotServers[p.server]?.parallel || 1))) : 1;
 }
 const llmMaxGames = (ids) => Math.min(MAX_LLM_GAMES_CAP, MAX_LLM_GAMES * llmParallel(ids));
+// 停點讓一局多久（決策次數跟精簡比）：docs/agent-pilot.md 第 6 節不呼叫 LLM 量的，每回合精簡 3.1、加強 4.5、完整 8.2 次。
+// 一局 99% 以上的時間都在等 LLM，所以時間、費用都跟決策次數成正比。有好幾個 LLM 時照最多的那個算
+const STOP_TIME_FACTOR = { minimal: [1, 1], standard: [1.5, 1.5], full: [2.5, 3] };
+function stopFactor(profs) {
+  let lo = 1, hi = 1;
+  for (const p of profs) {
+    const f = STOP_TIME_FACTOR[p?.stops] || [1, 1];
+    lo = Math.max(lo, f[0]);
+    hi = Math.max(hi, f[1]);
+  }
+  return [lo, hi];
+}
+// 預估時間：兩小時以內寫分鐘，再長寫小時
+function minutesText(lo, hi) {
+  lo = Math.round(lo);
+  hi = Math.round(hi);
+  if (hi < 120) return `${lo}～${hi} 分鐘`;
+  const h = (m) => Math.round(m / 6) / 10;
+  return `${h(lo)}～${h(hi)} 小時`;
+}
+function stopNote(profs) {
+  if (profs.some((p) => p?.stops === "full")) return "停點有「完整」，決策次數約為精簡的 2.5～3 倍，時間和費用也一樣（時間已經算進預估）";
+  if (profs.some((p) => p?.stops === "standard")) return "停點有「加強」，決策次數約為精簡的 1.5 倍，時間和費用也一樣（時間已經算進預估）";
+  return "";
+}
+const battleLlmProfiles = (ids) => ids.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
 const battleLlmIds = () => [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].filter((v) => v && v !== "forge");
 
 // ---------- 雙方牌組：代表牌卡片，點一下開選牌視窗（這頁只是選牌組，不顯示卡圖預覽）
@@ -2840,10 +2866,11 @@ function syncGames() {
   const k = Math.max(1, n || 0);
   let text = `${k} 局，Forge AI 每局約 1～3 秒`;
   if (llm.length) {
-    // 同時跑 par 局，分成 rounds 輪，每輪 10～20 分鐘
+    // 同時跑 par 局，分成 rounds 輪，每輪 10～20 分鐘（精簡停點；加強、完整照決策次數乘上去）
     const par = Math.min(llmParallel(llm), k);
     const rounds = Math.ceil(k / par);
-    text = `${k} 局，預估 ${rounds * 10}～${rounds * 20} 分鐘` + (par > 1 ? `（同時跑 ${par} 局）` : "");
+    const [flo, fhi] = stopFactor(battleLlmProfiles(llm));
+    text = `${k} 局，預估 ${minutesText(rounds * 10 * flo, rounds * 20 * fhi)}` + (par > 1 ? `（同時跑 ${par} 局）` : "");
   }
   else if (k > 20) {
     // 每局 1～3 秒，加上每個 Forge 載入卡牌資料的時間
@@ -2909,19 +2936,19 @@ function updatePilotNote() {
     return;
   }
   note.hidden = false;
-  const profs = llm.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
+  const profs = battleLlmProfiles(llm);
+  const [flo, fhi] = stopFactor(profs);
   const claude = profs.some((p) => p.backend === "claude");
   const localBoth = profs.length === 2 && profs.every((p) => p.backend !== "claude");
   const par = llmParallel(llm);
   note.textContent =
-    "LLM 駕駛一局大約 10～20 分鐘（每次決策幾秒到一分鐘），" +
+    `LLM 駕駛一局大約 ${minutesText(10 * flo, 20 * fhi)}（每次決策幾秒到一分鐘），` +
     (par > 1 ? `同時跑 ${par} 局，一次最多 ${llmMax} 局（每個同時名額 ${MAX_LLM_GAMES} 局）` : `一次最多 ${llmMax} 局`) +
     "，可以隨時按「停止」。" +
     (par === 1 ? "要同時跑好幾局，到「設定 → LLM 駕駛」調「同時跑幾局」。" : "") +
     (claude ? "Claude API 按用量計費，Sonnet 5.5 一局約 $1。" : "") +
     (localBoth ? "兩邊都用本機模型，會輪流使用顯示卡，速度再慢一倍。" : "") +
-    (profs.some((p) => p.stops === "full") ? "停點設成「完整」，決策次數約為精簡的 2.5～3 倍，時間和費用也一樣。"
-      : profs.some((p) => p.stops === "standard") ? "停點設成「加強」，決策次數約為精簡的 1.5 倍。" : "");
+    (stopNote(profs) ? stopNote(profs) + "。" : "");
 }
 
 ["#battle-mine-pilot", "#battle-opp-pilot"].forEach((id) => $(id).addEventListener("change", updatePilotNote));
@@ -3418,8 +3445,12 @@ function tnLlmEstimate(n, rounds, cut, per, events) {
   const k = Math.max(1, Math.min(parallelSetting(), slots, most));
   const batches = Math.ceil(most / k);
   const hours = (min) => Math.round((batches * min) / 6) / 10;
-  return `。有 LLM 駕駛：最多約 ${most} 場有 LLM（每場三戰兩勝約 30～60 分鐘），同時最多 ${k} 場 → 約 ${hours(30)}～${hours(60)} 小時` +
-    (pilots.some((p) => p.backend === "claude") ? "；Claude API 按用量計費，Sonnet 5.5 一場約 $2～3" : "") +
+  // 每場三戰兩勝 30～60 分鐘是精簡停點；加強、完整照決策次數乘上去
+  const [flo, fhi] = stopFactor(pilots);
+  return `。有 LLM 駕駛：最多約 ${most} 場有 LLM（每場三戰兩勝約 ${minutesText(30 * flo, 60 * fhi)}），` +
+    `同時最多 ${k} 場 → 約 ${hours(30 * flo)}～${hours(60 * fhi)} 小時` +
+    (stopNote(pilots) ? "；" + stopNote(pilots) : "") +
+    (pilots.some((p) => p.backend === "claude") ? "；Claude API 按用量計費，Sonnet 5.5 一場約 $2～3（精簡停點）" : "") +
     (slots === servers.length ? "。要同時打好幾場，到「設定 → LLM 駕駛」調「同時跑幾局」" : "");
 }
 
@@ -4315,6 +4346,7 @@ function fillParallel(p) {
   $("#pf-parallel-hint").textContent =
     (p.backend === "claude" ? "所有 Claude 駕駛共用" : `這台伺服器（${key}）的所有駕駛共用`) +
     "；對打和店家賽加起來最多同時這麼多局用到它，有 LLM 的對打一次最多「同時局數 × 10」局。" +
+    "每局同時只有一個請求在等 LLM，所以這也是伺服器同時要處理幾個請求，跟停點無關（停點只影響一局打多久）。" +
     (p.backend === "claude" ? "上限看你的 API 用量等級；同時跑越多費用不變，只是比較快。" : "") +
     (p.backend === "ollama" ? "Ollama 預設同時處理的請求數有限，要同時跑好幾局時要調 OLLAMA_NUM_PARALLEL。" : "") +
     (s?.used ? `目前用了 ${s.used} 個（${holdersText(s.holders)}）。` : "");
@@ -4544,9 +4576,14 @@ $("#cap-apply").addEventListener("click", () => {
 });
 
 function capLevelRow(lv) {
-  const note = lv.errors?.length ? `${lv.errors.length} 題出錯` : lv.waiting ? `伺服器排隊（${lv.waiting} 題在等）` : "";
-  return el("tr", {}, el("td", { text: String(lv.n) }), el("td", { text: `${lv.mean} 秒` }), el("td", { text: `${lv.slowest} 秒` }),
-    el("td", { text: String(lv.per_min) }), el("td", { text: note }));
+  const notes = [];
+  if (lv.errors?.length) notes.push(`${lv.errors.length} 題出錯`);
+  if (lv.queue_avg > 0) notes.push(`排隊平均 ${lv.queue_avg} 題`);
+  if (lv.preemptions) notes.push(`被搶占 ${lv.preemptions} 次`);
+  if (lv.requests) notes.push(`${lv.requests} 題`);
+  return el("tr", {}, el("td", { text: String(lv.n) }), el("td", { text: String(Math.round(lv.tok_s)) }),
+    el("td", { text: String(Math.round(lv.per_req)) }), el("td", { text: lv.decide ? `${Math.round(lv.decide)} 秒` : "—" }),
+    el("td", { text: notes.join("、") }));
 }
 
 function capRender(job) {
