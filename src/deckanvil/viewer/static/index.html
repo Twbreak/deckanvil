@@ -170,10 +170,11 @@
           </span>
           <input id="battle-games" type="number" min="1" max="50" value="5" aria-label="自訂局數">
         </div>
-        <details class="bt-adv">
-          <summary>進階</summary>
+        <button type="button" id="bt-adv-toggle" class="bt-adv-toggle" aria-expanded="false" aria-controls="bt-adv">進階</button>
+        <!-- 展開的內容自己佔下一整行：「進階」按鈕留在原位，不會一點就跳到下一行 -->
+        <div id="bt-adv" class="bt-adv" hidden>
           <label class="field inline" title="同一個種子、同樣的牌組和局數，會跑出一模一樣的結果；留空則每次隨機，跑完會顯示這次用的種子">亂數種子 <input id="battle-seed" type="number" min="1" placeholder="留空＝每次隨機"></label>
-        </details>
+        </div>
       </div>
       <p id="battle-pilot-note" class="muted small" hidden></p>
       <div class="bt-go">

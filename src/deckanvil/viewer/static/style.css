@@ -384,8 +384,11 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .bt-chips button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .bt-chips button:disabled { opacity: 0.4; cursor: not-allowed; }
 .bt-games input { width: 72px; }
-.bt-adv summary { cursor: pointer; font-size: 13px; color: var(--muted); }
-.bt-adv[open] summary { margin-bottom: 6px; }
+.bt-adv-toggle { border: 0; background: none; padding: 2px 0; font-size: 13px; color: var(--muted); }
+.bt-adv-toggle:hover { color: var(--text); }
+.bt-adv-toggle::before { content: "▸ "; }
+.bt-adv-toggle[aria-expanded="true"]::before { content: "▾ "; }
+.bt-adv { flex-basis: 100%; }
 .bt-go { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
 .bt-go .primary { padding: 8px 26px; font-size: 15px; font-weight: 600; }
 @media (max-width: 700px) {

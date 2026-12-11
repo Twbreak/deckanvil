@@ -2260,6 +2260,12 @@ function syncGames() {
   $("#bt-estimate").textContent = text;
 }
 
+$("#bt-adv-toggle").addEventListener("click", (e) => {
+  const open = e.currentTarget.getAttribute("aria-expanded") !== "true";
+  e.currentTarget.setAttribute("aria-expanded", String(open));
+  $("#bt-adv").hidden = !open;
+});
+
 for (const b of document.querySelectorAll(".bt-chips button")) {
   b.addEventListener("click", () => {
     const input = $("#battle-games");
