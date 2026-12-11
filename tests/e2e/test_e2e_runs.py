@@ -1,0 +1,206 @@
+"""結果列表：卡片、排序、搜尋、篩選、選取、匯出、匯入、刪除。"""
+
+from __future__ import annotations
+
+import io
+import shutil
+import zipfile
+
+from conftest import LOG_RUN, MULTI_RUN, REPLAY_RUN, Site
+from featuremark import feature
+from playwright.sync_api import Page, expect
+
+
+def cards(page: Page):
+    return page.locator("#rg-list .rc")
+
+
+def run_card(page: Page, run: str):
+    return page.locator(f'#rg-list .rc[data-run="{run}"]')
+
+
+def deck_names(page: Page) -> list[str]:
+    return [" vs ".join(c.locator(".rc-deck-name").all_inner_texts()) for c in cards(page).all()]
+
+
+@feature("runs.list")
+def test_cards_show_each_pairing(page: Page):
+    expect(cards(page)).to_have_count(4)  # 回放 1 組、文字 log 1 組、一批兩組
+    rec = run_card(page, REPLAY_RUN)
+    expect(rec).to_contain_text("Test Red")
+    expect(rec).to_contain_text("Test Blue")
+    expect(rec).to_contain_text("2 勝 1 敗")
+    expect(rec).to_contain_text("3 局")
+    expect(rec.locator(".rc-tag")).to_contain_text(["完整回放"])
+    expect(rec.locator(".rc-art")).to_have_count(2)  # 雙方的代表牌
+    expect(run_card(page, LOG_RUN).locator(".rc-tag").first).to_have_text("文字 log")
+    expect(run_card(page, MULTI_RUN)).to_have_count(2)
+    expect(run_card(page, MULTI_RUN).first).to_contain_text("同一批 2 組對戰")
+
+
+@feature("runs.empty")
+def test_empty_results_points_to_battle(page: Page, site: Site):
+    shutil.rmtree(site.root / "results")
+    page.reload()
+    expect(page.locator("#rg-list")).to_contain_text("results/ 裡還沒有對局結果。")
+    page.get_by_role("button", name="到「對打」頁跑幾局").click()
+    expect(page.locator("#tab-battle")).to_have_class("tab active")
+
+
+@feature("runs.day_groups", "runs.sort")
+def test_sort_menu_and_day_groups(page: Page):
+    expect(page.locator("section.rg-day")).to_have_count(3)  # 三批在不同天（標題是今天／昨天／幾月幾日，看執行測試的日期）
+    newest_first = page.locator("section.rg-day h3").all_inner_texts()
+    assert len(set(newest_first)) == 3
+
+    page.click("#rg-sort")
+    menu = page.locator("#rg-sort-menu")
+    expect(menu).to_be_visible()
+    expect(menu.get_by_role("menuitemradio")).to_have_count(6)
+    menu.get_by_role("menuitemradio", name="牌組名稱").click()
+    expect(menu).to_be_hidden()
+    expect(page.locator("#rg-sort-label")).to_have_text("牌組名稱")
+    expect(page.locator("section.rg-day")).to_have_count(0)  # 不是依時間排就不分天
+    expect(page.locator(".rg-grid.rg-flat")).to_have_count(1)
+    assert deck_names(page)[0].startswith("Mono Green")
+
+    page.reload()  # 排法會記住
+    expect(page.locator("#rg-sort-label")).to_have_text("牌組名稱")
+
+    # 鍵盤：方向鍵在選項間移動，Esc 關掉並回到按鈕
+    page.click("#rg-sort")
+    expect(menu.get_by_role("menuitemradio", name="牌組名稱")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(menu.get_by_role("menuitemradio").first).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+    expect(page.locator("#rg-sort")).to_be_focused()
+
+    page.click("#rg-sort")
+    menu.get_by_role("menuitemradio", name="最舊的在前").click()
+    expect(page.locator("section.rg-day h3")).to_have_text(newest_first[::-1])
+
+
+@feature("runs.search")
+def test_search_by_deck_name(page: Page):
+    page.fill("#rg-search", "green")
+    expect(cards(page)).to_have_count(1)
+    expect(page.locator("#rg-count")).to_have_text("1／4 組對戰")
+    page.fill("#rg-search", "沒有這副牌")
+    expect(cards(page)).to_have_count(0)
+    expect(page.locator("#rg-list")).to_contain_text("沒有符合的結果。")
+    page.fill("#rg-search", "")
+    expect(page.locator("#rg-count")).to_have_text("4 組對戰")
+
+
+@feature("runs.filter")
+def test_filter_by_kind(page: Page):
+    page.click('.rg-filter button[data-kind="replay"]')
+    expect(cards(page)).to_have_count(1)
+    expect(page.locator('.rg-filter button[data-kind="replay"]')).to_have_attribute("aria-pressed", "true")
+    page.click('.rg-filter button[data-kind="forge-log"]')
+    expect(cards(page)).to_have_count(3)
+    page.click('.rg-filter button[data-kind=""]')
+    expect(cards(page)).to_have_count(4)
+
+
+@feature("runs.open")
+def test_open_run_and_come_back(page: Page):
+    run_card(page, REPLAY_RUN).click()
+    expect(page.locator("#tab-replay")).not_to_have_class("tab active browsing")
+    expect(page.locator("#run-head")).to_contain_text("Test Red")
+    expect(page.locator("#game-list li.game")).to_have_count(3)
+    page.click("#back-to-runs")
+    expect(page.locator("#tab-replay")).to_have_class("tab active browsing")
+    expect(run_card(page, REPLAY_RUN)).to_have_class("rc last")  # 上次進的那一張有標記
+    run_card(page, LOG_RUN).press("Enter")  # 鍵盤也能進入
+    expect(page.locator("#run-head")).to_contain_text("Mono Red")
+
+
+def start_selecting(page: Page, mode: str) -> None:
+    page.click("#rg-more")
+    page.click(f'#rg-more-menu [data-mode="{mode}"]')
+    expect(page.locator("#run-gallery")).to_have_class("run-gallery selecting" + (" selecting-delete" if mode == "delete" else ""))
+
+
+@feature("runs.select")
+def test_selection_mode(page: Page):
+    page.click("#rg-sort")
+    page.locator("#rg-sort-menu").get_by_role("menuitemradio", name="牌組名稱").click()  # 不分天，四張排在一起
+    start_selecting(page, "export")
+    expect(page.locator("#rg-select")).to_be_visible()
+    expect(page.locator("#rg-sel-go")).to_be_disabled()
+
+    first, last = cards(page).first, cards(page).last
+    first.click()
+    expect(first).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#rg-sel-text")).to_contain_text("已選 1 批")
+    last.click(modifiers=["Shift"])  # Shift 選範圍：中間的都選起來
+    expect(page.locator("#rg-sel-go")).to_have_text("匯出 3 批")  # 四張卡片是三批結果
+    first.click()
+    expect(page.locator("#rg-sel-go")).to_have_text("匯出 2 批")  # 一批兩組：點其中一張，兩張一起取消
+    expect(run_card(page, MULTI_RUN).first).to_have_attribute("aria-pressed", "false")
+
+    page.click("#rg-sel-all")
+    expect(page.locator("#rg-sel-go")).to_have_text("匯出 3 批")
+    expect(page.locator("#rg-sel-all")).to_have_text("取消全選")
+    page.fill("#rg-search", "green")  # 不在畫面上的也算進去，並且說明
+    expect(page.locator("#rg-sel-text")).to_contain_text("不在目前顯示的結果裡")
+    page.fill("#rg-search", "")
+
+    page.keyboard.press("Escape")
+    expect(page.locator("#run-gallery")).to_have_class("run-gallery")
+    expect(page.locator("#rg-select")).to_be_hidden()
+    start_selecting(page, "delete")
+    page.click("#rg-sel-cancel")
+    expect(page.locator("#rg-select")).to_be_hidden()
+
+
+@feature("runs.export")
+def test_export_selected_runs_as_zip(page: Page):
+    start_selecting(page, "export")
+    run_card(page, REPLAY_RUN).click()
+    with page.expect_download() as dl:
+        page.click("#rg-sel-go")
+    download = dl.value
+    assert download.suggested_filename.endswith(".zip")
+    names = zipfile.ZipFile(io.BytesIO(open(download.path(), "rb").read())).namelist()
+    assert any(n.startswith(f"{REPLAY_RUN}/games/") for n in names), names
+    expect(page.locator("#rg-notice")).to_contain_text("已匯出 1 批")
+
+
+@feature("runs.import")
+def test_import_zip_and_reject_other_files(page: Page, site: Site):
+    data = page.request.post(site.url + "api/runs/export", data={"ids": [LOG_RUN]}).body()
+    shutil.rmtree(site.root / "results" / LOG_RUN)
+    page.reload()
+    expect(cards(page)).to_have_count(3)
+
+    page.set_input_files("#rg-import-file", files=[{"name": "shared.zip", "mimeType": "application/zip", "buffer": data}])
+    expect(page.locator("#rg-notice")).to_contain_text("已匯入 1 批")
+    expect(cards(page)).to_have_count(4)
+    expect(run_card(page, LOG_RUN)).to_be_visible()
+
+    # 拖檔案到列表上：不是 zip 就提示
+    page.evaluate("""() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(["hello"], "notes.txt", { type: "text/plain" }));
+        document.querySelector("#run-gallery").dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+    }""")
+    expect(page.locator("#rg-notice")).to_contain_text("只能匯入 zip 檔")
+
+
+@feature("runs.delete")
+def test_delete_moves_runs_to_trash(page: Page, site: Site):
+    start_selecting(page, "delete")
+    run_card(page, LOG_RUN).click()
+    page.click("#rg-sel-go")
+    dialog = page.locator("#rg-confirm")
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text("刪除 1 批結果？")
+    expect(page.locator("#rgc-cancel")).to_be_focused()  # 預設在「取消」，按 Enter 不會誤刪
+    page.click("#rgc-ok")
+    expect(page.locator("#rg-notice")).to_contain_text("已把 1 批移到資源回收筒")
+    expect(run_card(page, LOG_RUN)).to_have_count(0)
+    assert site.trashed == [LOG_RUN]
+    assert not (site.root / "results" / LOG_RUN).exists()

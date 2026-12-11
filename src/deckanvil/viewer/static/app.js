@@ -1819,7 +1819,9 @@ let decks = [];
 let deckGroups = []; // 分組：[{id, name, decks: [path]}]，存在 data/deck-groups.json，不搬動檔案
 let deckPath = null; // 單副牌頁面目前的牌組；新增時是 null
 let deckMode = "library"; // library（牌組庫）／view（看一副）／edit（改牌表）／new（新增）
-let deckSub = store("deckanvil.deckSub") === "goldfish" ? "goldfish" : "cards"; // 單副牌頁面的分頁
+// 單副牌頁面的分頁（cards／goldfish）。不記住：打開一副牌、存完檔都回到「組成」，
+// 不然用過一次抽牌模擬，之後每副牌都直接跳到模擬，組成圖和「設為代表牌」看起來就像不見了
+let deckSub = "cards";
 let deckSaved = ""; // 打開時（或上次儲存後）的牌表，用來判斷有沒有沒存的改動
 let newDeckGroup = ""; // 新增牌組時選的分組，儲存後才放進去
 let deckAsFrom = null; // 「另存新牌組」是從哪一副來的；取消時回到那一副
@@ -1836,11 +1838,13 @@ const collapsedGroups = new Set((() => {
 })());
 
 async function loadDecks() {
+  await groupSaving; // 分組還在存就先等：不然讀回來的是舊的，畫面會跳回去
   try {
     [decks, deckGroups] = await Promise.all([
       api("/api/decks"),
       api("/api/deck-groups").then((r) => r.groups).catch(() => deckGroups), // 分組讀不到不擋住牌組
     ]);
+    groupsConfirmed = deckGroups;
   } catch (e) {
     $("#deck-groups").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
     return;
@@ -2052,17 +2056,35 @@ function groupSection({ group, decks: list, total }, q, index, groupCount) {
   return sec;
 }
 
-// 先畫上去再存；存不進去就還原並說明
-async function saveGroups(next) {
-  const prev = deckGroups;
+// 先畫上去再存；存不進去就還原成伺服器上最後存好的樣子並說明。
+// 存檔排隊一個一個送，每次送最新的狀態：連續操作（改名後馬上往上移）時兩個請求同時送出，
+// 伺服器可能先處理後面那個，檔案最後留下的就是舊的。
+let groupsConfirmed = []; // 伺服器上確定存好的分組
+let groupSaving = Promise.resolve();
+
+function saveGroups(next) {
   deckGroups = next;
   renderDeckList();
   if (deckMode !== "library") renderDeckHead();
+  groupSaving = groupSaving.then(flushGroups);
+  return groupSaving;
+}
+
+async function flushGroups() {
+  const sending = deckGroups;
+  if (sending === groupsConfirmed) return; // 前一次已經存到最新的了
   try {
-    deckGroups = (await api("/api/deck-groups", { method: "PUT", body: { groups: next } })).groups;
+    const saved = (await api("/api/deck-groups", { method: "PUT", body: { groups: sending } })).groups;
     libMessage("");
+    if (deckGroups !== sending) return; // 存的途中又改了，排在後面的那次會存最新的
+    // 伺服器存的跟畫面上一樣就不重畫：不然剛建好、正在打名稱的分組輸入框會被換掉，打到一半的字就不見了
+    if (JSON.stringify(saved) === JSON.stringify(sending)) {
+      groupsConfirmed = sending;
+      return;
+    }
+    deckGroups = groupsConfirmed = saved;
   } catch (e) {
-    deckGroups = prev;
+    deckGroups = groupsConfirmed;
     libMessage("分組沒有存成功：" + e.message, "err");
   }
   renderDeckList();
@@ -2170,6 +2192,7 @@ async function openDeck(path) {
   deckMessage("");
   libMessage("");
   if (typeof gfReset === "function") gfReset();
+  deckSub = "cards";
   showDeckMode("view");
   checkDeck();
 }
@@ -2262,6 +2285,7 @@ async function afterSave(path, text, message, groupId) {
   await loadDecks();
   if (groupId) await setDeckGroup(path, groupId);
   if (typeof gfReset === "function") gfReset();
+  deckSub = "cards"; // 存完看改過的組成
   showDeckMode("view");
   deckMessage(message);
   checkDeck();
@@ -2328,7 +2352,6 @@ $("#dd-group").addEventListener("change", (e) => {
 document.querySelectorAll("#dd-tabs button").forEach((b) =>
   b.addEventListener("click", () => {
     deckSub = b.dataset.dd;
-    store("deckanvil.deckSub", deckSub);
     $("#deck-detail").dataset.sub = deckSub;
     renderDeckHead();
   }),
@@ -2910,8 +2933,12 @@ async function followBattle(job) {
     if (job.llm) renderDecisions(job.decisions, job.pilots);
     $("#battle-bar").style.width = "100%";
     const [w, l, d] = job.wins;
+    // 按了停止：伺服器的訊息是「已停止，保留 N 局」，不能寫成「完成」；一局都還沒打完就沒有結果可以看
+    const stopped = job.message.startsWith("已停止");
     $("#battle-msg").textContent =
-      job.status === "done" ? `完成：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；填同一個種子可重跑出相同結果）${job.warning ? `　⚠ ${job.warning}` : ""}` : `失敗：${job.message}`;
+      job.status !== "done" ? `失敗：${job.message}`
+      : !job.run_id ? job.message
+      : `${stopped ? job.message : "完成"}：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；填同一個種子可重跑出相同結果）${job.warning ? `　⚠ ${job.warning}` : ""}`;
     battleOutput = job.output;
     renderBattleOutput();
     if (job.status === "done" && job.run_id) {
