@@ -274,11 +274,32 @@ def test_llm_estimate_follows_stop_level(page: Page, site: Site):
     expect(note).to_contain_text("一局大約 15～30 分鐘")
     expect(note).to_contain_text("停點有「加強」，決策次數約為精簡的 1.5 倍")
     expect(page.locator("#bt-estimate")).to_have_text("1 局，預估 15～30 分鐘")
-    page.select_option("#battle-opp-pilot", "full")  # 兩邊不一樣時照多的那邊算
+    page.select_option("#battle-mine-pilot", "full")
     expect(note).to_contain_text("一局大約 25～60 分鐘")
     expect(note).to_contain_text("停點有「完整」")
     page.click('.bt-chips button[data-games="20"]')
     expect(page.locator("#bt-estimate")).to_have_text("20 局，預估 4.2～10 小時（同時跑 2 局）")
+    expect(note).not_to_contain_text("兩邊都是 LLM")
+
+
+@feature("battle.pilots")
+def test_llm_vs_llm_doubles_the_estimate(page: Page, site: Site):
+    """兩邊都是 LLM：每局要問的決策多一倍、兩邊輪流問，時間加倍；停點不一樣時照多的那邊算。"""
+    profiles = [{"id": "full", "name": "完整停點", "backend": "claude", "model": "claude-sonnet-5-5", "stops": "full"},
+                {"id": "std", "name": "加強停點", "backend": "claude", "model": "claude-sonnet-5-5", "stops": "standard"}]
+    (site.root / "data" / "pilot-settings.json").write_text(json.dumps(
+        {"version": 1, "profiles": profiles, "servers": {"claude": {"backend": "claude", "parallel": 2}}}), encoding="utf-8")
+    open_battle(page)
+    page.select_option("#battle-mine-pilot", "std")
+    page.select_option("#battle-opp-pilot", "std")
+    note = page.locator("#battle-pilot-note")
+    expect(note).to_contain_text("一局大約 30～60 分鐘")
+    expect(note).to_contain_text("兩邊都是 LLM，每局要問的決策多一倍、兩邊輪流問，時間加倍（已經算進預估）")
+    expect(page.locator("#bt-estimate")).to_have_text("1 局，預估 30～60 分鐘")
+    page.select_option("#battle-opp-pilot", "full")
+    expect(note).to_contain_text("一局大約 50～120 分鐘")
+    page.click('.bt-chips button[data-games="20"]')
+    expect(page.locator("#bt-estimate")).to_have_text("20 局，預估 8.3～20 小時（同時跑 2 局）")
 
 
 def llm_settings(site: Site, claude_parallel: int) -> None:

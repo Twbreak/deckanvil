@@ -2590,7 +2590,7 @@ function stopFactor(profs) {
 function minutesText(lo, hi) {
   lo = Math.round(lo);
   hi = Math.round(hi);
-  if (hi < 120) return `${lo}～${hi} 分鐘`;
+  if (hi <= 120) return `${lo}～${hi} 分鐘`;
   const h = (m) => Math.round(m / 6) / 10;
   return `${h(lo)}～${h(hi)} 小時`;
 }
@@ -2866,11 +2866,13 @@ function syncGames() {
   const k = Math.max(1, n || 0);
   let text = `${k} 局，Forge AI 每局約 1～3 秒`;
   if (llm.length) {
-    // 同時跑 par 局，分成 rounds 輪，每輪 10～20 分鐘（精簡停點；加強、完整照決策次數乘上去）
+    // 同時跑 par 局，分成 rounds 輪，每輪 10～20 分鐘（一方 LLM、精簡停點；加強、完整照決策次數乘上去，
+    // 兩邊都是 LLM 時決策多一倍、兩邊輪流問，時間再乘 2）
     const par = Math.min(llmParallel(llm), k);
     const rounds = Math.ceil(k / par);
     const [flo, fhi] = stopFactor(battleLlmProfiles(llm));
-    text = `${k} 局，預估 ${minutesText(rounds * 10 * flo, rounds * 20 * fhi)}` + (par > 1 ? `（同時跑 ${par} 局）` : "");
+    const seats = llm.length;
+    text = `${k} 局，預估 ${minutesText(rounds * 10 * flo * seats, rounds * 20 * fhi * seats)}` + (par > 1 ? `（同時跑 ${par} 局）` : "");
   }
   else if (k > 20) {
     // 每局 1～3 秒，加上每個 Forge 載入卡牌資料的時間
@@ -2939,15 +2941,15 @@ function updatePilotNote() {
   const profs = battleLlmProfiles(llm);
   const [flo, fhi] = stopFactor(profs);
   const claude = profs.some((p) => p.backend === "claude");
-  const localBoth = profs.length === 2 && profs.every((p) => p.backend !== "claude");
+  const seats = llm.length; // 兩邊都是 LLM：每局要問的決策多一倍，兩邊輪流問，時間加倍
   const par = llmParallel(llm);
   note.textContent =
-    `LLM 駕駛一局大約 ${minutesText(10 * flo, 20 * fhi)}（每次決策幾秒到一分鐘），` +
+    `LLM 駕駛一局大約 ${minutesText(10 * flo * seats, 20 * fhi * seats)}（每次決策幾秒到一分鐘），` +
     (par > 1 ? `同時跑 ${par} 局，一次最多 ${llmMax} 局（每個同時名額 ${MAX_LLM_GAMES} 局）` : `一次最多 ${llmMax} 局`) +
     "，可以隨時按「停止」。" +
     (par === 1 ? "要同時跑好幾局，到「設定 → LLM 駕駛」調「同時跑幾局」。" : "") +
-    (claude ? "Claude API 按用量計費，Sonnet 5.5 一局約 $1。" : "") +
-    (localBoth ? "兩邊都用本機模型，會輪流使用顯示卡，速度再慢一倍。" : "") +
+    (claude ? "Claude API 按用量計費，Sonnet 5.5 每一方一局約 $1。" : "") +
+    (seats === 2 ? "兩邊都是 LLM，每局要問的決策多一倍、兩邊輪流問，時間加倍（已經算進預估）。" : "") +
     (stopNote(profs) ? stopNote(profs) + "。" : "");
 }
 
@@ -3434,23 +3436,28 @@ function renderTnStructure() {
   $("#tn-start").disabled = !!tnJob || !ok;
 }
 
-// 有 LLM 參賽者時的預估：每個 LLM 參賽者每輪最多一場，有 LLM 的比賽要等名額（設定 → LLM 駕駛的「同時跑幾局」）
+// 有 LLM 參賽者時的預估：每個 LLM 參賽者每輪最多一場，有 LLM 的比賽要等名額（設定 → LLM 駕駛的「同時跑幾局」）。
+// 兩邊都是 LLM 的比賽只佔一個名額（輪流問），但要問兩倍的決策、時間加倍，所以時間照「LLM 座位」算：
+// 每個 LLM 參賽者打一場算一份，兩邊都是 LLM 的比賽算兩份
 function tnLlmEstimate(n, rounds, cut, per, events) {
   const pilots = tnLineup.map(tnPilotOf).filter(Boolean);
   if (!pilots.length) return "";
   const playoff = rounds === 0 ? Math.ceil(Math.log2(n)) : cut ? Math.log2(cut) : 0;
   const most = Math.min(per, pilots.length * (rounds + playoff)) * events;
+  const seats = Math.min(2 * per, pilots.length * (rounds + playoff)) * events;
+  const both = seats - most; // 最多幾場兩邊都是 LLM
   const servers = [...new Set(pilots.map((p) => p.server))];
   const slots = servers.reduce((sum, k) => sum + (tnPilotServers[k]?.parallel || 1), 0);
   const k = Math.max(1, Math.min(parallelSetting(), slots, most));
-  const batches = Math.ceil(most / k);
+  const batches = Math.ceil(seats / k);
   const hours = (min) => Math.round((batches * min) / 6) / 10;
-  // 每場三戰兩勝 30～60 分鐘是精簡停點；加強、完整照決策次數乘上去
+  // 每場三戰兩勝 30～60 分鐘是一方 LLM、精簡停點；加強、完整照決策次數乘上去
   const [flo, fhi] = stopFactor(pilots);
-  return `。有 LLM 駕駛：最多約 ${most} 場有 LLM（每場三戰兩勝約 ${minutesText(30 * flo, 60 * fhi)}），` +
+  return `。有 LLM 駕駛：最多約 ${most} 場有 LLM（每場三戰兩勝約 ${minutesText(30 * flo, 60 * fhi)}` +
+    (both ? `；其中最多約 ${both} 場兩邊都是 LLM，要問兩倍的決策，時間加倍` : "") + "），" +
     `同時最多 ${k} 場 → 約 ${hours(30 * flo)}～${hours(60 * fhi)} 小時` +
     (stopNote(pilots) ? "；" + stopNote(pilots) : "") +
-    (pilots.some((p) => p.backend === "claude") ? "；Claude API 按用量計費，Sonnet 5.5 一場約 $2～3（精簡停點）" : "") +
+    (pilots.some((p) => p.backend === "claude") ? "；Claude API 按用量計費，Sonnet 5.5 每個 LLM 參賽者一場約 $2～3（精簡停點）" : "") +
     (slots === servers.length ? "。要同時打好幾場，到「設定 → LLM 駕駛」調「同時跑幾局」" : "");
 }
 
