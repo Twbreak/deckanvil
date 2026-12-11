@@ -1,0 +1,10 @@
+{
+  "schema": "deckanvil-bench/1",
+  "name": "example",
+  "description": "範例評測組：紅色快攻對藍白控制，雙方各坐一次。訓練專案請照自己的牌組池寫兩份：一份用訓練過的牌組，一份用從沒拿來訓練的牌組",
+  "decks": ["decks/example-mono-red.txt"],
+  "opponents": ["decks/example-azorius-control.txt"],
+  "games": 10,
+  "seed": 20261211,
+  "swap_seats": true
+}

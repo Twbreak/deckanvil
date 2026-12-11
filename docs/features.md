@@ -38,7 +38,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `runs.export` | 匯出 zip | 勾選後按「匯出 N 批」，下載一個 zip | 自動 |
 | `runs.import` | 匯入 zip | 選 zip 檔（或拖到列表上）匯入，結果出現在列表；不是 zip 會提示 | 自動 |
 | `runs.delete` | 刪除結果 | 勾選後按「刪除 N 批」，確認視窗按刪除後移到資源回收筒，列表少掉那幾批 | 自動 |
-| `results.rollout` | 批次指令的結果 | `deckanvil rollout` 的每一組（`results/rollout-*/matches/*`）各一張卡片，有「批次」標籤；點進去是回放畫面（沒有分析、匯出），自動開第一局，「← 所有結果」回列表；選取模式不能勾、「全選」也不算進去（只能整批刪資料夾） | 自動 |
+| `results.rollout` | 批次指令的結果 | `deckanvil rollout` 和 `deckanvil eval` 的每一組（`results/rollout-*/matches/*`、`results/eval-*/matches/*`）各一張卡片，有「批次」標籤；點進去是回放畫面（沒有分析、匯出），自動開第一局，「← 所有結果」回列表；選取模式不能勾、「全選」也不算進去（只能整批刪資料夾） | 自動 |
 
 ## 結果：回放
 
@@ -169,6 +169,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.forge_sim` | `deckanvil forge-sim` | 用 Forge 批次對打，印出勝率表 | 手動（要 Forge）：`uv run deckanvil forge-sim decks/example-mono-red.txt --vs decks/example-azorius-control.txt -n 4`，確認有勝率表 |
 | `cli.forge_record` | `deckanvil forge-record` | 用 Forge 錄製對局，結果可以在網頁回放 | 手動（要 Forge）：錄 2 局，用 viewer 打開確認可以回放 |
 | `cli.rollout` | `deckanvil rollout` | 照任務檔（`deckanvil-job/1`，見 `docs/rollout.md`）跑好幾組配對、雙方各坐一次，最多同時開 `parallel` 個 Forge（LLM 駕駛也能平行，每個 Forge 各自一個 bridge）；每一組寫成一般的回放資料夾（`results/rollout-*/matches/*`），進度在 `rollout.json`；中斷後再跑同一個任務檔只打沒打完的局，不會重複，沒打完的局的決策紀錄會先清掉；沒打到的局自動再試一次；種子、配對、牌表內容、駕駛設定改過就拒絕並說明，局數可以加；任務檔有錯時說明哪裡錯；結束時印出每組勝負和勝率 | 自動 |
+| `cli.eval` | `deckanvil eval` | 照評測組（`deckanvil-bench/1`，見 `docs/eval.md`）用指定的駕駛（`--pilot forge`、`profile:<id>` 或駕駛設定 JSON 檔）跑受測牌組 × 對手（Forge AI）、雙方各坐一次，透過批次指令跑（平行、中斷續跑一樣）；結果在 `results/eval-<評測組>-<駕駛名>/`，`eval.json` 有勝率和 95% 信賴區間（整體、每組配對、每個座位）、合法率、重問率、退回 Forge AI 的比例（分成重問後還是不合法、模型或連線放棄）、每個決策的秒數和費用、每一局的結果；換不同駕駛跑格式完全一樣（Forge AI 沒有的欄位是 null）；同一個駕駛名換了設定就拒絕並提示用 `--name`；評測組有錯時說明哪裡錯；結束時印出勝負表和決策指標 | 自動 |
 | `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局；跟網頁對打一樣錄完整回放，結果寫到 `results/pilot-*`，出現在網頁的結果列表 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局，確認終端機印出每局結果和亂數種子、`results/pilot-*/games/` 有回放和 `.pilot.jsonl.gz` 訓練檔、`deckanvil viewer` 的結果列表看得到這批而且可以回放；再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio、llama-server 或 vLLM）跑 1 局 |
 | `pilot.records` | LLM 駕駛的訓練檔 | 有 LLM 駕駛的對局（命令列和網頁都是），每局多一個 `games/game-XXX.pilot.jsonl.gz`：開局資料、每個決策的請求原文、決策前的筆記、模型原始回應；只靠這個檔就能用 `pilot.records.rebuild_prompt` 重組出當時送給模型的 prompt，跟 `--keep-prompts` 存的逐字相同；`decisions.jsonl` 格式不變 | 自動 |
 | `pilot.boundary` | 訓練資料的資訊邊界 | `pilot.records.training_view` 只給那個座位看得到的東西（不讀回放）；`find_leaks` 拿回放對照每個決策的盤面，對手沒公開的手牌（id 或名稱）漏進去就列出來；`deckanvil forge-check` 的 LLM 駕駛試打會跑這項檢查，有洩漏就失敗 | 自動 |

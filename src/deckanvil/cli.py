@@ -256,6 +256,68 @@ def cmd_rollout(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rate_ci(r: dict) -> tuple[str, str]:
+    if r["win_rate"] is None:
+        return "-", "-"
+    lo, hi = r["ci95"]
+    return pct(r["win_rate"]), f"{pct(lo)}～{pct(hi)}"
+
+
+def _share(x: float | None) -> str:
+    return "-" if x is None else pct(x)
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    from .evaluate import load_bench, load_pilot, out_dir, run_eval
+    from .rollout import JobError
+
+    try:
+        bench = load_bench(args.bench)
+        pilot = load_pilot(args.pilot, name=args.name)
+        env = _env(args)
+        _ = env.jar
+        print(f"評測組 {bench.name}，受測駕駛 {pilot.name}（{pilot.spec}）", flush=True)
+        data = run_eval(bench, pilot, env, db=CardDB(), parallel=args.parallel, javac=args.javac,
+                        log=lambda s: print(s, flush=True))
+    except JobError as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print(f"\n中斷了。打完的局都留著（也算進了 eval.json），再執行一次同樣的指令會接著跑："
+              f"deckanvil eval {args.bench} --pilot {args.pilot}" + (f" --name {args.name}" if args.name else ""))
+        return 130
+    rows = []
+    for p in data["pairings"]:
+        rate, ci = _rate_ci(p)
+        rows.append([p["deck_name"] or p["deck"], p["opponent_name"] or p["opponent"], p["games"], p["wins"],
+                     p["losses"], p["draws"], rate, ci])
+    total = data["result"]
+    rate, ci = _rate_ci(total)
+    rows.append(["合計", "", total["games"], total["wins"], total["losses"], total["draws"], rate, ci])
+    print()
+    print(render(["受測牌組", "對手（Forge AI）", "局數", "勝", "敗", "平", "勝率", "95% 信賴區間"], rows,
+                 align="llrrrrrr"))
+    if len(data["by_seat"]) > 1:
+        print("受測方坐座位 0／1：" + "；".join(f"座位 {s} {r['wins']} 勝 {r['losses']} 敗，勝率 {_rate_ci(r)[0]}"
+                                          for s, r in data["by_seat"].items()))
+    d = data["decisions"]
+    if d:
+        sec, cost = d["seconds"], d["cost"]
+        print(f"決策：{d['points']} 個決策點（每局 {d['per_game']}），合法率 {_share(d['legal_rate'])}，"
+              f"重問率 {_share(d['retry_rate'])}，退回 Forge AI {_share(d['fallback_rate'])}"
+              f"（重問後還是不合法 {d['fallbacks']['illegal']}、模型或連線放棄 {d['fallbacks']['gave_up']}）")
+        print(f"速度：每個決策平均 {sec['mean']} 秒、中位數 {sec['median']} 秒、P90 {sec['p90']} 秒；"
+              f"費用：共 ${cost['total']}，每局 ${cost['per_game']}")
+    for e in data["errors"]:
+        print(f"失敗：{e}")
+    out = out_dir(bench, pilot)
+    print(f"結果：{out / 'eval.json'}（每一組的回放在 {out / 'matches'}，可以用 deckanvil viewer 的結果列表回放）")
+    if data["status"] == "incomplete":
+        print(f"還有 {data['games_total'] - data['games_done']} 局沒打完，再執行一次同樣的指令會補打")
+        return 1
+    return 0
+
+
 def cmd_forge_sim(args: argparse.Namespace) -> int:
     env = _env(args)
     _ = env.jar
@@ -508,6 +570,18 @@ def build_parser() -> argparse.ArgumentParser:
     ro.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     forge_args(ro)
     ro.set_defaults(func=cmd_rollout)
+    ev = sub.add_parser("eval", help="用固定的評測組評測一個駕駛：勝率、合法率、重問率、退回 Forge AI 的比例、"
+                                     "秒數和費用；換不同駕駛跑，輸出格式一樣，可以直接比較")
+    ev.add_argument("bench", type=Path, help="評測組（deckanvil-bench/1 的 JSON，格式見 docs/eval.md）")
+    ev.add_argument("--pilot", required=True,
+                    help="受測駕駛：forge（Forge AI）、profile:<網頁設定的 id>，或駕駛設定 JSON 檔")
+    ev.add_argument("--name", help="這次評測的名字，決定結果資料夾 results/eval-<評測組>-<名字>"
+                                   "（預設是模型名稱；同一個模型換設定比較時要取不同的名字）")
+    ev.add_argument("-p", "--parallel", type=int, default=1, help="最多同時開幾個 Forge（預設 1）")
+    ev.add_argument("--xmx", default="3g", help="每個 Java 的記憶體上限（預設 3g）")
+    ev.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
+    forge_args(ev)
+    ev.set_defaults(func=cmd_eval)
     r = sub.add_parser("forge-record", help="用 Forge AI 對打少量局數，錄製可逐步回放的完整盤面")
     r.add_argument("deck", type=Path, help="我方牌組")
     r.add_argument("--vs", type=Path, required=True, help="對手牌組")
