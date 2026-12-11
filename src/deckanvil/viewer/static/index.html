@@ -10,19 +10,18 @@
 <header class="top">
   <h1>DeckAnvil</h1>
   <nav class="tabs" role="tablist">
-    <button role="tab" data-tab="replay" aria-selected="true">回放</button>
+    <button role="tab" data-tab="replay" aria-selected="true" title="所有對局結果：點進去可以回放每一局，或看整批的分析">結果</button>
     <button role="tab" data-tab="battle" aria-selected="false">對打</button>
     <button role="tab" data-tab="decks" aria-selected="false">牌組</button>
-    <button role="tab" data-tab="analysis" aria-selected="false">分析</button>
     <button role="tab" data-tab="settings" aria-selected="false">設定</button>
   </nav>
 </header>
 <div id="card-preview" hidden></div>
 
 <main>
-  <!-- 回放 -->
+  <!-- 結果：先看到結果列表（browsing），點一張卡片進入那個結果，再用「回放｜分析」切換畫面 -->
   <section id="tab-replay" class="tab active browsing">
-    <!-- 結果列表：進回放頁先看到這裡，點一張卡片進入回放 -->
+    <!-- 結果列表 -->
     <div id="run-gallery" class="run-gallery">
       <div class="rg-bar">
         <div class="rg-pop">
@@ -68,16 +67,28 @@
     <aside class="runs">
       <button id="back-to-runs" type="button" class="back-link">← 所有結果</button>
       <div id="run-head" class="run-head"></div>
-      <div id="run-summary" class="muted small"></div>
-      <div class="export-tools" title="下載一份 Markdown：分析指示、雙方牌表、勝負表、每回合的手牌／戰場／動作，有 LLM 駕駛時含每個決策的理由。可以上傳或貼到任何 AI（ChatGPT、Gemini、claude.ai…）請它分析。">
+      <div id="run-view" class="run-view" role="tablist" aria-label="這個結果要看什麼">
+        <button type="button" role="tab" data-view="replay" aria-selected="true" title="逐步回放每一局">回放</button>
+        <button type="button" role="tab" data-view="analysis" aria-selected="false" title="整批的勝率、每張牌、輸局模式等統計，雙方各一份">分析</button>
+      </div>
+      <div id="run-summary" class="muted small replay-only"></div>
+      <div class="export-tools replay-only" title="下載一份 Markdown：分析指示、雙方牌表、勝負表、每回合的手牌／戰場／動作，有 LLM 駕駛時含每個決策的理由。可以上傳或貼到任何 AI（ChatGPT、Gemini、claude.ai…）請它分析。">
         <span class="muted small">匯出分析檔</span>
         <button id="export-run" class="small-btn">整批</button>
         <button id="export-game" class="small-btn" disabled>這一局</button>
       </div>
-      <ol id="game-list" class="game-list"></ol>
+      <ol id="game-list" class="game-list replay-only"></ol>
+      <!-- 分析畫面的左欄：選視角、章節 -->
+      <div id="ana-side" class="ana-side analysis-only">
+        <div class="ana-side-title">從誰的角度看</div>
+        <div id="ana-decks" class="ana-decks" role="radiogroup" aria-label="分析的視角"></div>
+        <button id="ana-refresh" class="small-btn" title="忽略快取，重新解析 log（新增 claude-report.md 不需要重新分析）">重新分析</button>
+        <nav id="ana-nav" class="ana-nav" aria-label="分析章節"></nav>
+        <p class="muted small">和 <code>deckanvil analyze</code> 相同的統計，結果存在該資料夾的 <code>analysis/</code>。</p>
+      </div>
     </aside>
 
-    <div class="table-wrap">
+    <div class="table-wrap replay-only">
       <div id="approx-banner" class="banner" hidden>
         這局來自 Forge 的文字 log，盤面是近似重建：看不到手牌和牌庫，有些離場的牌可能沒有記錄。要看完整盤面，請在「對打」頁錄製對局。
       </div>
@@ -102,7 +113,7 @@
       </div>
     </div>
 
-    <aside class="side">
+    <aside class="side replay-only">
       <div id="detail" class="detail">
         <p class="muted small">點一張牌看詳細資料。</p>
       </div>
@@ -113,6 +124,11 @@
       </div>
       <ol id="log" class="log"></ol>
     </aside>
+
+    <!-- 分析畫面 -->
+    <div id="ana-body" class="ana-body analysis-only">
+      <p class="empty">讀取中…</p>
+    </div>
   </section>
 
   <!-- 對打 -->
@@ -367,25 +383,9 @@ Sideboard
       <div id="deck-list" class="deck-cards"></div>
     </div>
   </section>
-
-  <!-- 分析 -->
-  <section id="tab-analysis" class="tab">
-    <aside class="runs ana-side">
-      <label class="field">結果
-        <select id="ana-run"></select>
-      </label>
-      <div id="ana-decks" class="ana-decks"></div>
-      <button id="ana-refresh" class="small-btn" title="忽略快取，重新解析 log（新增 claude-report.md 不需要重新分析）">重新分析</button>
-      <nav id="ana-nav" class="ana-nav" aria-label="分析章節"></nav>
-      <p class="muted small">和 <code>deckanvil analyze</code> 相同的統計，結果存在該資料夾的 <code>analysis/</code>。</p>
-    </aside>
-    <div id="ana-body" class="ana-body">
-      <p class="empty">讀取中…</p>
-    </div>
-  </section>
 </main>
 
-<!-- 回放頁：確認刪除結果 -->
+<!-- 結果頁：確認刪除結果 -->
 <dialog id="rg-confirm" class="rg-confirm" aria-labelledby="rgc-title">
   <h2 id="rgc-title">刪除結果？</h2>
   <p class="muted small">結果資料夾會移到資源回收筒，刪錯可以從資源回收筒還原。還在錄製中、或正在產生 AI 分析報告的結果會跳過。</p>

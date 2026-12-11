@@ -69,12 +69,13 @@ def test_replay_analysis_matches_forge_log(tmp_path):
     """同樣的對局，從回放分析和從 forge-sim log 分析，統計要一樣。"""
     replay = make_replay_run(tmp_path / "r")
     make_log(tmp_path / "f")
-    (rep_r,), _ = analyze_results(replay)
-    (rep_f,), _ = analyze_results(tmp_path / "f" / "forge-test", user_dir=tmp_path / "f" / "forge-user")
-    assert rep_r.name == rep_f.name == A
-    assert len(rep_r.games) == 2
-    assert rep_r.matchups == rep_f.matchups
-    assert rep_r.stats == rep_f.stats
+    reps_r, _ = analyze_results(replay)
+    reps_f, _ = analyze_results(tmp_path / "f" / "forge-test", user_dir=tmp_path / "f" / "forge-user")
+    assert [r.name for r in reps_r] == [r.name for r in reps_f] == [A, B]  # 雙方各一份
+    for rep_r, rep_f in zip(reps_r, reps_f):
+        assert len(rep_r.games) == 2
+        assert rep_r.matchups == rep_f.matchups
+        assert rep_r.stats == rep_f.stats
 
 
 def test_cached_analysis_regenerates_when_new_games(tmp_path):

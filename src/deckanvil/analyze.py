@@ -1,6 +1,7 @@
 """對局分析：彙總 Forge 對局 log，產出每張牌、法術力、輸局模式等統計。
 
-視角固定是 Ai(1)（forge-sim 的第一副牌組，也就是「我方」）。
+每副牌各一份分析，「我方」是分析的那副牌：坐 Ai(1) 的局照原樣算，坐 Ai(2) 的局先換邊（Game.swapped）。
+所以一般的 A vs B 會有兩份：A 的視角和 B 的視角。
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from .stats import wilson
 ME, OPP = 1, 2
 # analysis.json 的格式；欄位或算法有變動時改版號，舊快取就會重算
 # /2：衍生物歸屬改成每局分開、同名牌組依 .dck 分開、優先讀結果資料夾裡的 .dck
-FORMAT = "deckanvil-analysis/2"
+# /3：雙方各一份視角（坐 Ai(2) 的牌組也有自己的分析），deck 多了 slug、seats、log_name
+FORMAT = "deckanvil-analysis/3"
 MAX_TURN = 8  # 法術力與節奏表格看到自己的第幾回合
 SCREW_TURN = 3  # 自己第 3 回合結束時地少於 3 張算卡地
 FLOOD_FROM = 4  # 自己第 4 回合起「有上地卻整輪沒施放咒語」算一次空轉
@@ -111,6 +113,20 @@ def loss_tags(g: Game) -> list[str]:
 
 def _is_token(name: str) -> bool:
     return name.endswith("Token") or " Token " in name
+
+
+def _seat_name(name: str, seat: int, mirror: bool) -> str:
+    # 鏡像對局（雙方同名）用座位分開，不然兩個視角會併成一份，同一局被算成一勝一敗
+    return f"{name}（座位 {seat}）" if mirror else name
+
+
+def deck_label(g: Game) -> str:
+    """這一局分析的是哪副牌（g.players[0]，鏡像時加上座位）。"""
+    return _seat_name(g.players[0], g.seat, g.players[0] == g.players[1])
+
+
+def opponent_label(g: Game) -> str:
+    return _seat_name(g.players[1], 3 - g.seat, g.players[0] == g.players[1])
 
 
 # ---------------------------------------------------------------- 卡名對應
@@ -438,6 +454,9 @@ class DeckReport:
     matchups: list[dict]
     ai_weak: list[str] = field(default_factory=list)
     key_games: list[dict] = field(default_factory=list)
+    slug: str = ""  # 檔名用的代號（key-games/、report--*.md、ai-report--*.md），同一批裡不重複
+    seats: list[int] = field(default_factory=list)  # 這副牌坐過的座位（1＝Ai(1)、2＝Ai(2)）
+    log_name: str = ""  # log 裡的牌組名稱（鏡像時不含「（座位 N）」），網頁用來找封面
 
 
 def _forge_ai_weak(forge_dir: Path | None, user_dir: Path | None, deck: Deck | None,
@@ -494,30 +513,42 @@ def analyze_results(results: Path, *, user_dir: Path | None = None, forge_dir: P
         raise ValueError(f"{logs_dir} 的 log 裡解析不到任何一局")
     _disambiguate_names(files)
 
-    grouped: dict[str, list[LogFile]] = defaultdict(list)
-    for f in files:
-        if f.games:
-            grouped[f.players[0]].append(f)
+    # 每副牌各一份：坐 Ai(1) 的局照原樣，坐 Ai(2) 的局換邊，「我方」永遠是分析的那副牌。
+    # 先排坐 Ai(1) 的牌組，decks[0] 跟以前一樣是 forge-sim 的第一副牌組
+    grouped: dict[str, list[tuple[LogFile, Game]]] = defaultdict(list)
+    for side in (0, 1):
+        for f in files:
+            for g in f.games:
+                view = g if side == 0 else g.swapped()
+                grouped[deck_label(view)].append((f, view))
 
     reports = []
-    for name, fs in grouped.items():
+    slugs: set[str] = set()
+    for name, items in grouped.items():
+        f0, g0 = items[0]
         deck = None
-        if fs[0].dck_files:
-            p = find_dck(fs[0].dck_files[0], search)
+        if len(f0.dck_files) == 2:
+            p = find_dck(f0.dck_files[g0.seat - 1], search)
             deck = parse_deck(p) if p else None
-        games = [g for f in fs for g in f.games]
+        games = [g for _, g in items]
         canon = make_canon([e.name for e in deck.main + deck.commander] if deck else [], cards_cache)
         stats = summarize(games, deck, canon, top)
         matchups = []
-        for opp in dict.fromkeys(g.players[1] for g in games):
-            sub = [g for g in games if g.players[1] == opp]
+        for opp in dict.fromkeys(opponent_label(g) for g in games):
+            sub = [g for g in games if opponent_label(g) == opp]
             r = rate(sub)
             r.update({"opponent": opp,
                       "avg_rounds": _mean(g.rounds for g in sub),
                       "on_play_rate": round(sum(g.on_play == ME for g in sub) / len(sub), 4)})
             matchups.append(r)
-        rep = DeckReport(name, deck, games, stats, matchups, _forge_ai_weak(forge_dir, user_dir, deck,
-                                                                   cards_cache.parent if cards_cache else Path("data/cache")))
+        slug = base = _slug(name)
+        n = 2
+        while slug in slugs:  # 例如「Mono-Red」和「Mono Red」都會變成 mono-red
+            slug, n = f"{base}-{n}", n + 1
+        slugs.add(slug)
+        rep = DeckReport(name, deck, games, stats, matchups,
+                         _forge_ai_weak(forge_dir, user_dir, deck, cards_cache.parent if cards_cache else Path("data/cache")),
+                         slug=slug, seats=sorted({g.seat for g in games}), log_name=g0.players[0])
         reports.append(rep)
     return reports, files
 
@@ -557,10 +588,11 @@ def _owner_mode_note(files: list[LogFile]) -> str | None:
 
 
 def render_report(results: Path, reports: list[DeckReport], files: list[LogFile], min_games: int) -> str:
-    total = sum(len(r.games) for r in reports)
+    total = len({g.id for r in reports for g in r.games})
     out = [f"# 對局分析報告", "",
            f"- 來源：`{results.name}`（{len([f for f in files if f.games])} 個 log 檔，共 {total} 局）",
-           "- 視角：Ai(1)＝我方（forge-sim 的第一副牌組）", ""]
+           "- 視角：每副牌各一節，「我方」是該節的牌組、「對手」是它的對手" if len(reports) > 1
+           else f"- 視角：{reports[0].name}＝我方" if reports else "", ""]
 
     out += ["## 先看限制", "",
             "- **結果受 Forge AI 駕駛能力影響。** 這些數字是「牌組＋Forge AI」的表現；AI 打控制、組合技明顯偏弱。",
@@ -706,7 +738,7 @@ def render_report(results: Path, reports: list[DeckReport], files: list[LogFile]
 
 def game_summary(g: Game) -> dict:
     """每局的精簡摘要（給網頁列表用）。"""
-    return {"id": g.id, "opponent": g.players[1], "winner": g.winner, "rounds": g.rounds,
+    return {"id": g.id, "opponent": opponent_label(g), "winner": g.winner, "rounds": g.rounds,
             "on_play": g.on_play, "hand": g.hands[ME - 1], "my_life": g.final_life(ME),
             "opp_life": g.final_life(OPP), "tags": loss_tags(g)}
 
@@ -722,8 +754,8 @@ def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files
     for rep in reports:
         rep.key_games = []
         for key, tag, g in pick_key_games(rep.games):
-            fname = f"{_slug(rep.name)}--{key}.txt"
-            text = (f"# {rep.name} vs {g.players[1]}｜{tag}\n# 來源：{g.id}，"
+            fname = f"{rep.slug or _slug(rep.name)}--{key}.txt"
+            text = (f"# {rep.name} vs {opponent_label(g)}｜{tag}\n# 來源：{g.id}，"
                     f"{'我方勝' if g.winner == ME else '對手勝' if g.winner == OPP else '平手'}，{g.rounds} 輪，"
                     f"{'我方先手' if g.on_play == ME else '對手先手'}，我方留 {g.hands[0]} 張、對手留 {g.hands[1]} 張\n\n"
                     + condensed_game(paths[g.source], g))
@@ -731,19 +763,22 @@ def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files
             rep.key_games.append({"tag": tag, "file": fname, "game": g.id, "rounds": g.rounds})
 
     with (out_dir / "games.jsonl").open("w", encoding="utf-8") as f:
-        for rep in reports:
-            for g in rep.games:
+        for lf in files:  # 每局只寫一次，照 log 的座位（換邊的複本不寫）
+            for g in lf.games:
                 f.write(json.dumps(g.to_dict(), ensure_ascii=False) + "\n")
 
     data = {
         "format": FORMAT,
         "source": results.name,  # 不記絕對路徑（含 Windows 使用者名稱），結果會打包給別人
-        "perspective": "Ai(1)",
+        "perspective": "each-deck",  # 每副牌各一份，「我方」是 decks[i].deck
         "parameters": {"screw_turn": SCREW_TURN, "flood_from": FLOOD_FROM, "fast_loss": FAST_LOSS,
                        "long_game": LONG_GAME, "min_games": min_games},
         "owner_mode": sorted({f.owner_mode for f in files if f.games}),
         "decks": [{
             "deck": rep.name,
+            "slug": rep.slug,
+            "seats": rep.seats,
+            "log_name": rep.log_name,
             "deck_list": ([{"count": e.count, "name": e.name} for e in rep.deck.main] if rep.deck else None),
             "ai_weak_cards": rep.ai_weak,
             "matchups": rep.matchups,
@@ -756,6 +791,11 @@ def write_outputs(results: Path, out_dir: Path, reports: list[DeckReport], files
     write_atomic(out_dir / "analysis.json", json.dumps(data, ensure_ascii=False, indent=2))
     report = out_dir / "report.md"
     write_atomic(report, render_report(results, reports, files, min_games))
+    # 每副牌自己的一份，AI 分析報告只送那副牌的統計
+    for old in out_dir.glob("report--*.md"):
+        old.unlink(missing_ok=True)
+    for rep in reports:
+        write_atomic(out_dir / f"report--{rep.slug}.md", render_report(results, [rep], files, min_games))
     return report
 
 
@@ -779,7 +819,7 @@ def cached_analysis(results: Path, *, user_dir: Path | None = None, forge_dir: P
                     cards_cache: Path | None = None, refresh: bool = False, min_games: int = 5) -> dict:
     """讀 <結果>/analysis/analysis.json；不存在、格式舊了或 log 比它新，就重新分析並寫出所有檔案。
 
-    同一個結果同時只分析一次：對打結束的自動分析和打開分析頁可能同時發生，兩邊一起刪、寫 key-games/ 會互相弄壞。"""
+    同一個結果同時只分析一次：對打結束的自動分析和打開分析畫面可能同時發生，兩邊一起刪、寫 key-games/ 會互相弄壞。"""
     with _analysis_lock(results):
         return _cached_analysis(results, user_dir=user_dir, forge_dir=forge_dir, cards_cache=cards_cache,
                                 refresh=refresh, min_games=min_games)

@@ -275,7 +275,7 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
         try:
             cached_analysis(out_dir, user_dir=env.user_dir, forge_dir=env.forge_dir,
                             cards_cache=Path("data") / "cache" / "cards.json")
-            print(f"分析：{out_dir / 'analysis' / 'report.md'}（網頁「分析」頁也看得到）")
+            print(f"分析：{out_dir / 'analysis' / 'report.md'}（網頁「結果」頁點進這批、切到「分析」也看得到）")
         except Exception as e:  # noqa: BLE001 — 對打已經跑完、結果也存了，分析失敗只提示，不噴 traceback
             print(f"沒有產生分析：{e if isinstance(e, (FileNotFoundError, ValueError)) else f'{type(e).__name__}: {e}'}")
             print(f"可以之後再用 deckanvil analyze {out_dir} 重跑")

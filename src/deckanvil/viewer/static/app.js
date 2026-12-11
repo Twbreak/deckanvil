@@ -432,8 +432,8 @@ let current = null; // {run, game, number}
 const replayTab = $("#tab-replay");
 const browsing = () => replayTab.classList.contains("browsing");
 
-// 讀結果清單。selectId：直接進入那個結果的回放（對打頁、分析頁跳過來時用，局由呼叫的人開）
-async function loadRuns(selectId) {
+// 讀結果清單。selectId：直接進入那個結果（對打頁跳過來時用）；view：進去看回放還是分析，局由呼叫的人開
+async function loadRuns(selectId, view) {
   let data;
   try {
     data = await api("/api/runs");
@@ -444,7 +444,7 @@ async function loadRuns(selectId) {
   // 依建立時間排序（資料夾名稱 replay-／forge- 開頭不同，照名稱排會把兩種分開）
   runs = data.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
   await loadCardInfo(runs.flatMap((r) => r.pairings.flatMap((p) => p.decks.map((d) => d.cover)))).catch(() => {});
-  if (selectId && runs.some((r) => r.id === selectId)) return enterRun(selectId);
+  if (selectId && runs.some((r) => r.id === selectId)) return enterRun(selectId, null, false, view);
   if (runId && !runs.some((r) => r.id === runId)) {
     runId = null; // 結果資料夾被刪掉了
     replayTab.classList.add("browsing");
@@ -1007,8 +1007,37 @@ function gameInPairing(run, p, gameId) {
   return !!g && (g.players || run.players || []).join("\n") === p.players.join("\n");
 }
 
-// idx：從結果列表點的是第幾組對戰；openFirst：沒有在看這組的局就開第一局
-function enterRun(id, idx = null, openFirst = false) {
+// 結果裡的兩個畫面：回放（逐局）和分析（整批統計，雙方各一份視角）。進結果時沿用上次看的畫面
+const RUN_VIEWS = ["replay", "analysis"];
+let runView = RUN_VIEWS.includes(store("deckanvil.runView")) ? store("deckanvil.runView") : "replay";
+const inAnalysis = () => runView === "analysis";
+
+// 沒有在看這組對戰的局就開第一局（回放畫面才開；分析畫面等切回回放時再開）
+function openPairingGame(run) {
+  const p = run?.pairings[pairingIdx];
+  if (p?.first && !(current?.run === run.id && gameInPairing(run, p, current.game))) openGame(run.id, p.first);
+}
+
+function setRunView(view, { openFirst = true } = {}) {
+  runView = RUN_VIEWS.includes(view) ? view : "replay";
+  store("deckanvil.runView", runView);
+  replayTab.classList.toggle("view-analysis", inAnalysis());
+  document.querySelectorAll("#run-view [data-view]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === runView)));
+  hidePreview();
+  const run = runs.find((r) => r.id === runId);
+  if (!run) return;
+  if (inAnalysis()) {
+    stop();
+    // 預設視角是目前這組對戰的第一副牌；同一組對戰切回來時保留上次選的視角
+    showAnalysis(run.id, run.pairings[pairingIdx]?.players[0], `${run.id}#${pairingIdx}`);
+  } else if (openFirst) {
+    openPairingGame(run);
+  }
+}
+document.querySelectorAll("#run-view [data-view]").forEach((b) => b.addEventListener("click", () => setRunView(b.dataset.view)));
+
+// idx：從結果列表點的是第幾組對戰；openFirst：回放畫面沒有在看這組的局就開第一局；view：沒給就用上次看的畫面
+function enterRun(id, idx = null, openFirst = false, view = runView) {
   const run = runs.find((r) => r.id === id);
   if (!run) return;
   const same = runId === id;
@@ -1020,10 +1049,9 @@ function enterRun(id, idx = null, openFirst = false) {
   hidePreview();
   replayTab.classList.remove("browsing");
   renderRun();
+  setRunView(view, { openFirst });
   const p = run.pairings[pairingIdx];
-  if (!p) return;
-  if (openFirst && p.first && !(current?.run === id && gameInPairing(run, p, current.game))) openGame(id, p.first);
-  scrollToPairing(p);
+  if (p && !inAnalysis()) scrollToPairing(p);
 }
 
 function scrollToPairing(p) {
@@ -1132,7 +1160,7 @@ async function openGame(runId, gameId) {
   const seq = ++openSeq;
   const run = runs.find((r) => r.id === runId);
   current = { run: runId, game: gameId, number: (run?.games.findIndex((g) => g.id === gameId) ?? -1) + 1 };
-  // 開的局屬於另一組對戰時（例如從分析頁跳過來、在列表點別組的局），標頭跟著換成那一組
+  // 開的局屬於另一組對戰時（例如從分析畫面跳過來、在列表點別組的局），標頭跟著換成那一組
   const pi = run ? run.pairings.findIndex((p) => gameInPairing(run, p, gameId)) : -1;
   if (pi >= 0 && pi !== pairingIdx) {
     pairingIdx = pi;
@@ -1276,7 +1304,7 @@ $("#btn-next-turn").addEventListener("click", () => moveTurn(1));
 $("#btn-play").addEventListener("click", play);
 $("#slider").addEventListener("input", (e) => goto(visible[Number(e.target.value)]));
 document.addEventListener("keydown", (e) => {
-  if (!replayTab.classList.contains("active") || browsing() || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  if (!replayTab.classList.contains("active") || browsing() || inAnalysis() || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const keys = { ArrowLeft: () => move(-1), ArrowRight: () => move(1), PageUp: () => moveTurn(-1), PageDown: () => moveTurn(1), " ": play, Home: () => goto(visible[0]), End: () => goto(visible[visible.length - 1]) };
   if (keys[e.key]) {
     e.preventDefault();
@@ -2367,16 +2395,17 @@ async function followBattle(job) {
   }
 }
 
-$("#battle-analysis").addEventListener("click", () => {
-  // 分析頁讀選單時，沒有選中的結果就用 deckanvil.anaRun
-  store("deckanvil.anaRun", lastRun);
-  $("#ana-run").replaceChildren();
-  document.querySelector('.tabs button[data-tab="analysis"]').click();
-});
+// 到結果頁、進這次對打的結果；showTab 也會讀一次清單，這裡要等讀完才能進結果
+function showBattleRun(view) {
+  document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === "replay"));
+  document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-replay"));
+  return loadRuns(lastRun, view);
+}
+
+$("#battle-analysis").addEventListener("click", () => showBattleRun("analysis"));
 
 $("#battle-view").addEventListener("click", async () => {
-  showTab("replay");
-  await loadRuns(lastRun);
+  await showBattleRun("replay");
   const run = runs.find((r) => r.id === lastRun);
   if (run?.games.length) openGame(run.id, run.games[0].id);
 });

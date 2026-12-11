@@ -13,7 +13,7 @@ from deckanvil.forge import ForgeEnv
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer.server import create_app
 
-from test_analyze import A, make_log
+from test_analyze import A, B, make_log
 from test_replaylog import make_replay_run
 
 OLLAMA = {"id": "loc", "name": "本機", "backend": "ollama", "model": "qwen3:8b", "effort": "medium",
@@ -98,7 +98,7 @@ def test_ai_report_api(tmp_path, monkeypatch):
     # 還沒有基本數據分析就不能產生
     assert client.post("/api/analysis/forge-test/ai-report", json={"profile": "loc"}).status_code == 400
     data = client.get("/api/analysis/forge-test").json()
-    assert data["ai_report"] is None
+    assert [d["ai_report"] for d in data["decks"]] == [None, None]
     assert client.get("/api/analysis/forge-test/ai-report").json() == {"status": "none"}
     # 被略過的舊 skill 設定、不存在的設定都不能用
     assert client.post("/api/analysis/forge-test/ai-report", json={"profile": "sk"}).status_code == 400
@@ -114,7 +114,13 @@ def test_ai_report_api(tmp_path, monkeypatch):
         time.sleep(0.05)
     assert job["status"] == "done" and job["text"] == "# AI 結論", job
     assert client.get("/api/report/settings").json()["prompt"] == "自訂 prompt"  # 記住這次的選擇
-    assert client.get("/api/analysis/forge-test").json()["ai_report"]["text"].startswith("# AI 結論")
+    first, second = client.get("/api/analysis/forge-test").json()["decks"]
+    assert first["ai_report"]["text"].startswith("# AI 結論") and second["ai_report"] is None  # 沒給 deck＝第一副牌
+    assert (tmp_path / "results" / "forge-test" / "analysis" / "ai-report--5-red-test.md").exists()
+    # 分析裡沒有的牌組不能用（slug 會拿來組檔名）
+    bad = client.post("/api/analysis/forge-test/ai-report?deck=..%2Fx", json={"profile": "loc"})
+    assert bad.status_code == 404
+    assert client.get("/api/analysis/forge-test/ai-report?deck=nope").status_code == 404
 
 
 def test_battle_runs_analysis_when_done(tmp_path, monkeypatch):
@@ -255,3 +261,71 @@ def test_concurrent_analysis_of_same_run(tmp_path):
     with ThreadPoolExecutor(6) as pool:
         results = list(pool.map(lambda _: cached_analysis(run, refresh=True)["decks"][0]["deck"], range(6)))
     assert len(set(results)) == 1
+
+
+def test_each_deck_has_its_own_ai_report(tmp_path, monkeypatch):
+    """B 的視角：只送 B 的統計和關鍵局，寫到 B 自己的檔案；舊版的 ai-report.md 當成第一副牌的報告。"""
+    client = make_client(tmp_path)
+    client.get("/api/analysis/forge-test")
+    run = tmp_path / "results" / "forge-test"
+    seen = []
+
+    def fake(profile, system, user, on_progress):
+        seen.append(user)
+        return {"text": f"# 報告 {len(seen)}", "usage": {}, "cost": 0.0}
+
+    monkeypatch.setattr(report, "_run_ollama", fake)
+    text, _ = report.build_input(run, 300_000, deck="blue-wall-test")
+    assert f"\n## {B}\n" in text and f"\n## {A}\n" not in text  # 只有 B 那一節統計
+    assert f"### {B}" in text and f"### {A}" in text  # 牌表：自己和對手
+    assert "## blue-wall-test--" in text and "## 5-red-test--" not in text  # 只有 B 的關鍵局
+
+    # 舊版的報告：第一副牌讀得到，B 讀不到
+    (run / "analysis" / "ai-report.md").write_text("<!-- 舊 -->\n\n# 舊報告\n", encoding="utf-8")
+    decks = client.get("/api/analysis/forge-test").json()["decks"]
+    assert decks[0]["ai_report"]["text"].startswith("# 舊報告") and decks[1]["ai_report"] is None
+    assert client.get("/api/analysis/forge-test/ai-report?deck=blue-wall-test").json() == {"status": "none"}
+
+    def wait(deck):
+        for _ in range(100):
+            job = client.get(f"/api/analysis/forge-test/ai-report?deck={deck}").json()
+            if job["status"] != "running":
+                return job
+            time.sleep(0.05)
+
+    assert client.post("/api/analysis/forge-test/ai-report?deck=blue-wall-test", json={"profile": "loc"}).status_code == 200
+    assert wait("blue-wall-test")["status"] == "done"
+    assert f"\n## {A}\n" not in seen[0]
+    decks = client.get("/api/analysis/forge-test").json()["decks"]
+    assert decks[1]["ai_report"]["text"].strip() == "# 報告 1" and decks[0]["ai_report"]["text"].startswith("# 舊報告")
+
+    # 第一副牌重新產生：寫到自己的檔案，舊版的檔案刪掉
+    assert client.post("/api/analysis/forge-test/ai-report?deck=5-red-test", json={"profile": "loc"}).status_code == 200
+    assert wait("5-red-test")["status"] == "done"
+    assert not (run / "analysis" / "ai-report.md").exists()
+    assert client.get("/api/analysis/forge-test").json()["decks"][0]["ai_report"]["text"].strip() == "# 報告 2"
+
+
+def test_two_perspectives_can_generate_at_the_same_time(tmp_path, monkeypatch):
+    import threading
+
+    client = make_client(tmp_path)
+    client.get("/api/analysis/forge-test")
+    release = threading.Event()
+
+    def slow(*a):
+        release.wait(5)
+        return {"text": "# AI", "usage": {}, "cost": 0.0}
+
+    monkeypatch.setattr(report, "_run_ollama", slow)
+    post = lambda deck: client.post(f"/api/analysis/forge-test/ai-report?deck={deck}", json={"profile": "loc"}).status_code
+    assert post("5-red-test") == 200 and post("blue-wall-test") == 200
+    assert post("blue-wall-test") == 409  # 同一個視角不能重複送出
+    release.set()
+    for _ in range(100):
+        states = [client.get(f"/api/analysis/forge-test/ai-report?deck={d}").json()["status"]
+                  for d in ("5-red-test", "blue-wall-test")]
+        if "running" not in states:
+            break
+        time.sleep(0.05)
+    assert states == ["done", "done"]

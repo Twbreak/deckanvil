@@ -7,7 +7,7 @@ from deckanvil.forge import ForgeEnv
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer.server import create_app
 
-from test_analyze import A, make_log
+from test_analyze import A, B, make_log
 
 
 def make_client(tmp_path: Path) -> tuple[TestClient, Path]:
@@ -58,8 +58,23 @@ def test_analysis_api_errors(tmp_path):
     assert r.status_code == 400 and "沒有可以分析" in r.json()["detail"]
 
 
-def test_home_page_has_analysis_tab(tmp_path):
+def test_home_page_has_analysis_view(tmp_path):
+    # 分析併進結果頁：點進結果後用「回放｜分析」切換，沒有獨立的分析分頁和下拉選單
     client, _ = make_client(tmp_path)
     html = client.get("/").text
-    assert 'data-tab="analysis"' in html and "/static/analysis.js" in html
+    assert 'data-view="analysis"' in html and 'id="ana-body"' in html and "/static/analysis.js" in html
+    assert 'data-tab="analysis"' not in html and 'id="ana-run"' not in html
     assert client.get("/static/analysis.js").status_code == 200
+
+
+def test_analysis_api_has_both_perspectives(tmp_path):
+    # 雙方各一份：B 的局也對應得到回放 id，每份都有自己的 slug 和 AI 報告欄位
+    client, _ = make_client(tmp_path)
+    data = client.get("/api/analysis/forge-test").json()
+    assert [d["deck"] for d in data["decks"]] == [A, B]
+    a, b = data["decks"]
+    assert (b["slug"], b["seats"], b["ai_report"]) == ("blue-wall-test", [2], None)
+    assert [g["replay"] for g in b["games"]] == [g["replay"] for g in a["games"]]
+    assert [g["winner"] for g in b["games"]] == [1, 2]  # B 的視角：第 1 局 B 贏
+    assert [g["opponent"] for g in b["games"]] == [A, A]
+    assert all(k["replay"] for k in b["key_games"])

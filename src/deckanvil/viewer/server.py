@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import tempfile
@@ -609,7 +610,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         if recording(run):
             return "還在錄製中"
         with lock:
-            if report_jobs.get(run, {}).get("status") == "running":
+            if any(r == run and j.get("status") == "running" for (r, _), j in report_jobs.items()):
                 return "正在產生 AI 分析報告"
         return None
 
@@ -776,13 +777,30 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                     g["replay"] = f"{Path(log).stem}.{int(num) - 1}"
         report = d / "analysis" / "claude-report.md"
         data["claude_report"] = report.read_text(encoding="utf-8") if report.exists() else None
-        data["ai_report"] = ai_report.read_report(d)
+        for i, deck in enumerate(data["decks"]):  # AI 報告每副牌的視角各一份
+            deck["ai_report"] = ai_report.read_report(d, deck["slug"], legacy=i == 0)
         data["run"] = run
         return data
 
+    def report_deck(d: Path, deck: str | None) -> tuple[str, bool] | None:
+        """AI 報告要寫哪副牌的視角：回傳 (slug, 是不是第一副牌)。沒給就用第一副牌；還沒有分析回傳 None。
+        slug 會拿來組檔名，只認 analysis.json 裡有的。"""
+        try:
+            decks = json.loads((d / "analysis" / "analysis.json").read_text(encoding="utf-8")).get("decks", [])
+        except (OSError, ValueError):
+            return None
+        slugs = [x.get("slug") for x in decks if x.get("slug")]
+        if not slugs:
+            return None
+        if deck is None:
+            return slugs[0], True
+        if deck not in slugs:
+            raise HTTPException(404, "這個結果的分析裡沒有這副牌")
+        return deck, deck == slugs[0]
+
     # ---------------------------------------------------------------- AI 分析報告
 
-    report_jobs: dict[str, dict] = {}  # 結果 id → 產生中的報告（一個結果同時只跑一份）
+    report_jobs: dict[tuple[str, str], dict] = {}  # (結果 id, 牌組 slug) → 產生中的報告（每個視角同時只跑一份）
 
     @app.get("/api/report/settings")
     def report_settings() -> dict:
@@ -797,14 +815,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return ai_report.save_settings(root, body.profile, body.prompt)
 
     @app.post("/api/analysis/{run}/ai-report")
-    def start_ai_report(run: str, body: ReportSettings) -> dict:
-        """用選的 LLM 設定寫 AI 分析報告（背景執行，用 GET 查進度）。prompt 留空就用預設。"""
+    def start_ai_report(run: str, body: ReportSettings, deck: str | None = None) -> dict:
+        """用選的 LLM 設定寫 AI 分析報告（背景執行，用 GET 查進度）。prompt 留空就用預設。
+        deck 是哪副牌的視角（analysis.json 的 slug），沒給就是第一副牌。"""
         try:
             d = safe_run_dir(results, run)
         except FileNotFoundError:
             raise HTTPException(404, "找不到這個結果") from None
-        if not (d / "analysis" / "report.md").exists():
-            raise HTTPException(400, "這個結果還沒有基本數據分析，先打開分析頁讓它算完")
+        which = report_deck(d, deck) if (d / "analysis" / "report.md").exists() else None
+        if which is None:
+            raise HTTPException(400, "這個結果還沒有基本數據分析，先打開分析讓它算完")
+        slug, first = which
         try:
             profile = pilot_settings.find_profile(root, body.profile or "")
         except pilot_settings.SettingsError as e:
@@ -813,9 +834,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         job = {"status": "running", "text": "", "message": "準備資料…", "profile": profile["name"],
                "model": profile["model"], "started": time.time()}
         with lock:  # 檢查和登記在同一段鎖裡：同時按兩次（或兩個分頁）只會開一份，Claude 不會重複計費
-            if report_jobs.get(d.name, {}).get("status") == "running":
-                raise HTTPException(409, "這個結果的 AI 報告正在產生中")
-            report_jobs[d.name] = job
+            if report_jobs.get((d.name, slug), {}).get("status") == "running":
+                raise HTTPException(409, "這副牌的 AI 報告正在產生中")
+            report_jobs[(d.name, slug)] = job
 
         def progress(text: str, message: str) -> None:
             job["text"], job["message"] = text, message
@@ -823,7 +844,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         def work() -> None:
             try:
                 out = ai_report.generate(d, profile, body.prompt, cards_cache=root / "data" / "cache" / "cards.json",
-                                         on_progress=progress)
+                                         on_progress=progress, deck=slug, legacy=first)
                 job.update(status="done", text=out["text"], result=out,
                            message=f"完成，花了 {out['seconds']:.0f} 秒" + (f"、約 ${out['cost']:.3f}" if out["cost"] else "")
                            + ("。注意：輸出到上限被截斷，報告不完整" if out.get("truncated") else ""))
@@ -834,15 +855,19 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return job
 
     @app.get("/api/analysis/{run}/ai-report")
-    def ai_report_status(run: str) -> dict:
+    def ai_report_status(run: str, deck: str | None = None) -> dict:
         try:
             d = safe_run_dir(results, run)
         except FileNotFoundError:
             raise HTTPException(404, "找不到這個結果") from None
-        job = report_jobs.get(d.name)
+        which = report_deck(d, deck)
+        if which is None:
+            return {"status": "none"}
+        slug, first = which
+        job = report_jobs.get((d.name, slug))
         if job:
             return {**job, "elapsed": round(time.time() - job["started"])}
-        saved = ai_report.read_report(d)
+        saved = ai_report.read_report(d, slug, legacy=first)
         return {"status": "saved", **saved} if saved else {"status": "none"}
 
     @app.post("/api/battles")
@@ -906,7 +931,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                                             agents=agents or None, pilots=dict(enumerate(labels)),
                                             on_decision=on_decision, cancel=cancel)
                 job.run_id = run.out_dir.name if run.games else None
-                if run.games:  # 打完就跑基本數據分析，分析頁打開時直接讀快取
+                if run.games:  # 打完就跑基本數據分析，分析畫面打開時直接讀快取
                     job.message = "分析對局…"
                     job.analysis = run_analysis(run.out_dir)
                 job.status = "done"

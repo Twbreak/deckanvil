@@ -1,8 +1,10 @@
 "use strict";
-// 對局分析分頁：讀 /api/analysis/{結果}（deckanvil analyze 的 analysis.json），畫成表格和圖表。
-// 依賴 app.js 的 $、el、api、store、loadRuns、openGame、cardInfo、loadCardInfo、attachPreview。
+// 結果頁的分析畫面：讀 /api/analysis/{結果}（deckanvil analyze 的 analysis.json），畫成表格和圖表。
+// 每副牌各一份視角（data.decks[i]，「我方」是那副牌），左欄的封面按鈕切換。
+// 依賴 app.js 的 $、el、api、runs、setRunView、openGame、coverTile、cardInfo、loadCardInfo、attachPreview。
 
-const Ana = { runs: [], data: null, deck: 0, sort: { key: "games_used", dir: -1 }, gameFilter: "losses" };
+// run：目前的結果；deck：看 data.decks 的第幾份；key、hint：見 showAnalysis
+const Ana = { run: null, data: null, deck: 0, key: null, hint: null, sort: { key: "games_used", dir: -1 }, gameFilter: "losses" };
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 // ------------------------------------------------------------------ 小工具
@@ -357,58 +359,64 @@ function renderMarkdown(src) {
 }
 
 // ------------------------------------------------------------------ 載入
-
-async function anaLoadRuns() {
-  let all;
-  try {
-    all = await api("/api/runs");
-  } catch (e) {
-    $("#ana-body").replaceChildren(el("p", { class: "empty", text: "讀不到結果：" + e.message }));
-    return;
-  }
-  // 對打頁錄的回放和 forge-sim 的結果都能分析；只有 1、2 局的也列出來，統計會提醒樣本太少
-  Ana.runs = all.filter((r) => (r.kind === "forge-log" || r.kind === "replay") && r.games.length);
-  const sel = $("#ana-run");
-  const keep = sel.value || store("deckanvil.anaRun");
-  const label = (r) => {
-    const llm = (r.pilots || []).some((p) => p && p !== "Forge AI") ? "，LLM 駕駛" : "";
-    const vs = r.players?.filter(Boolean).length ? `${r.players.join(" vs ")}，` : "";
-    return `${r.id.replace(/^(replay|forge)-/, "")}（${vs}${r.games.length} 局${llm}）`;
-  };
-  const group = (kind, title) => {
-    const rs = Ana.runs.filter((r) => r.kind === kind);
-    return rs.length ? el("optgroup", { label: title }, ...rs.map((r) => el("option", { value: r.id, text: label(r), title: r.id }))) : null;
-  };
-  sel.replaceChildren(...[group("replay", "對打頁"), group("forge-log", "forge-sim 批次")].filter(Boolean));
-  if (!Ana.runs.length) {
-    $("#ana-body").replaceChildren(el("p", { class: "empty",
-      text: "results/ 裡還沒有對局結果。到「對打」頁打幾局，或用 deckanvil forge-sim 跑批次（不要加 --quiet）。" }));
-    return;
-  }
-  if (keep && Ana.runs.some((r) => r.id === keep)) sel.value = keep;
-  await anaLoad();
-}
+// 結果頁的分析畫面：app.js 進結果、切到「分析」時呼叫 showAnalysis。每副牌各一份視角（data.decks）。
 
 let anaSeq = 0; // 快速切換結果時，比較晚回來的舊分析不能蓋掉新選的結果
 
+/** run：結果 id；hint：預設看哪副牌（log 裡的名稱，通常是這組對戰的第一副）；
+ *  key：跟上次一樣（同一個結果的同一組對戰）就保留上次選的視角，不套用 hint */
+function showAnalysis(run, hint, key) {
+  if (Ana.key !== key) {
+    Ana.key = key;
+    Ana.hint = hint;
+  }
+  Ana.run = run;
+  anaLoad();
+}
+
+// 「Blue Wall（deckanvil_b）」「Mono Red（座位 2）」→ 結果列表裡的名稱
+const stripLabel = (name) => (name || "").replace(/（[^（）]*）$/, "");
+
+function pickDeck(decks, prevSlug) {
+  const hint = Ana.hint;
+  Ana.hint = null;
+  if (hint) {
+    let i = decks.findIndex((d) => d.log_name === hint || d.deck === hint);
+    if (i < 0) i = decks.findIndex((d) => stripLabel(d.log_name) === hint);
+    if (i >= 0) return i;
+  }
+  const prev = prevSlug ? decks.findIndex((d) => d.slug === prevSlug) : -1;
+  return prev >= 0 ? prev : 0;
+}
+
 async function anaLoad(refresh = false) {
-  const run = $("#ana-run").value;
+  const run = Ana.run;
   if (!run) return;
   const seq = ++anaSeq;
   const body = $("#ana-body");
   body.classList.add("loading");
-  if (!Ana.data || Ana.data.run !== run) body.replaceChildren(el("p", { class: "empty", text: "分析中…（第一次需要幾秒）" }));
+  if (Ana.data?.run !== run) {
+    body.replaceChildren(el("p", { class: "empty", text: "分析中…（第一次需要幾秒）" }));
+    $("#ana-decks").replaceChildren();
+    $("#ana-nav").replaceChildren();
+  }
   $("#ana-refresh").disabled = true;
   try {
     const data = await api(`/api/analysis/${encodeURIComponent(run)}${refresh ? "?refresh=true" : ""}`);
     if (seq !== anaSeq) return;
     await loadCardInfo(analysisCardNames(data)).catch(() => {}); // 卡名預覽用；讀不到就只是沒有預覽
     if (seq !== anaSeq) return;
-    if (!Ana.data || Ana.data.run !== run) Ana.deck = 0;
+    const prev = Ana.data?.run === run ? Ana.data.decks[Ana.deck]?.slug : null;
+    Ana.deck = pickDeck(data.decks, prev);
     Ana.data = data;
     renderAnalysis();
   } catch (e) {
-    if (seq === anaSeq) body.replaceChildren(el("p", { class: "empty", text: "分析失敗：" + e.message }));
+    if (seq === anaSeq) {
+      Ana.data = null;
+      $("#ana-decks").replaceChildren();
+      $("#ana-nav").replaceChildren();
+      body.replaceChildren(el("p", { class: "empty", text: "分析失敗：" + e.message }));
+    }
   } finally {
     if (seq === anaSeq) {
       body.classList.remove("loading");
@@ -417,27 +425,59 @@ async function anaLoad(refresh = false) {
   }
 }
 
-$("#ana-run").addEventListener("change", () => {
-  store("deckanvil.anaRun", $("#ana-run").value);
-  anaLoad();
-});
 $("#ana-refresh").addEventListener("click", () => anaLoad(true));
-document.querySelector('.tabs button[data-tab="analysis"]').addEventListener("click", anaLoadRuns);
 
+// 分析裡的「看回放」：同一個結果切到回放畫面，開那一局
 async function openReplay(gameId) {
   const run = Ana.data.run;
-  document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === "replay"));
-  document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-replay"));
-  await loadRuns(run);
+  setRunView("replay", { openFirst: false });
   await openGame(run, gameId);
-  // 左邊列表捲到這一局；整頁捲回頂端（分析頁捲動過的話）
-  document.querySelector(".game.active")?.scrollIntoView({ block: "center" });
-  window.scrollTo(0, 0);
+  document.querySelector(".game.active")?.scrollIntoView({ block: "center" }); // 左邊列表捲到這一局
 }
 
 function replayButton(gameId, label = "看回放") {
   if (!gameId) return el("span", { class: "muted small", text: "（沒有回放）" });
-  return el("button", { class: "small-btn", onclick: () => openReplay(gameId), title: "到「回放」頁看這一局" }, label);
+  return el("button", { class: "small-btn", onclick: () => openReplay(gameId), title: "切到回放畫面看這一局" }, label);
+}
+
+// ------------------------------------------------------------------ 視角
+
+// 這副牌的封面：用 log 裡的名稱對到結果列表的對戰（結果列表的名稱沒有「（座位 N）」這類標示）
+function deckCover(run, d) {
+  const seats = d.seats?.length ? d.seats.map((s) => s - 1) : [0, 1];
+  for (const name of [d.log_name, stripLabel(d.log_name), stripLabel(d.deck)])
+    for (const p of run?.pairings || [])
+      for (const s of seats) if (name && p.players[s] === name) return p.decks?.[s];
+  return null;
+}
+
+// 對打頁的結果有 LLM 駕駛時，寫出這副牌是誰打的（鏡像對局時特別需要）
+function pilotOf(run, d) {
+  const pilots = run?.kind === "replay" ? run.pilots || [] : [];
+  if (!pilots.some((x) => x && x !== "Forge AI") || d.seats?.length !== 1) return null;
+  return `駕駛：${pilots[d.seats[0] - 1] || "Forge AI"}`;
+}
+
+function perspButtons(data) {
+  const run = runs.find((r) => r.id === data.run);
+  return data.decks.map((d, i) => {
+    const o = d.overall;
+    const draws = o.games - o.decided;
+    const record = `${o.wins} 勝 ${o.decided - o.wins} 敗${draws ? ` ${draws} 平` : ""}`;
+    const sub = [record, o.decided ? fmtPct(o.winrate) : null, pilotOf(run, d)].filter(Boolean).join("・");
+    const seat = d.seats?.length === 1 ? d.seats[0] - 1 : 0;
+    const go = () => {
+      if (i === Ana.deck) return;
+      Ana.deck = i;
+      renderAnalysis();
+      $("#ana-body").scrollTo(0, 0);
+    };
+    return el("button", {
+      type: "button", role: "radio", class: "ana-persp", "aria-checked": String(i === Ana.deck),
+      title: `從 ${d.deck} 的角度看：「我方」是這副牌（${record}）`, onclick: go,
+    }, coverTile(deckCover(run, d), seat, { preview: false }),
+      el("span", { class: "ap-text" }, el("span", { class: "ap-name", text: d.deck }), el("span", { class: "ap-sub", text: sub })));
+  });
 }
 
 // ------------------------------------------------------------------ 畫面
@@ -447,8 +487,9 @@ function renderAnalysis() {
   const deck = data.decks[Ana.deck];
   const nav = $("#ana-nav");
   nav.replaceChildren();
-  $("#ana-decks").replaceChildren(...(data.decks.length > 1 ? data.decks.map((d, i) =>
-    el("button", { class: i === Ana.deck ? "active" : "", onclick: () => { Ana.deck = i; renderAnalysis(); } }, d.deck)) : []));
+  $("#ana-decks").replaceChildren(...perspButtons(data));
+  // 看坐座位 2 的牌組時，圖表的「我方／對手」顏色對調，跟左欄標頭的座位色一致（提示框在 body 底下，所以設在 body）
+  document.body.classList.toggle("persp-seat2", deck.seats?.length === 1 && deck.seats[0] === 2);
 
   const sections = [];
   const section = (id, title, ...children) => {
@@ -469,13 +510,13 @@ function renderAnalysis() {
   section("damage", "傷害來源", ...damage(deck));
   section("opponent", "對手的互動與威脅", ...opponent(deck));
   section("games", "關鍵局與對局列表", ...games(deck));
-  section("ai", "AI 分析報告", ...aiReport(data));
+  section("ai", "AI 分析報告", ...aiReport(data, deck));
 
   $("#ana-body").replaceChildren(...sections);
 }
 
 function overview(data, deck) {
-  const out = [el("p", { class: "muted small", text: `視角：Ai(1)＝我方（${deck.deck}）。資料：${data.run}/analysis/` })];
+  const out = [el("p", { class: "muted small", text: `視角：${deck.deck}＝我方，對手是它的對手；左邊可以換成另一方的視角。資料：${data.run}/analysis/` })];
   out.push(el("div", { class: "ana-tiles" }, ...deck.matchups.map((m) =>
     el("div", { class: "ana-tile" },
       el("div", { class: "muted small", text: `對 ${m.opponent}` }),
@@ -683,9 +724,10 @@ function games(deck) {
 // ------------------------------------------------------------------ AI 分析報告
 // 基本數據分析是程式自動算的；AI 報告要手動按，用「設定 → LLM 駕駛」裡的本機模型或 Claude API 寫。
 
-// owner：目前畫面上那一份 AI 報告區塊。切牌組分頁、重新分析會重建畫面，舊區塊的輪詢回來時
+// AI 報告每副牌的視角各一份（analysis/ai-report--<slug>.md），API 都帶 ?deck=<slug>。
+// owner：目前畫面上那一份 AI 報告區塊。切視角、重新分析會重建畫面，舊區塊的輪詢回來時
 // 要直接結束，不能去清新區塊的 timer（以前會清掉，畫面就卡在「已經 N 秒」）
-// draft：還沒按「產生」的 prompt 和選的 LLM。切牌組分頁、重新分析會重建畫面，要接著用，不然改到一半的 prompt 會被蓋掉
+// draft：還沒按「產生」的 prompt 和選的 LLM。切視角、重新分析會重建畫面，要接著用，不然改到一半的 prompt 會被蓋掉
 const AiRep = { settings: null, timer: null, owner: null, draft: null };
 
 async function aiSettings() {
@@ -694,8 +736,10 @@ async function aiSettings() {
   return AiRep.settings;
 }
 
-function aiReport(data) {
+function aiReport(data, deck) {
   const run = data.run;
+  const slug = deck.slug;
+  const url = `/api/analysis/${encodeURIComponent(run)}/ai-report?deck=${encodeURIComponent(slug)}`;
   const me = (AiRep.owner = {});
   clearTimeout(AiRep.timer); // 舊區塊排好的下一次輪詢不用再跑，新區塊會自己開始
   const status = el("p", { class: "muted small" });
@@ -717,17 +761,18 @@ function aiReport(data) {
 
   const showSaved = (rep) => {
     body.replaceChildren(
-      rep.meta ? el("p", { class: "muted small", text: rep.meta + "（analysis/ai-report.md）" }) : "",
+      rep.meta ? el("p", { class: "muted small", text: `${rep.meta}（analysis/ai-report--${slug}.md）` }) : "",
       renderMarkdown(rep.text));
   };
 
-  const current = () => AiRep.owner === me && Ana.data?.run === run; // 畫面重建過或換了結果就不再更新
+  // 畫面重建過、換了結果或換了視角就不再更新
+  const current = () => AiRep.owner === me && Ana.data?.run === run && Ana.data.decks[Ana.deck]?.slug === slug;
   const poll = async () => {
     if (!current()) return;
     clearTimeout(AiRep.timer);
     let job;
     try {
-      job = await api(`/api/analysis/${encodeURIComponent(run)}/ai-report`);
+      job = await api(url);
     } catch (e) {
       if (current()) status.textContent = "讀取失敗：" + e.message;
       return;
@@ -747,7 +792,7 @@ function aiReport(data) {
       status.textContent = "";
       showSaved(job);
     } else {
-      status.textContent = "還沒有 AI 報告。選好用哪一組 LLM，按「產生 AI 報告」。";
+      status.textContent = `還沒有 ${deck.deck} 視角的 AI 報告。選好用哪一組 LLM，按「產生 AI 報告」。`;
     }
   };
 
@@ -756,7 +801,7 @@ function aiReport(data) {
     startBtn.disabled = true;
     status.textContent = "送出中…";
     try {
-      await api(`/api/analysis/${encodeURIComponent(run)}/ai-report`, {
+      await api(url, {
         method: "POST", body: { profile: sel.value, prompt: prompt.value } });
       AiRep.settings.profile = sel.value;
       const def = AiRep.settings.default_prompt.trim();
@@ -792,7 +837,7 @@ function aiReport(data) {
   }).catch((e) => { status.textContent = "讀不到 LLM 駕駛設定：" + e.message; });
 
   const out = [
-    el("p", { class: "muted small", text: "把上面的統計、雙方牌表與卡牌內容、關鍵局紀錄交給 LLM，寫成輸贏原因、每張牌的評價和換牌建議。用哪一組 LLM 在「設定 → LLM 駕駛」管理；本機模型免費但較慢，資料太長時會截斷關鍵局。" }),
+    el("p", { class: "muted small", text: `從 ${deck.deck} 的角度：把上面的統計、雙方牌表與卡牌內容、關鍵局紀錄交給 LLM，寫成輸贏原因、每張牌的評價和換牌建議。每個視角各一份，換視角看另一方的報告。用哪一組 LLM 在「設定 → LLM 駕駛」管理；本機模型免費但較慢，資料太長時會截斷關鍵局。` }),
     el("div", { class: "row-buttons" }, el("label", { class: "field inline" }, "用 ", sel), startBtn),
     el("details", { class: "ai-prompt" }, el("summary", {}, "Prompt ", edited),
       prompt, el("div", { class: "row-buttons" }, resetBtn,
@@ -801,7 +846,7 @@ function aiReport(data) {
   ];
   if (data.claude_report) {
     out.push(el("h3", { text: "Claude Code 寫的報告" }),
-      el("p", { class: "muted small", text: "來自 analysis/claude-report.md（由 Claude Code 的 deck-analysis skill 產生）。" }),
+      el("p", { class: "muted small", text: "來自 analysis/claude-report.md（由 Claude Code 的 deck-analysis skill 產生；整批一份，每個視角都顯示同一份）。" }),
       renderMarkdown(data.claude_report));
   } else {
     out.push(el("p", { class: "muted small", text: "也可以在 Claude Code 裡輸入 /deck-analysis，讓 Claude 讀更多對局細節後寫報告（存成 analysis/claude-report.md，會顯示在這裡）。" }));

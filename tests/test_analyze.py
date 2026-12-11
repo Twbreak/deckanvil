@@ -168,7 +168,7 @@ def test_analyze_results_and_outputs(tmp_path):
     make_log(tmp_path)
     results = tmp_path / "forge-test"
     reports, files = analyze_results(results, user_dir=tmp_path / "forge-user")
-    assert len(reports) == 1
+    assert [r.name for r in reports] == [A, B]  # 雙方各一份，先排坐 Ai(1) 的
     rep = reports[0]
     s = rep.stats
     assert s["overall"]["wins"] == 1 and s["overall"]["decided"] == 2
@@ -190,8 +190,16 @@ def test_analyze_results_and_outputs(tmp_path):
     text = report.read_text(encoding="utf-8")
     assert "## $5 Red (test)" in text and "Never Cast" in text and "先看限制" in text
     data = json.loads((out / "analysis.json").read_text(encoding="utf-8"))
-    assert data["decks"][0]["deck"] == A
+    assert [d["deck"] for d in data["decks"]] == [A, B]
+    assert [(d["slug"], d["seats"], d["log_name"]) for d in data["decks"]] == [
+        ("5-red-test", [1], A), ("blue-wall-test", [2], B)]
+    assert data["perspective"] == "each-deck"
+    # 每局只寫一次（換邊的複本不寫）
     assert len((out / "games.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+    # 每副牌自己的統計報告：只有那一節
+    own = (out / "report--blue-wall-test.md").read_text(encoding="utf-8")
+    assert f"## {B}" in own and f"## {A}" not in own and "共 2 局" in own
+    assert "共 2 局" in text  # 合併版的局數不會重複算
     kg = sorted(p.name for p in (out / "key-games").iterdir())
     assert any("fastest-loss" in n for n in kg) and any("fastest-win" in n for n in kg)
 
@@ -235,7 +243,8 @@ def test_same_name_decks_from_different_files_stay_separate(tmp_path):
     log.with_name("deckanvil_a__vs__deckanvil_b2__001.log").write_text(
         text.replace("deckanvil_b.dck", "deckanvil_b2.dck"), encoding="utf-8")
     reports, _ = analyze_results(tmp_path / "forge-test", user_dir=tmp_path / "forge-user")
-    assert len(reports) == 1
+    assert reports[0].name == A
+    assert {r.name for r in reports[1:]} == {f"{B}（deckanvil_b）", f"{B}（deckanvil_b2）"}  # 兩個版本各一份
     opps = {m["opponent"] for m in reports[0].matchups}
     assert opps == {f"{B}（deckanvil_b）", f"{B}（deckanvil_b2）"}
     assert all(m["games"] == 2 for m in reports[0].matchups)
@@ -263,3 +272,56 @@ def test_non_ascii_names_get_distinct_file_names():
     assert dck_filename("單藍城鎮", set()) == a  # 每次對打都是同一個檔名
     assert dck_filename("example-mono-red", set()) == "deckanvil_example-mono-red.dck"  # 英數字檔名不變
     assert _slug("單藍城鎮") != _slug("紅單快攻") and _slug("Mono Red") == "mono-red"
+
+
+def test_second_seat_gets_its_own_perspective(tmp_path):
+    """B（坐 Ai(2)）的分析：所有數字都從 B 的角度算，跟 A 的分析互為鏡像。"""
+    make_log(tmp_path)
+    results = tmp_path / "forge-test"
+    rep_a, rep_b = analyze_results(results, user_dir=tmp_path / "forge-user")[0]
+    a, b = rep_a.stats, rep_b.stats
+    assert rep_b.deck.name == B and rep_b.seats == [2]
+    assert b["overall"]["wins"] == a["overall"]["decided"] - a["overall"]["wins"] == 1
+    assert rep_b.matchups[0]["opponent"] == A and rep_b.matchups[0]["on_play_rate"] == 0.0
+    cards = {c["card"]: c for c in b["cards"]}
+    assert set(cards) == {"Island", "Counterspell", "Cycling Land"}  # B 的牌，不是 A 的
+    assert cards["Counterspell"]["games_used"] == 1 and cards["Counterspell"]["wr_used"]["wins"] == 1
+    assert b["never_used"] == ["Cycling Land"]  # 循環棄掉不算使用
+    assert b["tempo"]["play"]["games"] == 0 and b["tempo"]["draw"]["games"] == 2
+    assert b["tempo"]["hands"]["7"]["games"] == 2
+    # 輸局（第 2 局）是被 A 的 Shock 打死的；贏局的傷害來源是 B 的 Drake Token
+    assert b["losses"]["losses"] == 1 and b["losses"]["damage_sources"][0]["source"] == "Shock"
+    assert b["losses"]["damage_sources"][0]["owner"] == "對手"
+    assert b["damage_dealt"][0]["source"] == "Drake Token" and b["damage_dealt"][0]["amount"] == 20
+    assert b["losses"]["counter_spells"] == []  # A 沒有反擊 B
+    assert b["opponent_cards"][0]["card"] == "Shock"
+    assert b["mana"]["by_turn"][0]["avg_lands"] == 1.0
+
+    out = tmp_path / "analysis"
+    write_outputs(results, out, [rep_a, rep_b], analyze_results(results, user_dir=tmp_path / "forge-user")[1], 1)
+    kg = (out / "key-games" / "blue-wall-test--fastest-loss.txt").read_text(encoding="utf-8")
+    assert kg.startswith(f"# {B} vs {A}")
+    assert "[我方] played Island (7)" in kg and "[對手] played Mountain (1)" in kg  # [我方] 是 B
+    assert "我方留 7 張、對手留 7 張" in kg
+
+
+def test_swapped_twice_is_identity(tmp_path):
+    g = parse_log(make_log(tmp_path), [tmp_path / "forge-user"]).games[0]
+    assert g.swapped().swapped() == g
+    s = g.swapped()
+    assert s.seat == 2 and s.players == [B, A] and s.winner == 1 and s.on_play == 2 and s.hands == [7, 6]
+    assert [e.target for e in s.damage] == ["P2", "P1", "P2"]
+    assert s.final_life(2) == 0 and s.final_life(1) == 18
+
+
+def test_mirror_match_splits_by_seat(tmp_path):
+    """鏡像對局（雙方同名）分成兩個座位各一份，同一局不會在同一份裡被算成一勝一敗。"""
+    log = make_log(tmp_path)
+    text = log.read_text(encoding="utf-8").replace(B, A).replace("deckanvil_b.dck", "deckanvil_a.dck")
+    log.write_text(text, encoding="utf-8")
+    reports, _ = analyze_results(tmp_path / "forge-test", user_dir=tmp_path / "forge-user")
+    assert [r.name for r in reports] == [f"{A}（座位 1）", f"{A}（座位 2）"]
+    assert [(r.stats["overall"]["wins"], r.stats["overall"]["decided"]) for r in reports] == [(1, 2), (1, 2)]
+    assert [r.matchups[0]["opponent"] for r in reports] == [f"{A}（座位 2）", f"{A}（座位 1）"]
+    assert [r.log_name for r in reports] == [A, A]
+    assert len({r.slug for r in reports}) == 2

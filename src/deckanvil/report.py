@@ -1,10 +1,13 @@
 """AI 分析報告：把對局分析的統計和關鍵局交給 LLM（本機 Ollama 或 Claude API），寫成牌組分析與換牌建議。
 
 基本數據分析（analyze.py）由程式算，這裡只負責「詮釋」。用哪一組 LLM、用什麼 prompt 存在
-data/report-settings.json；prompt 沒改過就用 DEFAULT_PROMPT。報告寫到 <結果>/analysis/ai-report.md。
+data/report-settings.json；prompt 沒改過就用 DEFAULT_PROMPT。
 
-送給模型的內容（build_input）：統計報告 report.md 全文、雙方牌表與卡牌內容（Scryfall 快取）、
-關鍵局的精簡紀錄。模型的 context 有限，依長度預算由前往後放，放不下的關鍵局會截斷或略過。
+對局分析每副牌各一份視角（analyze.py），AI 報告也是每副牌一份：寫到 <結果>/analysis/ai-report--<slug>.md。
+舊版只有一份 ai-report.md（Ai(1) 的視角），讀取時當成第一副牌的報告。
+
+送給模型的內容（build_input）：那副牌的統計報告 report--<slug>.md、它和對手的牌表與卡牌內容（Scryfall 快取）、
+它的關鍵局精簡紀錄。模型的 context 有限，依長度預算由前往後放，放不下的關鍵局會截斷或略過。
 """
 
 from __future__ import annotations
@@ -105,6 +108,11 @@ def _find_deck(results: Path, name: str) -> Deck | None:
     return None
 
 
+def report_path(results: Path, deck: str | None = None) -> Path:
+    """deck 是 analysis.json 裡牌組的 slug；None 是舊版整個結果一份的 ai-report.md。"""
+    return results / "analysis" / (f"ai-report--{deck}.md" if deck else "ai-report.md")
+
+
 def _card_text(cards: dict, name: str) -> str | None:
     c = cards.get(name.lower())
     if not c:
@@ -117,8 +125,8 @@ def _card_text(cards: dict, name: str) -> str | None:
     return " // ".join(parts)
 
 
-def _deck_block(results: Path, deck_name: str, main: list[dict], cards: dict) -> str:
-    deck = _find_deck(results, deck_name)
+def _deck_block(results: Path, deck_name: str, main: list[dict], cards: dict, log_name: str | None = None) -> str:
+    deck = _find_deck(results, log_name or deck_name)  # 鏡像時 deck_name 帶「（座位 N）」，牌表檔裡的名稱沒有
     side = [{"count": e.count, "name": e.name} for e in deck.sideboard] if deck else []
     lines = [f"### {deck_name}", "主牌："]
     lines += [f"- {e['count']} {e['name']}" for e in main]
@@ -134,13 +142,27 @@ def _deck_block(results: Path, deck_name: str, main: list[dict], cards: dict) ->
     return "\n".join(lines)
 
 
-def build_input(results: Path, budget_chars: int, cards_cache: Path | None = None) -> tuple[str, list[str]]:
-    """組出送給模型的資料。回傳 (文字, 截斷或略過的說明)。"""
+def build_input(results: Path, budget_chars: int, cards_cache: Path | None = None,
+                deck: str | None = None) -> tuple[str, list[str]]:
+    """組出送給模型的資料。回傳 (文字, 截斷或略過的說明)。
+
+    deck：只送這副牌（slug）的視角：它自己的統計、它和對手的牌表、它的關鍵局。None 是整個結果全部送。"""
     an = results / "analysis"
     report = an / "report.md"
     if not report.exists():
         raise ReportError("這個結果還沒有基本數據分析（analysis/report.md）")
     data = json.loads((an / "analysis.json").read_text(encoding="utf-8"))
+    decks = data.get("decks", [])
+    key_files = None
+    if deck:
+        me = next((d for d in decks if d.get("slug") == deck), None)
+        if me is None:
+            raise ReportError(f"分析裡沒有這副牌：{deck}")
+        own = an / f"report--{deck}.md"
+        report = own if own.exists() else report
+        opps = [m.get("opponent") for m in me.get("matchups", [])]
+        decks = [me, *(d for d in decks if d.get("deck") in opps and d is not me)]
+        key_files = {k["file"] for k in me.get("key_games", [])}
     try:
         cards = json.loads(cards_cache.read_text(encoding="utf-8")) if cards_cache and cards_cache.exists() else {}
     except (OSError, ValueError):
@@ -149,8 +171,8 @@ def build_input(results: Path, budget_chars: int, cards_cache: Path | None = Non
     for local in {str(results), str(results.resolve())}:  # 舊的 report.md 記著本機絕對路徑（含 Windows 使用者名稱），不要送出去
         stats = stats.replace(local, results.name)
     parts = ["# 統計報告（程式算的）", stats, "", "# 牌表與卡牌內容"]
-    for deck in data.get("decks", []):
-        parts.append(_deck_block(results, deck.get("deck", ""), deck.get("deck_list") or [], cards))
+    for d in decks:
+        parts.append(_deck_block(results, d.get("deck", ""), d.get("deck_list") or [], cards, d.get("log_name")))
     head = "\n\n".join(parts)
     notes = []
     if len(head) > budget_chars:
@@ -161,7 +183,8 @@ def build_input(results: Path, budget_chars: int, cards_cache: Path | None = Non
     # 輸局排前面。先算放得下幾局（每局至少 MIN_GAME_CHARS 字），放不下的從排在後面的略過，
     # 再把長度平均分給要放的局；短的局用不完的長度留給後面的局。
     # （以前是平均分給所有局、分不到就略過，結果排在前面的輸局全被略過，長度都留給最後一局勝局）
-    files = sorted((an / "key-games").glob("*.txt"), key=lambda f: ("loss" not in f.stem, f.stem))
+    files = sorted((f for f in (an / "key-games").glob("*.txt") if key_files is None or f.name in key_files),
+                   key=lambda f: ("loss" not in f.stem, f.stem))
     fit = max(0, (budget_chars - used - 200) // (MIN_GAME_CHARS + 50))  # 50：標題和截斷說明
     for f in files[fit:]:
         notes.append(f"長度不夠，略過關鍵局 {f.stem}")
@@ -283,12 +306,15 @@ def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[st
 
 
 def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_cache: Path | None = None,
-             on_progress: Callable[[str, str], None] = lambda text, status: None) -> dict:
-    """產生 AI 分析報告，寫到 <結果>/analysis/ai-report.md。回傳 {path, text, seconds, usage, cost, notes}。"""
+             on_progress: Callable[[str, str], None] = lambda text, status: None,
+             deck: str | None = None, legacy: bool = False) -> dict:
+    """產生 AI 分析報告，寫到 report_path(results, deck)。回傳 {path, text, seconds, usage, cost, notes}。
+
+    deck：哪副牌的視角（slug）。legacy：這副牌是第一副牌，寫好後刪掉舊版的 ai-report.md，不然讀到的會是舊的。"""
     if profile["backend"] not in ("ollama", "claude"):
         raise ReportError(f"不支援的後端：{profile['backend']}（只能用本機模型或 Claude API）")
     system = (prompt or "").strip() or DEFAULT_PROMPT
-    user, notes = build_input(results, budget_for(profile), cards_cache)
+    user, notes = build_input(results, budget_for(profile), cards_cache, deck)
     on_progress("", "送出資料，等模型回應…" + ("（第一次要把模型載入顯示卡）" if profile["backend"] == "ollama" else ""))
     t0 = time.perf_counter()
     run = _run_ollama if profile["backend"] == "ollama" else _run_claude
@@ -303,16 +329,20 @@ def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_c
     meta = (f"<!-- DeckAnvil AI 分析報告｜{profile['name']}（{profile['model']}）｜"
             f"{dt.datetime.now():%Y-%m-%d %H:%M}｜{seconds:.0f} 秒"
             + (f"｜${out['cost']:.3f}" if out["cost"] else "") + ("｜輸出被截斷" if truncated else "") + " -->")
-    path = results / "analysis" / "ai-report.md"
+    path = report_path(results, deck)
     write_atomic(path, meta + "\n\n" + text + "\n")
+    if deck and legacy:
+        report_path(results).unlink(missing_ok=True)
     return {"path": str(path), "text": text, "seconds": round(seconds, 1), "usage": out["usage"],
             "cost": round(out["cost"], 4), "notes": notes, "model": profile["model"], "profile": profile["name"],
             "truncated": truncated}
 
 
-def read_report(results: Path) -> dict | None:
-    """讀 ai-report.md；開頭的註解行拆成 meta。"""
-    path = results / "analysis" / "ai-report.md"
+def read_report(results: Path, deck: str | None = None, legacy: bool = False) -> dict | None:
+    """讀那副牌的 AI 報告；開頭的註解行拆成 meta。legacy：第一副牌，沒有自己的報告時讀舊版的 ai-report.md。"""
+    path = report_path(results, deck)
+    if not path.exists() and deck and legacy:
+        path = report_path(results)
     if not path.exists():
         return None
     text = path.read_text(encoding="utf-8")

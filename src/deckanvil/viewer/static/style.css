@@ -65,10 +65,12 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .tab { display: none; }
 .tab.active { display: grid; }
 #tab-replay { grid-template-columns: 220px minmax(0, 1fr) 320px; height: calc(100vh - 50px); }
-/* 回放頁有兩個畫面：結果列表（browsing）和回放，同時只顯示一個 */
+/* 結果頁：結果列表（browsing）和點進去的結果；結果裡又分回放和分析（view-analysis）兩個畫面 */
 #tab-replay.browsing { grid-template-columns: minmax(0, 1fr); }
 #tab-replay.browsing > :not(.run-gallery) { display: none; }
 #tab-replay:not(.browsing) > .run-gallery { display: none; }
+#tab-replay.view-analysis:not(.browsing) { grid-template-columns: 220px minmax(0, 1fr); }
+#tab-replay.view-analysis .replay-only, #tab-replay:not(.view-analysis) .analysis-only { display: none !important; }
 #tab-battle, #tab-decks, #tab-settings { padding: 16px; gap: 16px; align-content: start; }
 /* 對打、牌組、設定的內容置中，寬螢幕上不要擠在左邊 */
 #tab-decks.active { grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); width: 100%; max-width: 1320px; margin: 0 auto; }
@@ -98,6 +100,10 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .rh-pairs-title { font-weight: 600; margin-bottom: 4px; }
 .rh-pair { display: flex; flex-direction: column; width: 100%; text-align: left; font-size: 12px; margin: 2px 0; padding: 4px 6px; }
 .rh-pair.active { background: var(--accent-bg); border-color: var(--accent); }
+/* 回放｜分析 切換 */
+.run-view { display: grid; grid-template-columns: 1fr 1fr; margin: 10px 0 4px; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+.run-view button { border: 0; background: none; padding: 5px 0; font-size: 13px; border-radius: calc(var(--radius) - 2px); color: var(--muted); }
+.run-view button[aria-selected="true"] { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }
 
 /* ---------- 結果列表：每組對戰一張卡片，雙方代表牌的插畫並排 */
 .run-gallery { overflow-y: auto; padding: 16px 24px 48px; }
@@ -460,7 +466,7 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 @media (max-width: 960px) { .dv-top { grid-template-columns: 1fr; } .dv-cover { max-width: 320px; } }
 
 @media (max-width: 1100px) {
-  #tab-replay { grid-template-columns: 180px minmax(0, 1fr); height: auto; }
+  #tab-replay, #tab-replay.view-analysis:not(.browsing) { grid-template-columns: 180px minmax(0, 1fr); height: auto; }
   .run-gallery { overflow-y: visible; } /* 整頁一起捲；清單自己捲的話選取列的 sticky 會失效 */
   .side { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); max-height: 50vh; }
   .board { min-height: 70vh; }
@@ -468,7 +474,7 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
   .deck-list { grid-column: 1; grid-row: auto; position: static; max-height: none; order: -1; } /* 一欄時先選牌組 */
 }
 @media (max-width: 700px) {
-  #tab-replay { grid-template-columns: 1fr; }
+  #tab-replay, #tab-replay.view-analysis:not(.browsing) { grid-template-columns: 1fr; }
   .runs { border-right: 0; max-height: 30vh; }
   #tab-replay .runs { display: block; overflow-y: auto; } /* 太矮了，整欄一起捲 */
   #tab-replay .game-list { overflow: visible; }
@@ -499,15 +505,25 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .form-grid.two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .export-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 
-/* ---------- 分析分頁 */
-:root { --chart-me: #2f6db5; --chart-opp: #c0392b; }
-@media (prefers-color-scheme: dark) { :root { --chart-me: #5a93dc; --chart-opp: #e0675b; } }
-#tab-analysis.active { grid-template-columns: 220px minmax(0, 1fr); height: calc(100vh - 50px); }
+/* ---------- 分析（結果頁的分析畫面） */
+/* 座位 1、2 的顏色。「我方」預設是座位 1 的色；看坐座位 2 的牌組時對調（persp-seat2），圖表的我方才會跟標頭的座位色一致 */
+:root { --chart-a: #2f6db5; --chart-b: #c0392b; --chart-me: var(--chart-a); --chart-opp: var(--chart-b); }
+@media (prefers-color-scheme: dark) { :root { --chart-a: #5a93dc; --chart-b: #e0675b; } }
+.persp-seat2 { --chart-me: var(--chart-b); --chart-opp: var(--chart-a); }
+#tab-replay .runs > .ana-side { flex: 1 1 0; min-height: 0; overflow-y: auto; margin: 6px -6px 0; padding: 0 6px; }
 .ana-side { display: flex; flex-direction: column; gap: 10px; }
 .ana-side .small-btn { align-self: flex-start; }
-.ana-decks { display: flex; flex-direction: column; gap: 4px; }
-.ana-decks button { text-align: left; }
-.ana-decks button.active { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.ana-side-title { font-size: 12px; color: var(--muted); }
+.ana-decks { display: flex; flex-direction: column; gap: 6px; }
+.ana-persp { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; align-items: center; width: 100%; text-align: left; padding: 4px; border-radius: var(--radius); background: var(--surface); }
+.ana-persp:hover { border-color: var(--accent); }
+.ana-persp[aria-checked="true"] { background: var(--accent-bg); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ana-persp .rc-art { width: 44px; height: 44px; border-radius: calc(var(--radius) - 2px); overflow: hidden; }
+.ana-persp .rc-art .rc-art-name, .ana-persp .rc-art .cost { display: none; }
+.ana-persp .ap-text { display: flex; flex-direction: column; min-width: 0; }
+.ana-persp .ap-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ana-persp[aria-checked="true"] .ap-name { color: var(--accent); }
+.ana-persp .ap-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ana-nav { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--border); padding-top: 8px; }
 .ana-nav a { color: var(--text); text-decoration: none; font-size: 13px; padding: 3px 6px; border-radius: var(--radius); }
 .ana-nav a:hover { background: var(--accent-bg); color: var(--accent); }
@@ -523,7 +539,7 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .ana-limits { margin-top: 8px; font-size: 13px; }
 .ana-limits summary { cursor: pointer; color: var(--accent); }
 .ana-facts { padding-left: 20px; margin: 8px 0; font-size: 13px; }
-/* 分析頁的卡名：滑鼠停留顯示完整卡圖 */
+/* 分析畫面的卡名：滑鼠停留顯示完整卡圖 */
 .card-ref { text-decoration: underline dotted color-mix(in srgb, var(--muted) 70%, transparent); text-underline-offset: 3px; cursor: default; }
 .card-ref:hover { color: var(--accent); text-decoration-color: var(--accent); }
 .ana-table-wrap { overflow-x: auto; margin: 8px 0; }
@@ -582,7 +598,6 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .md pre { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; overflow-x: auto; }
 .md .md-link { color: var(--accent); }
 @media (max-width: 700px) {
-  #tab-analysis.active { grid-template-columns: 1fr; height: auto; }
   .ana-body { padding: 12px 16px; }
   .ana-nav { display: none; }
 }

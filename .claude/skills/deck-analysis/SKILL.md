@@ -20,13 +20,14 @@ uv run deckanvil analyze results/forge-<時間> --forge-dir <forge 資料夾> --
 ```
 
 - 會寫出 `<結果資料夾>/analysis/`：`report.md`（統計報告）、`analysis.json`（完整數字）、`games.jsonl`（逐局資料）、`key-games/*.txt`（代表局的精簡紀錄）。
+- **每副牌各一份視角**：A 對 B 的結果裡，`report.md` 有 A、B 各一節（`report--<牌組代號>.md` 是只有那一節的版本），`analysis.json` 的 `decks` 也是每副牌一份，「我方」都是那一節的牌組。使用者沒說要分析哪一方時，先問；通常是坐 Ai(1) 的那副（`decks[0]`）。鏡像對局（同一副牌對打）兩份的名稱後面有「（座位 1）」「（座位 2）」。
 - 加 `--forge-dir` 才會檢查 Forge 標記為 AI 不會用的牌（`AI:RemoveDeck:All`）；有的話一定要寫進報告。
 - 找不到 `.dck` 時牌的歸屬會改用推斷，`analysis.json` 的 `owner_mode` 會是 `evidence`，要在報告裡註明。
 - 不要修改 `forge/forge.profile.properties`。
 
 ### 2. 讀統計
 
-先讀 `analysis/report.md` 的全部內容，需要細節時再查 `analysis.json`。重點：
+先讀要分析的那副牌的 `analysis/report--<牌組代號>.md`（代號是 `analysis.json` 裡的 `slug`），想對照對手的角度再看 `report.md` 的另一節；需要細節時再查 `analysis.json`。重點：
 
 - **整體勝率與信賴區間**：區間寬就要直說「樣本不夠，結論是方向性的」。
 - **從沒使用過的牌**（`never_used`）和 AI 不會用的牌：最直接的換牌候選。
@@ -38,17 +39,17 @@ uv run deckanvil analyze results/forge-<時間> --forge-dir <forge 資料夾> --
 
 ### 3. 讀關鍵局
 
-至少讀 3 局 `analysis/key-games/` 裡的精簡紀錄（輸局優先），確認統計看到的模式在實際對局裡長什麼樣子。想看其他局：
+至少讀 3 局 `analysis/key-games/` 裡的精簡紀錄（輸局優先，檔名開頭是牌組代號，挑要分析的那副牌的），確認統計看到的模式在實際對局裡長什麼樣子。想看其他局：
 
 ```powershell
 uv run deckanvil analyze results/forge-<時間> --show-game "<log 檔名>#<局號>"
 ```
 
-`games.jsonl` 每行是一局（`id` 欄位就是 `<log 檔名>#<局號>`），可以用來挑特定條件的局，例如「被 Supreme Verdict 清場的輸局」。
+`games.jsonl` 每行是一局（`id` 欄位就是 `<log 檔名>#<局號>`），照 log 的座位（玩家 1 是 Ai(1)），可以用來挑特定條件的局，例如「被 Supreme Verdict 清場的輸局」。
 
 讀精簡紀錄要知道：
 - `Turn: Turn N` 是雙方合計的回合數；`Game Outcome: Turn N` 才是輪數（雙方各一回合）。
-- `[我方]` 是 Ai(1)、`[對手]` 是 Ai(2)。牌名後的數字是實體編號，同一批對局中同一張實體牌的編號固定。
+- key-games 裡 `[我方]` 是檔名那副牌、`[對手]` 是它的對手（坐 Ai(2) 的牌組也一樣換好了）。`--show-game` 印出的是原始 log，`[我方]` 是 Ai(1)、`[對手]` 是 Ai(2)。牌名後的數字是實體編號，同一批對局中同一張實體牌的編號固定。
 - 看不到抽牌和手牌。只能從「沒有施放」「清除步驟棄牌」間接推測手上有什麼。
 - 注意 **AI 的打法失誤**（例如明顯該攻擊卻沒攻擊、把反擊用在無關緊要的咒語上）。這類輸局是 AI 駕駛問題，不是牌組問題，要分開講。
 
@@ -58,7 +59,7 @@ uv run deckanvil analyze results/forge-<時間> --show-game "<log 檔名>#<局�
 
 ### 5. 寫報告
 
-寫到 `<結果資料夾>/analysis/claude-report.md`，結構如下：
+寫到 `<結果資料夾>/analysis/claude-report.md`（整批一份，網頁每個視角都會顯示它，所以開頭寫清楚分析的是哪一副牌），結構如下：
 
 1. **一句話結論**：這副牌對這些對手的表現，以及最該改的一件事。
 2. **勝率與信心**：每組對局的勝率和 95% 區間，樣本夠不夠。

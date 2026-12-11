@@ -92,10 +92,39 @@ class Game:
     land_names: list[set[str]] = field(default_factory=lambda: [set(), set()])
     start_line: int = 0
     end_line: int = 0
+    # 1：照 log 的座位（Ai(1) 是 1 號）；2：換邊過的複本（swapped()），1 號變成原本的 Ai(2)
+    seat: int = 1
 
     @property
     def id(self) -> str:
         return f"{self.source}#{self.number}"
+
+    def swapped(self) -> Game:
+        """換邊的複本：原本的 Ai(2) 變成 1 號（分析的「我方」），所有座位編號跟著對調。"""
+        def flip(p: int | None) -> int | None:
+            return 3 - p if p in (1, 2) else p
+
+        def flip_keys(d: dict, *keys: str) -> dict:
+            return {**d, **{k: flip(d.get(k)) for k in keys if k in d}}
+
+        return Game(
+            source=self.source, number=self.number, players=self.players[::-1],
+            winner=flip(self.winner), loser_reason=self.loser_reason, on_play=flip(self.on_play),
+            hands=self.hands[::-1], rounds=self.rounds, ms=self.ms,
+            lands=self.lands[::-1], mana=self.mana[::-1],
+            casts=[Cast(flip(c.player), c.card, c.turn, c.round, c.kind) for c in self.casts],
+            damage=[DamageEvent(e.round, e.source, flip(e.source_owner), e.amount, e.combat,
+                                {"P1": "P2", "P2": "P1"}.get(e.target, e.target), flip(e.target_owner))
+                    for e in self.damage],
+            life=[(r, flip(p), lf) for r, p, lf in self.life],
+            counters=[flip_keys(c, "by_owner", "card_owner") for c in self.counters],
+            targeted=[flip_keys(t, "player", "target_owner") for t in self.targeted],
+            left_battlefield=[flip_keys(x, "owner") for x in self.left_battlefield],
+            discards=[flip_keys(d, "player") for d in self.discards],
+            land_plays=[flip_keys(lp, "player") for lp in self.land_plays],
+            land_names=self.land_names[::-1],
+            start_line=self.start_line, end_line=self.end_line, seat=3 - self.seat,
+        )
 
     def turns(self, player: int) -> int:
         return len(self.lands[player - 1])
@@ -110,6 +139,7 @@ class Game:
         d = asdict(self)
         d["land_names"] = [sorted(s) for s in self.land_names]
         d["id"] = self.id
+        del d["seat"]  # games.jsonl 只寫照 log 座位的局
         return d
 
 
@@ -366,9 +396,12 @@ _DROP = ("Phase:", "Mana:", "Player Control:", "Match Result:", "Replacement Eff
 
 
 def condensed_game(path: Path, game: Game, labels: tuple[str, str] = ("我方", "對手")) -> str:
-    """取出單局的 log，去掉階段、法術力等雜訊行，玩家名稱換成「我方／對手」。"""
+    """取出單局的 log，去掉階段、法術力等雜訊行，玩家名稱換成「我方／對手」。
+
+    換邊過的局（game.seat == 2）：log 裡的 Ai(2) 才是 1 號，[我方] 仍然是分析的那一方。"""
     raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    tokens = {f"Ai(1)-{game.players[0]}": f"[{labels[0]}]", f"Ai(2)-{game.players[1]}": f"[{labels[1]}]"}
+    names, tags = (game.players, labels) if game.seat == 1 else (game.players[::-1], labels[::-1])
+    tokens = {f"Ai(1)-{names[0]}": f"[{tags[0]}]", f"Ai(2)-{names[1]}": f"[{tags[1]}]"}
     out = []
     for line in raw[game.start_line - 1 : game.end_line]:
         if not line.strip() or line.startswith(_DROP):
