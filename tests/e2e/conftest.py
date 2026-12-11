@@ -200,6 +200,7 @@ class Site:
     url: str
     root: Path
     trashed: list[str] = field(default_factory=list)
+    app: object = None  # viewer 的 FastAPI app（app.state.llm_slots 是 LLM 名額表）
 
 
 def _free_port() -> int:
@@ -241,6 +242,7 @@ def site(tmp_path: Path, monkeypatch) -> Site:
 
     monkeypatch.setattr(compat, "list_models", openai_models)
     app = create_app(root, ForgeEnv(root / "no-forge", root / "forge-user"), db)
+    out.app = app
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
     thread = threading.Thread(target=server.run, daemon=True)

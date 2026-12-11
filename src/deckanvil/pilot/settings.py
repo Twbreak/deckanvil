@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import urllib.error
 import urllib.request
 import uuid
@@ -86,6 +87,86 @@ def settings_path(root: Path) -> Path:
     return root / "data" / "pilot-settings.json"
 
 
+# 同時跑幾局（見 slots.py）：跟著伺服器，不跟著駕駛，同一台伺服器上的駕駛共用。存在設定檔的 servers：
+# {"<伺服器 key>": {"backend": "openai", "parallel": 4, "checked": {上次偵測的時間、建議值、理由}}}
+MAX_LLM_PARALLEL = 16
+_file_lock = threading.Lock()  # 存駕駛和記下偵測結果都是「讀整個檔、改、寫回」，不能同時做
+
+
+def server_key(profile: dict) -> str:
+    """駕駛用的是哪台伺服器：OpenAI 相容伺服器是位址、Ollama 是位址、Claude 全部算同一個。"""
+    if profile["backend"] == "claude":
+        return "claude"
+    if profile["backend"] == "openai":
+        return profile["base_url"]
+    return profile["ollama_host"]
+
+
+def server_label(key: str, backend: str) -> str:
+    if backend == "claude" or key == "claude":
+        return "Claude API"
+    return f"{'Ollama' if backend == 'ollama' else 'OpenAI 相容伺服器'} {key}"
+
+
+def _read_file(root: Path) -> dict | None:
+    try:
+        data = json.loads(settings_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _clean_check(c) -> dict | None:
+    if not isinstance(c, dict):
+        return None
+    try:
+        rec = int(c.get("recommended") or 0)
+    except (TypeError, ValueError):
+        rec = 0
+    return {"time": str(c.get("time") or "")[:40], "recommended": max(0, min(MAX_LLM_PARALLEL, rec)),
+            "probe": bool(c.get("probe")), "reasons": [str(r)[:300] for r in (c.get("reasons") or [])][:12]}
+
+
+def _clean_servers(raw) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, v in raw.items():
+        if not isinstance(key, str) or not isinstance(v, dict):
+            continue
+        try:
+            n = int(v.get("parallel") or 1)
+        except (TypeError, ValueError):
+            n = 1
+        item = {"backend": v.get("backend") if v.get("backend") in BACKENDS else None,
+                "parallel": max(1, min(MAX_LLM_PARALLEL, n))}
+        if (check := _clean_check(v.get("checked"))) is not None:
+            item["checked"] = check
+        out[key] = item
+    return out
+
+
+def load_servers(root: Path) -> dict[str, dict]:
+    """每台伺服器的「同時跑幾局」和上次偵測結果。沒設定過的伺服器不在裡面（當作 1）。"""
+    return _clean_servers((_read_file(root) or {}).get("servers"))
+
+
+def server_parallel(root: Path, key: str) -> int:
+    return load_servers(root).get(key, {}).get("parallel", 1)
+
+
+def record_check(root: Path, key: str, backend: str, check: dict) -> None:
+    """偵測完記下結果（不改同時局數；套用要使用者自己按儲存）。"""
+    with _file_lock:
+        data = _read_file(root) or {"version": 1, "profiles": [normalize(dict(x)) for x in DEFAULT_PROFILES]}
+        servers = _clean_servers(data.get("servers"))
+        item = servers.setdefault(key, {"backend": backend, "parallel": 1})
+        item["backend"] = backend
+        item["checked"] = _clean_check(check)
+        data["servers"] = servers
+        write_atomic(settings_path(root), json.dumps(data, ensure_ascii=False, indent=2))
+
+
 def load_profiles(root: Path, problems: list[str] | None = None) -> list[dict]:
     """讀設定檔。某一組設定不合法時只略過那一組，原因放進 problems：
     以前會整個丟例外，設定頁打不開，也就沒辦法在頁面上修正。"""
@@ -114,7 +195,9 @@ def load_profiles(root: Path, problems: list[str] | None = None) -> list[dict]:
     return out
 
 
-def save_profiles(root: Path, profiles: list[dict]) -> list[dict]:
+def save_profiles(root: Path, profiles: list[dict], servers: dict | None = None) -> list[dict]:
+    """servers：{伺服器 key: {"parallel": N}}，只改同時局數；上次偵測的結果留著。沒給就不動。
+    已經沒有駕駛在用的伺服器會拿掉。"""
     clean = [normalize(x) for x in profiles]
     ids = [x["id"] for x in clean]
     if len(set(ids)) != len(ids):
@@ -122,7 +205,22 @@ def save_profiles(root: Path, profiles: list[dict]) -> list[dict]:
     names = [x["name"] for x in clean]
     if len(set(names)) != len(names):
         raise SettingsError("設定名稱重複，請換一個名字")
-    write_atomic(settings_path(root), json.dumps({"version": 1, "profiles": clean}, ensure_ascii=False, indent=2))
+    with _file_lock:
+        old = _clean_servers((_read_file(root) or {}).get("servers"))
+        backends = {server_key(p): p["backend"] for p in clean}
+        merged: dict[str, dict] = {}
+        for key, backend in backends.items():
+            item = dict(old.get(key) or {"parallel": 1})
+            item["backend"] = backend
+            new = (servers or {}).get(key)
+            if isinstance(new, dict) and new.get("parallel") is not None:
+                try:
+                    item["parallel"] = max(1, min(MAX_LLM_PARALLEL, int(new["parallel"])))
+                except (TypeError, ValueError):
+                    raise SettingsError("同時跑幾局要是整數") from None
+            merged[key] = item
+        write_atomic(settings_path(root), json.dumps({"version": 1, "profiles": clean, "servers": merged},
+                                                     ensure_ascii=False, indent=2))
     return clean
 
 
@@ -182,9 +280,12 @@ def find_profile(root: Path, profile_id: str) -> dict:
     raise SettingsError(f"找不到 LLM 設定 {profile_id}，請到「設定」分頁確認")
 
 
-def make_backend(profile: dict, keep_prompts: bool = False) -> Backend:
+def make_backend(profile: dict, keep_prompts: bool = False, unload: bool = True) -> Backend:
+    """unload=False：Ollama 打完不卸載模型（viewer 平行跑好幾局時，等名額都還回來才卸載，見 slots）。"""
     backend = _make_backend(profile, keep_prompts)
     backend.stops = stop_points(profile.get("stops") or DEFAULT_STOPS)
+    if not unload and isinstance(backend, OllamaBackend):
+        backend.unload = False
     return backend
 
 

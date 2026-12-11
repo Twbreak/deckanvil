@@ -184,6 +184,121 @@ def test_detect_hardware_sets_parallel(page: Page):
     assert page.evaluate("localStorage.getItem('deckanvil.parallel')") == n
 
 
+def add_openai_pilot(page: Page) -> None:
+    open_sub(page, "pilot")
+    page.click("#pilot-new")
+    page.click('.pilot-type[data-backend="openai"]')
+    expect(page.locator("#pf-model")).to_have_value("local-model")
+
+
+@feature("settings.pilot.parallel")
+def test_parallel_is_shared_per_server(page: Page, site: Site):
+    path = site.root / "data" / "pilot-settings.json"
+    add_openai_pilot(page)
+    expect(page.locator("#pf-parallel")).to_have_value("1")  # 沒設定過是 1
+    expect(page.locator("#pf-parallel-hint")).to_contain_text("http://127.0.0.1:1234/v1）的所有駕駛共用")
+    page.select_option("#pf-parallel", "4")
+    page.locator("#pilot-form").get_by_role("button", name="儲存").click()
+    expect(page.locator("#pf-msg")).to_contain_text("已儲存")
+    expect(page.locator("#pf-dirty")).to_be_hidden()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["servers"]["http://127.0.0.1:1234/v1"]["parallel"] == 4
+
+    # 同一台伺服器的另一個駕駛看到一樣的數字；換伺服器位址就是另一台
+    page.click("#pilot-new")
+    page.click('.pilot-type[data-backend="openai"]')
+    expect(page.locator("#pf-parallel")).to_have_value("4")
+    page.click(".pf-advanced summary")
+    page.fill("#pf-base-url", "http://127.0.0.1:8000/v1")
+    page.locator("#pf-base-url").press("Tab")
+    expect(page.locator("#pf-parallel")).to_have_value("1")
+    expect(page.locator("#pf-parallel-hint")).to_contain_text("http://127.0.0.1:8000/v1")
+    page.click("#pf-delete")  # 還沒存的新駕駛直接拿掉（不然重新整理會問要不要離開）
+
+    page.reload()  # 存檔後重新整理還在；Claude 駕駛的說明不一樣
+    open_sub(page, "pilot")
+    page.locator("#pilot-list button", has_text="local-model").click()
+    expect(page.locator("#pf-parallel")).to_have_value("4")
+    page.locator("#pilot-list button", has_text="Claude Sonnet").click()
+    expect(page.locator("#pf-parallel-hint")).to_contain_text("所有 Claude 駕駛共用")
+
+
+@feature("settings.pilot.capacity")
+def test_detect_capacity(page: Page, site: Site, monkeypatch, errors):
+    """偵測：伺服器忙時先問、實測一級一級填表、建議值取最小、套用後要儲存才生效。不連真的伺服器。"""
+    from deckanvil.pilot import capacity
+    from deckanvil.viewer import sysinfo
+
+    monkeypatch.setattr(capacity, "read_server", lambda profile, timeout=3: capacity.ServerInfo("claude")
+                        if profile["backend"] == "claude" else capacity.ServerInfo(
+                            "vllm", kv_tokens=200_000, max_model_len=32768, running=2, waiting=0))
+    monkeypatch.setattr(sysinfo, "forge_memory_cap",
+                        lambda xmx: (6, "可用記憶體 20.0 GB，保留 2 GB、每個 Forge 最多用 3 GB → 最多 6 個"))
+
+    def fake_level(profile, n, make_backend, metrics=None):
+        import time
+
+        time.sleep(0.3)
+        return capacity.Level(n, wall=5, mean=5.0, slowest=6.0, per_min={1: 60, 2: 118, 4: 125}.get(n, 125), tokens=4000)
+
+    monkeypatch.setattr(capacity, "run_level", fake_level)
+    path = site.root / "data" / "pilot-settings.json"
+    add_openai_pilot(page)
+    page.locator("#pilot-form").get_by_role("button", name="儲存").click()
+    expect(page.locator("#pf-msg")).to_contain_text("已儲存")
+
+    page.click("#pf-detect")
+    dialog = page.locator("#cap-dialog")
+    expect(dialog).to_be_visible()
+    expect(page.locator("#cap-server")).to_have_text("http://127.0.0.1:1234/v1")
+    expect(page.locator("#cap-probe")).to_be_checked()
+    page.click("#cap-start")
+    expect(page.locator("#cap-busy")).to_contain_text("伺服器上現在有 2 個請求在跑")  # 別人在用：先問
+    page.click("#cap-force")
+    expect(page.locator("#cap-levels tbody tr")).to_have_count(3)
+    result = page.locator("#cap-result")
+    expect(result).to_contain_text("建議同時跑 2 局")
+    expect(result).to_contain_text("KV 快取共 200,000 token")
+    expect(result).to_contain_text("比同時 2 題的 118.0 題多不到 15%")
+    expect(result).to_contain_text("偵測時伺服器上有 2 個請求在跑")
+    page.click("#cap-apply")
+    expect(dialog).to_be_hidden()
+    expect(page.locator("#pf-parallel")).to_have_value("2")
+    expect(page.locator("#pf-dirty")).to_be_visible()  # 套用了還沒存
+    expect(page.locator("#pf-parallel-check")).to_contain_text("上次偵測")
+    assert json.loads(path.read_text(encoding="utf-8"))["servers"]["http://127.0.0.1:1234/v1"]["parallel"] == 1
+    page.locator("#pilot-form").get_by_role("button", name="儲存").click()
+    expect(page.locator("#pf-msg")).to_contain_text("已儲存")
+    server = json.loads(path.read_text(encoding="utf-8"))["servers"]["http://127.0.0.1:1234/v1"]
+    assert server["parallel"] == 2 and server["checked"]["recommended"] == 2 and server["checked"]["probe"]
+
+    # Claude：不實測，只依記憶體和速率限制建議
+    page.locator("#pilot-list button", has_text="Claude Sonnet").click()
+    page.click("#pf-detect")
+    expect(page.locator("#cap-probe-row")).to_be_hidden()
+    page.click("#cap-start")
+    expect(result).to_contain_text(f"建議同時跑 {capacity.CLAUDE_SUGGEST} 局")
+    expect(page.locator("#cap-levels")).to_be_hidden()
+    page.click("#cap-cancel")
+
+
+@feature("settings.llm_slots")
+def test_llm_slot_list(page: Page, site: Site):
+    path = site.root / "data" / "pilot-settings.json"
+    data = {"version": 1, "profiles": [
+        {"id": "claude-sonnet", "name": "Claude Sonnet 5.5", "backend": "claude", "model": "claude-sonnet-5-5"},
+        {"id": "vllm", "name": "vLLM", "backend": "openai", "model": "local-model", "base_url": "http://127.0.0.1:8000/v1"}],
+        "servers": {"http://127.0.0.1:8000/v1": {"backend": "openai", "parallel": 6}}}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    open_sub(page, "battle")
+    slots = page.locator("#llm-slots li")
+    expect(slots).to_have_count(2)
+    expect(slots.filter(has_text="OpenAI 相容伺服器 http://127.0.0.1:8000/v1")).to_contain_text("同時 6 局，目前沒有在用")
+    expect(slots.filter(has_text="Claude API")).to_contain_text("同時 1 局")
+    page.click("#llm-slots-edit")
+    expect(page.locator("#sub-pilot")).to_have_class(re.compile(r"\bactive\b"))
+
+
 @feature("settings.cache")
 def test_cache_sizes_and_clear(page: Page, site: Site):
     open_sub(page, "cache")

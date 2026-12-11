@@ -210,16 +210,16 @@
     <div id="tn-home" class="tn-home">
       <div class="panel tn-setup">
         <h2>模擬店家賽</h2>
-        <p class="muted small">設定有幾個人來、每個人用哪一副牌、用哪一種 Forge 人格，第一個人是你；牌組從下面的「牌組池」選，牌組池放這次店家可能出現的牌組，可以一次勾好幾副加入。瑞士輪三戰兩勝（勝 3 分、平 1 分，同分比 OMW%、GW%、OGW%），前幾名進單淘汰的決賽圈；輪數和決賽圈人數依人數照 MTR 建議帶入，也可以自己改。每場比賽都錄下完整回放，可以連打好幾屆看名次分布。</p>
+        <p class="muted small">設定有幾個人來、每個人用哪一副牌、用哪一種 Forge 人格或 LLM 駕駛，第一個人是你；牌組從下面的「牌組池」選，牌組池放這次店家可能出現的牌組，可以一次勾好幾副加入。瑞士輪三戰兩勝（勝 3 分、平 1 分，同分比 OMW%、GW%、OGW%），前幾名進單淘汰的決賽圈；輪數和決賽圈人數依人數照 MTR 建議帶入，也可以自己改。每場比賽都錄下完整回放，可以連打好幾屆看名次分布。</p>
         <h3 class="tn-sub">參賽者</h3>
         <div class="tn-lineup-tools">
           <label class="field inline">人數 <input id="tn-count" type="number" min="1" max="64"></label>
           <button type="button" id="tn-random-decks" title="每個人（包括我）從牌組池各抽一副，可以重複">🎲 隨機分配牌組</button>
-          <button type="button" id="tn-random-ai" title="每個人（包括我）各抽一種人格，可以重複">🎲 隨機分配人格</button>
+          <button type="button" id="tn-random-ai" title="每個人（包括我）各抽一種人格，可以重複；選了 LLM 駕駛的人不動">🎲 隨機分配人格</button>
         </div>
         <div class="tn-lineup-wrap">
           <table class="tn-entries tn-lineup">
-            <thead><tr><th class="num">#</th><th>參賽者</th><th>牌組</th><th>人格</th></tr></thead>
+            <thead><tr><th class="num">#</th><th>參賽者</th><th>牌組</th><th>人格／駕駛</th></tr></thead>
             <tbody id="tn-lineup"></tbody>
           </table>
         </div>
@@ -249,6 +249,7 @@
         <div id="tn-status" class="job idle">
           <div class="progress"><div id="tn-bar"></div></div>
           <p id="tn-msg" class="muted"></p>
+          <p id="tn-decision" class="small muted" hidden></p>
           <pre id="tn-output" class="output"></pre>
           <div class="row-buttons"><button id="tn-view" hidden>看結果</button></div>
         </div>
@@ -377,6 +378,15 @@
                 <p class="hint">不管哪個等級：調度、宣告攻擊、宣告阻擋每次都會問；除了「讓過」沒有其他能做的事時，不會問。</p>
               </details>
             </div>
+            <div class="field pf-parallel">
+              <label for="pf-parallel">同時跑幾局</label>
+              <div class="pf-parallel-row">
+                <select id="pf-parallel"></select>
+                <button type="button" id="pf-detect" title="讀伺服器的設定，也可以實際同時送幾題試試看，算出建議的數量">偵測…</button>
+              </div>
+              <span id="pf-parallel-hint" class="hint"></span>
+              <div id="pf-parallel-check" class="pf-parallel-check hint" hidden></div>
+            </div>
             <label class="field">名稱
               <input id="pf-name" required maxlength="60">
               <span class="hint">對打頁選單裡顯示的名字，預設跟著模型。</span>
@@ -409,7 +419,7 @@
       <div id="sub-battle" class="settings-pane" role="tabpanel">
         <h2>對打</h2>
         <label class="opt-row"><input type="checkbox" id="opt-bulk">
-          <span><b>大量對局（進階）</b><span class="hint">對打頁一次最多 1000 局（原本 50 局），而且可以同時跑好幾個 Forge。只限雙方都是 Forge AI；有 LLM 駕駛時還是最多 10 局。每局都錄完整回放：1000 局約 10～30 分鐘，佔 60 MB 左右的硬碟。</span></span></label>
+          <span><b>大量對局（進階）</b><span class="hint">對打頁一次最多 1000 局（原本 50 局），而且可以同時跑好幾個 Forge。只限雙方都是 Forge AI；有 LLM 駕駛時看下面的「LLM 同時跑幾局」。每局都錄完整回放：1000 局約 10～30 分鐘，佔 60 MB 左右的硬碟。</span></span></label>
         <div id="bulk-opts" class="bulk-opts">
           <div class="bulk-row">
             <label class="field inline">同時跑幾個 Forge <select id="opt-parallel"></select></label>
@@ -418,6 +428,9 @@
           <p class="hint">每個 Forge 約用 1～3 GB 記憶體，CPU 吃滿一個核心。每個 Forge 至少分到 10 局，所以 20 局以下只會開一個。</p>
           <div id="sys-result" class="sys-result" role="status" hidden></div>
         </div>
+        <h3 class="llm-slots-title">LLM 同時跑幾局</h3>
+        <p class="hint">有 LLM 駕駛的對打和店家賽，每台 LLM 伺服器同時最多這麼多局用到它（對打和店家賽加起來）；有 LLM 的對打一次最多「同時局數 × 10」局。在 <button type="button" id="llm-slots-edit" class="link">設定 → LLM 駕駛</button> 調整或偵測。</p>
+        <ul id="llm-slots" class="llm-slots"></ul>
       </div>
 
       <!-- 快取 -->
@@ -557,6 +570,34 @@ Sideboard
   <div class="rgc-actions">
     <button type="button" id="sysc-cancel">取消</button>
     <button type="button" id="sysc-ok" class="primary">同意並讀取</button>
+  </div>
+</dialog>
+
+<!-- 設定 → LLM 駕駛：偵測可以同時跑幾局 -->
+<dialog id="cap-dialog" class="rg-confirm cap-dialog" aria-labelledby="cap-title">
+  <h2 id="cap-title">偵測可以同時跑幾局</h2>
+  <div id="cap-intro">
+    <p class="small">會讀 <b id="cap-server"></b> 和執行 DeckAnvil 的這台電腦：</p>
+    <ul class="small">
+      <li>伺服器的設定和目前狀態：vLLM 的 /metrics（KV 快取大小、正在跑幾個請求）、llama-server 的 /props（開了幾個 slot）</li>
+      <li>這台電腦的可用記憶體和 Forge 的記憶體上限（每局一個 Forge）</li>
+    </ul>
+    <label class="opt-row small" id="cap-probe-row"><input type="checkbox" id="cap-probe" checked>
+      <span>實際送測試題：同時送 1、2、4、8… 題範例盤面，看到不再變快為止。約 1～3 分鐘，會佔用伺服器的顯示卡。</span></label>
+    <p class="muted small">結果只顯示在這一頁、記在設定檔裡當參考，要按「套用」再「儲存」才會改。</p>
+  </div>
+  <div id="cap-busy" class="pf-warn small" hidden></div>
+  <div id="cap-progress" class="small" role="status" hidden></div>
+  <table id="cap-levels" class="cap-levels small" hidden>
+    <thead><tr><th>同時幾題</th><th>每題平均</th><th>最慢</th><th>每分鐘幾題</th><th>備註</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <div id="cap-result" class="sys-result" hidden></div>
+  <div class="rgc-actions">
+    <button type="button" id="cap-cancel">關閉</button>
+    <button type="button" id="cap-start" class="primary">開始偵測</button>
+    <button type="button" id="cap-force" class="primary" hidden>還是要測</button>
+    <button type="button" id="cap-apply" class="primary" hidden>套用</button>
   </div>
 </dialog>
 

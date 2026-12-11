@@ -30,10 +30,12 @@ class FakeForge:
         self.delay = delay
         self.gate: threading.Event | None = None
         self.calls: list[dict] = []
+        self.extra: list[dict] = []  # 其他參數（parallel、agents、agent_factory…）
 
     def __call__(self, env, mine: Path, opponent: Path, *, games: int, out_dir: Path, seed=None,
-                 on_game=None, on_output=None, cancel: threading.Event | None = None, **_):
+                 on_game=None, on_output=None, cancel: threading.Event | None = None, **kw):
         self.calls.append({"mine": mine.name, "opponent": opponent.name, "games": games, "seed": seed})
+        self.extra.append(kw)
         on_output("Forge 啟動")
         if self.gate is not None:
             self.gate.wait(15)
@@ -257,3 +259,86 @@ def test_reload_resumes_following_the_battle(page: Page, forge: FakeForge):
     forge.gate.set()
     expect(page.locator("#battle-msg")).to_contain_text("完成：")
     expect(page.locator("#battle-view")).to_be_visible()
+
+
+def llm_settings(site: Site, claude_parallel: int) -> None:
+    """預設的兩個駕駛，Claude 設定成同時跑 claude_parallel 局；駕駛換成不呼叫 API 的假駕駛。"""
+    profiles = [{"id": "claude-sonnet", "name": "Claude Sonnet 5.5", "backend": "claude", "model": "claude-sonnet-5-5"}]
+    (site.root / "data" / "pilot-settings.json").write_text(json.dumps(
+        {"version": 1, "profiles": profiles, "servers": {"claude": {"backend": "claude", "parallel": claude_parallel}}}),
+        encoding="utf-8")
+
+
+@pytest.fixture
+def fake_pilots(monkeypatch):
+    from deckanvil.pilot.backends import Backend
+
+    made = []
+
+    def make(profile, keep_prompts=False, unload=True):
+        b = Backend()
+        made.append(b)
+        return b
+
+    monkeypatch.setattr(viewer_server.pilot_settings, "make_backend", make)
+    return made
+
+
+def slot_usage(page: Page, site: Site) -> dict:
+    return {s["key"]: s["used"] for s in page.request.get(site.url + "api/pilot/servers").json()}
+
+
+@feature("battle.llm_parallel", "battle.pilots")
+def test_llm_battle_runs_games_in_parallel(page: Page, site: Site, forge: FakeForge, fake_pilots):
+    llm_settings(site, 3)
+    open_battle(page)
+    page.select_option("#battle-mine-pilot", "claude-sonnet")
+    games = page.locator("#battle-games")
+    expect(games).to_have_attribute("max", "30")  # 同時 3 局 × 每個名額 10 局
+    expect(page.locator('.bt-chips button[data-games="20"]')).to_be_enabled()
+    expect(page.locator('.bt-chips button[data-games="100"]')).to_be_hidden()
+    expect(page.locator("#battle-pilot-note")).to_contain_text("同時跑 3 局，一次最多 30 局")
+    page.click('.bt-chips button[data-games="10"]')
+    expect(page.locator("#bt-estimate")).to_have_text("10 局，預估 40～80 分鐘（同時跑 3 局）")
+    page.click("#battle-start")
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    kw = forge.extra[-1]
+    assert kw["parallel"] == 3 and kw["timeout"] == 7200 and set(kw["agents"]) == {0}
+    assert set(kw["agent_factory"]()) == {0} and len(fake_pilots) == 2  # 每個 Forge 一組新的駕駛
+    assert slot_usage(page, site) == {"claude": 0}  # 打完名額還回去
+
+
+@feature("battle.llm_parallel")
+def test_llm_slots_full_or_short(page: Page, site: Site, forge: FakeForge, fake_pilots, errors):
+    llm_settings(site, 3)
+    slots = site.app.state.llm_slots
+    assert slots.acquire(["claude"], 2, "店家賽") == 2  # 像店家賽正在用 2 個
+    forge.gate = threading.Event()
+
+    # 只剩 1 個名額：照拿到的數量跑，並說明
+    open_battle(page)
+    page.select_option("#battle-mine-pilot", "claude-sonnet")
+    page.fill("#battle-games", "5")
+    page.click("#battle-start")
+    msg = page.locator("#battle-msg")
+    expect(msg).to_contain_text("LLM 名額只剩 1 個（店家賽用了 2 個），這次同時跑 1 局")
+    assert forge.extra[-1]["parallel"] == 1
+    assert slot_usage(page, site) == {"claude": 3}
+
+    # 名額全滿：伺服器拒絕並說明誰在用
+    errors.allow("HTTP 409 POST")
+    body = {"mine": "decks/red.txt", "opponent": "decks/blue.txt", "games": 2, "mine_pilot": "claude-sonnet"}
+    r = page.request.post(site.url + "api/battles", data=body)
+    assert r.status == 409
+    assert "Claude API 同時 3 局的名額都在用（店家賽用了 2 個、對打用了 1 個）" in r.json()["detail"]
+
+    # 局數上限：同時 3 局 × 10
+    errors.allow("HTTP 400 POST")
+    r = page.request.post(site.url + "api/battles", data={**body, "games": 31})
+    assert r.status == 400 and "一次最多 30 局" in r.json()["detail"]
+
+    forge.gate.set()
+    expect(msg).to_contain_text("完成：")
+    assert slot_usage(page, site) == {"claude": 2}  # 對打的還回去了，店家賽的還在
+    slots.release(["claude"], 2, "店家賽")
+    assert slot_usage(page, site) == {"claude": 0}

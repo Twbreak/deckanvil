@@ -7,6 +7,9 @@
                          結果 id 是「tournament-…~e01-r1-m01」，回放頁可以直接開（見 runs.nested_parts）
   tournament.log         Forge 的輸出
 
+有 LLM 駕駛參賽時，那場比賽的資料夾跟對打頁的 LLM 對打一樣多了 decisions.jsonl 和每局的訓練檔
+（games/game-XXX.pilot.jsonl.gz）。每場比賽開一個 PilotBridge，LLM 名額跟對打共用（見 pilot/slots.py）。
+
 店家賽資料夾裡沒有 games/，結果頁的清單不會列出它；歷史在店家賽分頁看。
 """
 
@@ -41,6 +44,8 @@ from .runs import NESTED_SEP
 PREFIX = "DECKANVIL "  # ReplayRecorder --serve 在 stdout 印的訊息
 KIND = "tournament"
 GAME_TIMEOUT = 120  # 每局的上限（秒），跟對打頁一樣；超過算平手
+LLM_GAME_TIMEOUT = 7200  # 有 LLM 駕駛的局：每次決策幾秒到一分鐘，一局 10～20 分鐘，跟對打頁一樣給兩小時
+LLM_HOLDER = "店家賽"  # LLM 名額表上的使用者名稱
 SWISS_GAMES = 3  # 瑞士輪：三戰兩勝，最多三局（逾時的局算平手）
 PLAYOFF_GAMES = 5  # 決賽圈不能平手：逾時的局重打，最多五局；還是分不出來就高種子晉級
 SAVE_SECONDS = 2.0  # tournament.json 最多每幾秒寫一次（每一屆打完一定寫）
@@ -64,10 +69,23 @@ def ai_profiles(env: ForgeEnv) -> list[str]:
     return known + sorted(names - set(known))
 
 
+def pilot_summary(profile: dict | None) -> dict | None:
+    """存進 tournament.json 的駕駛資訊（不含金鑰之類的設定）。"""
+    if not profile:
+        return None
+    return {"id": profile["id"], "name": profile["name"], "backend": profile["backend"], "model": profile.get("model")}
+
+
+def pilot_label(profile: dict | None) -> str:
+    """比賽 run.json 的駕駛名稱，跟對打頁一樣：「名稱（模型）」；Forge 人格是 Forge AI。"""
+    return f"{profile['name']}（{profile.get('model')}）" if profile else "Forge AI"
+
+
 @dataclass
 class TourneyConfig:
     decks: list[tuple[str, Path]]  # 用到的牌組 (路徑 decks/x.txt, 實際檔案)，不重複，依第一次出現的順序
-    lineup: list[tuple[int, str]]  # 每個參賽者 (decks 的索引, 人格)；第一個是「我」
+    # 每個參賽者 (decks 的索引, 人格, LLM 駕駛設定或 None)；第一個是「我」。LLM 駕駛的人格是它交給 Forge AI 的決策用的
+    lineup: list[tuple[int, str, dict | None]]
     swiss_rounds: int
     top_cut: int
     events: int
@@ -77,16 +95,16 @@ class TourneyConfig:
     timeout: int = GAME_TIMEOUT
 
     @classmethod
-    def build(cls, players: list[tuple[str, Path, str]], *args, **kw) -> TourneyConfig:
-        """players：每個參賽者 (牌組路徑, 實際檔案, 人格)，第一個是「我」。"""
+    def build(cls, players: list[tuple], *args, **kw) -> TourneyConfig:
+        """players：每個參賽者 (牌組路徑, 實際檔案, 人格[, LLM 駕駛設定])，第一個是「我」。"""
         decks: list[tuple[str, Path]] = []
         index: dict[str, int] = {}
         lineup = []
-        for rel, path, ai in players:
+        for rel, path, ai, *rest in players:
             if rel not in index:
                 index[rel] = len(decks)
                 decks.append((rel, path))
-            lineup.append((index[rel], ai))
+            lineup.append((index[rel], ai, rest[0] if rest else None))
         return cls(decks, lineup, *args, **kw)
 
     @property
@@ -101,9 +119,14 @@ class TourneyConfig:
     def counts(self) -> list[int]:
         """每副牌組有幾個人用。"""
         out = [0] * len(self.decks)
-        for d, _ in self.lineup:
+        for d, *_ in self.lineup:
             out[d] += 1
         return out
+
+    @property
+    def llm(self) -> bool:
+        """有沒有 LLM 駕駛參賽。"""
+        return any(p for *_, p in self.lineup)
 
 
 @dataclass
@@ -121,6 +144,9 @@ class TourneyJob:
     message: str = ""
     warning: str | None = None
     output: list[str] = field(default_factory=list)
+    llm: bool = False  # 有 LLM 駕駛參賽
+    decision: str | None = None  # 最新一個 LLM 決策（第幾屆哪一輪、誰、決定了什麼）
+    waiting: str | None = None  # 有 LLM 的比賽在等名額時，誰在用（「對打用了 4 個」）
 
 
 @dataclass
@@ -137,14 +163,111 @@ class MatchJob:
     first: int  # 第一局誰先手；-1 是擲硬幣
     sideboard: bool
     ai: tuple[str, str] = (DEFAULT_AI, DEFAULT_AI)  # 雙方的人格
+    pilots: tuple[dict | None, dict | None] = (None, None)  # 雙方的 LLM 駕駛設定；None 是 Forge 人格
+    where: str = ""  # 「第 1 屆第 2 輪」，LLM 決策的進度訊息用（排進佇列時在主執行緒算好）
+    who: tuple[str, str] = ("", "")  # 雙方的參賽者名稱
     attempts: int = 0
     # 主執行緒處理完這場（新解鎖的比賽都送進佇列）才 set；Forge 等它才拿下一場，免得先拿到後面的屆
     handled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
+    holding: tuple[str, ...] = ()  # 拿著的 LLM 名額（伺服器 key），打完還
+    pilot_config: dict | None = None  # 每個 LLM 座位的駕駛設定（backend.config()），寫進 run.json
+    pilot_stats: dict | None = None  # 每個 LLM 座位的決策統計（bridge.stats_total()）
+    pilot_error: str | None = None  # bridge 自己出的錯（例如 Java 沒連上）
 
-    def payload(self, timeout: int) -> dict:
-        return {"id": self.folder, "decks": [str(d) for d in self.decks], "out": str((self.out_dir / "games").resolve()),
-                "seed": self.seed, "maxGames": self.max_games, "winsNeeded": 2, "sideboard": self.sideboard,
-                "first": self.first, "timeout": timeout, "ai": list(self.ai)}
+    @property
+    def llm_keys(self) -> tuple[str, ...]:
+        """這場用到的 LLM 伺服器（每台要 1 個名額）。"""
+        from ..pilot.settings import server_key
+
+        return tuple(sorted({server_key(p) for p in self.pilots if p}))
+
+    @property
+    def timeout(self) -> int | None:
+        """有 LLM 的比賽每局的上限；None 用 ForgePool 的（GAME_TIMEOUT）。"""
+        return LLM_GAME_TIMEOUT if any(self.pilots) else None
+
+    def payload(self, timeout: int, bridge=None) -> dict:
+        """送給 Java 的一行。bridge：這場的 PilotBridge，LLM 座位的決策透過它問 Python 端。"""
+        out = {"id": self.folder, "decks": [str(d) for d in self.decks], "out": str((self.out_dir / "games").resolve()),
+               "seed": self.seed, "maxGames": self.max_games, "winsNeeded": 2, "sideboard": self.sideboard,
+               "first": self.first, "timeout": self.timeout or timeout, "ai": list(self.ai)}
+        if bridge is not None:
+            out["bridge"] = bridge.address
+            out["agents"] = [{"seat": s, **({"stops": ",".join(b.stops)} if b.stops else {})}
+                             for s, b in sorted(bridge.backends.items())]
+        return out
+
+
+class MatchQueue:
+    """等著開打的比賽，照（屆, 輪, 桌）的優先順序。
+
+    Forge 對 Forge 的比賽隨時可以開打；有 LLM 的比賽要它用到的每台伺服器都拿得到 1 個名額（對打和店家賽共用，
+    見 pilot/slots.py）。拿不到就先讓後面 Forge 對 Forge 的比賽打，有人還名額時再回來。
+    slots 是 None（forge-check 這種不經過 viewer 的）就不限制。"""
+
+    def __init__(self, slots=None) -> None:
+        self.slots = slots
+        self._items: list[tuple[tuple, int, MatchJob]] = []
+        self._cond = threading.Condition()
+        self._count = itertools.count()
+
+    def put(self, job: MatchJob, priority: tuple) -> None:
+        with self._cond:
+            self._items.append((priority, next(self._count), job))
+            self._items.sort(key=lambda x: (x[0], x[1]))
+            self._cond.notify_all()
+
+    def __len__(self) -> int:
+        with self._cond:
+            return len(self._items)
+
+    def _pick(self) -> MatchJob | None:
+        full: set[tuple[str, ...]] = set()  # 這一輪已經拿不到的伺服器組合：排很多場時不必每場都去讀設定檔
+        for k, (_, _, job) in enumerate(self._items):
+            if self.slots is not None and (keys := job.llm_keys):
+                if keys in full or self.slots.acquire(keys, 1, LLM_HOLDER) == 0:
+                    full.add(keys)
+                    continue
+                job.holding = keys
+            del self._items[k]
+            return job
+        return None
+
+    def take(self, timeout: float) -> MatchJob | None:
+        """拿下一場可以開打的比賽（有 LLM 的已經拿好名額）；沒有就等新的比賽排進來或店家賽還名額，最多 timeout 秒。
+        對打還的名額不會叫醒這裡，下一次 take 才看得到（ForgePool 每 0.3 秒拿一次）。"""
+        with self._cond:
+            job = self._pick()
+            if job is None:
+                self._cond.wait(timeout)
+                job = self._pick()
+            return job
+
+    def release(self, job: MatchJob) -> None:
+        """還這場拿的名額（只還一次）；Ollama 已經沒有人在用時才卸載模型。"""
+        keys, job.holding = job.holding, ()
+        if keys and self.slots is not None:
+            self.slots.release_and_unload(keys, 1, LLM_HOLDER, [p for p in job.pilots if p])
+            with self._cond:
+                self._cond.notify_all()
+
+    def waiting(self) -> str | None:
+        """有 LLM 的比賽在排隊、名額又滿了：誰在用（「對打用了 4 個」），沒有就是 None。"""
+        if self.slots is None:
+            return None
+        with self._cond:
+            keys = sorted({k for _, _, j in self._items for k in j.llm_keys})
+        full = [k for k in keys if self.slots.free(k) == 0]
+        return "；".join(self.slots.busy_text(k) for k in full) or None
+
+
+def close_bridge(job: MatchJob, bridge, wait: bool = True) -> None:
+    """一場有 LLM 的比賽結束：Java 打完會送 bye，等 bridge 收完（停止時不等），統計和錯誤記在這場比賽上。"""
+    if wait:
+        bridge.join(10)
+    job.pilot_stats = {str(k): v for k, v in bridge.stats_total().items()}
+    job.pilot_error = bridge.error
+    bridge.close()
 
 
 @dataclass
@@ -181,18 +304,22 @@ class ForgePool:
     """workers 個常駐的 Forge 行程（ReplayRecorder --serve），從同一個佇列拿比賽來打。
 
     結果放進 inbox：("game", job, 訊息)、("match", job, 訊息)、("retry", job, 原因)、("output", 第幾個, 一行)、
-    ("fatal", 第幾個, 原因)。Forge 打到一半結束時，那場重打一次；還是不行就回報錯誤（算平手）。"""
+    ("fatal", 第幾個, 原因)。Forge 打到一半結束時，那場重打一次；還是不行就回報錯誤（算平手）。
 
-    def __init__(self, env: ForgeEnv, classes: Path, workers: int, inbox: queue.Queue, timeout: int) -> None:
+    matches：等著開打的比賽（MatchQueue，有 LLM 的比賽要拿到名額才會被拿出來）。open_bridge(job)：有 LLM 的比賽
+    每次開打（含重打）開一個新的 PilotBridge，打完關掉、還名額。"""
+
+    def __init__(self, env: ForgeEnv, classes: Path, workers: int, inbox: queue.Queue, timeout: int, *,
+                 matches: MatchQueue | None = None, open_bridge: Callable | None = None) -> None:
         self.env = env
         self.classes = classes
         self.inbox = inbox
         self.timeout = timeout
-        self.jobs: queue.PriorityQueue = queue.PriorityQueue()
+        self.matches = matches if matches is not None else MatchQueue()  # 空佇列是 falsy，不能用 or
+        self.open_bridge = open_bridge
         self.closed = threading.Event()
         self.lock = threading.Lock()
         self.procs: list[subprocess.Popen | None] = [None] * workers
-        self.counter = itertools.count()
         self.threads = [threading.Thread(target=self._work, args=(i,), daemon=True) for i in range(workers)]
         for t in self.threads:
             t.start()
@@ -203,7 +330,7 @@ class ForgePool:
                 recorder.MAIN_CLASS, "--serve"]
 
     def submit(self, job: MatchJob, priority: tuple) -> None:
-        self.jobs.put((priority, next(self.counter), job))
+        self.matches.put(job, priority)
 
     def wait_handled(self, job: MatchJob) -> None:
         """等主執行緒處理完這場（新解鎖的比賽都進了佇列）再拿下一場；關掉時不等。"""
@@ -248,42 +375,56 @@ class ForgePool:
         return None
 
     def _play(self, i: int, proc: subprocess.Popen, job: MatchJob) -> dict | None:
+        bridge = None
+        if any(job.pilots):
+            try:
+                if self.open_bridge is None:
+                    raise RuntimeError("沒有設定 LLM 駕駛")
+                bridge = self.open_bridge(job)
+            except Exception as e:  # noqa: BLE001 — 只影響這一場，回報成這場的錯誤
+                return {"type": "match", "id": job.folder, "error": f"開不了 LLM 駕駛：{e}"}
         try:
-            assert proc.stdin is not None
-            proc.stdin.write(json.dumps(job.payload(self.timeout), ensure_ascii=False) + "\n")
-            proc.stdin.flush()
-        except OSError:
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(json.dumps(job.payload(self.timeout, bridge), ensure_ascii=False) + "\n")
+                proc.stdin.flush()
+            except OSError:
+                return None
+            for msg in self._messages(i, proc):
+                if msg.get("id") != job.folder:
+                    continue
+                if msg.get("type") == "game":
+                    self.inbox.put(("game", job, msg))
+                elif msg.get("type") == "match":
+                    return msg
             return None
-        for msg in self._messages(i, proc):
-            if msg.get("id") != job.folder:
-                continue
-            if msg.get("type") == "game":
-                self.inbox.put(("game", job, msg))
-            elif msg.get("type") == "match":
-                return msg
-        return None
+        finally:
+            if bridge is not None:
+                close_bridge(job, bridge, wait=not self.closed.is_set())
 
     def _work(self, i: int) -> None:
         proc = None
         try:
             while not self.closed.is_set():
-                try:
-                    _, _, job = self.jobs.get(timeout=0.3)
-                except queue.Empty:
+                job = self.matches.take(0.3)
+                if job is None:
                     continue
-                if self.closed.is_set():
-                    break
-                if proc is None or proc.poll() is not None:
-                    try:
-                        proc = self._start(i)
-                    except OSError as e:
-                        self.inbox.put(("fatal", i, f"開不了 Forge：{e}"))
-                        return
-                    if proc is None:
-                        if not self.closed.is_set():
-                            self.inbox.put(("fatal", i, "Forge 啟動失敗，詳情見 tournament.log"))
-                        return
-                msg = self._play(i, proc, job)
+                try:
+                    if self.closed.is_set():
+                        break
+                    if proc is None or proc.poll() is not None:
+                        try:
+                            proc = self._start(i)
+                        except OSError as e:
+                            self.inbox.put(("fatal", i, f"開不了 Forge：{e}"))
+                            return
+                        if proc is None:
+                            if not self.closed.is_set():
+                                self.inbox.put(("fatal", i, "Forge 啟動失敗，詳情見 tournament.log"))
+                            return
+                    msg = self._play(i, proc, job)
+                finally:
+                    self.matches.release(job)  # LLM 打完了（或這場不打了），名額先還
                 if msg is not None:
                     self.inbox.put(("match", job, msg))
                     self.wait_handled(job)
@@ -292,8 +433,9 @@ class ForgePool:
                 if self.closed.is_set():
                     break
                 job.attempts += 1
-                if job.attempts < 2:  # 打到一半 Forge 結束：清掉這場打過的局，重打一次
+                if job.attempts < 2:  # 打到一半 Forge 結束：清掉這場打過的局（和 LLM 的決策紀錄），重打一次
                     shutil.rmtree(job.out_dir / "games", ignore_errors=True)
+                    (job.out_dir / "decisions.jsonl").unlink(missing_ok=True)
                     self.inbox.put(("retry", job, "Forge 異常結束，這場重打"))
                     self.submit(job, (-1,))
                 else:
@@ -315,10 +457,13 @@ class TourneyRunner:
 
     def __init__(self, env: ForgeEnv, db: CardDB, out_dir: Path, cfg: TourneyConfig, job: TourneyJob, *,
                  cache_dir: Path, cancel: threading.Event,
-                 prepare_fn: Callable | None = None, pool_factory: Callable | None = None) -> None:
+                 prepare_fn: Callable | None = None, pool_factory: Callable | None = None,
+                 slots=None, make_backend: Callable | None = None) -> None:
+        """slots：viewer 共用的 LLM 名額表（pilot/slots.py）；make_backend：建 LLM 駕駛（預設 pilot.settings 的）。"""
         self.env, self.db, self.out_dir, self.cfg, self.job = env, db, out_dir, cfg, job
         self.cache_dir, self.cancel = cache_dir, cancel
         self.prepare_fn, self.pool_factory = prepare_fn, pool_factory
+        self.slots, self.make_backend = slots, make_backend
         self.created = dt.datetime.now().isoformat(timespec="seconds")
         self.environment = environment(env)
         self.decks: list[dict] = []
@@ -345,8 +490,9 @@ class TourneyRunner:
             shutil.copyfile(path, self.out_dir / snap)
             self.decks.append({"name": name, "file": rel, "snapshot": snap, "count": counts[i]})
             self.dck.append(dck)
-        for k, (d, ai) in enumerate(cfg.lineup):  # 第一個是「我」，其他人照順序叫玩家 2、玩家 3…
-            self.entrants.append({"name": "我" if k == 0 else f"玩家 {k + 1}", "deck": d, "me": k == 0, "ai": ai})
+        for k, (d, ai, pilot) in enumerate(cfg.lineup):  # 第一個是「我」，其他人照順序叫玩家 2、玩家 3…
+            self.entrants.append({"name": "我" if k == 0 else f"玩家 {k + 1}", "deck": d, "me": k == 0, "ai": ai,
+                                  **({"pilot": pilot_summary(pilot)} if pilot else {})})
         self.themes = deck_themes([self.out_dir / x["snapshot"] for x in self.decks], counts)
         self.events = [Tournament(k + 1, cfg.players, cfg.swiss_rounds, cfg.top_cut, event_seed(cfg.seed, k))
                        for k in range(cfg.events)]
@@ -363,7 +509,8 @@ class TourneyRunner:
             "config": {"players": cfg.players, "swiss_rounds": cfg.swiss_rounds, "top_cut": cfg.top_cut,
                        "events": cfg.events, "sideboard": cfg.sideboard, "seed": cfg.seed, "parallel": cfg.parallel,
                        "me": cfg.me, "entries": [{"deck": rel, "count": n} for (rel, _), n in zip(cfg.decks, cfg.counts())],
-                       "lineup": [{"deck": cfg.decks[d][0], "ai": ai} for d, ai in cfg.lineup]},
+                       "lineup": [{"deck": cfg.decks[d][0], "ai": ai, **({"pilot": pilot_summary(p)} if p else {})}
+                                  for d, ai, p in cfg.lineup]},
             "decks": self.decks, "entrants": self.entrants, "themes": self.themes,
             "events": [dict(t.to_json(), rows=event_rows(t, self.entrants) if t.swiss or t.playoff else [])
                        for t in self.events],
@@ -396,17 +543,22 @@ class TourneyRunner:
         if games:
             write_summary([mu], job.out_dir)
         decks = [self.decks[self.entrants[x]["deck"]] for x in (a, b)]
+        llm = any(job.pilots)
         write_atomic(job.out_dir / "run.json", json.dumps({
             "schema": schemas.RUN, "kind": "replay", "created": dt.datetime.now().isoformat(timespec="seconds"),
             "deck": names[0], "opponent": names[1],
             "deck_files": [d["file"] for d in decks], "deck_snapshots": [f"decks/{s}-{Path(d['file']).name}"
                                                                          for s, d in enumerate(decks)],
-            "seed": job.seed, "pilots": {"0": "Forge AI", "1": "Forge AI"}, "decisions": None,
+            "seed": job.seed, "pilots": {str(s): pilot_label(pp) for s, pp in enumerate(job.pilots)},
+            "pilot_config": job.pilot_config if llm else None,
+            "decisions": "decisions.jsonl" if llm and (job.out_dir / "decisions.jsonl").exists() else None,
+            "pilot_stats": job.pilot_stats if llm else None,
             "environment": self.environment,
             "finished": True, "cancelled": False, "error": error,
             "tournament": {"id": self.out_dir.name, "event": job.event + 1, "match": p.id, "stage": p.stage,
                            "round": p.round, "players": [self.entrants[a]["name"], self.entrants[b]["name"]],
-                           "ai": list(job.ai), "seeds": p.seeds, "sideboard": job.sideboard},
+                           "ai": list(job.ai), "seeds": p.seeds, "sideboard": job.sideboard,
+                           "llm": [pilot_summary(pp) for pp in job.pilots]},
             "games": games,
         }, ensure_ascii=False, indent=2))
 
@@ -426,7 +578,10 @@ class TourneyRunner:
                                              self.dck[self.entrants[p.players[1]]["deck"]]),
                            out, t.match_seed(p.id), PLAYOFF_GAMES if playoff else SWISS_GAMES,
                            0 if playoff else -1, self.cfg.sideboard,
-                           (self.entrants[p.players[0]]["ai"], self.entrants[p.players[1]]["ai"]))
+                           (self.entrants[p.players[0]]["ai"], self.entrants[p.players[1]]["ai"]),
+                           (self.cfg.lineup[p.players[0]][2], self.cfg.lineup[p.players[1]][2]),
+                           f"第 {k + 1} 屆{stage_label(t, p)}",
+                           (self.entrants[p.players[0]]["name"], self.entrants[p.players[1]]["name"]))
             stage_round = t.swiss_rounds + p.round if playoff else p.round
             pool.submit(job, (k, stage_round, order))
         return len(pairings)
@@ -434,6 +589,23 @@ class TourneyRunner:
     def _where(self, job: MatchJob) -> str:
         t = self.events[job.event]
         return f"第 {job.event + 1} 屆{stage_label(t, t.pairing(job.pairing))}"
+
+    def _open_bridge(self, mj: MatchJob):
+        """有 LLM 的比賽開打前（ForgePool 的執行緒）：每個 LLM 座位一個新的駕駛，決策紀錄寫在比賽資料夾。"""
+        from ..pilot import settings as pilot_settings
+        from ..pilot.bridge import PilotBridge
+
+        make = self.make_backend or pilot_settings.make_backend
+        backends = {s: make(p, unload=False) for s, p in enumerate(mj.pilots) if p}  # Ollama 等名額都還了才卸載
+        mj.pilot_config = {str(s): b.config() for s, b in sorted(backends.items())}
+
+        def on_decision(ev) -> None:
+            self.job.decision = (f"{mj.where}第 {ev.game + 1} 局第 {ev.turn or 0} 回合：{mj.who[ev.seat]}（LLM）"
+                                 f"剛決定「{ev.choice}」（{ev.seconds:.0f} 秒）")
+
+        bridge = PilotBridge(backends, mj.out_dir, on_decision=on_decision)
+        bridge.start()
+        return bridge
 
     def add_output(self, *lines: str) -> None:
         self.job.output = (self.job.output + list(lines))[-MAX_OUTPUT_LINES:]
@@ -446,11 +618,17 @@ class TourneyRunner:
         inbox: queue.Queue = queue.Queue()
         starting = f"Forge 啟動中（同時開 {job.processes} 個，載入卡牌資料約需 10～20 秒）…"
         job.message = starting
+        matches = MatchQueue(self.slots)
+        checked = 0.0
         with (self.out_dir / "tournament.log").open("w", encoding="utf-8") as log:
-            pool = (self.pool_factory or ForgePool)(self.env, prepared.classes, job.processes, inbox, cfg.timeout)
+            pool = (self.pool_factory or ForgePool)(self.env, prepared.classes, job.processes, inbox, cfg.timeout,
+                                                    matches=matches, open_bridge=self._open_bridge)
             try:
                 outstanding = sum(self._submit(pool, t, t.advance()) for t in self.events)
                 while outstanding and not self.cancel.is_set():
+                    if cfg.llm and time.monotonic() - checked > 1:  # 有 LLM 的比賽在等名額嗎（讀設定檔，不必每次都看）
+                        checked = time.monotonic()
+                        job.waiting = matches.waiting()
                     try:
                         kind, who, data = inbox.get(timeout=0.3)
                     except queue.Empty:
@@ -477,6 +655,7 @@ class TourneyRunner:
                         self.save()
             finally:
                 pool.close()
+                job.waiting = None
         self.save(final=True)
 
     def _finish(self, pool, mj: MatchJob, msg: dict, log) -> int:
@@ -487,6 +666,8 @@ class TourneyRunner:
         wins = (sum(g["winner"] == 0 for g in games), sum(g["winner"] == 1 for g in games))
         draws = sum(g["winner"] not in (0, 1) for g in games)
         error = msg.get("error")
+        if mj.pilot_error:  # bridge 自己出的錯：Java 那邊通常會回報「LLM 連線中斷」，原因寫在後面
+            error = f"{error}（{mj.pilot_error}）" if error else f"LLM 駕駛出錯：{mj.pilot_error}"
         if error:
             note = f"{self._where(mj)}（{mj.folder}）：{error}，照已經打完的局算"
             self.warnings.append(note)
@@ -521,7 +702,7 @@ def new_job(cfg: TourneyConfig, job_id: str, stamp: str) -> TourneyJob:
     folder = f"{KIND}-{stamp}-{job_id}"
     total = expected_matches(cfg.players, cfg.swiss_rounds, cfg.top_cut) * cfg.events
     procs = max(1, min(cfg.parallel, total))
-    return TourneyJob(job_id, folder, cfg.events, total, cfg.seed, procs)
+    return TourneyJob(job_id, folder, cfg.events, total, cfg.seed, procs, llm=cfg.llm)
 
 
 def run_job(runner: TourneyRunner) -> None:

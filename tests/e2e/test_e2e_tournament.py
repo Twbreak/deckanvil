@@ -266,7 +266,7 @@ def test_start_follow_and_read_the_results(page: Page, forge, errors, site: Site
         page.click("#tn-start")
     body = req.value.post_data_json
     lineup = ["blue"] + ["red"] * 4 + ["blue"] * 4
-    assert body == {"players": [{"deck": f"decks/{d}.txt", "ai": "Default"} for d in lineup],
+    assert body == {"players": [{"deck": f"decks/{d}.txt", "ai": "Default", "pilot": "forge"} for d in lineup],
                     "swiss_rounds": 5, "top_cut": 4, "events": 2, "sideboard": True, "seed": 42, "parallel": 3}
     wait_done(page)
     expect(page.locator("#tn-msg")).to_contain_text("完成 2 屆")
@@ -558,7 +558,7 @@ def test_deck_share_pies_fold_small_decks_into_others(page: Page, site: Site):
 def test_personalities_are_listed_sent_and_shown(page: Page, forge, site: Site):
     make_ai(site, "Reckless", "Default", "Cautious")
     setup(page, ["red"] * 3 + ["blue"] * 2)
-    expect(ai_select(page, 0).locator("option")).to_have_text(["預設", "謹慎", "莽撞"])
+    expect(ai_select(page, 0).locator('optgroup[label="Forge 人格"] option')).to_have_text(["預設", "謹慎", "莽撞"])
     ai_select(page, 0).select_option("Reckless")
     ai_select(page, 3).select_option("Cautious")
     page.fill("#tn-events", "1")
@@ -611,3 +611,75 @@ def test_similar_decks_are_one_slice(page: Page, forge, site: Site):
     assert slices.first.locator("title").text_content() == "Test Red 等 2 副：5 人（56%）\nTest Red 3 人、Test Red B 2 人"
     expect(page.locator("#tn-themes")).to_contain_text("Test Red、Test Red B 算同一個主題")
     expect(page.locator("#tn-decks tbody tr")).to_have_count(3)  # 表格還是每副牌一列
+
+
+VLLM = {"id": "local", "name": "本機 vLLM", "backend": "openai", "model": "m1", "base_url": "http://127.0.0.1:8000/v1"}
+
+
+@pytest.fixture
+def llm(site: Site, monkeypatch):
+    """一個 OpenAI 相容伺服器的駕駛，同時跑 2 局；駕駛換成不呼叫 LLM 的（每題都交給 Forge AI）。"""
+    from deckanvil.pilot import settings as pilot_settings
+    from deckanvil.pilot.backends import ForgeBackend
+
+    (site.root / "data" / "pilot-settings.json").write_text(json.dumps(
+        {"version": 1, "profiles": [VLLM], "servers": {VLLM["base_url"]: {"backend": "openai", "parallel": 2}}}),
+        encoding="utf-8")
+    monkeypatch.setattr(pilot_settings, "make_backend", lambda profile, keep_prompts=False, unload=True: ForgeBackend())
+    return VLLM
+
+
+@feature("tournament.llm", "tournament.random", "tournament.schedule")
+def test_llm_pilots_can_enter_the_tournament(page: Page, forge, llm, site: Site):
+    make_ai(site, "Default", "Reckless")
+    setup(page, ["red"] * 3 + ["blue"] * 3)
+    select = ai_select(page, 1)
+    expect(select.locator('optgroup[label="LLM 駕駛"] option')).to_have_text(["本機 vLLM（m1）"])
+    select.select_option("llm:local")
+    page.fill("#tn-events", "1")
+    expect(page.locator("#tn-estimate")).to_contain_text(  # 6 人單淘汰最多 3 輪，兩場一批
+        "有 LLM 駕駛：最多約 3 場有 LLM（每場三戰兩勝約 30～60 分鐘），同時最多 2 場 → 約 1～2 小時")
+    page.evaluate("Math.random = () => 0.999")
+    page.click("#tn-random-ai")  # 選了 LLM 的人不動
+    assert lineup_values(page, 1) == ["Reckless", "llm:local"] + ["Reckless"] * 4
+    page.reload()
+    open_tournament(page)
+    expect(page.locator("#tn-lineup tr")).to_have_count(6)
+    assert lineup_values(page, 1)[1] == "llm:local"
+    slots = site.app.state.llm_slots
+    assert slots.acquire([VLLM["base_url"]], 2, "對打") == 2  # 對打佔滿名額：有 LLM 的比賽要等
+    FakePool.delay = 0.3
+    with page.expect_request(lambda r: r.url.endswith("/api/tournaments") and r.method == "POST") as req:
+        page.click("#tn-start")
+    assert req.value.post_data_json["players"][1] == {"deck": "decks/red.txt", "ai": "Default", "pilot": "local"}
+    assert req.value.post_data_json["players"][0]["pilot"] == "forge"
+    expect(page.locator("#tn-msg")).to_contain_text("等 LLM 名額（對打用了 2 個）", timeout=10000)
+    slots.release([VLLM["base_url"]], 2, "對打")
+    expect(page.locator("#tn-decision")).to_contain_text("玩家 2（LLM）剛決定", timeout=10000)
+    wait_done(page)
+    expect(page.locator("#tn-decision")).to_be_hidden()
+    assert slots.usage() == {}
+    page.click("#tn-view")
+    event = page.locator("#tn-event")
+    expect(event.locator("table thead")).to_contain_text("人格")
+    expect(event.locator("table tbody tr", has_text="玩家 2")).to_contain_text("LLM：本機 vLLM")
+    page.locator("#tn-round-chips button").first.click()
+    expect(page.locator("#tn-pairings")).to_contain_text("（Test Red・LLM：本機 vLLM）")
+
+
+@feature("tournament.llm")
+def test_deleted_pilot_blocks_start(page: Page, forge, llm, site: Site):
+    setup(page, ["red"] * 3 + ["blue"] * 3)
+    ai_select(page, 2).select_option("llm:local")
+    (site.root / "data" / "pilot-settings.json").write_text(json.dumps({"version": 1, "profiles": [
+        dict(VLLM, id="other", name="別的駕駛")]}), encoding="utf-8")  # 選好之後駕駛被刪掉了
+    page.reload()
+    open_tournament(page)
+    select = ai_select(page, 2)
+    expect(select).to_have_class(re.compile("missing"))
+    expect(select.locator("option:checked")).to_have_text("找不到的駕駛")
+    expect(page.locator("#tn-structure")).to_have_text("玩家 3選的 LLM 駕駛找不到了（可能被刪掉了），請重新選")
+    expect(page.locator("#tn-start")).to_be_disabled()
+    select.select_option("Default")  # 換回 Forge 人格就能開始
+    expect(select).not_to_have_class(re.compile("missing"))
+    expect(page.locator("#tn-start")).to_be_enabled()

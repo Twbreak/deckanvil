@@ -54,6 +54,32 @@ public final class AgentSeats implements AutoCloseable {
         return agents.contains(seat);
     }
 
+    /** 跟 Python 端的連線：外面自己建 agent 座位的 LobbyPlayer 時用（例如店家賽要套換備牌規則的）。 */
+    public Bridge bridge() {
+        return bridge;
+    }
+
+    /** 這個座位的停點；沒設定是 null（PlayerControllerAgent 會用預設）。 */
+    public StopPoints stops(int seat) {
+        return stops.get(seat);
+    }
+
+    /**
+     * 這一局的座位清單（{@link #startGame} 才會填好）。同一個 LobbyPlayer 連打好幾局時（店家賽的一場比賽），
+     * 每局建 controller 時要拿當下這份，不能用建 LobbyPlayer 時那份：{@link #newGame} 每局換一份新的。
+     */
+    public List<Player> currentSeats() {
+        return seats;
+    }
+
+    /** 登記外面建好的 LobbyPlayer（勝方座位靠它對）；每局 {@link #newGame} 之後重新登記。 */
+    public void register(int seat, LobbyPlayer lp) {
+        while (lobby.size() <= seat) {
+            lobby.add(null);
+        }
+        lobby.set(seat, lp);
+    }
+
     /** 每局開始前呼叫，清掉上一局的座位。 */
     public void newGame() {
         seats = new ArrayList<>();
@@ -70,10 +96,7 @@ public final class AgentSeats implements AutoCloseable {
         } else {
             lp = GamePlayerUtil.createAiPlayer("Ai(" + (seat + 1) + ")-" + deckName, seat);
         }
-        while (lobby.size() <= seat) {
-            lobby.add(null);
-        }
-        lobby.set(seat, lp);
+        register(seat, lp);
         return lp;
     }
 

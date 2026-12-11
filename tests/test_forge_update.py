@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shutil
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -546,6 +547,10 @@ def fake_forge_runs(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(recorder, "build_recorder", lambda env, root: tmp_path / "classes")
     monkeypatch.setattr(forgecheck, "MIN_CARDS", 1)
     monkeypatch.setattr(forgecheck, "_install_deck", lambda p, env, fmt, db, used, index: (p.stem, p.stem + ".dck"))
+    # 店家賽的 --serve 換成 fake_serve.py（會連 bridge 的假 Java）
+    from deckanvil.viewer.tourneyrun import ForgePool
+    script = str(Path(__file__).with_name("fake_serve.py"))
+    monkeypatch.setattr(ForgePool, "command", lambda self: [sys.executable, script])
 
     def sim(env, a, b, names, games, fmt, quiet, log_path, timeout):
         log_path.write_text("Game Result: Game 1 ended in 1000 ms. Ai(1)-A has won!\n", encoding="utf-8")
@@ -582,7 +587,7 @@ def test_check_blames_deckanvil_when_only_recorder_breaks(fake_forge_runs, monke
     report, lines = _check(fake_forge_runs)
     status = {s.key: s.status for s in report.steps}
     assert status == {"install": "ok", "java": "ok", "index": "ok", "compile": "ok", "decks": "ok", "sim": "ok",
-                      "record": "fail", "pilot": "fail"}
+                      "record": "fail", "pilot": "fail", "tourney_pilot": "ok"}
     assert {s.blame for s in report.failed} == {"deckanvil"}
     text = report.path.read_text(encoding="utf-8")
     assert report.path.name.endswith("-FAILED.md")
@@ -628,6 +633,28 @@ def test_check_all_ok(fake_forge_runs, monkeypatch):
     report, _ = _check(fake_forge_runs)
     assert report.ok, report.markdown()
     assert not report.path.name.endswith("-FAILED.md") and "全部通過" in report.path.read_text(encoding="utf-8")
+    tourney = next(s for s in report.steps if s.key == "tourney_pilot")
+    assert tourney.detail.startswith("三戰兩勝打了 2 局、2 個決策都經過 bridge")
+
+
+@feature("cli.forge_check")
+def test_check_fails_when_tourney_pilot_skips_later_games(fake_forge_runs, monkeypatch):
+    """店家賽一場連打好幾局：第二局起沒經過 bridge（例如座位清單沒跟著換局）→ forge-check 失敗，該 DeckAnvil 修。"""
+    def record(env, mine, opponent, **kw):
+        out = kw["out_dir"]
+        (out / "games").mkdir(parents=True)
+        if kw.get("agents"):
+            _fake_pilot_game(out)
+        return recorder.RecordRun(out, "A", "B", games=[recorder.RecordedGame(0, "game-000.json.gz", 0, 7, 900, 120)])
+
+    monkeypatch.setattr(recorder, "record_games", record)
+    import deckanvil.replaylog as replaylog
+    monkeypatch.setattr(replaylog, "read_game_text", lambda path: "text")
+    monkeypatch.setenv("FAKE_SERVE_AGENT_GAMES", "1")
+    report, _ = _check(fake_forge_runs)
+    [failed] = report.failed
+    assert failed.key == "tourney_pilot" and failed.blame == "deckanvil"
+    assert "打了 2 局，有決策的是第 [0] 局（每一局都要經過 bridge）" in failed.detail
 
 
 def test_check_fails_when_pilot_sees_opponent_hand(fake_forge_runs, monkeypatch):
@@ -653,7 +680,7 @@ def test_check_without_forge_skips_the_rest(tmp_path: Path):
     report = forgecheck.run_checks(env, cache_dir=tmp_path, log=lambda s: None, report_dir=None, games=True)
     status = {s.key: s.status for s in report.steps}
     assert status["install"] == "fail" and report.steps[0].blame == "env"
-    assert all(status[k] == "skip" for k in ("index", "decks", "sim", "record", "pilot"))
+    assert all(status[k] == "skip" for k in ("index", "decks", "sim", "record", "pilot", "tourney_pilot"))
 
 
 def test_check_flags_incomplete_card_scripts(fake_forge_runs, monkeypatch):

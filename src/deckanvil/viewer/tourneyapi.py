@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from ..deck import parse_deck
 from ..forge import ForgeEnv, deck_size_problem
+from ..pilot import settings as pilot_settings
 from ..scryfall import CardDB
 from ..tournament import structure_problem
 from . import recorder, tourneyrun
@@ -24,6 +25,7 @@ MAX_PARALLEL = 8  # 跟 sysinfo.MAX_PARALLEL 一樣
 class TourneyPlayer(BaseModel):
     deck: str
     ai: str = tourneyrun.DEFAULT_AI  # Forge 的人格（res/ai/*.ai 的檔名）
+    pilot: str = "forge"  # LLM 駕駛的設定 id（設定 → LLM 駕駛）；forge 是用上面的 Forge 人格
 
 
 class TourneyRequest(BaseModel):
@@ -38,8 +40,10 @@ class TourneyRequest(BaseModel):
 
 def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, deck_path: Callable[[str], Path],
              trash: Callable[[Path], None], recycle_problem: Callable[[Path], str | None],
-             stamp: Callable[[], str]) -> Callable[[], bool]:
-    """掛上店家賽的 API。回傳「有沒有店家賽在跑」的函式（清快取時不能刪掉正在用的錄製器）。"""
+             stamp: Callable[[], str], slots=None) -> Callable[[], bool]:
+    """掛上店家賽的 API。回傳「有沒有店家賽在跑」的函式（清快取時不能刪掉正在用的錄製器）。
+
+    slots：viewer 共用的 LLM 名額表（跟對打共用，見 pilot/slots.py）。"""
     results = root / "results"
     jobs: dict[str, tourneyrun.TourneyJob] = {}
     cancels: dict[str, threading.Event] = {}
@@ -76,12 +80,18 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
                 raise HTTPException(400, f"{who}：還沒選牌組")
             if e.ai not in profiles:
                 raise HTTPException(400, f"{who}：Forge 沒有「{e.ai}」這個人格")
+            pilot = None
+            if e.pilot != "forge":
+                try:
+                    pilot = pilot_settings.find_profile(root, e.pilot)
+                except pilot_settings.SettingsError:
+                    raise HTTPException(400, f"{who}：找不到 LLM 駕駛「{e.pilot}」，請到「設定 → LLM 駕駛」確認") from None
             if e.deck not in paths:
                 p = deck_path(e.deck)
                 if problem := deck_size_problem(parse_deck(p)):
                     raise HTTPException(400, f"{e.deck}：{problem}，請先到「牌組」頁修正")
                 paths[e.deck] = p
-            players.append((e.deck, paths[e.deck], e.ai))
+            players.append((e.deck, paths[e.deck], e.ai, pilot))
         if not 1 <= body.events <= MAX_EVENTS:
             raise HTTPException(400, f"屆數要在 1～{MAX_EVENTS} 之間")
         if not 1 <= body.parallel <= MAX_PARALLEL:
@@ -98,7 +108,7 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
             jobs[job.id] = job
             cancels[job.id] = cancel
         runner = tourneyrun.TourneyRunner(env, db, results / job.tournament, cfg, job,
-                                          cache_dir=root / "data" / "cache", cancel=cancel)
+                                          cache_dir=root / "data" / "cache", cancel=cancel, slots=slots)
         job.message = "準備中…"
         threading.Thread(target=tourneyrun.run_job, args=(runner,), daemon=True).start()
         return tourneyrun.job_dict(job)
