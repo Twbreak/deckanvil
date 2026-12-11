@@ -217,7 +217,11 @@ def test_start_follow_and_open_results(page: Page, forge: FakeForge, errors):
     expect(page.locator("#ana-body .ana-section h2").first).to_have_text("總覽")
 
     # 伺服器拒絕：顯示原因
+    # 回到對打頁會重新載入駕駛清單，載完會把局數夾回上限（60 → 50）。
+    # 先在舊選項上做記號，等清單換掉再填，否則 60 可能在送出前被改掉。
+    page.eval_on_selector("#battle-mine-pilot option", "o => o.dataset.stale = '1'")
     open_tab(page, "battle")
+    expect(page.locator("#battle-mine-pilot option[data-stale]")).to_have_count(0)
     errors.allow("HTTP 400 POST")
     page.fill("#battle-games", "60")
     page.click("#battle-start")

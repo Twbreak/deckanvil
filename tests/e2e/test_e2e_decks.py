@@ -33,9 +33,14 @@ def disk_groups_become(site: Site, check, timeout: float = 5) -> list[dict]:
     """畫面先更新、存檔在背景送：等檔案變成預期的樣子（check 回傳 True），逾時就讓 assert 報出最後的內容。"""
     deadline = time.monotonic() + timeout
     while True:
-        groups = groups_on_disk(site)
-        if check(groups) or time.monotonic() > deadline:
-            return groups
+        try:
+            groups = groups_on_disk(site)
+        except PermissionError:  # Windows：伺服器剛好在把新檔換上去（write_atomic），等一下再讀
+            if time.monotonic() > deadline:
+                raise
+        else:
+            if check(groups) or time.monotonic() > deadline:
+                return groups
         time.sleep(0.05)
 
 

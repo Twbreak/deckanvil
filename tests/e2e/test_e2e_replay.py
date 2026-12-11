@@ -169,9 +169,12 @@ def test_keyboard_shortcuts(page: Page):
     expect(page.locator("#btn-play")).to_have_text("⏸")
     keys.press(" ")
     expect(page.locator("#btn-play")).to_have_text("▶")
+    # 播放會馬上前進一步，停在第幾步要看第二下空白鍵有沒有搶在它前面；先回到第一步再測
+    keys.press("Home")
+    expect(label(page)).to_have_text("1 / 15")
     page.focus("#opt-skip-phase")  # 焦點在輸入元件上時按鍵不換步
     keys.press("End")
-    expect(label(page)).to_have_text("2 / 15")
+    expect(label(page)).to_have_text("1 / 15")
 
 
 @feature("replay.autoplay")
