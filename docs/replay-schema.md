@@ -5,7 +5,7 @@ viewer 回放的一局就是一份 JSON。目前有兩個產生來源：
 - `tools/forge-events` 錄製器：`results/replay-*/games/game-XXX.json.gz`，盤面完整。
 - `src/deckanvil/viewer/textlog.py`：讀取時才從 forge-sim 的文字 log 轉換，盤面是近似的。
 
-其他工具只要輸出同樣的格式，就能直接用 viewer 回放。有 LLM 駕駛的對局，同一個資料夾還有 `decisions.jsonl`（決策摘要，`log_index` 對應 `steps[].i`）和每局一個訓練檔 `game-XXX.pilot.jsonl.gz`（`deckanvil-pilot/1`，格式和版本紀錄見 `docs/agent-pilot.md` 第 10.1 節）。
+其他工具只要輸出同樣的格式，就能直接用 viewer 回放。有 LLM 駕駛的對局，同一個資料夾還有 `decisions.jsonl`（決策摘要，`log_index` 對應 `steps[].i`）和每局一個訓練檔 `game-XXX.pilot.jsonl.gz`（`deckanvil-pilot/1`，格式見 `docs/agent-pilot.md` 第 10.1 節）。回放是全知的（有雙方手牌），訓練請用訓練檔（`pilot.records.training_view`）。
 
 ## 設計原則
 
@@ -128,5 +128,5 @@ viewer 回放的一局就是一份 JSON。目前有兩個產生來源：
 ## 版本規則
 
 - 新增選填欄位不必升級版本，讀取端要忽略不認得的欄位。
-- 改變既有欄位的意義或刪除欄位時，`schema` 要改成 `deckanvil-replay/2`。
+- 改變既有欄位的意義或刪除欄位時，`schema` 要改成 `deckanvil-replay/2`，變更紀錄寫在 [formats.md](formats.md)（所有輸出格式都記在那裡）。
 - 專案改名前（mtgsim）錄的回放寫的是 `mtgsim-replay/1`，內容和 `deckanvil-replay/1` 完全相同，viewer 照樣讀。

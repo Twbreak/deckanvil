@@ -219,6 +219,43 @@ def _default_opponents(mine: list[Path]) -> list[Path]:
     return others
 
 
+def cmd_rollout(args: argparse.Namespace) -> int:
+    from .rollout import JobError, load_job, run_rollout
+
+    try:
+        job = load_job(args.job)
+        env = _env(args)
+        _ = env.jar
+        # 每行都 flush：輸出接到管線時（例如訓練專案用 subprocess 讀進度），進度要即時出來
+        state = run_rollout(job, env, db=CardDB(), javac=args.javac, log=lambda s: print(s, flush=True))
+    except JobError as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print(f"\n中斷了。打完的局都留著，再執行一次同一個任務檔會接著跑：deckanvil rollout {args.job}")
+        return 130
+    rows = []
+    for g in state["groups"]:
+        w0, w1 = g["wins"]
+        decided = w0 + w1
+        lo, hi = wilson(w0, decided)
+        rows.append([g["id"], f"{g['names'][0]}（{g['pilots'][0]}）", f"{g['names'][1]}（{g['pilots'][1]}）",
+                     f"{g['done']}／{g['games']}", w0, w1, g["draws"],
+                     pct(w0 / decided) if decided else "-", f"{pct(lo)}～{pct(hi)}" if decided else "-"])
+    print()
+    print(render(["組", "座位 0", "座位 1", "局數", "座位 0 勝", "座位 1 勝", "平", "座位 0 勝率", "95% 信賴區間"],
+                 rows, align="lllrrrrrr"))
+    for g in state["groups"]:
+        if g.get("error"):
+            print(f"{g['id']} 失敗：{g['error']}")
+    out = job.out
+    print(f"結果：{out}（rollout.json；每一組在 matches/ 底下，用 deckanvil viewer 的結果列表回放）")
+    if state["status"] == "incomplete":
+        print(f"還有 {state['games_total'] - state['games_done']} 局沒打完，再執行一次同一個任務檔會補打")
+        return 1
+    return 0
+
+
 def cmd_forge_sim(args: argparse.Namespace) -> int:
     env = _env(args)
     _ = env.jar
@@ -237,7 +274,9 @@ def cmd_forge_sim(args: argparse.Namespace) -> int:
                            parallel=args.parallel, fmt=args.format, quiet=args.quiet,
                            timeout=args.timeout, out_dir=out_dir, db=CardDB(),
                            skip_bad_opponents=not args.vs)  # 自動挑的對手有一副壞掉不該讓整批停下
-    write_summary(results, out_dir)
+    from .environment import environment
+
+    write_summary(results, out_dir, environment=environment(env))
 
     rows = []
     for mu in results:
@@ -462,6 +501,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="把每次送給模型的完整 prompt 寫進 decisions.jsonl（訓練檔不受影響，一律存請求原文和筆記）")
     forge_args(pl)
     pl.set_defaults(func=cmd_pilot)
+    ro = sub.add_parser("rollout", help="照任務檔跑一批對局（好幾組配對、雙方各坐一次、平行好幾個 Forge），"
+                                        "中斷後再跑同一個任務檔會接著跑；給訓練專案用")
+    ro.add_argument("job", type=Path, help="任務檔（deckanvil-job/1 的 JSON，格式見 docs/rollout.md）")
+    ro.add_argument("--xmx", default="3g", help="每個 Java 的記憶體上限（預設 3g）")
+    ro.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
+    forge_args(ro)
+    ro.set_defaults(func=cmd_rollout)
     r = sub.add_parser("forge-record", help="用 Forge AI 對打少量局數，錄製可逐步回放的完整盤面")
     r.add_argument("deck", type=Path, help="我方牌組")
     r.add_argument("--vs", type=Path, required=True, help="對手牌組")

@@ -592,7 +592,8 @@ function endSelect() {
 }
 
 // 目前畫面上的結果（照顯示順序，同一批只算一次）
-const visibleRunIds = () => [...new Set([...document.querySelectorAll("#rg-list .rc")].map((c) => c.dataset.run))];
+// 批次指令的每一組（.rc-batch）不能勾：匯出、刪除只能整批（刪 results/ 裡的批次資料夾）
+const visibleRunIds = () => [...new Set([...document.querySelectorAll("#rg-list .rc:not(.rc-batch)")].map((c) => c.dataset.run))];
 
 // range：按住 Shift 點，從上一次點的那張到這張整段一起勾（或一起取消）
 function toggleRun(id, range = false) {
@@ -899,17 +900,19 @@ function runTags(run) {
     tags.push(el("span", { class: "rc-tag llm", text: short, title: `我方駕駛：${pilots[0]}\n對手駕駛：${pilots[1]}` }));
   }
   if (run.pairings.length > 1) tags.push(el("span", { class: "rc-tag", text: `同一批 ${run.pairings.length} 組對戰` }));
+  if (run.batch) tags.push(el("span", { class: "rc-tag", text: "批次", title: `deckanvil rollout 的結果：results/${run.batch}/` }));
   if (run.cancelled) tags.push(el("span", { class: "rc-tag", text: "中途停止" }));
   return el("div", { class: "rc-tags" }, ...tags);
 }
 
 function runCard({ run, p, i }) {
-  // 選取模式時點卡片是勾選，按住 Shift 可以一次勾一段
-  const open = (e) => (rgSel.mode ? toggleRun(run.id, e.shiftKey) : enterRun(run.id, i, true));
+  // 選取模式時點卡片是勾選，按住 Shift 可以一次勾一段；批次指令的組不能勾（只能整批刪）
+  const open = (e) => (rgSel.mode ? run.batch || toggleRun(run.id, e.shiftKey) : enterRun(run.id, i, true));
   return el(
     "div",
     {
-      class: `rc${run.id === store("deckanvil.run") ? " last" : ""}`,
+      class: `rc${run.id === store("deckanvil.run") ? " last" : ""}${run.batch ? " rc-batch" : ""}`,
+      title: run.batch ? `批次指令的結果（results/${run.batch}/）：只能回放；要刪除或匯出請整批處理那個資料夾` : null,
       role: "button",
       tabindex: 0,
       "data-run": run.id,
@@ -1046,7 +1049,8 @@ function openPairingGame(run) {
 
 function setRunView(view, { openFirst = true } = {}) {
   runView = RUN_VIEWS.includes(view) ? view : "replay";
-  if (!runs.find((r) => r.id === runId)?.nested) store("deckanvil.runView", runView); // 店家賽的比賽只看回放，不改記住的畫面
+  const r = runs.find((x) => x.id === runId);
+  if (!r?.nested && !r?.batch) store("deckanvil.runView", runView); // 店家賽的比賽、批次的組只看回放，不改記住的畫面
   replayTab.classList.toggle("view-analysis", inAnalysis());
   document.querySelectorAll("#run-view [data-view]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === runView)));
   hidePreview();
@@ -1066,6 +1070,7 @@ document.querySelectorAll("#run-view [data-view]").forEach((b) => b.addEventList
 async function enterRun(id, idx = null, openFirst = false, view = runView) {
   const run = runs.find((r) => r.id === id);
   if (!run) return;
+  if (run.nested || run.batch) view = "replay"; // 店家賽的比賽、批次的組沒有分析畫面
   const same = runId === id;
   if (!same) clearReplay();
   runId = id;
@@ -1138,7 +1143,7 @@ function renderRunHead() {
 function renderRun() {
   const run = runs.find((r) => r.id === runId);
   if (!run) return;
-  replayTab.classList.toggle("nested-run", !!run.nested);
+  replayTab.classList.toggle("nested-run", !!(run.nested || run.batch)); // 只看回放：沒有分析、匯出
   $("#back-to-runs").textContent = run.nested ? "← 回到店家賽" : "← 所有結果";
   renderRunHead();
   const sum = $("#run-summary");

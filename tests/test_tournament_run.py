@@ -66,6 +66,7 @@ def test_whole_run_is_saved_with_replays_for_every_match(project: Path):
     assert job.total == 3 * (5 * 4 + 3) and job.done == job.total and job.events_done == 3
     assert job.message.startswith("完成 3 屆")
     data = saved(runner)
+    assert data["schema"] == "deckanvil-tournament/1" and set(data["environment"]) >= {"deckanvil", "forge"}
     assert data["finished"] and not data["cancelled"] and not data["running"]
     assert [e["name"] for e in data["entrants"]][6:] == ["我", "Test Green #2", "Test Green #3"]
     assert all(e["finished"] for e in data["events"])
@@ -83,6 +84,9 @@ def test_whole_run_is_saved_with_replays_for_every_match(project: Path):
     assert all(p is not None for p in run["pairings"][0]["deck_paths"])  # 比賽資料夾裡有牌表副本
     assert load_replay(project / "results", run_id, run["games"][0]["id"])["schema"] == "deckanvil-replay/1"
     meta = json.loads((runner.out_dir / "matches" / f"e01-{final['id']}" / "run.json").read_text(encoding="utf-8"))
+    assert meta["schema"] == "deckanvil-run/1" and meta["environment"] == data["environment"]
+    match_dir = runner.out_dir / "matches" / f"e01-{final['id']}"
+    assert json.loads((match_dir / "summary.json").read_text(encoding="utf-8"))["schema"] == "deckanvil-summary/1"
     assert meta["tournament"]["stage"] == "playoff" and meta["tournament"]["sideboard"] is True
     assert meta["games"][1]["sideboard"][0] == ["-1 Opt", "+1 Counterspell"]
 

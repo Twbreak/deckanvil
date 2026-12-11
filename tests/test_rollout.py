@@ -1,0 +1,255 @@
+"""批次指令 deckanvil rollout（需求 A2）：任務檔、好幾組配對雙方各坐一次、平行、中斷後續跑、LLM 座位平行。
+
+不開 Java：Forge 行程用 fake_rollout.FakeRecorder 代替，牌組安裝、卡片索引、編譯都換成假的。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from deckanvil import cli, rollout
+from deckanvil.forge import ForgeEnv
+from deckanvil.rollout import JobError, load_job, run_rollout
+from deckanvil.scryfall import CardDB
+from deckanvil.viewer import recorder
+from deckanvil.viewer.runs import list_runs, load_replay, read_run
+from fake_rollout import FakeRecorder, winner_of
+from featuremark import feature
+
+DECK = "Deck\n4 Lightning Bolt\n56 Mountain\n"
+
+
+@pytest.fixture
+def proj(tmp_path: Path, monkeypatch) -> tuple[Path, ForgeEnv]:
+    root = tmp_path / "proj"
+    (root / "decks").mkdir(parents=True)
+    for name in ("red", "blue", "green"):
+        (root / "decks" / f"{name}.txt").write_text(f"About\nName {name.title()}\n\n{DECK}", encoding="utf-8")
+    forge = tmp_path / "forge"
+    forge.mkdir()
+    (forge / "forge-gui-desktop-2.0.16-jar-with-dependencies.jar").write_bytes(b"")
+    (forge / "forge.profile.properties").write_text("", encoding="utf-8")
+    monkeypatch.setattr(recorder, "build_recorder", lambda env, root, javac=None: tmp_path / "classes")
+    monkeypatch.setattr(rollout, "forge_card_index", lambda env, cache: {})
+    monkeypatch.setattr(rollout, "_install_deck", lambda p, env, fmt, db, used, index: (p.stem.title(), f"{p.stem}.dck"))
+    monkeypatch.setattr(rollout, "prepare_card_loading", lambda env, files, log=print: False)
+    monkeypatch.setattr(recorder.subprocess, "Popen", FakeRecorder)
+    monkeypatch.setattr(rollout, "SAVE_SECONDS", 0)
+    FakeRecorder.reset()
+    return root, ForgeEnv(forge, tmp_path / "user")
+
+
+def write_job(root: Path, name: str = "job", **kw) -> Path:
+    job = {"schema": "deckanvil-job/1", "seed": 7, "games": 20, "swap_seats": True, "parallel": 4,
+           "pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"]}, {"decks": ["decks/red.txt", "decks/green.txt"]}]}
+    job.update(kw)
+    path = root / f"{name}.json"
+    path.write_text(json.dumps(job), encoding="utf-8")
+    return path
+
+
+def go(root: Path, env: ForgeEnv, job_path: Path, **kw) -> dict:
+    return run_rollout(load_job(job_path, root), env, db=CardDB(root / "cards.json"), cache_dir=root / "cache",
+                       root=root, log=kw.pop("log", lambda *a: None), **kw)
+
+
+def group_games(out: Path, gid: str) -> list[int]:
+    meta = json.loads((out / "matches" / gid / "run.json").read_text(encoding="utf-8"))
+    return [g["index"] for g in meta["games"]]
+
+
+@feature("cli.rollout")
+def test_two_pairings_both_seats_parallel_then_resume(proj):
+    """完成條件：2 組配對 × 雙方各坐一次 × 20 局，平行 4 個 Forge；中途停掉再執行，局數一樣、沒有重複的局。"""
+    root, env = proj
+    job = write_job(root)
+    FakeRecorder.stop_after = 30  # 打了 30 局就當機
+    first = go(root, env, job)
+    out = root / "results" / "rollout-job"
+    assert first["status"] == "incomplete" and first["games_done"] == 30 and first["games_total"] == 80
+    # 第一輪：4 組各開一個 Forge（平行 4），每組 20 局；再試一次時已經沒有進展
+    head = FakeRecorder.started[:4]
+    assert sorted(Path(c[c.index("--out") + 1]).parent.name for c in head) == ["m01", "m01-swap", "m02", "m02-swap"]
+    assert all(c[c.index("--only") + 1] == ",".join(map(str, range(20))) for c in head)
+    before = {g["id"]: set(group_games(out, g["id"])) for g in first["groups"]}
+
+    FakeRecorder.started.clear()
+    FakeRecorder.stop_after = None
+    second = go(root, env, job)
+    assert second["status"] == "done" and second["games_done"] == 80
+    for cmd in FakeRecorder.started:  # 第二次只打沒打完的局
+        gid = Path(cmd[cmd.index("--out") + 1]).parent.name
+        assert not set(map(int, cmd[cmd.index("--only") + 1].split(","))) & before[gid]
+    for g in second["groups"]:
+        games = group_games(out, g["id"])
+        assert games == list(range(20)), g["id"]  # 每組剛好 0～19 局，沒有重複
+        assert len(list((out / "matches" / g["id"] / "games").glob("game-*.json.gz"))) == 20
+        summary = json.loads((out / "matches" / g["id"] / "summary.json").read_text(encoding="utf-8"))
+        m = summary["matchups"][0]
+        assert m["wins"] + m["losses"] + m["draws"] == 20 and m["missing"] == 0
+        assert g["wins"] == [sum(winner_of(i) == 0 for i in range(20)), sum(winner_of(i) == 1 for i in range(20))]
+    # 換邊：m01-swap 的座位 0 是藍
+    swap = next(g for g in second["groups"] if g["id"] == "m01-swap")
+    assert swap["names"] == ["Blue", "Red"] and swap["swapped"] is True and swap["decks"] == ["decks/blue.txt", "decks/red.txt"]
+    state = json.loads((out / "rollout.json").read_text(encoding="utf-8"))
+    assert state["schema"] == "deckanvil-rollout/1" and state["seed"] == 7 and state["environment"]["forge"]
+    assert state["job"]["games"] == 20
+
+
+@feature("cli.rollout")
+def test_cancel_keeps_finished_games(proj):
+    root, env = proj
+    job = write_job(root, games=12, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"]}])
+    cancel = threading.Event()
+    FakeRecorder.delay = 0.05
+    lines = []
+
+    def log(line: str) -> None:
+        lines.append(line)
+        if sum("局：" in x for x in lines) >= 5:
+            cancel.set()
+
+    first = go(root, env, job, log=log, cancel=cancel)
+    assert first["status"] == "cancelled" and 5 <= first["games_done"] < 24
+    second = go(root, env, job)
+    assert second["status"] == "done"
+    out = root / "results" / "rollout-job"
+    assert group_games(out, "m01") == list(range(12)) and group_games(out, "m01-swap") == list(range(12))
+
+
+@feature("cli.rollout")
+def test_llm_seats_run_in_parallel_with_own_bridges(proj):
+    """LLM 座位也能平行：每個 Forge 行程一個 bridge 和一組駕駛；中途當機再跑，決策紀錄沒有重複。"""
+    root, env = proj
+    job = write_job(root, games=6, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"],
+                                              "pilots": ["policy:student", "forge"]}],
+                    policies={"student": {"backend": "forge"}}, stops="full")
+    FakeRecorder.stop_after = 7  # 第 8 局打到一半當機
+    first = go(root, env, job)
+    assert first["status"] == "incomplete"
+    bridges = [c[c.index("--bridge") + 1] for c in FakeRecorder.started[:4]]
+    assert len(bridges) == 4 and len(set(bridges)) == 4  # 2 組 × 每組 2 個 Forge，各自一個 bridge
+    assert all("--agent" in c for c in FakeRecorder.started)
+
+    FakeRecorder.stop_after = None
+    second = go(root, env, job)
+    assert second["status"] == "done"
+    out = root / "results" / "rollout-job"
+    for gid, seat in (("m01", 0), ("m01-swap", 1)):
+        d = out / "matches" / gid
+        lines = [json.loads(x) for x in (d / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert sorted(x["game"] for x in lines) == list(range(6))  # 每局一個決策，打到一半那局的不會重複
+        assert {x["seat"] for x in lines} == {seat}
+        assert sorted(p.name for p in (d / "games").glob("*.pilot.jsonl.gz")) == [
+            f"game-{i:03d}.pilot.jsonl.gz" for i in range(6)]
+        meta = json.loads((d / "run.json").read_text(encoding="utf-8"))
+        assert meta["pilot_stats"][str(seat)]["delegated"] == 6  # 兩次跑的決策加起來，從 decisions.jsonl 重算
+        assert meta["pilot_config"][str(seat)]["backend"] == "forge"
+        assert meta["pilot_config"][str(seat)]["stops"] == ["all"]  # 任務檔的 stops: full
+        assert meta["pilots"][str(seat)] == "student（全部交給 Forge AI）" and meta["pilots"][str(1 - seat)] == "Forge AI"
+
+
+@feature("cli.rollout")
+def test_resume_refuses_changed_settings_but_allows_more_games(proj):
+    root, env = proj
+    one = [{"decks": ["decks/red.txt", "decks/blue.txt"]}]
+    job = write_job(root, games=2, pairings=one)
+    assert go(root, env, job)["status"] == "done"
+    deck = root / "decks" / "blue.txt"
+    original = deck.read_text(encoding="utf-8")
+    deck.write_text(original + "1 Island\n", encoding="utf-8")
+    with pytest.raises(JobError, match="內容改過了：decks/blue.txt"):
+        go(root, env, job)
+    deck.write_text(original, encoding="utf-8")
+    with pytest.raises(JobError, match="種子跟上次不一樣"):
+        go(root, env, write_job(root, games=2, pairings=one, seed=8))
+    with pytest.raises(JobError, match="駕駛改了"):
+        go(root, env, write_job(root, games=2, pairings=[dict(one[0], pilots=["policy:p", "forge"])],
+                                policies={"p": {"backend": "forge"}}))
+    with pytest.raises(JobError, match="swap_seats"):
+        go(root, env, write_job(root, games=2, pairings=one, swap_seats=False))
+    FakeRecorder.started.clear()
+    more = go(root, env, write_job(root, games=4, pairings=one))  # 局數可以加：只打多出來的局
+    assert more["status"] == "done" and more["games_done"] == 8
+    assert sorted(c[c.index("--only") + 1] for c in FakeRecorder.started) == ["2,3", "2,3"]
+
+
+@feature("cli.rollout")
+@pytest.mark.parametrize("change, message", [
+    ({"schema": "deckanvil-job/2"}, "schema 要是 deckanvil-job/1"),
+    ({"games": 0}, "games 要是 1 以上的整數"),
+    ({"record": "summary"}, "還沒做（需求 D1）"),
+    ({"stops": "lots"}, "stops 要是"),
+    ({"pairings": []}, "至少要有一組配對"),
+    ({"pairings": [{"decks": ["decks/red.txt", "decks/none.txt"]}]}, "找不到牌表 decks/none.txt"),
+    ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["claude", "forge"]}]}, "不認得的駕駛"),
+    ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}]}, "policies 裡沒有"),
+    ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}],
+      "policies": {"x": {"type": "http", "url": "http://127.0.0.1:9000"}}}, "A1"),
+    ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}],
+      "policies": {"x": {"backend": "openai"}}}, "沒有選模型"),
+    ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["profile:nope", "forge"]}]}, "找不到 LLM 設定"),
+    ({"color": "red"}, "不認得的欄位：color"),
+])
+def test_job_problems_are_explained(proj, change, message):
+    root, _ = proj
+    with pytest.raises(JobError, match=message):
+        load_job(write_job(root, **change), root)
+
+
+@feature("cli.rollout")
+def test_job_resolves_policies_and_web_profiles(proj):
+    root, _ = proj
+    job = load_job(write_job(root, games=1, stops="standard", pairings=[
+        {"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:student", "profile:claude-sonnet"]}],
+        policies={"student": {"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}}),
+        root)
+    g, swap = job.groups
+    assert g.profiles[0]["model"] == "gemma-4-12b" and g.profiles[0]["name"] == "student"
+    assert g.profiles[1]["backend"] == "claude"  # 網頁「設定」的預設 LLM 設定
+    assert g.profiles[0]["stops"] == g.profiles[1]["stops"] == "standard"  # 任務檔的 stops 蓋過各自的設定
+    assert swap.profiles == {1: g.profiles[0], 0: g.profiles[1]} and swap.decks == g.decks[::-1]
+    assert job.out == root / "results" / "rollout-job" and job.parallel == 4
+
+
+@feature("cli.rollout")
+def test_out_folder_with_other_things_is_refused(proj):
+    root, env = proj
+    (root / "results" / "rollout-job").mkdir(parents=True)
+    (root / "results" / "rollout-job" / "notes.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(JobError, match="已經有別的東西"):
+        go(root, env, write_job(root, games=1))
+
+
+@feature("cli.rollout")
+def test_cli_rollout(proj, monkeypatch, capsys):
+    root, env = proj
+    monkeypatch.chdir(root)
+    write_job(root, games=3, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"]}])
+    args = ["rollout", "job.json", "--forge-dir", str(env.forge_dir), "--user-dir", str(env.user_dir)]
+    assert cli.main(args) == 0
+    text = capsys.readouterr().out
+    assert "m01-swap" in text and "95% 信賴區間" in text and "rollout-job" in text
+    assert "2 組 × 每組 3 局" in text and "[m01] 第 1 局" in text
+    assert cli.main(args) == 0  # 再跑一次：都打完了
+    assert "都已經打完" in capsys.readouterr().out
+    write_job(root, games=3, seed=99, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"]}])
+    assert cli.main(args) == 2
+    assert "種子跟上次不一樣" in capsys.readouterr().err
+
+
+@feature("results.rollout")
+def test_results_list_has_every_group(proj):
+    root, env = proj
+    go(root, env, write_job(root, games=2, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"]}]))
+    runs = {r["id"]: r for r in list_runs(root / "results")}
+    assert set(runs) == {"rollout-job~m01", "rollout-job~m01-swap"}
+    r = runs["rollout-job~m01-swap"]
+    assert r["batch"] == "rollout-job" and r["game_count"] == 2 and r["pairings"][0]["players"] == ["Blue", "Red"]
+    detail = read_run(root / "results", "rollout-job~m01")
+    assert [g["id"] for g in detail["games"]] == ["game-000", "game-001"]
+    assert load_replay(root / "results", "rollout-job~m01", "game-001")["schema"] == "deckanvil-replay/1"

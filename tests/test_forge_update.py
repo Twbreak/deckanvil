@@ -590,12 +590,36 @@ def test_check_blames_deckanvil_when_only_recorder_breaks(fake_forge_runs, monke
     assert "forge-update --rollback" in text  # 已經裝上去的版本：建議換回上一版
 
 
+def _fake_pilot_game(out: Path, obs_extra: dict | None = None) -> None:
+    """forge-check 的 LLM 駕駛試打：一個決策的訓練檔，加上對手手上有 Counterspell（id 77）的回放。"""
+    import gzip
+
+    from deckanvil.pilot import records
+
+    (out / "decisions.jsonl").write_text('{"kind": "priority"}\n', encoding="utf-8")
+    hello = {"type": "hello", "game": 0, "seat": 0, "players": [], "deck": [{"name": "Mountain", "count": 40}]}
+    obs = {"type": "decide", "id": 1, "seat": 0, "kind": "priority", "log_index": 1,
+           "state": {"you": {"hand": [{"id": 5, "name": "Mountain"}]}, "opponent": {"hand_count": 1},
+                     "battlefield": {"you": [], "opponent": [{"id": 9, "name": "Island"}]}},
+           "actions": [{"id": "pass", "text": "讓過"}], **(obs_extra or {})}
+    records.write_game(records.record_path(out, 0), [
+        {"type": "header", "schema": records.SCHEMA, "game": 0},
+        {"type": "start", "game": 0, "seat": 0, "hello": hello, "pilot": {"backend": "forge"}},
+        {"type": "decision", "game": 0, "seat": 0, "id": 1, "attempt": 1, "obs": obs, "memory": {"notes": ""},
+         "response": None, "answer": {"delegate": True}, "status": "delegated"}])
+    state = {"players": [{"seat": 0, "zones": {"hand": [{"id": 5, "name": "Mountain"}]}},
+                         {"seat": 1, "zones": {"hand": [{"id": 77, "name": "Counterspell"}],
+                                               "battlefield": [{"id": 9, "name": "Island"}]}}], "stack": []}
+    with gzip.open(out / "games" / "game-000.json.gz", "wt", encoding="utf-8") as f:
+        json.dump({"schema": "deckanvil-replay/1", "steps": [{"i": 0, "kind": "TURN", "text": "", "state": state}]}, f)
+
+
 def test_check_all_ok(fake_forge_runs, monkeypatch):
     def record(env, mine, opponent, **kw):
         out = kw["out_dir"]
         (out / "games").mkdir(parents=True)
         if kw.get("agents"):
-            (out / "decisions.jsonl").write_text('{"kind": "priority"}\n', encoding="utf-8")
+            _fake_pilot_game(out)
         return recorder.RecordRun(out, "A", "B", games=[recorder.RecordedGame(0, "game-000.json.gz", 0, 7, 900, 120)])
 
     monkeypatch.setattr(recorder, "record_games", record)
@@ -604,6 +628,24 @@ def test_check_all_ok(fake_forge_runs, monkeypatch):
     report, _ = _check(fake_forge_runs)
     assert report.ok, report.markdown()
     assert not report.path.name.endswith("-FAILED.md") and "全部通過" in report.path.read_text(encoding="utf-8")
+
+
+def test_check_fails_when_pilot_sees_opponent_hand(fake_forge_runs, monkeypatch):
+    """LLM 駕駛的盤面漏出對手沒公開的手牌（Java 端 StateBuilder 的問題）→ forge-check 失敗，該 DeckAnvil 修。"""
+    def record(env, mine, opponent, **kw):
+        out = kw["out_dir"]
+        (out / "games").mkdir(parents=True)
+        if kw.get("agents"):
+            _fake_pilot_game(out, {"card_texts": {"Counterspell": {"text": "Counter target spell."}}})
+        return recorder.RecordRun(out, "A", "B", games=[recorder.RecordedGame(0, "game-000.json.gz", 0, 7, 900, 120)])
+
+    monkeypatch.setattr(recorder, "record_games", record)
+    import deckanvil.replaylog as replaylog
+    monkeypatch.setattr(replaylog, "read_game_text", lambda path: "text")
+    report, _ = _check(fake_forge_runs)
+    [failed] = report.failed
+    assert failed.key == "pilot" and failed.blame == "deckanvil"
+    assert "對手沒公開的手牌" in failed.detail and "Counterspell" in failed.detail
 
 
 def test_check_without_forge_skips_the_rest(tmp_path: Path):

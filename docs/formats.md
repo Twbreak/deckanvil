@@ -1,0 +1,47 @@
+# 輸出檔的格式與版本
+
+DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名稱/版本」。批次指令的任務檔是輸入，不是輸出，但一樣有 `schema` 和版本。格式名稱集中在 `src/deckanvil/schemas.py`。
+
+## 版本規則
+
+- 新增欄位不必升版，讀的人要忽略不認得的欄位。
+- 改變既有欄位的意義或刪除欄位時，版本號加一（例如 `deckanvil-run/2`），同一個提交裡改 `schemas.py`，並在下面的變更紀錄加一列。
+- `tests/test_schemas.py` 檢查 `schemas.py` 的每個版本在這裡都有紀錄，輸出檔也真的帶著 `schema`。
+- 加上 `schema` 欄位以前寫的檔案（2026-12-11 以前）沒有這個欄位，內容跟各格式的第 1 版相同。
+
+## 格式一覽
+
+| 格式 | 檔案 | 誰寫的 | 說明 |
+|---|---|---|---|
+| `deckanvil-replay` | `games/game-XXX.json.gz` | Java 錄製器（`tools/forge-events`） | 一局的完整回放，每一步一份全知盤面（含雙方手牌）。見 [replay-schema.md](replay-schema.md) |
+| `deckanvil-pilot` | `games/game-XXX.pilot.jsonl.gz` | `pilot/bridge.py`、`pilot/records.py` | LLM 駕駛的訓練檔，一行一個 JSON（第一行 `header` 帶 `schema`）。見 [agent-pilot.md](agent-pilot.md) 10.1 節 |
+| `deckanvil-decisions` | `decisions.jsonl` | `pilot/bridge.py` | LLM 駕駛每個決策的摘要，每一行都帶 `schema`。見 [agent-pilot.md](agent-pilot.md) 第 10 節 |
+| `deckanvil-run` | `run.json` | `viewer/recorder.py`、店家賽每一場（`viewer/tourneyrun.py`） | 一批回放：雙方牌組、駕駛、亂數種子、每局勝負、LLM 決策統計、執行環境（`environment`）、LLM 駕駛設定（`pilot_config`） |
+| `deckanvil-summary` | `summary.json` | `forge.write_summary`（`forge-sim`、錄製器、店家賽每一場） | 勝率表：每組對戰的勝負和勝率 95% 信賴區間；`summary.csv` 是同一份表。`forge-sim` 沒有 `run.json`，執行環境記在這裡（`environment`） |
+| `deckanvil-rollout` | `rollout.json` | `rollout.py` | 批次指令：任務檔副本、種子、執行環境、每一組的牌表（路徑和內容雜湊）、駕駛設定、進度和勝負。見 [rollout.md](rollout.md) |
+| `deckanvil-job` | 任務檔（使用者寫的） | — | 批次指令的輸入：配對、局數、平行數量、駕駛。見 [rollout.md](rollout.md) |
+| `deckanvil-tournament` | `tournament.json` | `viewer/tourneyrun.py` | 店家賽：設定、參賽者、每一屆的配對和名次、很多屆的彙整、執行環境（`environment`） |
+
+不算輸出格式、沒有 `schema` 的：`analysis/` 底下的分析快取（`analysis.json`、`games.jsonl`、`games.json`、`games.log`，隨時可以從回放或 log 重新產生）、`recorder.log`、`summary.csv`，以及 `data/` 裡的設定和快取。
+
+`environment` 的內容（`deckanvil/environment.py`）：
+
+```jsonc
+{"deckanvil": {"version": "0.1.0", "commit": "e30613d…", "dirty": false},   // 不是從 git 資料夾執行時 commit、dirty 是 null
+ "forge": {"version": "2.0.16", "channel": "release", "jar": "forge-gui-desktop-2.0.16-jar-with-dependencies.jar",
+           "fingerprint": "67539dbbd7"},                                     // 每日快照同名，靠指紋分新舊
+ "python": "3.14.0", "os": "Windows-11"}
+```
+
+## 變更紀錄
+
+| 版本 | 日期 | 變更 |
+|---|---|---|
+| `deckanvil-replay/1` | 2026-12 | 第一版（專案改名前寫的是 `mtgsim-replay/1`，內容相同） |
+| `deckanvil-pilot/1` | 2026-12-11 | 第一版 |
+| `deckanvil-decisions/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `decisions.jsonl` 相同 |
+| `deckanvil-run/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `run.json` 相同。同一天新增 `environment`、`pilot_config`（新增欄位，不升版） |
+| `deckanvil-summary/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `summary.json` 相同。同一天新增 `environment`（只有 `forge-sim` 寫） |
+| `deckanvil-tournament/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `tournament.json` 相同（`version: 1` 保留）。同一天新增 `environment`；同一天改成分區排程：進行中的屆，`swiss`、`playoff` 的同一輪可能只排了一部分（欄位不變，不升版） |
+| `deckanvil-rollout/1` | 2026-12-11 | 第一版 |
+| `deckanvil-job/1` | 2026-12-11 | 第一版 |

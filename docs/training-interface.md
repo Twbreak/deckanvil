@@ -119,13 +119,22 @@
 #### A2 無頭批次指令（P0）
 
 - **要做**：`deckanvil rollout job.json`，照 3.2 節的任務檔跑。平行開多個 Forge；中斷後再跑同一個任務檔，會跳過已經完成的局；單局出錯只影響那一局。
-- **現況**：CLI 的 `pilot` 一次只跑一組配對；LLM 對 LLM 只能從網頁開；網頁上有 LLM 時一次最多 10 局（`viewer/server.py` 的 `MAX_LLM_GAMES`）。
+- **現況**（2026-12-11）：完成，用法見 [rollout.md](rollout.md)。
+  - 任務檔照 3.2 節，駕駛目前是 `forge`、`policy:<名稱>`（任務檔裡的 LLM 設定，欄位跟網頁設定一樣）、`profile:<id>`（網頁存的設定）。`"type": "http"` 的外部策略等 A1；`record: summary` 等 D1。
+  - 結果在 `results/rollout-<任務檔名>/`，每一組（配對 × 座位順序）是一般的回放資料夾（`matches/m01`、`matches/m01-swap`…），`training_view`、`find_leaks` 可以直接用；網頁結果列表列出每一組、可以回放。
+  - 平行：組數多時好幾組同時跑；組數少時每組開好幾個 Forge。LLM 駕駛也能平行，每個 Forge 各自一個 bridge 和一組駕駛（`record_games` 的 `agent_factory`）。
+  - 續跑：已經打完的局跳過，沒打完的局的決策紀錄、回放、訓練檔先清掉再重打；種子、配對、牌表內容、駕駛設定改過就拒絕。沒打到的局（Forge 異常結束、LLM 斷線）整批跑完後自動再試一次。Java 端多了 `--only` 指定局號。
+  - 網頁對打和 CLI 的 `pilot` 不變。
 - **完成條件**：一個任務檔跑 2 組配對 × 雙方各坐一次 × 20 局，平行 4 個 Forge。中途停掉再執行，最後局數一樣，而且沒有重複的局。
 
 #### A3 逐局種子與執行環境紀錄（P0）
 
 - **要做**：所有會開 Forge 的指令都用 `gameSeed(seed, g)` 決定第 g 局的亂數。每批結果記下 DeckAnvil 版本（git commit）、Forge 版本、停點、每個座位的駕駛和模型。
-- **現況**（2026-12-11）：CLI 的 `pilot` 改走錄製器之後，所有會開 Forge 錄製的指令都逐局設種子（`AgentPilotMain.java` 已移除）；種子記在 `run.json`。停點、每個座位的後端和模型記在訓練檔的 `start` 行。還沒記 DeckAnvil 的 git commit 和 Forge 版本。
+- **現況**（2026-12-11）：完成，只差 `forge-sim`。
+  - 錄製器（網頁對打、`deckanvil pilot`、店家賽）逐局用 `gameSeed(seed, g)`，種子記在 `run.json`。`record_games(first_game=N)` 可以只跑第 N 局起的幾局，局號決定亂數，所以跟整批裡的同一局一樣。
+  - `run.json`、`tournament.json`、`forge-sim` 的 `summary.json` 記下 `environment`：DeckAnvil 版本、git commit、有沒有還沒提交的修改、Forge 版本和指紋（`src/deckanvil/environment.py`，格式見 [formats.md](formats.md)）。有 LLM 駕駛時 `run.json` 另有 `pilot_config`：每個座位的後端、模型、思考強度、停點。訓練檔每局的 `start` 行也有同樣的設定。
+  - 用真的 Forge 驗證過（`tests/test_forge_integration.py` 的 `same_seed` 兩個測試）：雙方 Forge AI 時，第 3 局單獨跑和整批跑每一步都一樣（只差結尾的實際耗時）；有 LLM 座位時起手一樣。LLM 座位全部交給 Forge AI 時，整局 508 步也一樣；真的接 LLM 時，模型每次回答不一定相同，只保證起手和牌庫順序。
+  - `forge-sim` 用 Forge 內建的 sim 模式，沒有種子參數，所以不能重現；要可重現的大量勝率，用 A2 的批次指令（`record: summary`）。
 - **完成條件**：雙方都是 Forge AI 時，同一個種子的第 N 局，不管單獨跑還是放在整批裡跑，都打得一模一樣。有 LLM 時，至少起手和牌庫順序一樣（洗牌發生在任何決策之前）。
 
 #### A4 能在 Linux 上跑（P0）
@@ -164,13 +173,13 @@
 #### B3 資訊邊界寫進格式（P0）
 
 - **要做**：決策紀錄裡給策略看的部分放在 `obs`，只有那個座位看得到的東西。全知資訊（雙方手牌、牌庫順序）只在回放或另外的欄位。另外提供 Python 函式 `training_view(run, seat)`，只回傳看得到的資訊。
-- **現況**（2026-12-11）：訓練檔的決策行把請求原文放在 `obs`（Java 組盤面時已經過濾隱藏資訊，見 [agent-pilot.md](agent-pilot.md) 第 5 節），全知資訊只在回放。`training_view` 和「對手沒公開的手牌不會出現在 `obs`」的測試還沒做。
+- **現況**（2026-12-11 完成）：訓練檔的決策行把請求原文放在 `obs`（Java 組盤面時已經過濾隱藏資訊，見 [agent-pilot.md](agent-pilot.md) 第 5 節），全知資訊只在回放。`deckanvil.pilot.records.training_view(run, seat)` 只回傳那個座位看得到的東西；`find_leaks(run)` 拿回放對照每個 `obs`，檢查對手沒公開的手牌。檢查本身有離線測試（`tests/test_pilot_records.py`）；Java 端真的不會漏，靠 `deckanvil forge-check`（和 `tests/test_forge_integration.py`）每次用真的 Forge 打一局、停點全開來驗證。2026-12-11 用真的 Forge 打了 15 局、約 900 個決策（雙方座位都有），沒有洩漏。注意：開局訊息有對手的牌組名稱，會出現在系統提示裡（「牌組名稱：…（內容未知）」），訓練時要不要拿掉由訓練專案決定。
 - **完成條件**：有測試保證：對手沒公開過的手牌，從來不會出現在任何 `obs` 裡。
 
 #### B4 格式版本與變更紀錄（P0）
 
 - **要做**：決策紀錄、任務檔、策略介面、批次結果摘要都加 `schema` 欄位。格式變更寫在本文件或 `docs/replay-schema.md` 的變更紀錄裡。
-- **現況**（2026-12-11）：回放有 `deckanvil-replay/1`，訓練檔有 `deckanvil-pilot/1`（變更紀錄在 [agent-pilot.md](agent-pilot.md) 10.1 節）；`decisions.jsonl`、`run.json`、`summary.json` 還沒有版本。
+- **現況**（2026-12-11）：`results/` 裡的輸出都帶 `schema`：回放、訓練檔、`decisions.jsonl`（每一行）、`run.json`、`summary.json`、`tournament.json`。格式名稱集中在 `src/deckanvil/schemas.py`，版本規則和變更紀錄在 [formats.md](formats.md)，`tests/test_schemas.py` 檢查兩邊對得上。任務檔和策略介面還沒做，做的時候照同樣的方式加。
 - **完成條件**：所有輸出的 JSON 都有 `schema`；改格式的提交一定同時改版本號和變更紀錄。
 
 #### B5 決策點存檔（P1）
@@ -273,7 +282,21 @@
 | M2 | A5、A6、B5、C1、C2、D1、D2、D3 | 用 Forge 驗證教練的修正和組合技，開始第 2 步的價值模型 |
 | M3 | C3、E4 | 第 3 步：大量驗證、自我對打 |
 
-M1 裡面最先做 B1：它不依賴其他需求，越早做，能用的資料越多。
+需求的字母（A～E）是領域分類，不是先後；重要程度看每一項的 P0／P1／P2，先後看里程碑。
+
+M1 的開發順序（2026-12-11 跟使用者確認）。原則：誰要用到誰的結果，被用到的先做。
+
+| 順序 | 需求 | 狀態 | 為什麼排這裡 |
+|---|---|---|---|
+| 1 | B1 存原始請求 | 完成 | 不依賴其他需求；越晚做，錄了不能用的對局越多 |
+| 2 | B2 每局完整回放 | CLI 完成 | 使用者一開始就提出的缺口，跟 B1 一起做 |
+| 3 | B3 資訊邊界、B4 格式版本 | 完成 | 紀錄格式先定下來，後面的批次結果才不用重錄 |
+| 4 | A3 執行環境紀錄（剩下的部分） | 完成（`forge-sim` 除外） | 工作量小；之後每一批結果都能追溯是哪一版 DeckAnvil、哪一版 Forge 打的 |
+| 5 | A2 批次指令 | 完成 | E1 的評測組要靠它跑 |
+| 6 | E1 評測組 | | E2、E3 都要用到它 |
+| 7 | E2 配對比較、E3 基準駕駛 | | 兩項都需要 E1 的結果 |
+| 8 | A1 HTTP 策略介面 | | OpenAI 相容後端已經能接訓練專案的 vLLM，比較不急 |
+| 9 | A4 Linux | | 等訓練搬到 Linux 再做 |
 
 ## 7. 待決定的事
 

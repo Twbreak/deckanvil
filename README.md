@@ -406,9 +406,19 @@ uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.
 
 **停點**：拿到優先權時什麼時候要問 LLM。每組 LLM 設定都有一個停點拉桿：精簡（預設，只問主要階段、阻擋之後、對手回合結束、回應對手的咒語）、加強（再加上戰鬥前後和對手的維持步驟）、完整（每次拿到優先權都問）。停點越多，能用到的瞬間時機越多，但決策次數越多、越慢。CLI 用 `--stops minimal|standard|full`。詳細見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 4 節。
 
-Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。CLI 跟網頁對打走同一個錄製器（第一次執行會用 `javac` 編譯），結果寫到 `results/pilot-*/`，格式跟網頁對打一樣，`deckanvil viewer` 的結果列表看得到、可以回放：`games/`（每局的回放，和訓練檔 `game-XXX.pilot.jsonl.gz`）、`decisions.jsonl`（每次決策的選擇與理由）、`run.json`（亂數種子、駕駛、決策統計）、`summary.json`、`recorder.log`。每局用各自的亂數種子，`--seed` 可以用同樣的亂數重跑。
+Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。CLI 跟網頁對打走同一個錄製器（第一次執行會用 `javac` 編譯），結果寫到 `results/pilot-*/`，格式跟網頁對打一樣，`deckanvil viewer` 的結果列表看得到、可以回放：`games/`（每局的回放，和訓練檔 `game-XXX.pilot.jsonl.gz`）、`decisions.jsonl`（每次決策的選擇與理由）、`run.json`（亂數種子、駕駛和設定、決策統計、DeckAnvil 和 Forge 的版本）、`summary.json`、`recorder.log`。每局用各自的亂數種子，`--seed` 可以用同樣的亂數重跑。
 
-**訓練檔**：每局的 `game-XXX.pilot.jsonl.gz` 存 Java 送來的決策請求原文、決策前的筆記和模型的原始回應（含思考內容），只靠它就能重組當時送給模型的 prompt（`deckanvil.pilot.records.rebuild_prompt`），給訓練模型用。格式見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 10.1 節。
+**訓練檔**：每局的 `game-XXX.pilot.jsonl.gz` 存 Java 送來的決策請求原文、決策前的筆記和模型的原始回應（含思考內容），只靠它就能重組當時送給模型的 prompt（`deckanvil.pilot.records.rebuild_prompt`），給訓練模型用。訓練請用 `training_view(結果資料夾, 座位)`，只有那個座位看得到的東西；回放有雙方手牌，是全知的。格式見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 10.1 節；所有輸出檔的格式名稱和版本紀錄見 [docs/formats.md](docs/formats.md)。
+
+## 批次對局（rollout）
+
+照一個任務檔跑一批對局：好幾組配對、雙方各坐一次、平行好幾個 Forge，LLM 駕駛也能平行。中斷後再執行同一個任務檔會接著跑，只打沒打完的局。給訓練專案大量錄對局、跑評測用。
+
+```powershell
+uv run deckanvil rollout jobs/student-vs-forge.json
+```
+
+任務檔是 JSON（`deckanvil-job/1`），寫配對、每組局數、平行數量、駕駛（`forge`、任務檔裡的 LLM 設定、或網頁存的 LLM 設定）。結果在 `results/rollout-<任務檔名>/`：每一組一個資料夾，格式跟對打頁錄的回放一樣，網頁的結果列表看得到、可以回放。任務檔格式、續跑規則見 [docs/rollout.md](docs/rollout.md)。
 
 ## 匯出分析檔（給任何 AI 分析）
 
@@ -449,6 +459,9 @@ src/deckanvil/
   analyze.py    對局分析：統計與報告
   pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／openai／forge）、網頁設定
   export.py     匯出給 AI 分析的 Markdown
+  rollout.py    批次指令：任務檔、好幾組配對平行跑、續跑（rollout）
+  environment.py  結果記下的執行環境（DeckAnvil commit、Forge 版本）
+  schemas.py    每種輸出檔的格式名稱和版本（變更紀錄在 docs/formats.md）
   cli.py        命令列
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
 tools/agent-pilot/  LLM 駕駛的 Java 控制器（Forge PlayerController）
@@ -457,5 +470,7 @@ tests/          uv run pytest（e2e/ 是瀏覽器測試）
 docs/features.md  功能清單（每個功能怎樣算正常、怎麼驗證）
 tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
+docs/formats.md  所有輸出檔的格式與版本紀錄
+docs/rollout.md  批次指令的任務檔與續跑規則
 .claude/skills/ Claude Code skill（deck-analysis：寫分析報告）
 ```

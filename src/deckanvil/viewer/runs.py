@@ -20,7 +20,7 @@ from ..replaylog import game_files
 from .textlog import TextGame, replay_from_text, split_games
 
 _GAME_ID = re.compile(r"^[A-Za-z0-9_.$-]+$")
-NESTED_SEP = "~"  # 店家賽的比賽：<店家賽資料夾>~<比賽資料夾>
+NESTED_SEP = "~"  # 店家賽的比賽、批次指令的每一組：<店家賽或批次的資料夾>~<matches 底下的資料夾>
 
 
 def _read_json(path: Path) -> dict | None:
@@ -272,6 +272,9 @@ def list_runs(results: Path, user_dir: Path | None = None) -> list[dict]:
 
     pairings：結果裡的每一組對戰（forge-sim 一批可以有好幾組），deck_paths 是雙方牌表檔案（可能是 None），
     網頁用來挑代表牌。user_dir 是 forge-user，舊的 forge-sim 結果沒有留 .dck 副本時去那裡找。
+
+    批次指令（deckanvil rollout）的資料夾有 rollout.json，每一組（matches/ 底下）各列一筆，
+    id 是「rollout-…~m01」，batch 是批次資料夾的名稱。店家賽的比賽不列（在店家賽分頁看）。
     """
     runs = []
     if not results.is_dir():
@@ -285,6 +288,13 @@ def list_runs(results: Path, user_dir: Path | None = None) -> list[dict]:
         if record is not None:
             seen.add(_key(d))
             runs.append(_summary(record))
+        elif (d / "rollout.json").is_file():
+            for sub in sorted(e.name for e in _entries(d / "matches").values() if _is_dir(e)):
+                if not valid_run_id(sub):
+                    continue
+                rec = _run_record(d / "matches" / sub, user_dir, shared)
+                if rec is not None:
+                    runs.append(dict(_summary(rec), id=f"{name}{NESTED_SEP}{sub}", batch=name))
     parent = _key(results)
     with _cache_lock:  # 刪掉的結果不要一直留在快取裡
         for key in [k for k in _cache if os.path.dirname(k) == parent and k not in seen]:

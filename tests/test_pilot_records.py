@@ -277,6 +277,11 @@ def test_cli_pilot_records_replays_and_training_files(tmp_path: Path, monkeypatc
     assert not list(run_dir.glob("game-*.log")) and not (run_dir / "forge-stdout.log").exists()  # 舊的 CLI 格式
 
     meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert meta["schema"] == "deckanvil-run/1"
+    assert json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))["schema"] == "deckanvil-summary/1"
+    # A3：哪一版 DeckAnvil、哪一版 Forge、駕駛的設定（停點、後端）都記在整批的 run.json
+    assert meta["environment"]["deckanvil"]["version"] and meta["environment"]["forge"]["version"] == "2.0.16"
+    assert meta["pilot_config"]["0"]["backend"] == "forge" and "own:MAIN1" in meta["pilot_config"]["0"]["stops"]
     assert meta["decisions"] == "decisions.jsonl" and meta["finished"] is True
     assert meta["pilots"] == {"0": "forge", "1": "Forge AI"} and isinstance(meta["seed"], int)
     assert meta["pilot_stats"]["0"]["delegated"] == 2 and [g["index"] for g in meta["games"]] == [0, 1]
@@ -286,7 +291,78 @@ def test_cli_pilot_records_replays_and_training_files(tmp_path: Path, monkeypatc
     ds = list(records.iter_decisions(run_dir))
     assert [(d["game"], d["id"]) for d in ds] == [(0, 1), (1, 2)]
     kept = [json.loads(x) for x in (run_dir / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert all(k["schema"] == "deckanvil-decisions/1" for k in kept)
     assert [records.rebuild_prompt(d) for d in ds] == [k["prompt"] for k in kept]
 
     runs = {r["id"]: r for r in list_runs(tmp_path / "results")}
     assert run_dir.name in runs
+
+
+# ------------------------------------------------------------------ B3：資訊邊界
+
+
+@feature("pilot.boundary")
+def test_training_view_has_only_what_the_seat_saw(tmp_path: Path):
+    """training_view 只給那個座位的開局、決策和公開的結果；回放（雙方手牌）不會混進來。"""
+    bridge = PilotBridge({0: ForgeBackend()}, tmp_path, accept_timeout=5)
+    play(bridge, [[SAMPLE_REQUEST, SAMPLE_REQUEST]])
+    (tmp_path / "run.json").write_text(json.dumps({"games": [{"index": 0, "winner": 1, "turns": 7}]}), encoding="utf-8")
+    [game] = records.training_view(tmp_path, 0)
+    assert game["result"] == {"outcome": "loss", "turns": 7}
+    assert game["hello"]["deck"] == SAMPLE_HELLO["deck"] and game["pilot"]["backend"] == "forge"
+    assert [d["id"] for d in game["decisions"]] == [1, 2]
+    assert set(game["decisions"][0]) == set(records.VIEW_FIELDS)
+    assert game["decisions"][0]["obs"]["state"]["opponent"] == SAMPLE_REQUEST["state"]["opponent"]
+    assert list(records.training_view(tmp_path, 1)) == []  # 座位 1 是 Forge AI，沒有訓練資料
+
+
+def _replay_state(opp_hand: list[dict]) -> dict:
+    """全知盤面：對手（座位 1）手上有 opp_hand，戰場上有一張 Island。"""
+    return {"players": [{"seat": 0, "zones": {"hand": [{"id": 31, "name": "Lightning Strike"}]}},
+                        {"seat": 1, "zones": {"hand": opp_hand, "battlefield": [{"id": 42, "name": "Island"}],
+                                              "graveyard": [{"id": 50, "name": "Memory Deluge"}]}}],
+            "stack": []}
+
+
+COUNTER = {"id": 77, "name": "Counterspell"}
+
+
+@feature("pilot.boundary")
+@pytest.mark.parametrize("change, leaked", [
+    (lambda o: None, []),  # 原本的請求：對手手牌只有張數
+    (lambda o: o["state"]["battlefield"]["opponent"].append({"id": 77, "name": "Counterspell"}),
+     [(77, "state.battlefield.opponent[4].id")]),
+    (lambda o: o["actions"][0]["targets"][0]["candidates"].append({"ref": 77, "text": "Counterspell（對手的，Hand）"}),
+     [(77, "actions[0].targets[0].candidates[2].ref"), (None, "actions[].targets[].candidates[].text")]),
+    (lambda o: o["card_texts"].update({"Counterspell": {"text": "Counter target spell."}}),
+     [(None, "card_texts.Counterspell")]),
+    # 對手公開過的手牌（revealed_hand）可以出現
+    (lambda o: (o["state"]["opponent"].setdefault("revealed_hand", []).append(dict(COUNTER)),
+                o["card_texts"].update({"Counterspell": {"text": "Counter target spell."}})), []),
+    # 同名的牌已經在公開區域，或在最近的公開 log 裡，提到名稱不算洩漏
+    (lambda o: o["card_texts"].update({"Memory Deluge": {"text": "..."}}), []),
+], ids=["clean", "id-on-battlefield", "target-candidate", "card-text", "revealed", "public-name"])
+def test_decision_leaks(change, leaked):
+    obs = copy.deepcopy(SAMPLE_REQUEST)
+    change(obs)
+    hand = [dict(COUNTER), {"id": 78, "name": "Memory Deluge"}]
+    found = records.decision_leaks(obs, _replay_state(hand), 0, {"Lightning Strike", "Monastery Swiftspear", "Mountain"})
+    assert len(found) == len(leaked) and {(x["card_id"], x["where"]) for x in found} == set(leaked)
+    assert all(x["card"] in ("Counterspell", "Memory Deluge") for x in found)
+
+
+@feature("pilot.boundary")
+def test_find_leaks_reads_replay_at_decision_time(tmp_path: Path):
+    """find_leaks 用決策當下（log_index 之前最後一筆紀錄）的回放盤面；之後才抽到的牌不算。"""
+    bridge = PilotBridge({0: ForgeBackend()}, tmp_path, accept_timeout=5)
+    leak = copy.deepcopy(SAMPLE_REQUEST)
+    leak["log_index"] = 2
+    leak["state"]["battlefield"]["opponent"].append({"id": 77, "name": "Counterspell"})
+    play(bridge, [[dict(SAMPLE_REQUEST, log_index=1), leak]])
+    steps = [{"i": 0, "kind": "TURN", "text": "", "state": _replay_state([])},
+             {"i": 1, "kind": "LAND", "text": "", "state": _replay_state([dict(COUNTER)])}]
+    with gzip.open(tmp_path / "games" / "game-000.json.gz", "wt", encoding="utf-8") as f:
+        json.dump({"schema": "deckanvil-replay/1", "steps": steps}, f)
+    # 第一個決策（log_index 1）時對手手上還沒有 Counterspell；第二個（log_index 2）時有，而且被看到了
+    assert [(x["id"], x["card"], x["where"]) for x in records.find_leaks(tmp_path)] == [
+        (2, "Counterspell", "state.battlefield.opponent[4].id")]

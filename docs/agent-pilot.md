@@ -311,8 +311,8 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對�
 
 - `games/game-XXX.json.gz`：完整回放（`docs/replay-schema.md`）。錄製器逐局設亂數種子，種子記在 `run.json`。
 - `games/game-XXX.pilot.jsonl.gz`：訓練檔（`deckanvil-pilot/1`，見下面），一局打完才寫出。
-- `decisions.jsonl`：每次決策一行，給人看的摘要。包含局數、回合、步驟、類型、合法動作清單、選擇、理由、筆記、後端與模型、token 用量、耗時、是否重問、是否退回；`log_index` 對應回放的 `steps[].i`。`--keep-prompts` 時多一個 `prompt` 欄位（送給模型的那一則訊息全文）。
-- `run.json`：雙方牌組、駕駛名稱、亂數種子、每局勝負、每個座位的決策統計（`pilot_stats`）。
+- `decisions.jsonl`：每次決策一行（`deckanvil-decisions/1`），給人看的摘要。包含局數、回合、步驟、類型、合法動作清單、選擇、理由、筆記、後端與模型、token 用量、耗時、是否重問、是否退回；`log_index` 對應回放的 `steps[].i`。`--keep-prompts` 時多一個 `prompt` 欄位（送給模型的那一則訊息全文）。
+- `run.json`：雙方牌組、駕駛名稱、亂數種子、每局勝負、每個座位的決策統計（`pilot_stats`）、每個 LLM 座位的駕駛設定（`pilot_config`：後端、模型、思考強度、停點），以及執行環境（`environment`：DeckAnvil 版本和 git commit、Forge 版本，見 [formats.md](formats.md)）。
 - `summary.json`／`summary.csv`：勝率表（跟 `forge-sim` 同格式）；`recorder.log`：Forge 的輸出；`decks/`：當時的牌表。
 
 2026-12-11 以前 CLI 寫的是 `game-NNN.log`（文字 log）、`forge-stdout.log` 和另一種格式的 `summary.json`，沒有回放；那些舊資料夾不會出現在結果列表。
@@ -329,11 +329,8 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對�
 
 - `id` 跟 `decisions.jsonl` 的 `id` 一樣，可以對起來；重問的決策 `attempt` 會加 1，`obs` 裡有 `error`／`previous`。
 - 讀取：`deckanvil.pilot.records` 的 `read_game`、`iter_decisions`。重組：`rebuild_prompt(decision, start)` 是送給模型的那一則訊息，`rebuild_system(start)` 是系統提示，都照 `prompt.py`，跟當時送出的逐字相同（`tests/test_pilot_records.py` 驗證）。
-- 版本規則跟回放一樣：新增欄位不升版；改變既有欄位的意義或刪除欄位時改成 `deckanvil-pilot/2`，並記在下面。
-
-| 版本 | 日期 | 變更 |
-|---|---|---|
-| `deckanvil-pilot/1` | 2026-12-11 | 第一版 |
+- 資訊邊界：訓練用 `training_view(run, seat)`，只有那個座位看得到的東西（開局訊息、每個決策的 `obs`、筆記、模型回應、答案，加上一局結束時公開的勝負）。回放有雙方手牌，是全知資訊，只給教練復盤用。`find_leaks(run)` 拿回放對照每個 `obs`，找出對手沒公開的手牌（id 出現在任何地方，或名稱出現在 `card_texts`、候選目標說明卻不是公開的牌）；`deckanvil forge-check` 的 LLM 駕駛試打每次都會跑這項檢查（停點全開）。
+- 版本規則和變更紀錄見 [formats.md](formats.md)。
 
 ## 11. 原型範圍與步驟
 

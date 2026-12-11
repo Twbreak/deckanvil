@@ -38,6 +38,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `runs.export` | 匯出 zip | 勾選後按「匯出 N 批」，下載一個 zip | 自動 |
 | `runs.import` | 匯入 zip | 選 zip 檔（或拖到列表上）匯入，結果出現在列表；不是 zip 會提示 | 自動 |
 | `runs.delete` | 刪除結果 | 勾選後按「刪除 N 批」，確認視窗按刪除後移到資源回收筒，列表少掉那幾批 | 自動 |
+| `results.rollout` | 批次指令的結果 | `deckanvil rollout` 的每一組（`results/rollout-*/matches/*`）各一張卡片，有「批次」標籤；點進去是回放畫面（沒有分析、匯出），自動開第一局，「← 所有結果」回列表；選取模式不能勾、「全選」也不算進去（只能整批刪資料夾） | 自動 |
 
 ## 結果：回放
 
@@ -163,5 +164,8 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.forge_setup` | `deckanvil forge-setup` | 寫好 Forge 的設定檔 | 手動（要 Forge）：在新的 forge-user 資料夾跑一次，確認 preferences 有寫出來，接著 forge-sim 能跑 |
 | `cli.forge_sim` | `deckanvil forge-sim` | 用 Forge 批次對打，印出勝率表 | 手動（要 Forge）：`uv run deckanvil forge-sim decks/example-mono-red.txt --vs decks/example-azorius-control.txt -n 4`，確認有勝率表 |
 | `cli.forge_record` | `deckanvil forge-record` | 用 Forge 錄製對局，結果可以在網頁回放 | 手動（要 Forge）：錄 2 局，用 viewer 打開確認可以回放 |
+| `cli.rollout` | `deckanvil rollout` | 照任務檔（`deckanvil-job/1`，見 `docs/rollout.md`）跑好幾組配對、雙方各坐一次，最多同時開 `parallel` 個 Forge（LLM 駕駛也能平行，每個 Forge 各自一個 bridge）；每一組寫成一般的回放資料夾（`results/rollout-*/matches/*`），進度在 `rollout.json`；中斷後再跑同一個任務檔只打沒打完的局，不會重複，沒打完的局的決策紀錄會先清掉；沒打到的局自動再試一次；種子、配對、牌表內容、駕駛設定改過就拒絕並說明，局數可以加；任務檔有錯時說明哪裡錯；結束時印出每組勝負和勝率 | 自動 |
 | `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局；跟網頁對打一樣錄完整回放，結果寫到 `results/pilot-*`，出現在網頁的結果列表 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局，確認終端機印出每局結果和亂數種子、`results/pilot-*/games/` 有回放和 `.pilot.jsonl.gz` 訓練檔、`deckanvil viewer` 的結果列表看得到這批而且可以回放；再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio、llama-server 或 vLLM）跑 1 局 |
 | `pilot.records` | LLM 駕駛的訓練檔 | 有 LLM 駕駛的對局（命令列和網頁都是），每局多一個 `games/game-XXX.pilot.jsonl.gz`：開局資料、每個決策的請求原文、決策前的筆記、模型原始回應；只靠這個檔就能用 `pilot.records.rebuild_prompt` 重組出當時送給模型的 prompt，跟 `--keep-prompts` 存的逐字相同；`decisions.jsonl` 格式不變 | 自動 |
+| `pilot.boundary` | 訓練資料的資訊邊界 | `pilot.records.training_view` 只給那個座位看得到的東西（不讀回放）；`find_leaks` 拿回放對照每個決策的盤面，對手沒公開的手牌（id 或名稱）漏進去就列出來；`deckanvil forge-check` 的 LLM 駕駛試打會跑這項檢查，有洩漏就失敗 | 自動 |
+| `results.environment` | 結果記下執行環境 | 錄製器和 `deckanvil pilot` 的 `run.json`、店家賽的 `tournament.json` 和每一場的 `run.json`、`forge-sim` 的 `summary.json` 都有 `environment`：DeckAnvil 版本和 git commit（有沒有還沒提交的修改）、Forge 版本和指紋、Python、作業系統；有 LLM 駕駛時 `run.json` 另有 `pilot_config`（每個座位的後端、模型、停點）。拿不到 git 資訊時寫 null，不影響對打 | 自動 |

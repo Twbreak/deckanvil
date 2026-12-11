@@ -26,6 +26,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .. import schemas
+from ..environment import environment
 from ..fileio import write_atomic
 from ..forge import (ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card_index, prepare_card_loading,
                      unsupported_cards, write_summary)
@@ -273,6 +275,7 @@ class TourneyRunner:
         self.cache_dir, self.cancel = cache_dir, cancel
         self.prepare_fn, self.pool_factory = prepare_fn, pool_factory
         self.created = dt.datetime.now().isoformat(timespec="seconds")
+        self.environment = environment(env)
         self.decks: list[dict] = []
         self.entrants: list[dict] = []
         self.events: list[Tournament] = []
@@ -310,7 +313,8 @@ class TourneyRunner:
     def state(self, final: bool) -> dict:
         cfg = self.cfg
         return {
-            "kind": KIND, "version": 1, "created": self.created, "finished": final and not self.cancel.is_set()
+            "schema": schemas.TOURNAMENT, "kind": KIND, "version": 1, "created": self.created,
+            "environment": self.environment, "finished": final and not self.cancel.is_set()
             and self.error is None, "cancelled": self.cancel.is_set(), "running": not final, "error": self.error,
             "config": {"players": cfg.players, "swiss_rounds": cfg.swiss_rounds, "top_cut": cfg.top_cut,
                        "events": cfg.events, "sideboard": cfg.sideboard, "seed": cfg.seed, "parallel": cfg.parallel,
@@ -348,11 +352,12 @@ class TourneyRunner:
             write_summary([mu], job.out_dir)
         decks = [self.decks[self.entrants[x]["deck"]] for x in (a, b)]
         write_atomic(job.out_dir / "run.json", json.dumps({
-            "kind": "replay", "created": dt.datetime.now().isoformat(timespec="seconds"),
+            "schema": schemas.RUN, "kind": "replay", "created": dt.datetime.now().isoformat(timespec="seconds"),
             "deck": names[0], "opponent": names[1],
             "deck_files": [d["file"] for d in decks], "deck_snapshots": [f"decks/{s}-{Path(d['file']).name}"
                                                                          for s, d in enumerate(decks)],
             "seed": job.seed, "pilots": {"0": "Forge AI", "1": "Forge AI"}, "decisions": None,
+            "environment": self.environment,
             "finished": True, "cancelled": False, "error": error,
             "tournament": {"id": self.out_dir.name, "event": job.event + 1, "match": p.id, "stage": p.stage,
                            "round": p.round, "players": [self.entrants[a]["name"], self.entrants[b]["name"]],
