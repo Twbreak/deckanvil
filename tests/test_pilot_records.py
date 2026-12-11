@@ -341,7 +341,10 @@ COUNTER = {"id": 77, "name": "Counterspell"}
                 o["card_texts"].update({"Counterspell": {"text": "Counter target spell."}})), []),
     # 同名的牌已經在公開區域，或在最近的公開 log 裡，提到名稱不算洩漏
     (lambda o: o["card_texts"].update({"Memory Deluge": {"text": "..."}}), []),
-], ids=["clean", "id-on-battlefield", "target-candidate", "card-text", "revealed", "public-name"])
+    # 重問時附上的上一次回答：id 是決策編號（訊息本身的欄位），剛好等於對手手牌的 id 也不是洩漏
+    (lambda o: o.update({"attempt": 2, "error": "不合法", "previous": {"action": "a1", "targets": [], "type": "answer",
+                                                                     "id": 77}}), []),
+], ids=["clean", "id-on-battlefield", "target-candidate", "card-text", "revealed", "public-name", "retry-answer-id"])
 def test_decision_leaks(change, leaked):
     obs = copy.deepcopy(SAMPLE_REQUEST)
     change(obs)
