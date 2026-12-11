@@ -36,7 +36,7 @@ from ..export import export_markdown
 from ..fileio import write_atomic
 from .. import report as ai_report
 from ..pilot import settings as pilot_settings
-from . import caches, recorder, sysinfo
+from . import caches, recorder, sysinfo, tourneyapi
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, cover_key, describe_cover
 from .deckgroups import DeckGroups, GroupProblem
@@ -618,8 +618,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return index_file, build
 
     def battling() -> bool:
+        """有對打或店家賽在跑（在用錄製器）。"""
         with lock:
-            return any(j.status == "running" for j in jobs.values())
+            if any(j.status == "running" for j in jobs.values()):
+                return True
+        return tourney_running()
 
     def cache_report() -> dict:
         index_file, build = forge_current()
@@ -1084,6 +1087,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         if not job:
             raise HTTPException(404, "找不到這個工作")
         return asdict(job)
+
+    # 店家賽分頁（tourneyapi.py）。trash／recycle_problem 用的時候才查：測試會換掉這兩個
+    tourney_running = tourneyapi.register(app, root=root, env=env, db=db, covers=covers, deck_path=deck_path,
+                                          trash=lambda p: trash(p), recycle_problem=lambda p: recycle_problem(p),
+                                          stamp=_stamp)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
