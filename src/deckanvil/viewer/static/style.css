@@ -156,6 +156,11 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .rc:hover { border-color: var(--accent); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1); }
 .rc:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rc.last { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+/* 剛匯入的結果閃一下 */
+.rc.fresh { animation: rc-fresh 4s ease-out; }
+@keyframes rc-fresh { 0%, 50% { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); } }
+/* 把 zip 拖到結果列表上 */
+.run-gallery.dropping { outline: 2px dashed var(--accent); outline-offset: -8px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .rc-cover { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; aspect-ratio: 2.4 / 1; background: var(--border); }
 .rc-art { position: relative; overflow: hidden; display: flex; flex-direction: column; padding: 6px 8px 9px; min-width: 0; }
 .rc-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }

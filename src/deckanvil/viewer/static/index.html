@@ -40,16 +40,19 @@
         </div>
         <span id="rg-count" class="muted small"></span>
         <div class="rg-pop rg-more">
-          <button id="rg-more" type="button" class="rg-icon" aria-haspopup="menu" aria-expanded="false" aria-controls="rg-more-menu" aria-label="更多動作：下載、刪除" title="下載、刪除">
+          <button id="rg-more" type="button" class="rg-icon" aria-haspopup="menu" aria-expanded="false" aria-controls="rg-more-menu" aria-label="更多動作：匯出、匯入、刪除" title="匯出、匯入、刪除">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>
           </button>
           <div id="rg-more-menu" class="rg-menu" role="menu" aria-label="更多動作" hidden>
-            <button type="button" role="menuitem" data-mode="download">下載…<span class="muted small">打包成 zip</span></button>
+            <button type="button" role="menuitem" data-mode="export">匯出…<span class="muted small">打包成 zip</span></button>
+            <button id="rg-import" type="button" role="menuitem">匯入…<span class="muted small">別人匯出的 zip</span></button>
             <button type="button" role="menuitem" data-mode="delete" class="danger-item">刪除…<span class="muted small">移到資源回收筒</span></button>
           </div>
+          <!-- 匯入：可以一次選好幾個 zip，也可以直接拖到結果列表上 -->
+          <input id="rg-import-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" multiple hidden>
         </div>
       </div>
-      <!-- 選取模式：⋯ 選單選了下載或刪除之後出現，點卡片勾選要處理的結果 -->
+      <!-- 選取模式：⋯ 選單選了匯出或刪除之後出現，點卡片勾選要處理的結果 -->
       <div id="rg-select" class="rg-select" hidden>
         <span id="rg-sel-text"></span>
         <button id="rg-sel-all" type="button" class="link"></button>

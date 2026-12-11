@@ -17,10 +17,11 @@ import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
@@ -34,6 +35,7 @@ from ..fileio import write_atomic
 from .. import report as ai_report
 from ..pilot import settings as pilot_settings
 from . import caches, recorder
+from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, describe_cover
 from .runs import list_runs, load_replay, valid_run_id
 from .runs import _safe as safe_run_dir
@@ -49,6 +51,9 @@ IMAGE_VERSIONS = {"normal", "art_crop"}  # normal：完整卡圖（含畫家與�
 CARD_LANGS = ("zht",)  # 卡片語言：英文以外有官方印刷可以查的語言（Scryfall 語言代碼）
 GLOSSARY_DEFAULT = Path(__file__).parent / "static" / "glossary-zht.txt"  # 預設詞彙表（隨程式更新）
 DFC_LAYOUTS = {"transform", "modal_dfc", "reversible_card", "double_faced_token"}  # 兩面各有一張卡圖
+IMPORT_MAX_BYTES = 1 << 30  # 匯入的 zip 最大 1 GiB
+# 匯入只收這幾種 Content-Type：都不是瀏覽器跨站表單能送的，別的網站不能偷偷把東西塞進 results/
+ZIP_TYPES = {"application/zip", "application/x-zip-compressed", "application/octet-stream"}
 
 
 class CardImages:
@@ -608,16 +613,16 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 return "正在產生 AI 分析報告"
         return None
 
-    @app.post("/api/runs/download")
-    def download_runs(body: RunIds) -> Response:
-        """把選到的結果資料夾打包成一個 zip；解壓後放回別台電腦的 results/ 就能看。
+    @app.post("/api/runs/export")
+    def export_runs(body: RunIds) -> Response:
+        """把選到的結果資料夾打包成一個 zip；別台電腦在回放頁匯入（或解壓放進 results/）就能看。
         用 POST 送 id 清單：結果很多時放在網址裡會太長。"""
         dirs, gone = run_dirs(body.ids)
         if not dirs:
             raise HTTPException(404, "選的結果都已經不在了")
         busy = [d.name for d in dirs if recording(d.name)]
         if busy:
-            raise HTTPException(409, f"{'、'.join(busy)} 還在錄製中，等它結束再下載")
+            raise HTTPException(409, f"{'、'.join(busy)} 還在錄製中，等它結束再匯出")
         # 寫到暫存檔再送出：選很多批時整包放在記憶體裡會很大；送完就刪
         fd, tmp = tempfile.mkstemp(prefix="deckanvil-", suffix=".zip")
         os.close(fd)
@@ -634,6 +639,29 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return FileResponse(tmp, media_type="application/zip", background=BackgroundTask(os.unlink, tmp),
                             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}",
                                      "X-Missing-Runs": str(len(gone))})
+
+    @app.post("/api/runs/import")
+    async def import_runs(request: Request, name: str = "") -> dict:
+        """匯入別人匯出的 zip（請求內容就是 zip 檔本身）。name 是 zip 的檔名，
+        zip 沒有外層資料夾時拿來當結果名稱。回傳匯入了哪些、哪些跳過和原因。"""
+        ctype = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if ctype not in ZIP_TYPES:
+            raise HTTPException(415, "要上傳 zip 檔")
+        fd, tmp = tempfile.mkstemp(prefix="deckanvil-import-", suffix=".zip")
+        try:
+            size = 0
+            with os.fdopen(fd, "wb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > IMPORT_MAX_BYTES:
+                        raise HTTPException(413, f"zip 超過 {IMPORT_MAX_BYTES >> 30} GB")
+                    f.write(chunk)
+            try:
+                return await run_in_threadpool(import_zip, Path(tmp), results, name)
+            except ImportProblem as e:
+                raise HTTPException(400, str(e)) from None
+        finally:
+            os.unlink(tmp)
 
     @app.post("/api/runs/delete")
     def delete_runs(body: RunIds) -> dict:

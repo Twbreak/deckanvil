@@ -545,11 +545,11 @@ document.addEventListener("click", (e) => {
 });
 renderSortMenu();
 
-// 選取模式：⋯ 選單選了下載或刪除之後，點卡片改成勾選（不會打開回放）。
-// 下載和刪除都是整個結果資料夾，所以單位是「批」：forge-sim 一批有好幾組對戰時，勾一張會連同這批的其他卡一起勾
+// 選取模式：⋯ 選單選了匯出或刪除之後，點卡片改成勾選（不會打開回放）。
+// 匯出和刪除都是整個結果資料夾，所以單位是「批」：forge-sim 一批有好幾組對戰時，勾一張會連同這批的其他卡一起勾
 const rgSel = { mode: null, ids: new Set(), anchor: null };
 const RG_MODES = {
-  download: { hint: "點卡片選擇要下載的結果", go: (n) => `下載 ${n} 批`, cls: "primary", run: downloadSelected },
+  export: { hint: "點卡片選擇要匯出的結果", go: (n) => `匯出 ${n} 批`, cls: "primary", run: exportSelected },
   delete: { hint: "點卡片選擇要刪除的結果", go: (n) => `刪除 ${n} 批`, cls: "danger solid", run: confirmDelete },
 };
 
@@ -637,22 +637,23 @@ document.addEventListener("keydown", (e) => {
 });
 
 let rgNoticeTimer = null;
-function rgNotice(text, warn = false) {
+// ms：幾毫秒後自動收起；0 表示一直顯示（例如「匯入中…」）
+function rgNotice(text, warn = false, ms = warn ? 15000 : 6000) {
   const n = $("#rg-notice");
   n.textContent = text;
   n.classList.toggle("warn", warn);
   n.hidden = false;
   clearTimeout(rgNoticeTimer);
-  rgNoticeTimer = setTimeout(() => (n.hidden = true), warn ? 15000 : 6000);
+  if (ms) rgNoticeTimer = setTimeout(() => (n.hidden = true), ms);
 }
 
-async function downloadSelected() {
+async function exportSelected() {
   const ids = [...rgSel.ids];
   const go = $("#rg-sel-go");
   go.disabled = true;
   go.textContent = "打包中…";
   try {
-    const res = await fetch("/api/runs/download", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) });
+    const res = await fetch("/api/runs/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
       throw new Error(typeof d.detail === "string" ? d.detail : `${res.status} ${res.statusText}`);
@@ -668,13 +669,82 @@ async function downloadSelected() {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     const missing = Number(res.headers.get("X-Missing-Runs") || 0); // 選的結果有幾批已經不在（例如別的分頁刪掉了）
     endSelect();
-    rgNotice(`已下載 ${ids.length - missing} 批：${name}` + (missing ? `（有 ${missing} 批已經不在了，沒有打包）` : ""), missing > 0);
+    rgNotice(`已匯出 ${ids.length - missing} 批：${name}` + (missing ? `（有 ${missing} 批已經不在了，沒有打包）` : ""), missing > 0);
     if (missing) loadRuns();
   } catch (e) {
-    rgNotice("下載失敗：" + e.message, true);
+    rgNotice("匯出失敗：" + e.message, true);
     syncSelection();
     loadRuns(); // 清單可能已經過時（例如別的分頁刪掉了）
   }
+}
+
+// 匯入：別人在回放頁匯出的 zip，解開放進 results/。可以一次選好幾個，也可以直接拖到結果列表上
+$("#rg-import").addEventListener("click", () => {
+  closeMenus();
+  $("#rg-import-file").click();
+});
+$("#rg-import-file").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = ""; // 同一個檔案再選一次也要觸發 change
+  importZips(files);
+});
+
+const gallery = $("#run-gallery");
+const draggingFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+gallery.addEventListener("dragover", (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault(); // 不然瀏覽器會直接打開（下載）拖進來的檔案
+  e.dataTransfer.dropEffect = "copy";
+  gallery.classList.add("dropping");
+});
+gallery.addEventListener("dragleave", (e) => {
+  if (!gallery.contains(e.relatedTarget)) gallery.classList.remove("dropping");
+});
+gallery.addEventListener("drop", (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  gallery.classList.remove("dropping");
+  const zips = [...e.dataTransfer.files].filter((f) => /\.zip$/i.test(f.name));
+  if (!zips.length) return rgNotice("只能匯入 zip 檔（別台電腦在回放頁用「匯出」打包的）", true);
+  importZips(zips);
+});
+
+let importing = false;
+async function importZips(files) {
+  if (importing || !files.length) return;
+  importing = true;
+  const imported = [];
+  const problems = [];
+  try {
+    for (const [i, f] of files.entries()) {
+      rgNotice(`匯入中…${files.length > 1 ? `（${i + 1}／${files.length}）` : ""}${f.name}`, false, 0);
+      try {
+        const res = await fetch(`/api/runs/import?name=${encodeURIComponent(f.name)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/zip" },
+          body: f,
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(typeof d.detail === "string" ? d.detail : `${res.status} ${res.statusText}`);
+        imported.push(...d.imported);
+        problems.push(...d.skipped.map((s) => `${s.id}：${s.reason}`));
+      } catch (e) {
+        problems.push(`${f.name}：${e.message}`);
+      }
+    }
+  } finally {
+    importing = false;
+  }
+  if (imported.length) await loadRuns();
+  // 匯入的結果保留原本的時間，可能排在很下面：捲過去並閃一下
+  const visible = new Set(visibleRunIds());
+  const cards = imported.flatMap((id) => [...document.querySelectorAll(`#rg-list .rc[data-run="${CSS.escape(id)}"]`)]);
+  cards.forEach((c) => c.classList.add("fresh"));
+  cards[0]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  const hidden = imported.filter((id) => !visible.has(id)).length;
+  let text = imported.length ? `已匯入 ${imported.length} 批` + (hidden ? `（${hidden} 批不在目前顯示的結果裡）` : "") : "沒有匯入任何結果";
+  if (problems.length) text += `。${problems.length} 個沒有匯入：${problems.join("；")}`;
+  rgNotice(text, problems.length > 0);
 }
 
 function confirmDelete() {
@@ -876,6 +946,7 @@ function renderGallery(scrollToLast = false) {
         { class: "rg-empty" },
         el("p", { text: "results/ 裡還沒有對局結果。" }),
         el("button", { type: "button", class: "primary", text: "到「對打」頁跑幾局", onclick: () => showTab("battle") }),
+        el("button", { type: "button", class: "link", text: "或匯入別人匯出的結果（zip）", onclick: () => $("#rg-import-file").click() }),
       ),
     );
     return;

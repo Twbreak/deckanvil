@@ -284,8 +284,8 @@ def test_job_list_and_ollama_host_must_be_http(client: TestClient):
 REC, LOG_RUN = "replay-20261210-120000", "forge-20261210-110000"
 
 
-def test_download_runs_zips_result_folders(client: TestClient, project: Path):
-    r = client.post("/api/runs/download", json={"ids": [REC]})
+def test_export_runs_zips_result_folders(client: TestClient, project: Path):
+    r = client.post("/api/runs/export", json={"ids": [REC]})
     assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
     assert f"filename*=UTF-8''{REC}.zip" in r.headers["content-disposition"]
     folder = project / "results" / REC
@@ -293,14 +293,14 @@ def test_download_runs_zips_result_folders(client: TestClient, project: Path):
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
     assert sorted(names) == expected and f"{REC}/games/game-000.json.gz" in names
     # 好幾批：每批一個資料夾，重複送的只打包一次
-    r = client.post("/api/runs/download", json={"ids": [REC, LOG_RUN, REC]})
+    r = client.post("/api/runs/export", json={"ids": [REC, LOG_RUN, REC]})
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
     assert {n.split("/")[0] for n in names} == {REC, LOG_RUN} and len(names) == len(set(names))
     assert urllib.parse.unquote(r.headers["content-disposition"]).endswith("-2批.zip")
     # 只能打包 results/ 底下的結果資料夾
     for bad in (["../decks"], [".."], ["nope"], ["results"]):
-        assert client.post("/api/runs/download", json={"ids": bad}).status_code == 404
-    assert client.post("/api/runs/download", json={"ids": []}).status_code == 422
+        assert client.post("/api/runs/export", json={"ids": bad}).status_code == 404
+    assert client.post("/api/runs/export", json={"ids": []}).status_code == 422
 
 
 def test_delete_runs_moves_folders_to_trash(client: TestClient, project: Path, monkeypatch):
@@ -356,19 +356,19 @@ def test_delete_skips_run_still_recording(client: TestClient, project: Path, mon
         r = client.post("/api/runs/delete", json={"ids": [busy.name]}).json()
         assert r == {"deleted": [], "skipped": [{"id": busy.name, "reason": "還在錄製中"}]}
         assert busy.is_dir()
-        r = client.post("/api/runs/download", json={"ids": [busy.name]})  # 錄到一半的也不能打包
+        r = client.post("/api/runs/export", json={"ids": [busy.name]})  # 錄到一半的也不能打包
         assert r.status_code == 409 and "錄製中" in r.json()["detail"]
     finally:
         release.set()
 
 
 
-def test_download_skips_missing_runs_and_junctions(client: TestClient, project: Path, tmp_path_factory):
+def test_export_skips_missing_runs_and_junctions(client: TestClient, project: Path, tmp_path_factory):
     # 選的結果有一批已經不在：其他照樣打包，標頭告訴網頁少了幾批
-    r = client.post("/api/runs/download", json={"ids": [REC, "replay-gone"]})
+    r = client.post("/api/runs/export", json={"ids": [REC, "replay-gone"]})
     assert r.status_code == 200 and r.headers["x-missing-runs"] == "1"
     assert {n.split("/")[0] for n in zipfile.ZipFile(io.BytesIO(r.content)).namelist()} == {REC}
-    assert client.post("/api/runs/download", json={"ids": ["replay-gone"]}).status_code == 404
+    assert client.post("/api/runs/export", json={"ids": ["replay-gone"]}).status_code == 404
     # 結果資料夾裡的 junction（或符號連結）不跟進，不會把外面的檔案打包出去
     import os
     if os.name == "nt":
@@ -376,7 +376,7 @@ def test_download_skips_missing_runs_and_junctions(client: TestClient, project: 
         secret = tmp_path_factory.mktemp("outside")
         (secret / "secret.txt").write_text("不該被打包", encoding="utf-8")
         _winapi.CreateJunction(str(secret), str(project / "results" / REC / "linked"))
-        names = zipfile.ZipFile(io.BytesIO(client.post("/api/runs/download", json={"ids": [REC]}).content)).namelist()
+        names = zipfile.ZipFile(io.BytesIO(client.post("/api/runs/export", json={"ids": [REC]}).content)).namelist()
         assert names and not any("secret" in n or "linked" in n for n in names)
 
 
@@ -392,3 +392,102 @@ def test_delete_refuses_when_recycle_bin_would_delete_permanently(client: TestCl
     assert (project / "results" / REC).is_dir()
     # 真的檢查一次專案所在的磁碟：不能出錯（一般的本機硬碟應該沒問題）
     assert real_check(project) is None
+
+
+def _zip(files: dict[str, bytes | str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def _import(client: TestClient, data: bytes, name: str = "x.zip", ctype: str = "application/zip"):
+    return client.post("/api/runs/import", params={"name": name}, content=data, headers={"Content-Type": ctype})
+
+
+def test_import_round_trip_from_export(client: TestClient, project: Path):
+    # 匯出的 zip 拿到別台電腦匯入：結果資料夾原樣放回 results/，回放、勝負都跟原本一樣
+    before = client.get("/api/runs").json()
+    exported = client.post("/api/runs/export", json={"ids": [REC, LOG_RUN]}).content
+    old_mtime = (project / "results" / REC / "run.json").stat().st_mtime
+    for run in (REC, LOG_RUN):
+        shutil.rmtree(project / "results" / run)
+    assert client.get("/api/runs").json() == []
+
+    r = _import(client, exported, "deckanvil-results.zip", "application/x-zip-compressed")
+    assert r.status_code == 200
+    assert r.json() == {"imported": sorted([REC, LOG_RUN]), "skipped": [], "ignored": 0}
+    assert client.get("/api/runs").json() == before
+    assert client.get(f"/api/replay/{REC}/game-000").json()["result"]["winner"] == 0
+    assert abs((project / "results" / REC / "run.json").stat().st_mtime - old_mtime) <= 2  # 保留原本的時間
+    assert not [p for p in (project / "results").iterdir() if p.name.startswith(".import-")]  # 暫存資料夾清掉了
+
+    # 再匯入一次：同名的結果不覆蓋
+    (project / "results" / REC / "note.txt").write_text("自己加的", encoding="utf-8")
+    r = _import(client, exported).json()
+    assert r["imported"] == [] and {s["id"] for s in r["skipped"]} == {REC, LOG_RUN}
+    assert all("同名" in s["reason"] for s in r["skipped"])
+    assert (project / "results" / REC / "note.txt").read_text(encoding="utf-8") == "自己加的"
+
+
+def test_import_accepts_wrapped_and_bare_zips(client: TestClient, project: Path):
+    game = gzip.compress(json.dumps(_replay(1)).encode())
+    # 整個 results/ 一起壓、macOS 壓縮時附帶的檔案：照樣找得到結果，多的檔案不碰
+    data = _zip({"results/replay-20261201-000000/games/game-000.json.gz": game,
+                 "results/replay-20261201-000000/.DS_Store": "x",
+                 "__MACOSX/results/replay-20261201-000000/games/._game-000.json.gz": "x",
+                 "results/readme.txt": "說明"})
+    r = _import(client, data).json()
+    assert r == {"imported": ["replay-20261201-000000"], "skipped": [], "ignored": 1}
+    got = sorted(p.relative_to(project / "results").as_posix() for p in (project / "results").rglob("*") if p.is_file())
+    assert "replay-20261201-000000/games/game-000.json.gz" in got
+    assert not any("DS_Store" in g or "MACOSX" in g or "readme" in g for g in got)
+    # 直接壓結果資料夾的內容（沒有外層資料夾）：用 zip 的檔名當結果名稱，瀏覽器加的「 (1)」去掉
+    data = _zip({"games/game-000.json.gz": game, "run.json": "{}"})
+    r = _import(client, data, "replay-20261202-000000 (1).zip").json()
+    assert r["imported"] == ["replay-20261202-000000"]
+    ids = [x["id"] for x in client.get("/api/runs").json()]
+    assert "replay-20261202-000000" in ids and "replay-20261201-000000" in ids
+
+
+def test_import_rejects_unsafe_and_invalid_zips(client: TestClient, project: Path, monkeypatch):
+    from deckanvil.viewer import runimport
+
+    game = gzip.compress(json.dumps(_replay()).encode())
+    outside = [p.relative_to(project).as_posix() for p in project.rglob("*")]
+    data = _zip({
+        "../evil/games/game-000.json.gz": game,  # 結果資料夾名稱跑出去
+        "replay-a/games/game-000.json.gz": game, "replay-a/../../evil.txt": "x",  # 裡面的檔案跑出去
+        "replay-b/games/game-000.json.gz": game, "replay-b/NUL.txt": "x",  # Windows 裝置名稱
+        "replay-c/games/game-000.json.gz": game, "replay-c/a:b": "x",  # 檔案串流
+        "CON/games/game-000.json.gz": game,
+        "replay-ok/games/game-000.json.gz": game,
+    })
+    r = _import(client, data).json()
+    assert r["imported"] == ["replay-ok"]
+    assert {s["id"] for s in r["skipped"]} == {"../evil", "replay-a", "replay-b", "replay-c", "CON"}
+    added = sorted(set(p.relative_to(project).as_posix() for p in project.rglob("*")) - set(outside))
+    assert added == ["results/replay-ok", "results/replay-ok/games", "results/replay-ok/games/game-000.json.gz"]
+    assert not (project / "evil.txt").exists() and not (project / "evil").exists()
+    assert not any((project / "results" / n).exists() for n in ("replay-a", "replay-b", "replay-c", "CON"))
+
+    assert _import(client, b"not a zip").status_code == 400
+    assert _import(client, _zip({"readme.txt": "沒有結果"})).status_code == 400
+    assert _import(client, data, ctype="text/plain").status_code == 415  # 別的網站用表單送不出 zip 的 Content-Type
+    assert client.post("/api/runs/import", json={"ids": [REC]}).status_code == 415
+    monkeypatch.setattr(runimport, "MAX_UNPACKED", 10)  # 解開後太大（zip 炸彈）
+    r = _import(client, _zip({"replay-big/games/game-000.json.gz": game}))
+    assert r.status_code == 400 and "GB" in r.json()["detail"] and not (project / "results" / "replay-big").exists()
+
+
+def test_import_corrupted_entry_leaves_nothing_behind(client: TestClient, project: Path):
+    # zip 裡的檔案解到一半發現壞掉（CRC 不對）：這批跳過，不留下殘缺的結果和暫存資料夾
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("replay-bad/games/game-000.json.gz", gzip.compress(json.dumps(_replay()).encode()))
+        z.writestr("replay-bad/run.json", "MARKER-0123456789")
+    data = buf.getvalue().replace(b"MARKER-0123456789", b"MARKER-9876543210")
+    r = _import(client, data).json()
+    assert r["imported"] == [] and r["skipped"][0]["id"] == "replay-bad" and "讀不出來" in r["skipped"][0]["reason"]
+    assert sorted(p.name for p in (project / "results").iterdir()) == sorted([REC, LOG_RUN])
