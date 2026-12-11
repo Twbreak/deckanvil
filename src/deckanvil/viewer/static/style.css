@@ -411,6 +411,10 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .dp-head input[type="search"] { flex: 1; max-width: 280px; margin-left: auto; }
 .dp-group h3 { font-size: 14px; margin: 12px 0 8px; }
 .dp-group:first-child h3 { margin-top: 4px; }
+.dp-batch { position: sticky; bottom: -16px; display: flex; align-items: center; gap: 12px; margin: 8px -18px -16px; padding: 10px 18px; border-top: 1px solid var(--border); background: var(--surface); }
+.dp-batch #dp-add { margin-left: auto; }
+.dk.picked { position: relative; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.dk.picked::after { content: "✓"; position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4); }
 .log-tools { display: flex; align-items: center; gap: 10px; padding: 4px 10px; margin-top: 8px; }
 .side .log-tools { margin-top: 0; border-bottom: 1px solid var(--border); }
 .log-tools .small-btn { margin-left: auto; }

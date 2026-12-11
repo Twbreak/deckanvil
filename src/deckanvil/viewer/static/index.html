@@ -210,13 +210,7 @@
     <div id="tn-home" class="tn-home">
       <div class="panel tn-setup">
         <h2>模擬店家賽</h2>
-        <p class="muted small">先挑這次店家可能出現的牌組（牌組池），再設定有幾個人來、每個人用哪一副牌、用哪一種 Forge 人格；第一個人是你。瑞士輪三戰兩勝（勝 3 分、平 1 分，同分比 OMW%、GW%、OGW%），前幾名進單淘汰的決賽圈；輪數和決賽圈人數依人數照 MTR 建議帶入，也可以自己改。每場比賽都錄下完整回放，可以連打好幾屆看名次分布。</p>
-        <h3 class="tn-sub">牌組池</h3>
-        <table class="tn-entries">
-          <thead><tr><th>牌組</th><th class="num">幾個人用</th><th></th></tr></thead>
-          <tbody id="tn-pool"></tbody>
-        </table>
-        <button type="button" id="tn-add" aria-haspopup="dialog">＋ 加入牌組</button>
+        <p class="muted small">設定有幾個人來、每個人用哪一副牌、用哪一種 Forge 人格，第一個人是你；牌組從下面的「牌組池」選，牌組池放這次店家可能出現的牌組，可以一次勾好幾副加入。瑞士輪三戰兩勝（勝 3 分、平 1 分，同分比 OMW%、GW%、OGW%），前幾名進單淘汰的決賽圈；輪數和決賽圈人數依人數照 MTR 建議帶入，也可以自己改。每場比賽都錄下完整回放，可以連打好幾屆看名次分布。</p>
         <h3 class="tn-sub">參賽者</h3>
         <div class="tn-lineup-tools">
           <label class="field inline">人數 <input id="tn-count" type="number" min="1" max="64"></label>
@@ -229,6 +223,12 @@
             <tbody id="tn-lineup"></tbody>
           </table>
         </div>
+        <h3 class="tn-sub">牌組池</h3>
+        <table class="tn-entries">
+          <thead><tr><th>牌組</th><th class="num">幾個人用</th><th></th></tr></thead>
+          <tbody id="tn-pool"></tbody>
+        </table>
+        <button type="button" id="tn-add" aria-haspopup="dialog">＋ 加入牌組</button>
         <div class="bt-options tn-options">
           <label class="field inline">瑞士輪 <input id="tn-rounds" type="number" min="0" max="15"> 輪</label>
           <label class="field inline">決賽圈 <select id="tn-cut"></select></label>
@@ -569,6 +569,11 @@ Sideboard
   </div>
   <div id="dp-list" class="dp-list"></div>
   <p class="muted small">清單裡沒有？<button type="button" id="dp-to-decks" class="link">到牌組頁新增牌組</button></p>
+  <div id="dp-batch" class="dp-batch" hidden>
+    <button type="button" id="dp-all" class="link small">全選目前顯示的</button>
+    <span id="dp-count" class="muted small"></span>
+    <button type="button" id="dp-add" class="primary" disabled>加入</button>
+  </div>
 </dialog>
 
 <script>
