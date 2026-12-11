@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -23,6 +25,7 @@ from pathlib import Path
 
 from .cards import forge_name
 from .deck import Deck, ascii_hash, parse_deck, to_dck_text
+from .fileio import write_atomic
 from .scryfall import CardDB, norm
 from .stats import wilson
 
@@ -126,31 +129,89 @@ def _parse_card_script(text: str) -> tuple[str | None, list[str]]:
     return name, sorted(flags)
 
 
+def _stat_parts(path: Path) -> list[object]:
+    st = path.stat()
+    return [path.name, st.st_size, int(st.st_mtime)]
+
+
+def forge_fingerprint(env: ForgeEnv) -> str:
+    """這份 Forge 安裝的指紋：jar 和卡片腳本 zip 的檔名、大小、修改時間。
+
+    每日快照的 jar 每一版都叫 forge-gui-desktop-<下一版>-SNAPSHOT-jar-with-dependencies.jar，
+    只看檔名分不出新舊；換了快照卻沿用舊的卡牌索引，新牌會一直被當成「Forge 沒有」。
+    解壓縮會保留壓縮檔裡的修改時間，所以同一版重新安裝指紋不變，資料夾改名也不變。"""
+    parts = _stat_parts(env.jar)
+    for zp in sorted((env.forge_dir / "res" / "cardsfolder").glob("*.zip")):
+        parts += _stat_parts(zp)
+    return hashlib.sha1("|".join(map(str, parts)).encode("utf-8")).hexdigest()[:10]
+
+
+def index_cache_path(env: ForgeEnv, cache_dir: Path = Path("data/cache")) -> Path:
+    """這份 Forge 的卡牌索引快取檔（設定頁「快取」用 forge_cards_*.json 找所有版本）。"""
+    return cache_dir / f"forge_cards_{env.jar.stem}-{forge_fingerprint(env)}.json"
+
+
+def custom_cards_dir(env: ForgeEnv) -> Path:
+    """自己寫的卡片腳本：Forge 會讀 <使用者資料>/custom/cards/，放在 forge-user/ 裡，升級 Forge 不會被刪掉。"""
+    return env.user_dir / "custom" / "cards"
+
+
+def custom_card_index(env: ForgeEnv) -> dict[str, list[str]]:
+    """custom/cards/ 裡的卡片腳本（通常只有幾張，每次都重讀，改了馬上生效）。"""
+    index: dict[str, list[str]] = {}
+    folder = custom_cards_dir(env)
+    for p in sorted(folder.rglob("*.txt")) if folder.is_dir() else []:
+        try:
+            name, flags = _parse_card_script(p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if name:
+            index[norm(name)] = flags
+    return index
+
+
+_base_index: dict[str, dict[str, list[str]]] = {}  # 快取檔路徑 → 索引：同一個行程不用每次重讀 800 KB 的 JSON
+_base_index_lock = threading.Lock()
+
+
+def builtin_card_index(env: ForgeEnv, cache_dir: Path = Path("data/cache")) -> dict[str, list[str]]:
+    """只有 Forge 內建的卡片腳本（不含 custom/cards/）。回傳的是記憶體裡共用的那份，不要改它。"""
+    cache = index_cache_path(env, cache_dir)
+    key = os.path.normcase(str(cache.resolve()))
+    with _base_index_lock:
+        if key in _base_index:
+            return _base_index[key]
+        if cache.exists():
+            index = json.loads(cache.read_text(encoding="utf-8"))
+        else:
+            print("建立 Forge 卡牌索引（換 Forge 版本後第一次需要）…", flush=True)
+            index = {}
+            folder = env.forge_dir / "res" / "cardsfolder"
+            scripts: list[str] = []
+            for zp in folder.glob("*.zip"):
+                with zipfile.ZipFile(zp) as z:
+                    scripts += [z.read(i).decode("utf-8", "replace") for i in z.infolist()
+                                if i.filename.endswith(".txt")]
+            scripts += [p.read_text(encoding="utf-8", errors="replace") for p in folder.rglob("*.txt")]
+            for text in scripts:
+                name, flags = _parse_card_script(text)
+                if name:
+                    index[norm(name)] = flags
+            if not index:
+                raise FileNotFoundError(f"{folder} 裡沒有卡片腳本，Forge 可能沒有解壓縮完整")
+            write_atomic(cache, json.dumps(index, ensure_ascii=False))
+        _base_index[key] = index
+        return index
+
+
 def forge_card_index(env: ForgeEnv, cache_dir: Path = Path("data/cache")) -> dict[str, list[str]]:
     """Forge 卡牌資料庫：卡名（小寫）-> AI:RemoveDeck 標記（All＝AI 不會用、Random＝不適合隨機牌組）。
 
-    讀 res/cardsfolder 裡的卡片腳本，依 Forge 版本快取，第一次約需數秒。
+    Forge 內建的卡片腳本（res/cardsfolder）依 Forge 版本快取，第一次約需數秒；
+    再加上 forge-user/custom/cards/ 裡自己寫的腳本（同名時以 Forge 內建的為準）。
+    回傳新的 dict，呼叫端可以自己改。
     """
-    cache = cache_dir / f"forge_cards_{env.jar.stem}.json"
-    if cache.exists():
-        return json.loads(cache.read_text(encoding="utf-8"))
-    print("建立 Forge 卡牌索引（只有第一次需要）…", flush=True)
-    index: dict[str, list[str]] = {}
-    folder = env.forge_dir / "res" / "cardsfolder"
-    scripts: list[str] = []
-    for zp in folder.glob("*.zip"):
-        with zipfile.ZipFile(zp) as z:
-            scripts += [z.read(i).decode("utf-8", "replace") for i in z.infolist() if i.filename.endswith(".txt")]
-    scripts += [p.read_text(encoding="utf-8", errors="replace") for p in folder.rglob("*.txt")]
-    for text in scripts:
-        name, flags = _parse_card_script(text)
-        if name:
-            index[norm(name)] = flags
-    if not index:
-        raise FileNotFoundError(f"{folder} 裡沒有卡片腳本，Forge 可能沒有解壓縮完整")
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
-    return index
+    return {**custom_card_index(env), **builtin_card_index(env, cache_dir)}
 
 
 def check_deck(names: list[str], index: dict[str, list[str]]) -> tuple[list[str], list[str]]:

@@ -211,6 +211,40 @@ def cmd_forge_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_forge_update(args: argparse.Namespace) -> int:
+    from . import forgeupdate
+
+    env = _env(args)
+    try:
+        if args.rollback:
+            before, after = forgeupdate.rollback(env.forge_dir)
+            print(f"已換回：Forge {forgeupdate.describe(after)}（剛剛的 {forgeupdate.describe(before)} "
+                  f"留在 {forgeupdate.backup_dir(env.forge_dir)}，再執行一次 --rollback 會換回來）")
+            return 0
+        forgeupdate.update(env, channel="snapshot" if args.dev else "release", force=args.force,
+                           check_only=args.check, test=not args.no_test, keep_download=args.keep_download)
+    except RuntimeError as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_forge_check(args: argparse.Namespace) -> int:
+    from .forgecheck import BLAME, advice, run_checks
+
+    report = run_checks(_env(args), games=not args.quick)
+    print()
+    if report.ok:
+        print("全部通過：這份 Forge 跟 DeckAnvil 搭得起來" + (f"。報告：{report.path}" if report.path else ""))
+        return 0
+    print("有問題，該找誰修：", file=sys.stderr)
+    for blame in dict.fromkeys(s.blame or "deckanvil" for s in report.failed):
+        print(f"- {BLAME[blame]}：{advice(blame, report.channel)}", file=sys.stderr)
+    if report.path:
+        print(f"報告（報修時附上這份）：{report.path}", file=sys.stderr)
+    return 1
+
+
 def _legacy_gauntlet_notice() -> None:
     """以前對手牌組放在 gauntlet/，現在合併進 decks/。git pull 只會搬有進版控的檔案，自己放的不會，要提醒。"""
     old = Path("gauntlet")
@@ -407,6 +441,23 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("forge-setup", help="設定 Forge，把使用者資料放在專案內")
     forge_args(s)
     s.set_defaults(func=cmd_forge_setup)
+
+    u = sub.add_parser("forge-update", help="安裝或升級 Forge：預設最新正式版，--dev（開發人員模式）改裝每日快照")
+    u.add_argument("--dev", "--snapshot", dest="dev", action="store_true",
+                   help="開發人員模式：改裝每日快照。新系列的牌最早出現在這裡，但比較不穩定")
+    u.add_argument("--check", action="store_true", help="只查有沒有新版，不下載")
+    u.add_argument("--force", action="store_true", help="已經是最新版也重新安裝；從每日快照換回正式版也要加這個")
+    u.add_argument("--rollback", action="store_true", help="換回上一版（<Forge 資料夾>.previous），再執行一次就換回來")
+    u.add_argument("--no-test", action="store_true",
+                   help="換上去之前不試打（還是會檢查卡牌索引、編譯錄製器和 LLM 駕駛）")
+    u.add_argument("--keep-download", action="store_true", help="裝好後保留下載的壓縮檔（data/cache/forge-download/）")
+    forge_args(u)
+    u.set_defaults(func=cmd_forge_update)
+
+    k = sub.add_parser("forge-check", help="檢查目前的 Forge 跟 DeckAnvil 搭不搭得起來，寫一份報修用的報告")
+    k.add_argument("--quick", action="store_true", help="不試打，只檢查安裝、卡牌索引和編譯（幾秒就好）")
+    forge_args(k)
+    k.set_defaults(func=cmd_forge_check)
 
     f = sub.add_parser("forge-sim", help="用 Forge AI 批次對打，統計勝率")
     f.add_argument("decks", nargs="+", type=Path, help="要測的牌組（檔案或資料夾）")

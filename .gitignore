@@ -13,7 +13,11 @@ wheels/
 data/cache/
 results/
 forge/
+# deckanvil forge-update 的暫存、備份資料夾（forge.staging/、forge.previous/…）
+forge.*/
 forge-user/
+# deckanvil forge-check 的報告
+data/forge-check/
 # LLM 駕駛設定（DeckAnvil viewer 的「設定 → LLM 駕駛」，本機用）
 data/pilot-settings.json
 data/report-settings.json

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from deckanvil.forge import ForgeEnv
+from deckanvil.forge import ForgeEnv, index_cache_path
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer import recorder
 from deckanvil.viewer.server import create_app
@@ -86,12 +86,15 @@ def test_clear_old_forge_versions_keeps_current(root: Path):
     cache = root / "data" / "cache"
     env = ForgeEnv(root / "forge", root / "forge-user")
     current_build = _write(cache / "forge-events" / recorder.recorder_key(env) / "ReplayRecorder.class").parent
+    current_index = _write(index_cache_path(env, cache))
+    assert current_index.name.startswith(f"forge_cards_{Path(JAR).stem}-")  # 檔名多了指紋
     before = client.get("/api/cache").json()["items"]
-    assert before["forge-index"]["current"] == f"forge_cards_{Path(JAR).stem}.json" and before["forge-index"]["old"] == 1
+    # 舊格式（只有 jar 檔名、沒有指紋）的索引也算舊版本：每日快照同名，分不出是哪一版
+    assert before["forge-index"]["current"] == current_index.name and before["forge-index"]["old"] == 2
     assert before["recorder"]["current"] == current_build.name and before["recorder"]["old"] == 1
 
     r = client.delete("/api/cache/forge-index", params={"scope": "old"}).json()
-    assert r["removed"] == 1 and [p.name for p in cache.glob("forge_cards_*.json")] == [f"forge_cards_{Path(JAR).stem}.json"]
+    assert r["removed"] == 2 and [p.name for p in cache.glob("forge_cards_*.json")] == [current_index.name]
     r = client.delete("/api/cache/recorder", params={"scope": "old"}).json()
     assert r["removed"] == 1 and [p.name for p in (cache / "forge-events").iterdir()] == [current_build.name]
 

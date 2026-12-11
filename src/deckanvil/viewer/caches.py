@@ -2,8 +2,8 @@
 
 這裡的東西都能重新下載或重建，清掉不會遺失牌組、回放或設定：
 - 卡圖（images/）：看到哪張牌才重新下載；*.missing 是「Scryfall 沒有這張圖」的紀錄，清掉就會重試。
-- Forge 卡牌索引（forge_cards_<jar>.json）、對打錄製器編譯檔（forge-events/<雜湊>/）：
-  依 Forge 版本或原始碼各存一份，換版本後舊的會一直留著，所以只提供「清除舊版本」。
+- Forge 卡牌索引（forge_cards_<jar>-<指紋>.json）、對打錄製器編譯檔（forge-events/<雜湊>/）：
+  依 Forge 版本（含每日快照，見 forge.forge_fingerprint）或原始碼各存一份，換版本後舊的會一直留著，所以只提供「清除舊版本」。
 """
 
 from __future__ import annotations

@@ -93,12 +93,13 @@ uv run deckanvil goldfish decks/combo.dck --need "Thassa's Oracle+Demonic Consul
 
 ### 安裝 Forge
 
-1. 到 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載 `forge-installer-<版本>.tar.bz2`，解壓縮到專案內的 `forge/`。
-2. 執行設定。這一步會產生 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在專案內的 `forge-user/`，不會寫到 `%APPDATA%`。
-
 ```powershell
-uv run deckanvil forge-setup
+uv run deckanvil forge-update
 ```
+
+會從 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載最新的正式版（約 290 MB），解壓縮到專案內的 `forge/`，並寫好 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在專案內的 `forge-user/`，不會寫到 `%APPDATA%`。裝好之前會先跑一遍檢查（見下面「升級 Forge」），沒通過就不會裝上去。
+
+也可以自己下載 `forge-installer-<版本>.tar.bz2` 解壓縮到 `forge/`，再執行 `uv run deckanvil forge-setup` 寫設定檔。
 
 ### 跑對打
 
@@ -135,23 +136,70 @@ uv run deckanvil forge-sim decks/example-mono-red.txt -n 200
 
 | 用途 | 來源 | 更新方式 |
 |---|---|---|
-| Forge 對打（規則怎麼執行） | Forge 開發者為每張牌手寫的規則腳本，放在 `forge/res/cardsfolder/cardsfolder.zip`，隨 Forge 版本發布 | 升級 Forge |
+| Forge 對打（規則怎麼執行） | Forge 開發者為每張牌手寫的規則腳本，放在 `forge/res/cardsfolder/cardsfolder.zip`，隨 Forge 版本發布；自己寫的放在 `forge-user/custom/cards/` | `deckanvil forge-update`（見下面） |
 | 抽牌模擬、卡名轉換 | Scryfall API，快取在 `data/cache/cards.json` | 遇到新牌會自動下載；想重抓全部就刪掉這個檔 |
 
-升級 Forge 的步驟：
+### 升級 Forge
 
-1. 到 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載新版的 `forge-installer-<版本>.tar.bz2`。
-   - 正式版大約每 1～2 個月一版。
-   - `daily-snapshots` 是每日建置，新系列的牌會最早出現在這裡，但比較不穩定。
-2. 刪掉舊的 `forge/`，把新版解壓縮到 `forge/`。
-3. 重新執行 `uv run deckanvil forge-setup`。設定檔放在 `forge/` 裡面，換版本時會跟著被刪掉。
+```powershell
+uv run deckanvil forge-update          # 升級到最新正式版
+uv run deckanvil forge-update --check  # 只查有沒有新版，不下載
+uv run deckanvil forge-update --dev    # 開發人員模式：改裝每日快照
+uv run deckanvil forge-update --rollback  # 換回上一版
+```
 
-升級後不需要其他動作：
+- **正式版**（預設）：大約每 6～8 週一版，最穩定。
+- **每日快照**（`--dev`，開發人員模式）：每天自動建置，新系列的牌最早出現在這裡，但比較不穩定。裝了快照之後，不加參數的 `forge-update` 不會自動換回正式版（快照通常比較新）；要換回正式版請加 `--force`。
 
-- 牌組和設定存在 `forge-user/`，升級不會動到。
-- Forge 卡牌索引是依版本快取的，換版本後會自動重建。
+升級的流程：
 
-新系列剛上市時，Forge 可能還沒實作全部的牌。`forge-sim` 遇到 Forge 沒有的牌會直接報錯，這時改用 daily snapshot，或等下一個正式版。
+1. 下載新版，解壓縮到 `forge/` 旁邊的 `forge.staging/`。原本的 `forge/` 這時候完全沒動。
+2. 對新版跑一遍 `forge-check` 的檢查（見下面），**全部通過才換上去**。沒通過就保持舊版，並寫一份報告說明壞在哪裡。
+3. 舊版改名成 `forge.previous/` 留一份，有問題可以用 `--rollback` 換回去（再執行一次就換回來）。
+4. 最後列出新版多了幾張牌，以及 `decks/` 裡的牌組有哪些牌原本 Forge 沒有、現在可以用了。
+
+升級後不需要其他動作：牌組和設定存在 `forge-user/`，升級不會動到；卡牌索引、對打錄製器依 Forge 版本分開快取（每日快照的 jar 每天同名，所以看的是檔案內容的指紋，不只是檔名），換版本後會自動重建。
+
+如果 Forge 正在跑（對打頁的對局、`forge-sim`），資料夾會被鎖住、沒辦法換上去，等它結束再執行一次就好，下載的檔案會留著不用重抓。
+
+### 檢查 Forge 還能不能用（forge-check）
+
+```powershell
+uv run deckanvil forge-check          # 完整檢查，約一兩分鐘
+uv run deckanvil forge-check --quick  # 不試打，幾秒就好
+```
+
+`forge-update` 換上新版之前會自動跑同樣的檢查；平常懷疑哪裡怪怪的也可以自己跑。每一步都是實際跑一次，不是看版本號猜：
+
+| 步驟 | 檢查什麼 | 壞掉影響 |
+|---|---|---|
+| Forge 安裝與設定檔 | jar 在不在、`forge.profile.properties` 有沒有指到 `forge-user/` | 全部 |
+| Java／JDK | Java 17 以上；有沒有 `javac` | 全部；沒有 `javac` 時錄製器和 LLM 駕駛不能用 |
+| 卡牌索引 | 讀得到多少張卡片腳本（含自己寫的） | 牌組檢查 |
+| 編譯錄製器與 LLM 駕駛 | `tools/forge-events`、`tools/agent-pilot` 用新版 Forge 編譯得過 | 網頁對打、回放、LLM 駕駛 |
+| Forge sim 試打一局＋解析 log | `forge-sim` 的路徑，以及 `forgelog.py` 讀不讀得懂新版的 log | `forge-sim`、對局分析 |
+| 錄製器試打一局 | 錄得到回放、轉得出文字 log | 網頁對打、回放、分析 |
+| LLM 駕駛流程試打一局 | 不呼叫 LLM、全部交給 Forge AI，測 Java 控制器和 Python 之間的通訊 | LLM 駕駛 |
+
+每次都會在 `data/forge-check/` 寫一份報告（Markdown 和 JSON，失敗的檔名結尾是 `-FAILED`），內容有 Forge 版本、Java 版本、每一步的結果，失敗時附上錯誤輸出，以及**該找誰修**：
+
+- **這台電腦的環境**（沒有 JDK、沒網路、檔案被鎖住）：照錯誤訊息修好再跑一次。
+- **Forge 本身**（Forge sim 打不完一局、卡片腳本不完整）：先換回上一版；確定是 Forge 的問題就到 [Forge 的 Issues](https://github.com/Card-Forge/forge/issues) 回報，附上報告裡的錯誤輸出。每日快照本來就可能壞，也可以等明天的快照。
+- **DeckAnvil**（Forge sim 正常，但錄製器、LLM 駕駛編譯不過或打不完、log 讀不懂）：新版 Forge 改了 DeckAnvil 用到的內部 API 或 log 格式。先換回上一版繼續用，把報告交給 Claude Code（或開發者）說「forge-check 失敗，請修」。
+
+接真的 Forge 的自動化測試平常會跳過，要跑時指定 Forge 位置：
+
+```powershell
+$env:DECKANVIL_FORGE_DIR = "D:\code\mtg-test\forge"; uv run pytest tests/test_forge_integration.py -s
+```
+
+### 新牌還沒有腳本怎麼辦
+
+新系列剛上市時，Forge 可能還沒實作全部的牌。`forge-sim` 和對打遇到 Forge 沒有的牌會直接報錯，可以照順序試：
+
+1. **等正式版**，或用 `uv run deckanvil forge-update --dev` 改裝每日快照，新牌最早出現在這裡。
+2. **自己寫卡片腳本**：放在 `forge-user/custom/cards/<卡名第一個字母>/<卡名>.txt`，Forge 會讀這個資料夾，牌組檢查也會把它當成「Forge 有」。放在 `forge-user/` 裡，升級 Forge 不會被刪掉。寫法見 Forge 的 [Creating a custom Card](https://github.com/Card-Forge/forge/wiki/Creating-a-custom-Card)，最快的方法是找一張機制相近的牌，從 `forge/res/cardsfolder/cardsfolder.zip` 裡複製它的腳本來改。Forge 引擎還不支援的新機制寫不出來，只能等 Forge 更新。
+3. 之後升級 Forge 時，`forge-update` 會列出哪些自己寫的牌已經有官方版本，建議刪掉自己寫的（以官方版本為準）。
 
 ### 怎麼看結果才準
 
@@ -234,7 +282,7 @@ uv run deckanvil forge-record decks\example-mono-red.txt --vs decks\example-azor
 | 卡圖 | `data/cache/images/` | 全部清除；或只清「Scryfall 沒有這張卡圖」的紀錄，讓它重試 |
 | 官方繁中卡牌資料 | `data/cache/cards-zht.json` | 全部清除；或只重查沒有繁中版的牌 |
 | Scryfall 卡牌資料 | `data/cache/cards.json` | 只顯示：回放和分析靠它對卡名，清掉後舊回放會暫時看不到卡牌資料 |
-| Forge 卡牌索引 | `data/cache/forge_cards_*.json` | 清除舊 Forge 版本的索引 |
+| Forge 卡牌索引 | `data/cache/forge_cards_*.json`（檔名是 jar 名稱加上 Forge 指紋） | 清除舊 Forge 版本的索引 |
 | 對打錄製器 | `data/cache/forge-events/` | 清除舊版本的編譯檔（對打進行中不能清） |
 | 機翻結果 | 瀏覽器的 localStorage | 清除這個瀏覽器存的翻譯 |
 
@@ -345,6 +393,8 @@ src/deckanvil/
   mana.py       法術力費用解析與支付（二分圖匹配）
   goldfish.py   抽牌模擬
   forge.py      執行 Forge sim 模式並解析結果
+  forgeupdate.py  安裝、升級、換回 Forge（forge-update）
+  forgecheck.py   Forge 健康檢查與報修報告（forge-check）
   forgelog.py   逐局解析 Forge 完整對局紀錄
   analyze.py    對局分析：統計與報告
   pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／forge）、網頁設定
