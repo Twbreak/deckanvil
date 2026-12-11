@@ -583,13 +583,13 @@ Sideboard
       <li>這台電腦的可用記憶體和 Forge 的記憶體上限（每局一個 Forge）</li>
     </ul>
     <label class="opt-row small" id="cap-probe-row"><input type="checkbox" id="cap-probe" checked>
-      <span>實際送測試題：同時送 1、2、4、8… 題範例盤面，看到不再變快為止。約 1～3 分鐘，會佔用伺服器的顯示卡。</span></label>
+      <span>實際送測試題：題目大小接近實際對局（輸入約 2,500、輸出約 2,000 token，vLLM 會固定長度），同時 1、2、4、8… 題各送 20 秒以上，看每秒輸出的 token 不再明顯增加為止。約 3～6 分鐘，會佔用伺服器的顯示卡。</span></label>
     <p class="muted small">結果只顯示在這一頁、記在設定檔裡當參考，要按「套用」再「儲存」才會改。</p>
   </div>
   <div id="cap-busy" class="pf-warn small" hidden></div>
   <div id="cap-progress" class="small" role="status" hidden></div>
   <table id="cap-levels" class="cap-levels small" hidden>
-    <thead><tr><th>同時幾題</th><th>每題平均</th><th>最慢</th><th>每分鐘幾題</th><th>備註</th></tr></thead>
+    <thead><tr><th>同時幾題</th><th title="這一級所有題目加起來，每秒輸出幾個 token">每秒輸出（合計）</th><th title="每一題自己每秒輸出幾個 token">每題速度</th><th title="照實際對局的輸出長度（P90）估，這麼多題同時跑時一題要幾秒">實際一題約</th><th>備註</th></tr></thead>
     <tbody></tbody>
   </table>
   <div id="cap-result" class="sys-result" hidden></div>

@@ -866,7 +866,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     @app.post("/api/pilot/capacity")
     def start_capacity(body: CapacityRequest) -> dict:
-        """讀伺服器設定，勾了實測就同時送好幾題範例（背景執行，用 GET 查進度）。伺服器上已經有請求在跑
+        """讀伺服器設定，勾了實測就同時送好幾題接近實際對局大小的題目（背景執行，用 GET 查進度）。伺服器上已經有請求在跑
         （可能是別人在用）時先回 busy，網頁問過使用者、帶 force 再送一次才測。"""
         try:
             profile = pilot_settings.normalize(body.profile)
@@ -887,8 +887,13 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             capacity_jobs[job.id] = job
 
         def work() -> None:
-            pilot_capacity.run_job(job, profile, memory=sysinfo.forge_memory_cap(env.xmx),
-                                   make_backend=pilot_settings.make_backend, info=info)
+            history = None
+            if info.kind == "vllm" or probe:  # KV 估計和「一題要幾秒」都照這台電腦打過的實際對局大小算
+                try:
+                    history = pilot_capacity.decision_stats(results, profile["model"])
+                except OSError:
+                    pass
+            pilot_capacity.run_job(job, profile, memory=sysinfo.forge_memory_cap(env.xmx), info=info, history=history)
             if job.status == "done":
                 try:
                     pilot_settings.record_check(root, key, profile["backend"],

@@ -629,6 +629,22 @@ def llm(site: Site, monkeypatch):
     return VLLM
 
 
+@feature("tournament.llm")
+def test_llm_estimate_follows_stop_level(page: Page, forge, llm, site: Site):
+    """LLM 駕駛的停點是「完整」：每場三戰兩勝的時間和總時間都乘上倍數，並說明。"""
+    path = site.root / "data" / "pilot-settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["profiles"][0]["stops"] = "full"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    make_ai(site, "Default")
+    setup(page, ["red"] * 3 + ["blue"] * 3)
+    ai_select(page, 1).select_option("llm:local")
+    page.fill("#tn-events", "1")
+    estimate = page.locator("#tn-estimate")
+    expect(estimate).to_contain_text("最多約 3 場有 LLM（每場三戰兩勝約 1.3～3 小時），同時最多 2 場 → 約 2.5～6 小時")
+    expect(estimate).to_contain_text("停點有「完整」，決策次數約為精簡的 2.5～3 倍")
+
+
 @feature("tournament.llm", "tournament.random", "tournament.schedule")
 def test_llm_pilots_can_enter_the_tournament(page: Page, forge, llm, site: Site):
     make_ai(site, "Default", "Reckless")
