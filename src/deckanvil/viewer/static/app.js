@@ -2591,7 +2591,7 @@ function renderBattleDecks() {
 function openDeckPicker(side) {
   if (!decks.length) return showTab("decks");
   pickerSide = side;
-  $("#dp-title").textContent = side === "tourney" ? "加入參賽牌組" : `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
+  $("#dp-title").textContent = side === "tourney" ? "加入牌組池" : `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
   $("#dp-search").value = "";
   renderPicker();
   $("#deck-picker").showModal();
@@ -2604,8 +2604,8 @@ function renderPicker() {
   const q = $("#dp-search").value.trim().toLowerCase();
   let card;
   if (side === "tourney") {
-    // 店家賽：已經加入的牌組標出來（要多幾個人改人數就好）
-    const added = new Set(tnEntries.map((e) => e.deck));
+    // 店家賽：已經在牌組池裡的牌組標出來
+    const added = new Set(tnPool);
     card = (d) =>
       deckCard(d, {
         active: added.has(d.path),
@@ -3014,17 +3014,56 @@ const TN_MTR = [[8, 0, 0], [16, 5, 4], [32, 5, 8], [64, 6, 8]];
 const TN_MIN = 5;
 const TN_MAX = 64;
 const TN_MAX_EVENTS = 100;
-let tnEntries = (() => {
-  try {
-    const v = JSON.parse(store("deckanvil.tourney.entries") || "[]");
-    return Array.isArray(v)
-      ? v.filter((e) => e && typeof e.deck === "string").map((e) => ({ deck: e.deck, count: Math.max(1, Math.min(TN_MAX, Math.floor(Number(e.count)) || 1)) }))
-      : [];
-  } catch {
-    return [];
+const TN_DEFAULT_PLAYERS = 8;
+// Forge 的人格（跟 tourneyrun.AI_LABELS 一樣）；選單用的清單從伺服器讀（/api/tournament-ai，看 Forge 裝了哪些）
+const TN_AI_LABELS = { Default: "預設", Cautious: "謹慎", Reckless: "莽撞", Experimental: "實驗", Hard: "困難", Hardest: "最難" };
+const TN_DEFAULT_AI = "Default";
+const tnAiLabel = (id) => TN_AI_LABELS[id] || id;
+let tnAis = [{ id: TN_DEFAULT_AI, label: tnAiLabel(TN_DEFAULT_AI) }];
+
+const tnClampCount = (n) => Math.max(1, Math.min(TN_MAX, Math.floor(Number(n)) || 1));
+
+// 設定：牌組池（可能出現的牌組）和參賽者（每人一副牌、一種人格，第一個是「我」），記在這個瀏覽器
+function loadTnSetup() {
+  const read = (key) => {
+    try {
+      return JSON.parse(store(key) || "null");
+    } catch {
+      return null;
+    }
+  };
+  let pool = read("deckanvil.tourney.pool");
+  let lineup = read("deckanvil.tourney.lineup");
+  if (!Array.isArray(pool) || !Array.isArray(lineup)) {
+    // 舊版的設定（每副牌組設人數、標出哪一副是我）：牌組進牌組池，人數展開成一個一個人，我用的那副排第一
+    const old = read("deckanvil.tourney.entries");
+    const entries = Array.isArray(old) ? old.filter((e) => e && typeof e.deck === "string") : [];
+    const me = store("deckanvil.tourney.me") || entries[0]?.deck;
+    pool = entries.map((e) => e.deck);
+    const people = entries.flatMap((e) => Array.from({ length: tnClampCount(e.count) }, () => e.deck));
+    const k = people.indexOf(me);
+    if (k > 0) people.unshift(...people.splice(k, 1));
+    lineup = people.slice(0, TN_MAX).map((deck) => ({ deck, ai: TN_DEFAULT_AI }));
+    if (!lineup.length) lineup = Array.from({ length: TN_DEFAULT_PLAYERS }, () => ({ deck: null, ai: TN_DEFAULT_AI }));
+    if (old) {
+      store("deckanvil.tourney.pool", JSON.stringify(pool));
+      store("deckanvil.tourney.lineup", JSON.stringify(lineup));
+      try {
+        for (const k of ["deckanvil.tourney.entries", "deckanvil.tourney.me"]) localStorage.removeItem(k);
+      } catch {
+        // 存不了就算了，下次再搬一次
+      }
+    }
   }
-})();
-let tnMe = store("deckanvil.tourney.me") || null; // 「我」用哪一副（那副牌的第一個座位是我）
+  pool = [...new Set(pool.filter((x) => typeof x === "string"))];
+  lineup = lineup
+    .filter((p) => p && typeof p === "object")
+    .slice(0, TN_MAX)
+    .map((p) => ({ deck: typeof p.deck === "string" && pool.includes(p.deck) ? p.deck : null, ai: typeof p.ai === "string" && p.ai ? p.ai : TN_DEFAULT_AI }));
+  if (!lineup.length) lineup = [{ deck: null, ai: TN_DEFAULT_AI }];
+  return [pool, lineup];
+}
+let [tnPool, tnLineup] = loadTnSetup();
 let tnAuto = store("deckanvil.tourney.auto") !== "0"; // 輪數和決賽圈照 MTR 建議
 let tnJob = null; // 正在跟的工作
 let tnDetailId = null; // 正在看哪一次店家賽的結果
@@ -3035,7 +3074,7 @@ let tnRefresh = null; // 還在打的店家賽：結果頁定時重讀
 
 const tnPct = (x) => (x === null || x === undefined ? "—" : `${Math.round(x * 100)}%`);
 const tnPct1 = (x) => `${(x * 100).toFixed(1)}%`;
-const tnPlayers = () => tnEntries.reduce((n, e) => n + e.count, 0);
+const tnPlayers = () => tnLineup.length;
 const tnMatches = (n, rounds, cut) => rounds * Math.floor(n / 2) + Math.max(0, cut - 1); // 跟 tournament.expected_matches 一樣
 const tnShape = (c) => (c.swiss_rounds ? `瑞士 ${c.swiss_rounds} 輪${c.top_cut ? `・前 ${c.top_cut} 名進決賽圈` : ""}` : "全部人單淘汰");
 
@@ -3054,13 +3093,19 @@ function tnProblem(n, rounds, cut) {
 }
 
 function saveTnSetup() {
-  store("deckanvil.tourney.entries", JSON.stringify(tnEntries));
-  store("deckanvil.tourney.me", tnMe || "");
+  store("deckanvil.tourney.pool", JSON.stringify(tnPool));
+  store("deckanvil.tourney.lineup", JSON.stringify(tnLineup));
   store("deckanvil.tourney.auto", tnAuto ? "1" : "0");
 }
 
 async function showTournament() {
   await loadDecks();
+  try {
+    const list = await api("/api/tournament-ai");
+    if (list.length) tnAis = list;
+  } catch {
+    // 讀不到就只有預設人格
+  }
   renderTnSetup();
   if (tnDetailId) openTournament(tnDetailId, { keep: true });
   else showTnHome();
@@ -3075,59 +3120,116 @@ function showTnHome() {
   loadTnHistory();
 }
 
-// ---------- 設定：參賽牌組、人數、輪數、屆數、換備牌
+// ---------- 設定：牌組池、參賽者（牌組、人格）、輪數、屆數、換備牌
+
+const tnUsable = (path) => {
+  const d = decks.find((x) => x.path === path);
+  return d && !d.problem && !d.error;
+};
+const tnPick = (list) => list[Math.floor(Math.random() * list.length)];
 
 function renderTnSetup() {
   const byPath = new Map(decks.map((d) => [d.path, d]));
-  if (tnEntries.length && !tnEntries.some((e) => e.deck === tnMe)) tnMe = tnEntries[0].deck;
-  const rows = tnEntries.map((e, i) => {
-    const d = byPath.get(e.deck);
-    const name = d?.name || e.deck;
-    const count = el("input", { type: "number", min: 1, max: TN_MAX, value: e.count, "aria-label": `${name} 的人數` });
-    count.addEventListener("input", () => {
-      const v = Number(count.value);
-      if (!Number.isInteger(v) || v < 1 || v > TN_MAX) return;
-      e.count = v;
-      saveTnSetup();
-      renderTnStructure();
-    });
-    count.addEventListener("change", () => (count.value = e.count));
-    const me = el("input", { type: "radio", name: "tn-me", value: e.deck, "aria-label": `我用 ${name}` });
-    me.checked = e.deck === tnMe;
-    me.addEventListener("change", () => {
-      tnMe = e.deck;
-      saveTnSetup();
-    });
-    const note = !d ? "找不到這副牌組（被刪掉或改名了）" : d.problem ? `⚠ ${d.problem}，不能用` : e.deck.replace(/^decks\//, "");
+  if (!tnAis.some((a) => a.id === TN_DEFAULT_AI)) tnAis.unshift({ id: TN_DEFAULT_AI, label: tnAiLabel(TN_DEFAULT_AI) });
+  const used = new Map(tnPool.map((x) => [x, tnLineup.filter((p) => p.deck === x).length]));
+  const rows = tnPool.map((path, i) => {
+    const d = byPath.get(path);
+    const name = d?.name || path;
+    const note = !d ? "找不到這副牌組（被刪掉或改名了）" : d.problem ? `⚠ ${d.problem}，不能用` : path.replace(/^decks\//, "");
     return el(
       "tr",
-      { "data-deck": e.deck },
+      { "data-deck": path },
       el("td", {}, el("div", { class: "tn-deck" }, d ? coverTile(d, 0, { preview: false }) : null, el("div", {}, el("div", { class: "tn-deck-name", text: name }), el("div", { class: `small ${!d || d.problem ? "err" : "muted"}`, text: note })))),
-      el("td", { class: "num" }, count),
-      el("td", { class: "tn-me-col" }, me),
+      el("td", { class: "num tn-used", text: `${used.get(path)} 人` }),
       el("td", { class: "num" }, el("button", { type: "button", class: "small-btn", text: "移除", "aria-label": `移除 ${name}`, onclick: () => removeTourneyDeck(i) })),
     );
   });
-  $("#tn-entries").replaceChildren(
-    ...(rows.length ? rows : [el("tr", {}, el("td", { colspan: 4, class: "tn-empty", text: "還沒有參賽牌組。按「＋ 加入牌組」挑幾副，再設定每副幾個人。" }))]),
+  $("#tn-pool").replaceChildren(
+    ...(rows.length ? rows : [el("tr", {}, el("td", { colspan: 3, class: "tn-empty", text: "牌組池是空的。按「＋ 加入牌組」挑這次店家可能出現的牌組。" }))]),
   );
+  renderTnLineup();
+}
+
+function renderTnLineup() {
+  const byPath = new Map(decks.map((d) => [d.path, d]));
+  const deckOptions = tnPool.map((path) => [path, byPath.get(path)?.name || path]);
+  const rows = tnLineup.map((p, k) => {
+    const who = k === 0 ? "我" : `玩家 ${k + 1}`;
+    const deck = el("select", { class: p.deck ? null : "missing", "aria-label": `${who}的牌組` },
+      ...(p.deck ? [] : [el("option", { value: "", text: "（還沒選）" })]),
+      ...deckOptions.map(([v, t]) => el("option", { value: v, text: t })));
+    deck.value = p.deck || "";
+    deck.addEventListener("change", () => {
+      p.deck = deck.value || null;
+      saveTnSetup();
+      renderTnSetup();
+    });
+    const known = tnAis.some((a) => a.id === p.ai);
+    const ai = el("select", { "aria-label": `${who}的人格` },
+      ...(known ? [] : [el("option", { value: p.ai, text: `${tnAiLabel(p.ai)}（Forge 沒有）` })]),
+      ...tnAis.map((a) => el("option", { value: a.id, text: a.label })));
+    ai.value = p.ai;
+    ai.addEventListener("change", () => {
+      p.ai = ai.value;
+      saveTnSetup();
+      renderTnStructure();
+    });
+    return el("tr", { "data-player": k, class: k === 0 ? "me" : null },
+      el("td", { class: "num", text: String(k + 1) }),
+      el("td", { text: who }),
+      el("td", {}, deck),
+      el("td", {}, ai));
+  });
+  $("#tn-lineup").replaceChildren(...rows);
+  const count = $("#tn-count");
+  if (document.activeElement !== count) count.value = tnLineup.length;
+  $("#tn-random-decks").disabled = !tnPool.some(tnUsable);
   renderTnStructure();
 }
 
 function addTourneyDeck(path) {
-  tnEntries.push({ deck: path, count: 1 });
-  if (!tnMe) tnMe = path;
+  tnPool.push(path);
+  for (const p of tnLineup) if (!p.deck) p.deck = path; // 還沒選牌組的人先用新加入的這副
   saveTnSetup();
   $("#deck-picker").close();
   renderTnSetup();
 }
 
 function removeTourneyDeck(i) {
-  const [gone] = tnEntries.splice(i, 1);
-  if (gone?.deck === tnMe) tnMe = tnEntries[0]?.deck || null;
+  const [gone] = tnPool.splice(i, 1);
+  for (const p of tnLineup) if (p.deck === gone) p.deck = null;
   saveTnSetup();
   renderTnSetup();
 }
+
+// 人數：多出來的人從牌組池隨機給一副、人格用預設；變少時從最後面刪（第一個「我」不會被刪）
+function setTnCount(n) {
+  const usable = tnPool.filter(tnUsable);
+  while (tnLineup.length < n) tnLineup.push({ deck: usable.length ? tnPick(usable) : null, ai: TN_DEFAULT_AI });
+  tnLineup.length = Math.max(1, n);
+  saveTnSetup();
+  renderTnSetup();
+}
+
+$("#tn-count").addEventListener("input", () => {
+  const raw = $("#tn-count").value.trim();
+  const v = Number(raw);
+  if (!raw || !Number.isInteger(v) || v < 1 || v > TN_MAX) return; // 清空重打時先不動
+  setTnCount(v);
+});
+$("#tn-count").addEventListener("change", () => ($("#tn-count").value = tnLineup.length));
+$("#tn-random-decks").addEventListener("click", () => {
+  const usable = tnPool.filter(tnUsable);
+  if (!usable.length) return;
+  for (const p of tnLineup) p.deck = tnPick(usable); // 每個人（包括我）各抽一副，可以重複
+  saveTnSetup();
+  renderTnSetup();
+});
+$("#tn-random-ai").addEventListener("click", () => {
+  for (const p of tnLineup) p.ai = tnPick(tnAis).id; // 每個人（包括我）各抽一種，可以重複
+  saveTnSetup();
+  renderTnLineup();
+});
 
 // 目前的輪數和決賽圈：照 MTR 建議（tnAuto），或使用者自己改的
 function tnStructure() {
@@ -3150,12 +3252,9 @@ function renderTnStructure() {
   sel.value = String(cut);
   sel.disabled = rounds === 0;
   $("#tn-auto").hidden = tnAuto;
-  $("#tn-players").textContent = `共 ${n} 人`;
-  const bad = tnEntries.find((e) => {
-    const d = decks.find((x) => x.path === e.deck);
-    return !d || d.problem || d.error;
-  });
-  const problem = tnEntries.length ? tnProblem(n, rounds, cut) : null;
+  const bad = tnPool.find((path) => tnLineup.some((p) => p.deck === path) && !tnUsable(path));
+  const unpicked = tnLineup.filter((p) => !p.deck).length;
+  const problem = tnProblem(n, rounds, cut);
   const events = Number($("#tn-events").value);
   const eventsOk = Number.isInteger(events) && events >= 1 && events <= TN_MAX_EVENTS;
   const msg = $("#tn-structure");
@@ -3163,13 +3262,14 @@ function renderTnStructure() {
     msg.className = `small ${cls}`;
     msg.textContent = text;
   };
-  if (!tnEntries.length) say("muted", "");
-  else if (bad) say("err", `${bad.deck} 不能用（張數不合法或找不到），請移除或先到「牌組」頁修正`);
+  if (!tnPool.length) say("muted", "先按「＋ 加入牌組」挑牌組池。");
+  else if (bad) say("err", `${bad} 不能用（張數不合法或找不到），請移除或先到「牌組」頁修正`);
+  else if (unpicked) say("err", `還有 ${unpicked} 個人沒選牌組`);
   else if (problem) say("err", problem);
   else if (!eventsOk) say("err", `屆數要在 1～${TN_MAX_EVENTS} 之間`);
   else say("muted", `${rounds === 0 ? `全部 ${n} 人直接單淘汰` : `瑞士 ${rounds} 輪，${cut ? `前 ${cut} 名進決賽圈（單淘汰）` : "不打決賽圈"}`}${tnAuto ? "（MTR 建議）" : ""}`);
   const per = tnMatches(n, rounds, cut);
-  const ok = tnEntries.length && !bad && !problem && eventsOk;
+  const ok = tnPool.length && !bad && !unpicked && !problem && eventsOk;
   $("#tn-estimate").textContent = ok ? `每屆 ${per} 場比賽，${events} 屆共 ${per * events} 場；同時開 ${Math.min(parallelSetting(), per * events)} 個 Forge` : "";
   $("#tn-start").disabled = !!tnJob || !ok;
 }
@@ -3216,8 +3316,7 @@ $("#tn-start").addEventListener("click", async () => {
   const [rounds, cut] = tnStructure();
   const seed = $("#tn-seed").value.trim();
   const body = {
-    entries: tnEntries,
-    me: tnMe,
+    players: tnLineup.map((p) => ({ deck: p.deck, ai: p.ai })),
     swiss_rounds: rounds,
     top_cut: cut,
     events: Number($("#tn-events").value),
@@ -3395,6 +3494,9 @@ function tnTable(heads, rows, nums, rowClass = () => null) {
   );
 }
 
+// 有人格的店家賽（以人為單位以後打的）：參賽者叫「玩家 N」，牌組和人格另外標
+const tnHasAi = (d) => d.entrants.some((e) => e.ai);
+
 function tnDeckCell(d, i) {
   const x = d.decks[i];
   return el("div", { class: "tn-deck" }, coverTile(x, 0, { preview: false }), el("span", { class: "tn-deck-name", text: x.name }));
@@ -3468,28 +3570,38 @@ function tnMeSection(d) {
 // ---------- 牌組分布的圓餅圖：參賽、進決賽圈、冠軍（扇形填代表牌的插畫，沒開卡圖時用顏色）
 
 // svg()：analysis.js 的 SVG 元素小工具
-const TN_PIE_DECKS = 6; // 牌組超過 7 副時，參賽人數前 6 名以外的併成「其他」
+const TN_PIE_DECKS = 6; // 主題超過 7 個時，參賽人數前 6 名以外的併成「其他」
 // 半徑、標籤離圓多遠、標籤寬、每個標籤的高度、名字最多幾格；窄螢幕整張圖縮小，圓和標籤區也跟著縮，字才不會小到看不清楚
 const TN_PIE = { r: 92, gap: 18, label: 150, line: 34, fit: 22 };
 const TN_PIE_NARROW = { r: 62, gap: 14, label: 110, line: 34, fit: 16 };
 let tnPieSeq = 0;
 
-// 牌組分布：每一塊是 {deck（d.decks 的索引；其他是 null）, names, counts: {field, cut, champ}}，依參賽人數排，三張圖同一個順序
+// 主題（伺服器依主牌相似度分好的，見 themes.py）：[{decks: [d.decks 的索引], rep: 代表的那副}]；沒有就一副一個主題
+const tnThemes = (d) => (d.themes?.length ? d.themes : d.decks.map((_, i) => ({ decks: [i], rep: i })));
+
+// 主題分布：每一塊是 {deck（代表牌組的索引；其他是 null）, decks（這塊有哪些牌組）, name, counts: {field, cut, champ}}，
+// 依參賽人數排，三張圖同一個順序
 function tnShares(d) {
   const done = d.events.filter((e) => e.finished);
-  const per = d.decks.map((x, i) => ({ deck: i, names: [x.name], counts: { field: x.count, cut: 0, champ: 0 } }));
+  const per = d.decks.map((x) => ({ field: x.count, cut: 0, champ: 0 }));
   for (const e of done) {
     for (const r of e.rows) {
-      if (r.cut) per[r.deck].counts.cut += 1;
-      if (r.place === 1) per[r.deck].counts.champ += 1;
+      if (r.cut) per[r.deck].cut += 1;
+      if (r.place === 1) per[r.deck].champ += 1;
     }
   }
-  per.sort((a, b) => b.counts.field - a.counts.field || a.deck - b.deck);
-  if (per.length <= TN_PIE_DECKS + 1) return per;
-  const rest = per.slice(TN_PIE_DECKS);
-  const other = { deck: null, names: rest.map((x) => x.names[0]), counts: {} };
-  for (const k of ["field", "cut", "champ"]) other.counts[k] = rest.reduce((n, x) => n + x.counts[k], 0);
-  return [...per.slice(0, TN_PIE_DECKS), other];
+  const sum = (list) => Object.fromEntries(["field", "cut", "champ"].map((k) => [k, list.reduce((n, i) => n + per[i][k], 0)]));
+  const shares = tnThemes(d).map((t) => ({
+    deck: t.rep,
+    decks: t.decks,
+    name: t.decks.length > 1 ? `${d.decks[t.rep].name} 等 ${t.decks.length} 副` : d.decks[t.rep].name,
+    counts: sum(t.decks),
+  }));
+  shares.sort((a, b) => b.counts.field - a.counts.field || a.deck - b.deck);
+  if (shares.length <= TN_PIE_DECKS + 1) return { shares, per };
+  const rest = shares.slice(TN_PIE_DECKS).flatMap((x) => x.decks);
+  const other = { deck: null, decks: rest, name: `其他（${rest.length} 副）`, counts: sum(rest) };
+  return { shares: [...shares.slice(0, TN_PIE_DECKS), other], per };
 }
 
 // 扇形的底：代表牌的插畫網址（有開卡圖時）和顏色（跟牌組卡片一樣）
@@ -3517,7 +3629,7 @@ function tnFitLabel(text, max) {
 
 const tnPctText = (x) => (x > 0 && x < 0.01 ? "<1%" : `${Math.round(x * 100)}%`);
 
-function tnPie(d, key, title, sub, unit, shares) {
+function tnPie(d, key, title, sub, unit, { shares, per }) {
   const parts = shares.filter((s) => s.counts[key] > 0);
   const total = parts.reduce((n, s) => n + s.counts[key], 0);
   const { r: R, gap, label: LW, line: LH, fit } = matchMedia("(max-width: 600px)").matches ? TN_PIE_NARROW : TN_PIE;
@@ -3546,9 +3658,11 @@ function tnPie(d, key, title, sub, unit, shares) {
     const box = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
     const deck = s.deck === null ? null : d.decks[s.deck];
     const fill = tnPieFill(deck);
-    const name = deck ? deck.name : `其他（${s.names.length} 副）`;
-    const tip = `${name}：${n} ${unit}（${tnPctText(n / total)}）${deck ? "" : "\n" + s.names.join("、")}`;
-    const g = svg("g", { class: "tn-pie-slice", "data-deck": deck ? deck.file : "", "data-count": n }, svg("title", {}, tip));
+    const name = s.name;
+    // 一塊裡有好幾副牌（同一個主題、或「其他」）時，提示裡列出每一副和各自的數字
+    const detail = s.decks.length > 1 ? "\n" + s.decks.map((i) => `${d.decks[i].name} ${per[i][key]} ${unit}`).join("、") : "";
+    const tip = `${name}：${n} ${unit}（${tnPctText(n / total)}）${detail}`;
+    const g = svg("g", { class: "tn-pie-slice", "data-deck": deck ? deck.file : "", "data-decks": s.decks.map((i) => d.decks[i].file).join("|"), "data-count": n }, svg("title", {}, tip));
     g.append(svg(shape[0], { ...shape[1], fill: fill.color }));
     if (fill.img) {
       defs.append(svg("clipPath", { id: `${id}-${k}` }, svg(shape[0], shape[1])));
@@ -3611,6 +3725,14 @@ function tnPies(d) {
   );
 }
 
+// 圓餅圖把幾副牌合成一個主題時，說明是怎麼歸類的、哪幾副合在一起
+function tnThemeNote(d) {
+  const merged = tnThemes(d).filter((t) => t.decks.length > 1);
+  if (!merged.length) return null;
+  const groups = merged.map((t) => t.decks.map((i) => d.decks[i].name).join("、"));
+  return el("p", { class: "muted small tn-themes-note", id: "tn-themes", text: `圓餅圖依主牌相似度自動歸類（不算基本地，重疊一半以上算同一個主題）：${groups.map((g) => `${g} 算同一個主題`).join("；")}。` });
+}
+
 function tnDeckSection(d) {
   const rows = d.summary.decks;
   const cut = rows[0]?.top_cut !== null;
@@ -3619,7 +3741,8 @@ function tnDeckSection(d) {
     { class: "panel", id: "tn-decks" },
     el("h3", { text: "每副牌組的表現" }),
     tnPies(d),
-    el("p", { class: "muted small", text: "同一副牌的所有座位合起來算，依平均名次排；對戰勝率不算同一副牌互打。" }),
+    tnThemeNote(d),
+    el("p", { class: "muted small", text: "表格是同一副牌的所有座位合起來算，依平均名次排；對戰勝率不算同一副牌互打。" }),
     tnTable(
       ["牌組", "人數", "平均名次", ...(cut ? ["進決賽圈"] : []), "冠軍", "對戰勝率", "勝-敗-平"],
       rows.map((r) => [tnDeckCell(d, r.deck), r.players, r.avg_place.toFixed(1), ...(cut ? [tnPct(r.top_cut)] : []), `${r.champions} 次`, tnPct(r.rate), `${r.wins}-${r.losses}-${r.draws}`]),
@@ -3638,6 +3761,7 @@ function tnEventSection(d) {
   if (tnEvent >= d.events.length) tnEvent = 0;
   const ev = d.events[tnEvent];
   const meIdx = d.entrants.findIndex((e) => e.me);
+  const hasAi = tnHasAi(d);
   const eventChips = el(
     "div",
     { class: "tn-chips", role: "group", "aria-label": "第幾屆", id: "tn-events-chips" },
@@ -3684,17 +3808,19 @@ function tnEventSection(d) {
     ev.rows.length ? el("h4", { text: ev.finished ? "最終名次" : "目前名次（還沒打完）" }) : null,
     ev.rows.length
       ? tnTable(
-          ["名次", "選手", "積分", "戰績", "OMW%", "GW%", "OGW%"],
+          ["名次", "選手", "牌組", ...(hasAi ? ["人格"] : []), "積分", "戰績", "OMW%", "GW%", "OGW%"],
           ev.rows.map((r) => [
             String(r.place),
-            el("span", {}, r.name, r.me ? el("span", { class: "muted small", text: `（${d.decks[r.deck].name}）` }) : null, r.cut && ev.swiss_rounds ? el("span", { class: "rc-tag", text: "決賽圈" }) : null),
+            el("span", {}, r.name, r.cut && ev.swiss_rounds ? el("span", { class: "rc-tag", text: "決賽圈" }) : null),
+            d.decks[r.deck].name,
+            ...(hasAi ? [tnAiLabel(d.entrants[r.player]?.ai)] : []),
             String(r.points),
             `${r.wins}-${r.losses}-${r.draws}`,
             tnPct1(r.omw),
             tnPct1(r.gwp),
             tnPct1(r.ogw),
           ]),
-          [true, false, true, true, true, true, true],
+          [true, false, false, ...(hasAi ? [false] : []), true, true, true, true, true],
           (k) => [ev.rows[k].me ? "me" : null].filter(Boolean).join(" ") || null,
         )
       : null,
@@ -3716,7 +3842,11 @@ function tnPairingRow(d, p, label) {
       { class: `tn-side${seat ? " right" : ""}${win === seat ? " win" : ""}` },
       p.seeds?.[seat] ? el("span", { class: "muted small", text: `(${p.seeds[seat]}) ` }) : null,
       e.name,
-      e.me ? el("span", { class: "muted", text: `（${d.decks[e.deck].name}）` }) : null,
+      tnHasAi(d)
+        ? el("span", { class: "muted small", text: `（${d.decks[e.deck].name}・${tnAiLabel(e.ai)}）` })
+        : e.me
+          ? el("span", { class: "muted", text: `（${d.decks[e.deck].name}）` })
+          : null,
     );
   const me = ea.me || eb?.me;
   if (!eb) return el("li", { class: `tn-pairing${me ? " me" : ""}` }, side(ea, 0), el("span", { class: "tn-score muted", text: "輪空" }), el("span"), el("span"));

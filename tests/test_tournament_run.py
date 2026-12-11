@@ -24,6 +24,7 @@ from deckanvil.viewer.tourneyrun import ForgePool, TourneyConfig, TourneyRunner,
 
 import fake_tourney
 from fake_tourney import FakePool, fake_prepare
+from featuremark import feature
 
 
 def deck(name: str) -> str:
@@ -35,6 +36,7 @@ def project(tmp_path: Path) -> Path:
     (tmp_path / "decks").mkdir()
     for f, name in (("red.txt", "Test Red"), ("blue.txt", "Test Blue"), ("green.txt", "Test Green")):
         (tmp_path / "decks" / f).write_text(deck(name), encoding="utf-8")
+    (tmp_path / "decks" / "tiny.txt").write_text("Deck\n10 Mountain\n", encoding="utf-8")
     (tmp_path / "results").mkdir()
     FakePool.gate = None
     FakePool.delay = 0.0
@@ -42,10 +44,15 @@ def project(tmp_path: Path) -> Path:
 
 
 def make_runner(project: Path, counts=(3, 3, 3), me="decks/green.txt", rounds=5, cut=4, events=3, sideboard=True,
-                pool=FakePool, parallel=2) -> TourneyRunner:
+                pool=FakePool, parallel=2, ai=None) -> TourneyRunner:
+    """counts：紅、藍、綠各幾個人；me 那副的第一個人排第一（「我」）。ai：每個人的人格（照排好的順序），預設都是 Default。"""
     files = ("red.txt", "blue.txt", "green.txt")
-    entries = [(f"decks/{f}", project / "decks" / f, n) for f, n in zip(files, counts) if n]
-    cfg = TourneyConfig(entries, me, rounds, cut, events, sideboard, seed=11, parallel=parallel)
+    people = [f"decks/{f}" for f, n in zip(files, counts) for _ in range(n)]
+    if me in people:
+        people.insert(0, people.pop(people.index(me)))
+    ai = ai or ["Default"] * len(people)
+    players = [(rel, project / rel, a) for rel, a in zip(people, ai)]
+    cfg = TourneyConfig.build(players, rounds, cut, events, sideboard, seed=11, parallel=parallel)
     job = new_job(cfg, "abc12345", "20261211-120000")
     env = ForgeEnv(project / "forge", project / "forge-user")
     (project / "forge").mkdir(exist_ok=True)
@@ -66,7 +73,11 @@ def test_whole_run_is_saved_with_replays_for_every_match(project: Path):
     assert job.message.startswith("完成 3 屆")
     data = saved(runner)
     assert data["finished"] and not data["cancelled"] and not data["running"]
-    assert [e["name"] for e in data["entrants"]][6:] == ["我", "Test Green #2", "Test Green #3"]
+    assert [e["name"] for e in data["entrants"]][:3] == ["我", "玩家 2", "玩家 3"]
+    assert [data["decks"][e["deck"]]["name"] for e in data["entrants"]][:4] == ["Test Green", "Test Red", "Test Red", "Test Red"]
+    assert data["config"]["me"] == "decks/green.txt"
+    assert data["config"]["entries"] == [{"deck": "decks/green.txt", "count": 3}, {"deck": "decks/red.txt", "count": 3},
+                                         {"deck": "decks/blue.txt", "count": 3}]
     assert all(e["finished"] for e in data["events"])
     assert len(data["events"][0]["rows"]) == 9 and data["events"][0]["rows"][0]["place"] == 1
     s = data["summary"]
@@ -88,6 +99,57 @@ def test_whole_run_is_saved_with_replays_for_every_match(project: Path):
     items = list_tournaments(project / "results")
     assert len(items) == 1 and items[0]["id"] == runner.out_dir.name and items[0]["events_done"] == 3
     assert items[0]["me"]["deck_name"] == "Test Green"
+
+
+@feature("tournament.ai")
+def test_every_seat_plays_with_its_own_personality(project: Path):
+    FakePool.instances = []
+    ai = ["Reckless", "Cautious", "Default", "Hard", "Reckless", "Default", "Experimental", "Cautious", "Hardest"]
+    runner = make_runner(project, events=2, ai=ai)
+    run_job(runner)
+    assert runner.job.status == "done", runner.job.message
+    data = saved(runner)
+    assert [e["ai"] for e in data["entrants"]] == ai
+    assert data["config"]["lineup"][0] == {"deck": "decks/green.txt", "ai": "Reckless"}
+    assert [x["ai"] for x in data["config"]["lineup"]] == ai
+    assert {r["player"]: r["ai"] for r in data["events"][0]["rows"]} == dict(enumerate(ai))
+    submitted = FakePool.instances[-1].submitted
+    assert submitted
+    for _, job in submitted:  # 每一場送給 Forge 的都是雙方自己的人格
+        p = runner.events[job.event].pairing(job.pairing)
+        assert job.payload(120)["ai"] == [ai[p.players[0]], ai[p.players[1]]]
+        meta = json.loads((job.out_dir / "run.json").read_text(encoding="utf-8"))
+        assert meta["tournament"]["ai"] == [ai[p.players[0]], ai[p.players[1]]]
+        assert meta["pilots"] == {"0": "Forge AI", "1": "Forge AI"}  # 不是 LLM 駕駛
+
+
+def themed_deck(name: str, spells: list[tuple[int, str]], land: str = "Mountain") -> str:
+    main = "\n".join(f"{n} {c}" for n, c in spells)
+    return f"About\nName {name}\n\nDeck\n{main}\n{60 - sum(n for n, _ in spells)} {land}\n"
+
+
+@feature("tournament.themes")
+def test_similar_decks_share_a_theme(project: Path):
+    burn = [(4, "Goblin Guide"), (4, "Monastery Swiftspear"), (4, "Lightning Bolt"), (4, "Lava Spike"),
+            (4, "Rift Bolt"), (4, "Skewer the Critics"), (4, "Searing Blaze"), (4, "Eidolon of the Great Revel")]
+    burn2 = burn[:6] + [(4, "Light Up the Stage"), (4, "Fireblast")]  # 換了兩組牌：6／8 一樣
+    control = [(4, "Counterspell"), (4, "Brainstorm"), (4, "Ponder"), (4, "Lightning Bolt"), (4, "Snapcaster Mage")]
+    for f, text in (("burn.txt", themed_deck("Burn", burn)), ("burn2.txt", themed_deck("Burn B", burn2)),
+                    ("ctl.txt", themed_deck("Control", control, "Island"))):
+        (project / "decks" / f).write_text(text, encoding="utf-8")
+    order = ["burn", "ctl", "burn2", "burn2", "ctl", "burn2"]
+    players = [(f"decks/{x}.txt", project / "decks" / f"{x}.txt", "Default") for x in order]
+    cfg = TourneyConfig.build(players, 0, 6, 1, False, seed=3)
+    assert [d for d, _ in cfg.decks] == ["decks/burn.txt", "decks/ctl.txt", "decks/burn2.txt"]
+    assert cfg.counts() == [1, 2, 3] and cfg.me == "decks/burn.txt"
+    job = new_job(cfg, "abc12345", "20261211-120000")
+    env = ForgeEnv(project / "forge", project / "forge-user")
+    runner = TourneyRunner(env, None, project / "results" / job.tournament, cfg, job, cache_dir=project / "cache",
+                           cancel=threading.Event(), prepare_fn=fake_prepare, pool_factory=FakePool)
+    run_job(runner)
+    assert runner.job.status == "done", runner.job.message
+    # 兩副燒牌同一個主題，代表的是用的人多的 Burn B；控制自己一個
+    assert saved(runner)["themes"] == [{"decks": [0, 2], "rep": 2}, {"decks": [1], "rep": 1}]
 
 
 def test_earlier_events_are_queued_first(project: Path):
@@ -179,18 +241,24 @@ def client(project: Path, monkeypatch) -> TestClient:
     return c
 
 
+def people(*decks: str, ai: str = "Default") -> list[dict]:
+    return [{"deck": f"decks/{d}.txt" if d else "", "ai": ai} for d in decks]
+
+
 def body(**kw) -> dict:
-    b = {"entries": [{"deck": "decks/red.txt", "count": 4}, {"deck": "decks/blue.txt", "count": 5}],
-         "me": "decks/blue.txt", "swiss_rounds": 5, "top_cut": 4, "events": 2, "sideboard": False, "seed": 5}
+    b = {"players": people("blue", *["red"] * 4, *["blue"] * 4), "swiss_rounds": 5, "top_cut": 4, "events": 2,
+         "sideboard": False, "seed": 5}
     b.update(kw)
     return b
 
 
 @pytest.mark.parametrize("change,message", [
-    ({"entries": []}, "還沒有加入參賽牌組"),
-    ({"entries": [{"deck": "decks/red.txt", "count": 2}, {"deck": "decks/red.txt", "count": 3}]}, "重複加入"),
-    ({"entries": [{"deck": "decks/red.txt", "count": 4}], "me": None}, "5～64"),
-    ({"me": "decks/green.txt"}, "不在參賽牌組裡"),
+    ({"players": []}, "還沒有參賽者"),
+    ({"players": people("red", "red", "blue", "blue")}, "5～64"),
+    ({"players": people(*["red"] * 65)}, "5～64"),
+    ({"players": people("red", "red", "", "blue", "blue")}, "玩家 3：還沒選牌組"),
+    ({"players": people(*["red"] * 9, ai="Reckless")}, "我：Forge 沒有「Reckless」這個人格"),
+    ({"players": people(*["red"] * 8, "tiny")}, "decks/tiny.txt："),
     ({"top_cut": 2}, "決賽圈只能是"),
     ({"events": 0}, "屆數"),
     ({"parallel": 9}, "同時開的 Forge"),
@@ -216,6 +284,50 @@ def test_start_follow_detail_and_delete(client: TestClient, project: Path):
     assert client.get("/api/tournaments/replay-x").status_code == 404
     assert client.post(f"/api/tournaments/{j['tournament']}/delete").json() == {"deleted": j["tournament"]}
     assert client.trashed == [j["tournament"]] and client.get("/api/tournaments").json() == []
+
+
+@feature("tournament.ai")
+def test_personality_list_and_start_with_personalities(client: TestClient, project: Path):
+    assert client.get("/api/tournament-ai").json() == [{"id": "Default", "label": "預設"}]  # 找不到 Forge：只有預設
+    ai_dir = project / "no-forge" / "res" / "ai"
+    ai_dir.mkdir(parents=True)
+    for n in ("Reckless", "Default", "Zany", "Cautious"):
+        (ai_dir / f"{n}.ai").write_text("PLAY_AGGRO=false\n", encoding="utf-8")
+    assert client.get("/api/tournament-ai").json() == [
+        {"id": "Default", "label": "預設"}, {"id": "Cautious", "label": "謹慎"}, {"id": "Reckless", "label": "莽撞"},
+        {"id": "Zany", "label": "Zany"}]
+    players = people("blue", *["red"] * 4, *["blue"] * 4)
+    for k, p in enumerate(players):
+        p["ai"] = ("Reckless", "Cautious", "Zany")[k % 3]
+    job = client.post("/api/tournaments", json=body(players=players, events=1)).json()
+    deadline = time.monotonic() + 20
+    while (j := client.get(f"/api/tournament-jobs/{job['id']}").json())["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    d = client.get(f"/api/tournaments/{j['tournament']}").json()
+    assert [e["ai"] for e in d["entrants"]] == [p["ai"] for p in players]
+    assert d["entrants"][0] == {"name": "我", "deck": 0, "me": True, "ai": "Reckless"}
+    assert [x["name"] for x in d["decks"]] == ["Test Blue", "Test Red"] and [x["count"] for x in d["decks"]] == [5, 4]
+    assert d["themes"] == [{"decks": [0], "rep": 0}, {"decks": [1], "rep": 1}]
+
+
+@feature("tournament.themes")
+def test_old_tournaments_get_themes_from_their_deck_copies(client: TestClient, project: Path):
+    d = project / "results" / "tournament-20261201-100000-cafebabe"
+    (d / "decks").mkdir(parents=True)
+    spells = [(4, "Goblin Guide"), (4, "Lightning Bolt"), (4, "Lava Spike"), (4, "Rift Bolt")]
+    (d / "decks" / "0-a.txt").write_text(themed_deck("A", spells), encoding="utf-8")
+    (d / "decks" / "1-b.txt").write_text(themed_deck("B", spells[:3] + [(4, "Fireblast")]), encoding="utf-8")
+    (d / "decks" / "2-c.txt").write_text(themed_deck("C", [(4, "Counterspell")], "Island"), encoding="utf-8")
+    decks = [{"name": n, "file": f"decks/{f}.txt", "snapshot": f"decks/{k}-{f}.txt", "count": c}
+             for k, (n, f, c) in enumerate((("A", "a", 2), ("B", "b", 3), ("C", "c", 1)))]
+    (d / "tournament.json").write_text(json.dumps({
+        "kind": "tournament", "version": 1, "created": "2026-12-01T10:00:00", "finished": True,
+        "config": {"players": 6, "swiss_rounds": 0, "top_cut": 6, "events": 1, "sideboard": False, "seed": 1},
+        "decks": decks, "entrants": [], "events": [], "summary": {"events": 0, "me": None, "decks": []}}),
+        encoding="utf-8")
+    data = client.get(f"/api/tournaments/{d.name}").json()
+    assert data["themes"] == [{"decks": [0, 1], "rep": 1}, {"decks": [2], "rep": 2}]
 
 
 def test_only_one_tournament_at_a_time(client: TestClient):
