@@ -778,15 +778,24 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .tn-entries th, .tn-table th { color: var(--muted); font-weight: 600; font-size: 12px; text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .tn-entries td, .tn-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .tn-entries .num, .tn-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tn-entries input[type="number"] { width: 64px; text-align: right; }
-.tn-entries .tn-me-col { text-align: center; width: 40px; }
 .tn-entries .tn-empty { color: var(--muted); padding: 14px 8px; }
+.tn-sub { font-size: 14px; margin: 16px 0 4px; }
+.tn-lineup-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 6px 0; }
+.tn-lineup-tools input[type="number"] { width: 64px; }
+.tn-lineup-wrap { max-height: 420px; overflow: auto; border-bottom: 1px solid var(--border); }
+.tn-lineup { margin: 0; }
+.tn-lineup thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.tn-lineup td.num { color: var(--muted); width: 32px; }
+.tn-lineup select { max-width: 100%; }
+.tn-lineup td:nth-child(3) select { width: 100%; min-width: 12em; }
+.tn-lineup tr.me td:nth-child(2) { font-weight: 600; }
+.tn-lineup select.missing { border-color: var(--err); }
 .tn-deck { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .tn-deck .rc-art { width: 64px; height: 40px; flex: none; border-radius: 4px; padding: 0; }
 .tn-deck .rc-art-name, .tn-deck .rc-art .cost { display: none; }
 .tn-deck-name { font-weight: 600; min-width: 9em; overflow-wrap: anywhere; } /* 窄螢幕時表格橫向捲動，不要把名字擠成一字一行 */
 .tn-options { margin-top: 8px; }
-.tn-players { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tn-themes-note { margin: 4px 0 8px; }
 .tn-options input[type="number"] { width: 64px; }
 #tn-bar { height: 100%; background: var(--accent); width: 0; transition: width 0.3s; }
 .tn-list { display: flex; flex-direction: column; gap: 8px; }

@@ -401,21 +401,21 @@ def _matches_of(t: Tournament):
 
 
 def event_rows(t: Tournament, entrants: list[dict]) -> list[dict]:
-    """一屆的最終名次表：名次、參賽者、瑞士戰績和同分條件、有沒有進決賽圈。"""
+    """一屆的最終名次表：名次、參賽者（牌組、人格）、瑞士戰績和同分條件、有沒有進決賽圈。"""
     st = {s.player: s for s in t.standings()}
     cut = set(t.cut)
     rows = []
     for place, i in enumerate(t.final_order(), 1):
         s = st[i]
         rows.append({"place": place, "player": i, "name": entrants[i]["name"], "deck": entrants[i]["deck"],
-                     "me": bool(entrants[i].get("me")), "cut": i in cut, **s.to_json()})
+                     "ai": entrants[i].get("ai"), "me": bool(entrants[i].get("me")), "cut": i in cut, **s.to_json()})
     return rows
 
 
 def summarize(entrants: list[dict], decks: list[dict], events: list[Tournament]) -> dict:
     """打完的每一屆合起來：我的牌組（名次分布、進決賽圈率、奪冠率、對每副牌組的戰績）和每副牌組的表現。
 
-    entrants：[{name, deck（decks 的索引）, me}]；decks：[{name}]。決賽圈的比賽也算進對戰戰績；
+    entrants：[{name, deck（decks 的索引）, me, ai}]；decks：[{name}]。決賽圈的比賽也算進對戰戰績；
     牌組的對戰勝率不算同一副牌組互打（一定一勝一負）。"""
     done = [t for t in events if t.finished]
     out: dict = {"events": len(done), "me": None, "decks": []}
