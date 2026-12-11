@@ -20,6 +20,7 @@ from ..replaylog import game_files
 from .textlog import TextGame, replay_from_text, split_games
 
 _GAME_ID = re.compile(r"^[A-Za-z0-9_.$-]+$")
+NESTED_SEP = "~"  # 店家賽的比賽：<店家賽資料夾>~<比賽資料夾>
 
 
 def _read_json(path: Path) -> dict | None:
@@ -293,10 +294,10 @@ def list_runs(results: Path, user_dir: Path | None = None) -> list[dict]:
 
 def read_run(results: Path, run: str, user_dir: Path | None = None) -> dict:
     """一個結果的完整資料（摘要＋每一局 games＋summary.json 的 matchups）。找不到丟 FileNotFoundError。"""
-    record = _run_record(_safe(results, run), user_dir)
+    record = _run_record(_safe(results, run, nested=True), user_dir)
     if record is None:
         raise FileNotFoundError(run)
-    return _detail(record)
+    return dict(_detail(record), id=run)
 
 
 def valid_run_id(run: str) -> bool:
@@ -304,7 +305,21 @@ def valid_run_id(run: str) -> bool:
     return bool(_GAME_ID.match(run)) and not run.startswith(".")
 
 
-def _safe(results: Path, run: str) -> Path:
+def nested_parts(run: str) -> tuple[str, str] | None:
+    """店家賽裡一場比賽的結果 id「tournament-…~e01-r1-m01」→ (店家賽資料夾, 比賽資料夾)；不是就 None。"""
+    top, sep, sub = run.partition(NESTED_SEP)
+    return (top, sub) if sep and valid_run_id(top) and valid_run_id(sub) else None
+
+
+def _safe(results: Path, run: str, nested: bool = False) -> Path:
+    """結果 id → 結果資料夾。nested：也接受店家賽裡的比賽（results/<店家賽>/matches/<比賽>/），
+    只有讀回放、讀每一局的清單用；刪除、匯出只能整個店家賽一起（在店家賽分頁）。"""
+    if nested and (parts := nested_parts(run)):
+        base = (_safe(results, parts[0]) / "matches").resolve()
+        d = (base / parts[1]).resolve()
+        if d.parent != base or d.name != parts[1] or not d.is_dir():
+            raise FileNotFoundError(run)
+        return d
     if not valid_run_id(run):
         raise FileNotFoundError(run)
     d = (results / run).resolve()
@@ -317,7 +332,7 @@ def _safe(results: Path, run: str) -> Path:
 
 def load_replay(results: Path, run: str, game: str, type_of=lambda name: None) -> dict:
     """讀一局回放；文字 log 的局會即時轉換。找不到就丟 FileNotFoundError。"""
-    d = _safe(results, run)
+    d = _safe(results, run, nested=True)
     if not _GAME_ID.match(game):
         raise FileNotFoundError(game)
     gz = d / "games" / f"{game}.json.gz"
@@ -344,7 +359,7 @@ def replay_gzip(results: Path, run: str, game: str) -> Path | None:
 
     gz 裡就是網頁要的 JSON，可以原封不動送出去（Content-Encoding: gzip）：一局解開約 800 KB，
     在伺服器解壓、解析、再編碼一次要幾十毫秒，原封不動送只要讀檔。"""
-    d = _safe(results, run)
+    d = _safe(results, run, nested=True)
     if not _GAME_ID.match(game):
         raise FileNotFoundError(game)
     gz = d / "games" / f"{game}.json.gz"

@@ -61,7 +61,11 @@ function showTab(name, sub) {
   if (name === "battle" || name === "decks") loadDecks();
   if (name === "battle") loadPilotOptions().finally(resumeBattle);
   if (name === "settings") showSettings(sub || store("deckanvil.settingsTab") || "display");
-  if (name === "replay") loadRuns();
+  if (name === "replay") {
+    leaveNestedRun();
+    loadRuns();
+  }
+  if (name === "tournament") showTournament();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
@@ -445,6 +449,7 @@ async function loadRuns(selectId, view) {
   // 依建立時間排序（資料夾名稱 replay-／forge- 開頭不同，照名稱排會把兩種分開）
   const old = new Map(runs.map((r) => [r.id, r]));
   runs = data.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
+  if (old.get(runId)?.nested) runs.push(old.get(runId)); // 正在看店家賽的比賽：不在清單裡，留著
   for (const r of runs) {
     // 清單只有摘要；已經讀過每一局、局數也沒變（不是錄製中）的結果直接沿用，不用重讀
     const prev = old.get(r.id);
@@ -944,7 +949,7 @@ function runCard({ run, p, i }) {
 
 function renderGallery(scrollToLast = false) {
   const list = $("#rg-list");
-  const total = runs.reduce((n, r) => n + r.pairings.length, 0);
+  const total = runs.reduce((n, r) => n + (r.nested ? 0 : r.pairings.length), 0);
   if (!total) {
     $("#rg-count").textContent = "";
     list.replaceChildren(
@@ -961,7 +966,7 @@ function renderGallery(scrollToLast = false) {
   const q = rgFilter.q.trim().toLowerCase();
   const items = [];
   for (const run of runs) {
-    if (rgFilter.kind && run.kind !== rgFilter.kind) continue;
+    if (run.nested || (rgFilter.kind && run.kind !== rgFilter.kind)) continue;
     run.pairings.forEach((p, i) => {
       if (!q || `${p.players.join(" ")} ${run.id}`.toLowerCase().includes(q)) items.push({ run, p, i });
     });
@@ -1041,7 +1046,7 @@ function openPairingGame(run) {
 
 function setRunView(view, { openFirst = true } = {}) {
   runView = RUN_VIEWS.includes(view) ? view : "replay";
-  store("deckanvil.runView", runView);
+  if (!runs.find((r) => r.id === runId)?.nested) store("deckanvil.runView", runView); // 店家賽的比賽只看回放，不改記住的畫面
   replayTab.classList.toggle("view-analysis", inAnalysis());
   document.querySelectorAll("#run-view [data-view]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === runView)));
   hidePreview();
@@ -1066,7 +1071,7 @@ async function enterRun(id, idx = null, openFirst = false, view = runView) {
   runId = id;
   // 換了結果就從第一組開始；以前會沿用上一個結果的組別，標頭顯示成別組的牌組
   pairingIdx = idx ?? (same && pairingIdx < run.pairings.length ? pairingIdx : 0);
-  store("deckanvil.run", id);
+  if (!run.nested) store("deckanvil.run", id); // 結果列表標出「上次看的」；店家賽的比賽不在列表裡
   hidePreview();
   replayTab.classList.remove("browsing");
   renderRun();
@@ -1088,7 +1093,17 @@ function scrollToPairing(p) {
   (li?.previousElementSibling?.classList.contains("matchup") ? li.previousElementSibling : li)?.scrollIntoView({ block: "start" });
 }
 
+// 店家賽的比賽不在結果列表裡：離開它時結果頁回到列表（不然之後點「結果」分頁還是那場比賽）
+function leaveNestedRun() {
+  if (!runs.find((r) => r.id === runId)?.nested) return false;
+  stop();
+  hidePreview();
+  replayTab.classList.add("browsing");
+  return true;
+}
+
 function backToRuns() {
+  if (leaveNestedRun()) return showTab("tournament");
   stop();
   hidePreview();
   replayTab.classList.add("browsing");
@@ -1108,6 +1123,7 @@ function renderRunHead() {
     return;
   }
   head.replaceChildren(
+    run.label ? el("div", { class: "rh-label", text: run.label }) : null,
     el("div", { class: "rh-cover" }, coverTile(p.decks[0], 0, { preview: false }), coverTile(p.decks[1], 1, { preview: false })),
     el("div", { class: "rh-names" }, deckLabel(p, 0), el("span", { class: "rh-vs muted", text: "vs" }), deckLabel(p, 1)),
     wlBar(p),
@@ -1121,6 +1137,8 @@ function renderRunHead() {
 function renderRun() {
   const run = runs.find((r) => r.id === runId);
   if (!run) return;
+  replayTab.classList.toggle("nested-run", !!run.nested);
+  $("#back-to-runs").textContent = run.nested ? "← 回到店家賽" : "← 所有結果";
   renderRunHead();
   const sum = $("#run-summary");
   sum.replaceChildren();
@@ -2572,7 +2590,7 @@ function renderBattleDecks() {
 function openDeckPicker(side) {
   if (!decks.length) return showTab("decks");
   pickerSide = side;
-  $("#dp-title").textContent = `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
+  $("#dp-title").textContent = side === "tourney" ? "加入參賽牌組" : `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
   $("#dp-search").value = "";
   renderPicker();
   $("#deck-picker").showModal();
@@ -2582,18 +2600,31 @@ function openDeckPicker(side) {
 // 選牌視窗：跟牌組頁一樣依分組列出（兩邊都從 decks/ 的全部牌組挑，鏡像對戰也可以），上面可以搜尋
 function renderPicker() {
   const side = pickerSide;
-  const s = BT_SIDES[side];
-  const current = $(s.input).value;
-  const other = $(BT_SIDES[side === "mine" ? "opp" : "mine"].input).value;
   const q = $("#dp-search").value.trim().toLowerCase();
-  const card = (d) =>
-    deckCard(d, {
-      active: d.path === current,
-      onPick: d.problem || d.error ? null : () => pickDeck(side, d.path),
-      tag: d.path === current ? "目前選的" : d.path === other ? `${LABELS[1 - s.seat]}正在用` : null,
-      preview: false,
-      seat: s.seat,
-    });
+  let card;
+  if (side === "tourney") {
+    // 店家賽：已經加入的牌組標出來（要多幾個人改人數就好）
+    const added = new Set(tnEntries.map((e) => e.deck));
+    card = (d) =>
+      deckCard(d, {
+        active: added.has(d.path),
+        onPick: d.problem || d.error || added.has(d.path) ? null : () => addTourneyDeck(d.path),
+        tag: added.has(d.path) ? "已經加入" : null,
+        preview: false,
+      });
+  } else {
+    const s = BT_SIDES[side];
+    const current = $(s.input).value;
+    const other = $(BT_SIDES[side === "mine" ? "opp" : "mine"].input).value;
+    card = (d) =>
+      deckCard(d, {
+        active: d.path === current,
+        onPick: d.problem || d.error ? null : () => pickDeck(side, d.path),
+        tag: d.path === current ? "目前選的" : d.path === other ? `${LABELS[1 - s.seat]}正在用` : null,
+        preview: false,
+        seat: s.seat,
+      });
+  }
   const sections = groupedDecks(q).filter((x) => x.decks.length);
   $("#dp-list").replaceChildren(
     ...(sections.length
@@ -2974,6 +3005,762 @@ $("#battle-view").addEventListener("click", async () => {
   const run = runs.find((r) => r.id === lastRun);
   if (run?.games?.length) openGame(run.id, run.games[0].id);
 });
+
+// ------------------------------------------------------------------ 店家賽
+
+// 跟 tournament.MTR_TABLE 一樣（到 64 人）：[人數上限, 瑞士輪數, 決賽圈人數]；0 輪＝全部人直接單淘汰
+const TN_MTR = [[8, 0, 0], [16, 5, 4], [32, 5, 8], [64, 6, 8]];
+const TN_MIN = 5;
+const TN_MAX = 64;
+const TN_MAX_EVENTS = 100;
+let tnEntries = (() => {
+  try {
+    const v = JSON.parse(store("deckanvil.tourney.entries") || "[]");
+    return Array.isArray(v)
+      ? v.filter((e) => e && typeof e.deck === "string").map((e) => ({ deck: e.deck, count: Math.max(1, Math.min(TN_MAX, Math.floor(Number(e.count)) || 1)) }))
+      : [];
+  } catch {
+    return [];
+  }
+})();
+let tnMe = store("deckanvil.tourney.me") || null; // 「我」用哪一副（那副牌的第一個座位是我）
+let tnAuto = store("deckanvil.tourney.auto") !== "0"; // 輪數和決賽圈照 MTR 建議
+let tnJob = null; // 正在跟的工作
+let tnDetailId = null; // 正在看哪一次店家賽的結果
+let tnDetail = null;
+let tnEvent = 0; // 結果頁選的第幾屆
+let tnRound = null; // 結果頁選的輪：s1…（瑞士）、p1…（決賽圈）
+let tnRefresh = null; // 還在打的店家賽：結果頁定時重讀
+
+const tnPct = (x) => (x === null || x === undefined ? "—" : `${Math.round(x * 100)}%`);
+const tnPct1 = (x) => `${(x * 100).toFixed(1)}%`;
+const tnPlayers = () => tnEntries.reduce((n, e) => n + e.count, 0);
+const tnMatches = (n, rounds, cut) => rounds * Math.floor(n / 2) + Math.max(0, cut - 1); // 跟 tournament.expected_matches 一樣
+const tnShape = (c) => (c.swiss_rounds ? `瑞士 ${c.swiss_rounds} 輪${c.top_cut ? `・前 ${c.top_cut} 名進決賽圈` : ""}` : "全部人單淘汰");
+
+function tnRecommended(n) {
+  for (const [limit, rounds, cut] of TN_MTR) if (n <= limit) return rounds ? [rounds, cut] : [0, n];
+  return [6, 8];
+}
+
+// 跟 tournament.structure_problem 一樣（伺服器也會檢查）
+function tnProblem(n, rounds, cut) {
+  if (n < TN_MIN || n > TN_MAX) return `參賽人數要在 ${TN_MIN}～${TN_MAX} 人之間（現在 ${n} 人）`;
+  if (!Number.isInteger(rounds) || rounds < 0 || rounds > 15) return "瑞士輪數要在 0～15 輪之間";
+  if (rounds === 0) return n > 8 ? "不打瑞士輪（全部人單淘汰）最多 8 人" : null;
+  if (cut > n) return `決賽圈 ${cut} 人比參賽人數多`;
+  return null;
+}
+
+function saveTnSetup() {
+  store("deckanvil.tourney.entries", JSON.stringify(tnEntries));
+  store("deckanvil.tourney.me", tnMe || "");
+  store("deckanvil.tourney.auto", tnAuto ? "1" : "0");
+}
+
+async function showTournament() {
+  await loadDecks();
+  renderTnSetup();
+  if (tnDetailId) openTournament(tnDetailId, { keep: true });
+  else showTnHome();
+  resumeTourney();
+}
+
+function showTnHome() {
+  tnDetailId = null;
+  clearTimeout(tnRefresh);
+  $("#tn-home").hidden = false;
+  $("#tn-detail").hidden = true;
+  loadTnHistory();
+}
+
+// ---------- 設定：參賽牌組、人數、輪數、屆數、換備牌
+
+function renderTnSetup() {
+  const byPath = new Map(decks.map((d) => [d.path, d]));
+  if (tnEntries.length && !tnEntries.some((e) => e.deck === tnMe)) tnMe = tnEntries[0].deck;
+  const rows = tnEntries.map((e, i) => {
+    const d = byPath.get(e.deck);
+    const name = d?.name || e.deck;
+    const count = el("input", { type: "number", min: 1, max: TN_MAX, value: e.count, "aria-label": `${name} 的人數` });
+    count.addEventListener("input", () => {
+      const v = Number(count.value);
+      if (!Number.isInteger(v) || v < 1 || v > TN_MAX) return;
+      e.count = v;
+      saveTnSetup();
+      renderTnStructure();
+    });
+    count.addEventListener("change", () => (count.value = e.count));
+    const me = el("input", { type: "radio", name: "tn-me", value: e.deck, "aria-label": `我用 ${name}` });
+    me.checked = e.deck === tnMe;
+    me.addEventListener("change", () => {
+      tnMe = e.deck;
+      saveTnSetup();
+    });
+    const note = !d ? "找不到這副牌組（被刪掉或改名了）" : d.problem ? `⚠ ${d.problem}，不能用` : e.deck.replace(/^decks\//, "");
+    return el(
+      "tr",
+      { "data-deck": e.deck },
+      el("td", {}, el("div", { class: "tn-deck" }, d ? coverTile(d, 0, { preview: false }) : null, el("div", {}, el("div", { class: "tn-deck-name", text: name }), el("div", { class: `small ${!d || d.problem ? "err" : "muted"}`, text: note })))),
+      el("td", { class: "num" }, count),
+      el("td", { class: "tn-me-col" }, me),
+      el("td", { class: "num" }, el("button", { type: "button", class: "small-btn", text: "移除", "aria-label": `移除 ${name}`, onclick: () => removeTourneyDeck(i) })),
+    );
+  });
+  $("#tn-entries").replaceChildren(
+    ...(rows.length ? rows : [el("tr", {}, el("td", { colspan: 4, class: "tn-empty", text: "還沒有參賽牌組。按「＋ 加入牌組」挑幾副，再設定每副幾個人。" }))]),
+  );
+  renderTnStructure();
+}
+
+function addTourneyDeck(path) {
+  tnEntries.push({ deck: path, count: 1 });
+  if (!tnMe) tnMe = path;
+  saveTnSetup();
+  $("#deck-picker").close();
+  renderTnSetup();
+}
+
+function removeTourneyDeck(i) {
+  const [gone] = tnEntries.splice(i, 1);
+  if (gone?.deck === tnMe) tnMe = tnEntries[0]?.deck || null;
+  saveTnSetup();
+  renderTnSetup();
+}
+
+// 目前的輪數和決賽圈：照 MTR 建議（tnAuto），或使用者自己改的
+function tnStructure() {
+  const n = tnPlayers();
+  if (tnAuto) return tnRecommended(Math.min(TN_MAX, Math.max(TN_MIN, n)));
+  const rounds = Number(store("deckanvil.tourney.rounds") ?? 0);
+  let cut = Number(store("deckanvil.tourney.cut") ?? 0);
+  if (rounds === 0) cut = n; // 不打瑞士就全部人單淘汰
+  else if (![0, 4, 8].includes(cut)) cut = n >= 17 ? 8 : n >= 9 ? 4 : 0;
+  return [rounds, cut];
+}
+
+function renderTnStructure() {
+  const n = tnPlayers();
+  const [rounds, cut] = tnStructure();
+  $("#tn-rounds").value = rounds;
+  const sel = $("#tn-cut");
+  const options = rounds === 0 ? [[n, `全部 ${n} 人單淘汰`]] : [[0, "無"], [4, "前 4 名"], [8, "前 8 名"]];
+  sel.replaceChildren(...options.map(([v, t]) => el("option", { value: v, text: t, disabled: rounds > 0 && v > n })));
+  sel.value = String(cut);
+  sel.disabled = rounds === 0;
+  $("#tn-auto").hidden = tnAuto;
+  $("#tn-players").textContent = `共 ${n} 人`;
+  const bad = tnEntries.find((e) => {
+    const d = decks.find((x) => x.path === e.deck);
+    return !d || d.problem || d.error;
+  });
+  const problem = tnEntries.length ? tnProblem(n, rounds, cut) : null;
+  const events = Number($("#tn-events").value);
+  const eventsOk = Number.isInteger(events) && events >= 1 && events <= TN_MAX_EVENTS;
+  const msg = $("#tn-structure");
+  const say = (cls, text) => {
+    msg.className = `small ${cls}`;
+    msg.textContent = text;
+  };
+  if (!tnEntries.length) say("muted", "");
+  else if (bad) say("err", `${bad.deck} 不能用（張數不合法或找不到），請移除或先到「牌組」頁修正`);
+  else if (problem) say("err", problem);
+  else if (!eventsOk) say("err", `屆數要在 1～${TN_MAX_EVENTS} 之間`);
+  else say("muted", `${rounds === 0 ? `全部 ${n} 人直接單淘汰` : `瑞士 ${rounds} 輪，${cut ? `前 ${cut} 名進決賽圈（單淘汰）` : "不打決賽圈"}`}${tnAuto ? "（MTR 建議）" : ""}`);
+  const per = tnMatches(n, rounds, cut);
+  const ok = tnEntries.length && !bad && !problem && eventsOk;
+  $("#tn-estimate").textContent = ok ? `每屆 ${per} 場比賽，${events} 屆共 ${per * events} 場；同時開 ${Math.min(parallelSetting(), per * events)} 個 Forge` : "";
+  $("#tn-start").disabled = !!tnJob || !ok;
+}
+
+$("#tn-add").addEventListener("click", () => openDeckPicker("tourney"));
+$("#tn-rounds").addEventListener("input", () => {
+  const raw = $("#tn-rounds").value.trim();
+  const v = Number(raw);
+  if (!raw || !Number.isInteger(v) || v < 0 || v > 15) return; // 清空重打時先不動
+  if (tnAuto) store("deckanvil.tourney.cut", String(tnStructure()[1]));
+  tnAuto = false;
+  store("deckanvil.tourney.rounds", String(v));
+  saveTnSetup();
+  renderTnStructure();
+});
+$("#tn-cut").addEventListener("change", () => {
+  if (tnAuto) store("deckanvil.tourney.rounds", String(tnStructure()[0]));
+  tnAuto = false;
+  store("deckanvil.tourney.cut", $("#tn-cut").value);
+  saveTnSetup();
+  renderTnStructure();
+});
+$("#tn-auto").addEventListener("click", () => {
+  tnAuto = true;
+  saveTnSetup();
+  renderTnStructure();
+});
+$("#tn-events").value = store("deckanvil.tourney.events") || "10";
+$("#tn-events").addEventListener("input", () => {
+  store("deckanvil.tourney.events", $("#tn-events").value);
+  renderTnStructure();
+});
+$("#tn-sideboard").checked = store("deckanvil.tourney.sideboard") === "1";
+$("#tn-sideboard").addEventListener("change", () => store("deckanvil.tourney.sideboard", $("#tn-sideboard").checked ? "1" : "0"));
+$("#tn-adv-toggle").addEventListener("click", (e) => {
+  const open = e.currentTarget.getAttribute("aria-expanded") !== "true";
+  e.currentTarget.setAttribute("aria-expanded", String(open));
+  $("#tn-adv").hidden = !open;
+});
+
+// ---------- 開始、進度、停止
+
+$("#tn-start").addEventListener("click", async () => {
+  const [rounds, cut] = tnStructure();
+  const seed = $("#tn-seed").value.trim();
+  const body = {
+    entries: tnEntries,
+    me: tnMe,
+    swiss_rounds: rounds,
+    top_cut: cut,
+    events: Number($("#tn-events").value),
+    sideboard: $("#tn-sideboard").checked,
+    seed: seed ? Number(seed) : null,
+    parallel: parallelSetting(),
+  };
+  $("#tn-start").disabled = true;
+  let job;
+  try {
+    job = await api("/api/tournaments", { method: "POST", body });
+  } catch (e) {
+    $("#tn-status").classList.remove("idle");
+    $("#tn-msg").className = "err";
+    $("#tn-msg").textContent = "失敗：" + e.message;
+    renderTnStructure();
+    return;
+  }
+  followTourney(job);
+});
+
+$("#tn-cancel").addEventListener("click", async () => {
+  if (!tnJob) return;
+  $("#tn-cancel").disabled = true;
+  try {
+    renderTnJob(await api(`/api/tournament-jobs/${tnJob}/cancel`, { method: "POST" }));
+  } catch (e) {
+    $("#tn-msg").textContent = "停止失敗：" + e.message;
+  } finally {
+    $("#tn-cancel").disabled = false;
+  }
+});
+
+let tnLastJob = null; // 最後一個工作（「看結果」開它的店家賽）
+$("#tn-view").addEventListener("click", () => tnLastJob && openTournament(tnLastJob.tournament));
+
+function renderTnJob(job) {
+  tnLastJob = job;
+  $("#tn-status").classList.remove("idle");
+  $("#tn-bar").style.width = `${job.total ? Math.round((job.done / job.total) * 100) : 0}%`;
+  const msg = $("#tn-msg");
+  if (job.status === "running") {
+    msg.className = "muted";
+    msg.textContent = `${job.message}（${job.events_done}／${job.events} 屆）`;
+  } else if (job.status === "done") {
+    msg.className = job.warning ? "warn" : "ok";
+    msg.textContent = `${job.message}・亂數種子 ${job.seed}${job.warning ? `。注意：${job.warning}` : ""}`;
+  } else {
+    msg.className = "err";
+    msg.textContent = "失敗：" + job.message;
+  }
+  // 只列每場比賽的結果；Forge 自己的輸出在 tournament.log
+  $("#tn-output").textContent = job.output.filter((l) => l.startsWith("[deckanvil]")).slice(-12).map((l) => l.slice(12)).join("\n");
+  $("#tn-view").hidden = !job.events_done;
+}
+
+async function followTourney(job) {
+  tnJob = job.id;
+  $("#tn-cancel").hidden = false;
+  renderTnStructure();
+  let listed = -1; // 歷史上次列出時打完幾屆：還沒列出這次店家賽、或又打完一屆，就更新歷史
+  while (job.status === "running") {
+    renderTnJob(job);
+    if (!tnDetailId && listed !== job.events_done) {
+      await loadTnHistory();
+      if ($(`#tn-list [data-id="${CSS.escape(job.tournament)}"]`)) listed = job.events_done;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+    try {
+      job = await api(`/api/tournament-jobs/${job.id}`);
+    } catch (e) {
+      $("#tn-msg").className = "err";
+      $("#tn-msg").textContent = "讀不到進度：" + e.message;
+      break;
+    }
+  }
+  renderTnJob(job);
+  tnJob = null;
+  $("#tn-cancel").hidden = true;
+  renderTnStructure();
+  if (tnDetailId === job.tournament) openTournament(job.tournament, { keep: true });
+  else if (!tnDetailId) loadTnHistory();
+}
+
+// 重新整理網頁後回到店家賽分頁：接著跟還在跑的店家賽
+async function resumeTourney() {
+  if (tnJob) return;
+  try {
+    const running = (await api("/api/tournament-jobs")).filter((j) => j.status === "running");
+    if (running.length && !tnJob) followTourney(await api(`/api/tournament-jobs/${running[0].id}`));
+  } catch {
+    // 讀不到就算了，按開始時伺服器會說已經有一場在跑
+  }
+}
+
+// ---------- 歷史
+
+function tnStatusTag(x) {
+  if (x.running) return el("span", { class: "rc-tag llm", text: "進行中" });
+  if (x.interrupted) return el("span", { class: "rc-tag warn", text: "中斷", title: "沒打完 viewer 就被關掉了" });
+  if (x.error) return el("span", { class: "rc-tag warn", text: "出錯停止", title: x.error });
+  if (x.cancelled) return el("span", { class: "rc-tag", text: "中途停止" });
+  return null;
+}
+
+async function loadTnHistory() {
+  let items;
+  try {
+    items = await api("/api/tournaments");
+  } catch (e) {
+    $("#tn-list").replaceChildren(el("p", { class: "err small", text: "讀不到歷史：" + e.message }));
+    return;
+  }
+  $("#tn-list").replaceChildren(
+    items.length
+      ? el(
+          "div",
+          { class: "tn-list" },
+          ...items.map((x) =>
+            el(
+              "button",
+              { type: "button", class: "tn-item", "data-id": x.id, onclick: () => openTournament(x.id) },
+              el("div", { class: "tn-item-head" }, el("span", { text: `${dayLabel(x.created)} ${timeLabel(x.created)}` }), el("span", { class: "muted small", text: `${x.players} 人・${tnShape(x)}・打完 ${x.events_done}／${x.events} 屆${x.sideboard ? "・換備牌" : ""}` }), tnStatusTag(x)),
+              el("div", { class: "muted small", text: x.decks.map((d) => `${d.name} ×${d.count}`).join("、") }),
+              x.me ? el("div", { class: "small", text: `我用 ${x.me.deck_name}：平均第 ${x.me.avg_place.toFixed(1)} 名${x.me.top_cut !== null ? `・進決賽圈 ${tnPct(x.me.top_cut)}` : ""}・奪冠 ${tnPct(x.me.champion)}` }) : null,
+            ),
+          ),
+        )
+      : el("p", { class: "muted", text: "還沒有打過店家賽。" }),
+  );
+}
+
+// ---------- 一次店家賽的結果
+
+async function openTournament(id, { keep = false } = {}) {
+  clearTimeout(tnRefresh);
+  let data;
+  try {
+    data = await api(`/api/tournaments/${encodeURIComponent(id)}`);
+  } catch (e) {
+    if (keep) return showTnHome(); // 被刪掉了
+    $("#tn-list").prepend(el("p", { class: "err small", text: "讀不到這次店家賽：" + e.message }));
+    return;
+  }
+  if (!keep || tnDetailId !== id) {
+    tnEvent = 0;
+    tnRound = null;
+  }
+  tnDetailId = id;
+  tnDetail = data;
+  await loadCardInfo(data.decks.map((d) => d.cover)).catch(() => {});
+  if (tnDetailId !== id) return;
+  $("#tn-home").hidden = true;
+  $("#tn-detail").hidden = false;
+  renderTnDetail();
+  if (data.running) {
+    tnRefresh = setTimeout(() => {
+      if (tnDetailId === id && $("#tab-tournament").classList.contains("active")) openTournament(id, { keep: true });
+    }, 3000);
+  }
+}
+
+const tnStat = (label, value) => el("div", { class: "tn-stat" }, el("b", { text: value }), label);
+
+function tnTable(heads, rows, nums, rowClass = () => null) {
+  return el(
+    "div",
+    { class: "ana-table-wrap" },
+    el(
+      "table",
+      { class: "tn-table" },
+      el("thead", {}, el("tr", {}, ...heads.map((h, i) => el("th", { class: nums[i] ? "num" : null, text: h })))),
+      el("tbody", {}, ...rows.map((r, k) => el("tr", { class: rowClass(k) }, ...r.map((v, i) => el("td", { class: nums[i] ? "num" : null }, v))))),
+    ),
+  );
+}
+
+function tnDeckCell(d, i) {
+  const x = d.decks[i];
+  return el("div", { class: "tn-deck" }, coverTile(x, 0, { preview: false }), el("span", { class: "tn-deck-name", text: x.name }));
+}
+
+function renderTnDetail() {
+  const d = tnDetail;
+  const c = d.config;
+  const s = d.summary;
+  $("#tn-detail").replaceChildren(
+    el("button", { type: "button", class: "back-link", text: "← 店家賽", onclick: showTnHome }),
+    el(
+      "div",
+      { class: "panel" },
+      el(
+        "div",
+        { class: "tn-head" },
+        el(
+          "div",
+          {},
+          el("h2", { text: `店家賽 ${dayLabel(d.created)} ${timeLabel(d.created)}` }),
+          el("div", { class: "muted small", text: `${c.players} 人・${tnShape(c)}・打完 ${s.events}／${c.events} 屆・${c.sideboard ? "換備牌" : "不換備牌"}・亂數種子 ${c.seed}` }),
+          el("div", { class: "muted small", text: d.decks.map((x) => `${x.name} ×${x.count}`).join("、") }),
+        ),
+        d.running ? null : el("button", { type: "button", id: "tn-delete", class: "danger", text: "刪除", title: "整個店家賽（含每場的回放）移到資源回收筒", onclick: deleteTournament }),
+      ),
+      d.running ? el("p", { class: "muted small", text: `還在打（已打完 ${d.matches_done}／${d.matches_total} 場），這頁每 3 秒更新一次。` }) : null,
+      d.interrupted ? el("p", { class: "warn small", text: "沒打完 viewer 就被關掉了，只算打完的屆。" }) : null,
+      d.cancelled ? el("p", { class: "muted small", text: "中途停止，只算打完的屆。" }) : null,
+      d.error ? el("p", { class: "err small", text: `出錯停止：${d.error}` }) : null,
+      ...(d.warnings || []).map((w) => el("p", { class: "warn small", text: w })),
+    ),
+    s.me ? tnMeSection(d) : null,
+    s.decks.length ? tnDeckSection(d) : null,
+    d.events.some((e) => e.swiss.length || e.playoff.length) ? tnEventSection(d) : null,
+  );
+}
+
+function tnMeSection(d) {
+  const me = d.summary.me;
+  const most = Math.max(1, ...me.places.map((b) => b.count));
+  const [w, l, dr] = me.record;
+  return el(
+    "div",
+    { class: "panel", id: "tn-me" },
+    el("h3", { text: `我的成績：${me.deck_name}` }),
+    el(
+      "div",
+      { class: "tn-stats" },
+      tnStat("平均名次", `第 ${me.avg_place.toFixed(1)} 名`),
+      me.top_cut !== null ? tnStat("進決賽圈", tnPct(me.top_cut)) : null,
+      tnStat("奪冠", tnPct(me.champion)),
+      tnStat("平均瑞士戰績（勝-敗-平）", `${w.toFixed(1)}-${l.toFixed(1)}-${dr.toFixed(1)}`),
+      tnStat("平均瑞士積分", me.points.toFixed(1)),
+    ),
+    el("h4", { text: `名次分布（${me.events} 屆）` }),
+    el(
+      "div",
+      { class: "tn-places" },
+      ...me.places.flatMap((b) => [
+        el("span", { text: b.label }),
+        el("div", { class: "tn-track" }, el("div", { class: "tn-fill", style: `width:${(b.count / most) * 100}%` })),
+        el("span", { class: "muted small", text: `${b.count} 次` }),
+      ]),
+    ),
+    el("h4", { text: "對每副牌組的戰績（含決賽圈）" }),
+    tnTable(["對手牌組", "場數", "勝-敗-平", "勝率"], me.vs.map((r) => [tnDeckCell(d, r.deck), r.matches, `${r.wins}-${r.losses}-${r.draws}`, tnPct(r.rate)]), [false, true, true, true]),
+  );
+}
+
+// ---------- 牌組分布的圓餅圖：參賽、進決賽圈、冠軍（扇形填代表牌的插畫，沒開卡圖時用顏色）
+
+// svg()：analysis.js 的 SVG 元素小工具
+const TN_PIE_DECKS = 6; // 牌組超過 7 副時，參賽人數前 6 名以外的併成「其他」
+// 半徑、標籤離圓多遠、標籤寬、每個標籤的高度、名字最多幾格；窄螢幕整張圖縮小，圓和標籤區也跟著縮，字才不會小到看不清楚
+const TN_PIE = { r: 92, gap: 18, label: 150, line: 34, fit: 22 };
+const TN_PIE_NARROW = { r: 62, gap: 14, label: 110, line: 34, fit: 16 };
+let tnPieSeq = 0;
+
+// 牌組分布：每一塊是 {deck（d.decks 的索引；其他是 null）, names, counts: {field, cut, champ}}，依參賽人數排，三張圖同一個順序
+function tnShares(d) {
+  const done = d.events.filter((e) => e.finished);
+  const per = d.decks.map((x, i) => ({ deck: i, names: [x.name], counts: { field: x.count, cut: 0, champ: 0 } }));
+  for (const e of done) {
+    for (const r of e.rows) {
+      if (r.cut) per[r.deck].counts.cut += 1;
+      if (r.place === 1) per[r.deck].counts.champ += 1;
+    }
+  }
+  per.sort((a, b) => b.counts.field - a.counts.field || a.deck - b.deck);
+  if (per.length <= TN_PIE_DECKS + 1) return per;
+  const rest = per.slice(TN_PIE_DECKS);
+  const other = { deck: null, names: rest.map((x) => x.names[0]), counts: {} };
+  for (const k of ["field", "cut", "champ"]) other.counts[k] = rest.reduce((n, x) => n + x.counts[k], 0);
+  return [...per.slice(0, TN_PIE_DECKS), other];
+}
+
+// 扇形的底：代表牌的插畫網址（有開卡圖時）和顏色（跟牌組卡片一樣）
+function tnPieFill(deck) {
+  if (!deck) return { color: "var(--border)", img: null };
+  const info = deck.cover ? cardInfo[deck.cover] : null;
+  const cls = info ? colorClass(info, {}) : colorsClass(deck.colors);
+  const color = `var(--${{ "c-none": "colorless", "c-token": "colorless" }[cls] || cls.slice(2)})`;
+  const img = info && opts.images.checked ? imageUrl(info.name, "art_crop", faceOf(info, deck.cover)) : null;
+  return { color, img };
+}
+
+// 標籤寬度有限（max 格，中日韓字一個算兩格）：太長的名字截斷，留兩格給「…」（完整的在滑鼠停留的提示裡）
+function tnFitLabel(text, max) {
+  const width = (ch) => (/[⺀-￯]/.test(ch) ? 2 : 1.1);
+  if ([...text].reduce((w, ch) => w + width(ch), 0) <= max) return text;
+  let w = 0;
+  let out = "";
+  for (const ch of text) {
+    if ((w += width(ch)) > max - 2) break;
+    out += ch;
+  }
+  return out.trimEnd() + "…";
+}
+
+const tnPctText = (x) => (x > 0 && x < 0.01 ? "<1%" : `${Math.round(x * 100)}%`);
+
+function tnPie(d, key, title, sub, unit, shares) {
+  const parts = shares.filter((s) => s.counts[key] > 0);
+  const total = parts.reduce((n, s) => n + s.counts[key], 0);
+  const { r: R, gap, label: LW, line: LH, fit } = matchMedia("(max-width: 600px)").matches ? TN_PIE_NARROW : TN_PIE;
+  const cx = LW + gap + R;
+  const id = `tnpie${++tnPieSeq}`;
+  const at = (a, rr) => [cx + rr * Math.sin(a), -rr * Math.cos(a)]; // 0 度在 12 點鐘方向，順時針
+  const defs = svg("defs");
+  const slices = svg("g", { class: "tn-pie-slices" });
+  const edges = svg("g", { class: "tn-pie-edges", "aria-hidden": "true" });
+  const labels = [];
+  let a0 = 0;
+  parts.forEach((s, k) => {
+    const n = s.counts[key];
+    const whole = parts.length === 1;
+    const a1 = whole ? 2 * Math.PI : a0 + (n / total) * 2 * Math.PI;
+    const [x0, y0] = at(a0, R);
+    const [x1, y1] = at(a1, R);
+    const shape = whole
+      ? ["circle", { cx, cy: 0, r: R }]
+      : ["path", { d: `M${cx},0 L${x0.toFixed(2)},${y0.toFixed(2)} A${R},${R} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${x1.toFixed(2)},${y1.toFixed(2)} Z` }];
+    // 插畫蓋滿這一塊的外框（圓心、兩端、經過的上下左右四個端點）
+    const pts = [[cx, 0], [x0, y0], [x1, y1]];
+    for (let q = 0; q < 4; q++) if (whole || (q * Math.PI) / 2 > a0 && (q * Math.PI) / 2 < a1) pts.push(at((q * Math.PI) / 2, R));
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    const box = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
+    const deck = s.deck === null ? null : d.decks[s.deck];
+    const fill = tnPieFill(deck);
+    const name = deck ? deck.name : `其他（${s.names.length} 副）`;
+    const tip = `${name}：${n} ${unit}（${tnPctText(n / total)}）${deck ? "" : "\n" + s.names.join("、")}`;
+    const g = svg("g", { class: "tn-pie-slice", "data-deck": deck ? deck.file : "", "data-count": n }, svg("title", {}, tip));
+    g.append(svg(shape[0], { ...shape[1], fill: fill.color }));
+    if (fill.img) {
+      defs.append(svg("clipPath", { id: `${id}-${k}` }, svg(shape[0], shape[1])));
+      const img = svg("image", { href: fill.img, ...box, preserveAspectRatio: "xMidYMid slice", "clip-path": `url(#${id}-${k})` });
+      img.addEventListener("error", () => img.remove()); // 載不到圖就留顏色
+      g.append(img);
+    }
+    slices.append(g);
+    if (!whole) edges.append(svg("path", { d: shape[1].d }));
+    const mid = whole ? Math.PI / 2 : (a0 + a1) / 2;
+    const right = Math.sin(mid) >= 0;
+    labels.push({ mid, right, y: -(R + gap * 0.6) * Math.cos(mid), name, pct: tnPctText(n / total), n });
+    a0 = a1;
+  });
+  // 標籤分左右兩邊，由上往下排，擠在一起就往下推，再整串往回移到原本的中心
+  for (const side of [true, false]) {
+    const list = labels.filter((l) => l.right === side).sort((a, b) => a.y - b.y);
+    const ideal = list.map((l) => l.y);
+    for (let i = 1; i < list.length; i++) list[i].y = Math.max(list[i].y, list[i - 1].y + LH);
+    const shift = list.reduce((t, l, i) => t + (l.y - ideal[i]), 0) / (list.length || 1);
+    for (const l of list) l.y -= shift;
+  }
+  const texts = svg("g", { class: "tn-pie-labels" });
+  for (const l of labels) {
+    const tx = l.right ? cx + R + gap : cx - R - gap;
+    const [ax, ay] = at(l.mid, R + 3);
+    // 轉折點要在圓外面：標籤被推開時，橫線才不會穿過圓
+    const ex = cx + (l.right ? 1 : -1) * Math.max(Math.abs(at(l.mid, R + gap * 0.6)[0] - cx), Math.sqrt(Math.max(0, (R + 8) ** 2 - l.y ** 2)));
+    texts.append(svg("polyline", { class: "tn-pie-leader", points: `${ax.toFixed(1)},${ay.toFixed(1)} ${ex.toFixed(1)},${l.y.toFixed(1)} ${(tx + (l.right ? -4 : 4)).toFixed(1)},${l.y.toFixed(1)}` }));
+    const anchor = l.right ? "start" : "end";
+    texts.append(
+      svg("text", { x: tx, y: l.y - 3, "text-anchor": anchor, class: "tn-pie-name" }, tnFitLabel(l.name, fit)),
+      svg("text", { x: tx, y: l.y + 13, "text-anchor": anchor, class: "tn-pie-value" }, svg("tspan", { class: "pct" }, l.pct), `・${l.n} ${unit}`),
+    );
+  }
+  const top = Math.min(-R, ...labels.map((l) => l.y - 17)) - 4;
+  const bottom = Math.max(R, ...labels.map((l) => l.y + 18)) + 4;
+  const chart = svg(
+    "svg",
+    { viewBox: `-4 ${top.toFixed(1)} ${2 * cx + 8} ${(bottom - top).toFixed(1)}`, role: "img", "aria-label": `${title}：${labels.map((l) => `${l.name} ${l.pct}`).join("、")}` },
+    defs,
+    slices,
+    edges,
+    texts,
+  );
+  return el("figure", { class: "tn-pie", "data-pie": key }, el("figcaption", {}, el("b", { text: title }), el("span", { class: "muted small", text: sub })), chart);
+}
+
+function tnPies(d) {
+  const shares = tnShares(d);
+  const n = d.summary.events;
+  const c = d.config;
+  const cut = d.summary.decks[0]?.top_cut !== null;
+  return el(
+    "div",
+    { class: "tn-pies", id: "tn-pies" },
+    tnPie(d, "field", "參賽", `共 ${c.players} 人`, "人", shares),
+    cut ? tnPie(d, "cut", "進決賽圈", `${n} 屆共 ${n * c.top_cut} 個名額`, "人次", shares) : null,
+    tnPie(d, "champ", "冠軍", `${n} 屆`, "次", shares),
+  );
+}
+
+function tnDeckSection(d) {
+  const rows = d.summary.decks;
+  const cut = rows[0]?.top_cut !== null;
+  return el(
+    "div",
+    { class: "panel", id: "tn-decks" },
+    el("h3", { text: "每副牌組的表現" }),
+    tnPies(d),
+    el("p", { class: "muted small", text: "同一副牌的所有座位合起來算，依平均名次排；對戰勝率不算同一副牌互打。" }),
+    tnTable(
+      ["牌組", "人數", "平均名次", ...(cut ? ["進決賽圈"] : []), "冠軍", "對戰勝率", "勝-敗-平"],
+      rows.map((r) => [tnDeckCell(d, r.deck), r.players, r.avg_place.toFixed(1), ...(cut ? [tnPct(r.top_cut)] : []), `${r.champions} 次`, tnPct(r.rate), `${r.wins}-${r.losses}-${r.draws}`]),
+      [false, true, true, ...(cut ? [true] : []), true, true, true],
+    ),
+  );
+}
+
+// 決賽圈第 r 輪的名稱（跟 tournament.stage_label 一樣）
+function tnStageLabel(ev, stage, r) {
+  if (stage === "swiss") return `第 ${r} 輪`;
+  return { 2: "決賽", 4: "四強", 8: "八強" }[ev.playoff[r - 1].length * 2] || `決賽圈第 ${r} 輪`;
+}
+
+function tnEventSection(d) {
+  if (tnEvent >= d.events.length) tnEvent = 0;
+  const ev = d.events[tnEvent];
+  const meIdx = d.entrants.findIndex((e) => e.me);
+  const eventChips = el(
+    "div",
+    { class: "tn-chips", role: "group", "aria-label": "第幾屆", id: "tn-events-chips" },
+    ...d.events.map((e, i) => {
+      const place = e.finished && meIdx >= 0 ? e.rows.find((r) => r.player === meIdx)?.place : null;
+      return el("button", {
+        type: "button",
+        "aria-pressed": String(i === tnEvent),
+        text: `第 ${i + 1} 屆${place ? `・我第 ${place} 名` : e.finished ? "" : "（沒打完）"}`,
+        onclick: () => {
+          tnEvent = i;
+          tnRound = null;
+          renderTnDetail();
+        },
+      });
+    }),
+  );
+  const rounds = [...ev.swiss.map((_, i) => ["swiss", i + 1]), ...ev.playoff.map((_, i) => ["playoff", i + 1])];
+  const keyOf = ([stage, r]) => `${stage === "swiss" ? "s" : "p"}${r}`;
+  if (!rounds.some((x) => keyOf(x) === tnRound)) tnRound = rounds.length ? keyOf(rounds[rounds.length - 1]) : null;
+  const picked = rounds.find((x) => keyOf(x) === tnRound);
+  const roundChips = el(
+    "div",
+    { class: "tn-chips", role: "group", "aria-label": "第幾輪", id: "tn-round-chips" },
+    ...rounds.map((x) =>
+      el("button", {
+        type: "button",
+        "aria-pressed": String(keyOf(x) === tnRound),
+        text: tnStageLabel(ev, ...x),
+        onclick: () => {
+          tnRound = keyOf(x);
+          renderTnDetail();
+        },
+      }),
+    ),
+  );
+  const pairings = picked ? (picked[0] === "swiss" ? ev.swiss : ev.playoff)[picked[1] - 1] : [];
+  const label = picked ? tnStageLabel(ev, ...picked) : "";
+  return el(
+    "div",
+    { class: "panel", id: "tn-event" },
+    el("h3", { text: "每一屆" }),
+    eventChips,
+    ev.rows.length ? el("h4", { text: ev.finished ? "最終名次" : "目前名次（還沒打完）" }) : null,
+    ev.rows.length
+      ? tnTable(
+          ["名次", "選手", "積分", "戰績", "OMW%", "GW%", "OGW%"],
+          ev.rows.map((r) => [
+            String(r.place),
+            el("span", {}, r.name, r.me ? el("span", { class: "muted small", text: `（${d.decks[r.deck].name}）` }) : null, r.cut && ev.swiss_rounds ? el("span", { class: "rc-tag", text: "決賽圈" }) : null),
+            String(r.points),
+            `${r.wins}-${r.losses}-${r.draws}`,
+            tnPct1(r.omw),
+            tnPct1(r.gwp),
+            tnPct1(r.ogw),
+          ]),
+          [true, false, true, true, true, true, true],
+          (k) => [ev.rows[k].me ? "me" : null].filter(Boolean).join(" ") || null,
+        )
+      : null,
+    el("h4", { text: "對戰" }),
+    roundChips,
+    el("ul", { class: "tn-pairings", id: "tn-pairings" }, ...pairings.map((p) => tnPairingRow(d, p, label))),
+  );
+}
+
+function tnPairingRow(d, p, label) {
+  const [a, b] = p.players;
+  const ea = d.entrants[a];
+  const eb = b === null ? null : d.entrants[b];
+  const r = p.result;
+  const win = r && eb ? (r.wins[0] > r.wins[1] ? 0 : r.wins[1] > r.wins[0] ? 1 : p.stage === "playoff" ? 0 : null) : null;
+  const side = (e, seat) =>
+    el(
+      "div",
+      { class: `tn-side${seat ? " right" : ""}${win === seat ? " win" : ""}` },
+      p.seeds?.[seat] ? el("span", { class: "muted small", text: `(${p.seeds[seat]}) ` }) : null,
+      e.name,
+      e.me ? el("span", { class: "muted", text: `（${d.decks[e.deck].name}）` }) : null,
+    );
+  const me = ea.me || eb?.me;
+  if (!eb) return el("li", { class: `tn-pairing${me ? " me" : ""}` }, side(ea, 0), el("span", { class: "tn-score muted", text: "輪空" }), el("span"), el("span"));
+  const score = r ? `${r.wins[0]}-${r.wins[1]}${r.draws ? `-${r.draws}` : ""}` : "…";
+  return el(
+    "li",
+    { class: `tn-pairing${me ? " me" : ""}`, title: r?.error ? `Forge 出錯：${r.error}` : null },
+    side(ea, 0),
+    el("span", { class: "tn-score", text: score }),
+    side(eb, 1),
+    p.run
+      ? el("button", { type: "button", class: "small-btn", text: "回放", onclick: () => openTourneyMatch(p.run, `第 ${tnEvent + 1} 屆・${label}：${ea.name} vs ${eb.name}`) })
+      : el("span"),
+  );
+}
+
+async function deleteTournament() {
+  if (!tnDetailId || !confirm("刪除這次店家賽（含每場的回放）？會移到資源回收筒。")) return;
+  try {
+    await api(`/api/tournaments/${encodeURIComponent(tnDetailId)}/delete`, { method: "POST" });
+  } catch (e) {
+    alert("刪除失敗：" + e.message);
+    return;
+  }
+  showTnHome();
+}
+
+// 打開店家賽裡一場比賽的回放：到結果頁，用回放畫面看（這場不在結果列表裡，另外讀進來）
+async function openTourneyMatch(id, label) {
+  let run = runs.find((r) => r.id === id);
+  if (!run) {
+    try {
+      run = { ...(await api(`/api/runs/${encodeURIComponent(id)}`)), nested: true };
+    } catch (e) {
+      alert("讀不到這場比賽：" + e.message);
+      return;
+    }
+    runs.push(run);
+  }
+  run.label = label;
+  await loadCardInfo(run.pairings.flatMap((p) => p.decks.map((x) => x.cover))).catch(() => {});
+  document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === "replay"));
+  document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-replay"));
+  await enterRun(id, null, true, "replay");
+}
 
 // ------------------------------------------------------------------ 設定 → LLM 駕駛
 

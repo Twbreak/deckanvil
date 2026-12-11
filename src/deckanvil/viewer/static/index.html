@@ -12,6 +12,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="replay" aria-selected="true" title="所有對局結果：點進去可以回放每一局，或看整批的分析">結果</button>
     <button role="tab" data-tab="battle" aria-selected="false">對打</button>
+    <button role="tab" data-tab="tournament" aria-selected="false" title="模擬店家賽：瑞士輪加決賽圈，可以連打好幾屆看名次分布">店家賽</button>
     <button role="tab" data-tab="decks" aria-selected="false">牌組</button>
     <button role="tab" data-tab="settings" aria-selected="false">設定</button>
   </nav>
@@ -202,6 +203,50 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <!-- 店家賽：設定、進度和歷史（tn-home）；點一次店家賽進去看結果（tn-detail） -->
+  <section id="tab-tournament" class="tab">
+    <div id="tn-home" class="tn-home">
+      <div class="panel tn-setup">
+        <h2>模擬店家賽</h2>
+        <p class="muted small">挑參賽的牌組和每副幾個人，標出哪一個是你。瑞士輪三戰兩勝（勝 3 分、平 1 分，同分比 OMW%、GW%、OGW%），前幾名進單淘汰的決賽圈；輪數和決賽圈人數依人數照 MTR 建議帶入，也可以自己改。每場比賽都錄下完整回放，可以連打好幾屆看名次分布。</p>
+        <table class="tn-entries">
+          <thead><tr><th>牌組</th><th class="num">人數</th><th class="tn-me-col">我</th><th></th></tr></thead>
+          <tbody id="tn-entries"></tbody>
+        </table>
+        <button type="button" id="tn-add" aria-haspopup="dialog">＋ 加入牌組</button>
+        <div class="bt-options tn-options">
+          <span id="tn-players" class="tn-players"></span>
+          <label class="field inline">瑞士輪 <input id="tn-rounds" type="number" min="0" max="15"> 輪</label>
+          <label class="field inline">決賽圈 <select id="tn-cut"></select></label>
+          <button type="button" id="tn-auto" class="link small" hidden>改回建議值</button>
+          <label class="field inline">屆數 <input id="tn-events" type="number" min="1" max="100" value="10"></label>
+          <label class="field inline tn-check"><input type="checkbox" id="tn-sideboard"> 換備牌</label>
+          <button type="button" id="tn-adv-toggle" class="bt-adv-toggle" aria-expanded="false" aria-controls="tn-adv">進階</button>
+          <div id="tn-adv" class="bt-adv" hidden>
+            <label class="field inline" title="同樣的設定和種子會打出一模一樣的結果；留空則每次隨機">亂數種子 <input id="tn-seed" type="number" min="1" placeholder="留空＝每次隨機"></label>
+          </div>
+        </div>
+        <p id="tn-structure" class="small"></p>
+        <div class="bt-go">
+          <button id="tn-start" class="primary">開始</button>
+          <button id="tn-cancel" hidden title="結束 Forge；已經打完的屆會保留">停止</button>
+          <span id="tn-estimate" class="muted small"></span>
+        </div>
+        <div id="tn-status" class="job idle">
+          <div class="progress"><div id="tn-bar"></div></div>
+          <p id="tn-msg" class="muted"></p>
+          <pre id="tn-output" class="output"></pre>
+          <div class="row-buttons"><button id="tn-view" hidden>看結果</button></div>
+        </div>
+      </div>
+      <div class="panel tn-history">
+        <h2>歷史</h2>
+        <div id="tn-list"></div>
+      </div>
+    </div>
+    <div id="tn-detail" class="tn-detail" hidden></div>
   </section>
 
   <!-- 設定：顯示／卡片語言／LLM 駕駛／對打／快取 -->

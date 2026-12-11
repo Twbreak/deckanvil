@@ -1,9 +1,16 @@
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import forge.GuiDesktop;
 import forge.LobbyPlayer;
+import forge.ai.LobbyPlayerAi;
+import forge.ai.PlayerControllerAi;
+import forge.ai.SideboardAdvisor;
 import forge.deck.Deck;
+import forge.deck.DeckSection;
 import forge.deck.io.DeckSerializer;
+import forge.item.PaperCard;
 import forge.game.Game;
 import forge.game.GameEntity;
 import forge.game.GameLogEntry;
@@ -23,7 +30,9 @@ import forge.model.FModel;
 import forge.player.GamePlayerUtil;
 import deckanvil.pilot.AgentSeats;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.Writer;
@@ -35,6 +44,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.Observable;
 import java.util.Observer;
 import java.util.zip.GZIPOutputStream;
@@ -55,6 +65,14 @@ import java.util.zip.GZIPOutputStream;
  *
  * 每局寫一個 game-XXX.json.gz（schema 見 docs/replay-schema.md），並在 stdout 印一行
  * REPLAY<TAB>局號<TAB>檔名<TAB>勝方座位或-<TAB>回合數<TAB>毫秒<TAB>步數。
+ *
+ * --serve：店家賽用。載入一次卡牌資料後，從 stdin 一行讀一場比賽（JSON），打完再讀下一場：
+ *   {"id": "t01-r1-m01", "decks": ["a.dck", "b.dck"], "out": "比賽的 games 資料夾", "seed": 123,
+ *    "maxGames": 3, "winsNeeded": 2, "sideboard": false, "first": -1, "timeout": 120}
+ * 同一個 Match 連打到有人贏 winsNeeded 局或打滿 maxGames 局（第二局起由上一局的輸家先手）。
+ * sideboard：第二局起雙方用 Forge 的 SideboardAdvisor 看對手牌組換備牌。
+ * first：第一局由哪個座位先手（決賽圈的高種子）；-1 是擲硬幣。
+ * stdout 每局印一行、整場打完印一行，都是「DECKANVIL 」加 JSON（type 是 game／match），開始收工作前印 type=ready。
  */
 public class ReplayRecorder {
     static final ZoneType[] ZONES = {ZoneType.Hand, ZoneType.Battlefield, ZoneType.Graveyard,
@@ -69,10 +87,12 @@ public class ReplayRecorder {
         int timeout = 120;
         List<String> decks = new ArrayList<>();
         String bridgeAddr = null;
+        boolean serve = false;
         java.util.Set<Integer> agentSeats = new java.util.TreeSet<>();
         java.util.Map<Integer, deckanvil.pilot.StopPoints> agentStops = new java.util.HashMap<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
+                case "--serve" -> serve = true;
                 case "--out" -> out = args[++i];
                 case "--games" -> games = Integer.parseInt(args[++i]);
                 case "--first" -> first = Integer.parseInt(args[++i]);
@@ -85,13 +105,17 @@ public class ReplayRecorder {
                 default -> decks.add(args[i]);
             }
         }
-        if (decks.size() != 2) {
+        if (decks.size() != 2 && !serve) {
             System.err.println("需要剛好兩副 .dck 牌組");
             System.exit(2);
         }
         System.setProperty("java.awt.headless", "true");
         GuiBase.setInterface(new GuiDesktop());
         FModel.initialize(null, null);
+        if (serve) {
+            serveMatches();
+            System.exit(0);
+        }
         if (seed != null) forge.util.MyRandom.setRandom(new java.util.Random(seed));
 
         Files.createDirectories(Path.of(out));
@@ -168,6 +192,220 @@ public class ReplayRecorder {
         }
         if (agents != null) agents.close();
         System.exit(0);
+    }
+
+    // ------------------------------------------------------------------ --serve：店家賽一場一場打
+
+    static final Gson LINE = new GsonBuilder().serializeNulls().disableHtmlEscaping().create();
+
+    static void emit(Map<String, Object> m) {
+        System.out.println("DECKANVIL " + LINE.toJson(m));
+        System.out.flush();
+    }
+
+    static void serveMatches() throws Exception {
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        Map<String, Object> ready = new LinkedHashMap<>();
+        ready.put("type", "ready");
+        emit(ready);
+        String line;
+        while ((line = in.readLine()) != null) {
+            if (line.isBlank()) continue;
+            JsonObject job = JsonParser.parseString(line).getAsJsonObject();
+            String id = job.get("id").getAsString();
+            try {
+                playMatch(id, job);
+            } catch (Throwable t) {
+                t.printStackTrace();
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("type", "match");
+                m.put("id", id);
+                m.put("error", t.toString());
+                emit(m);
+            }
+        }
+    }
+
+    static void playMatch(String id, JsonObject job) throws Exception {
+        List<Deck> decks = new ArrayList<>();
+        for (var d : job.getAsJsonArray("decks")) {
+            Deck deck = DeckSerializer.fromFile(new File(d.getAsString()));
+            if (deck == null) throw new IllegalArgumentException("讀不到牌組 " + d.getAsString());
+            decks.add(deck);
+        }
+        Path out = Path.of(job.get("out").getAsString());
+        Files.createDirectories(out);
+        long seed = job.get("seed").getAsLong();
+        int maxGames = job.get("maxGames").getAsInt();
+        int winsNeeded = job.get("winsNeeded").getAsInt();
+        boolean sideboard = job.get("sideboard").getAsBoolean();
+        int first = job.has("first") ? job.get("first").getAsInt() : -1;
+        int timeout = job.has("timeout") ? job.get("timeout").getAsInt() : 120;
+
+        forge.util.MyRandom.setRandom(new java.util.Random(seed));
+        List<RegisteredPlayer> players = new ArrayList<>();
+        for (int i = 0; i < decks.size(); i++) {
+            String name = "Ai(" + (i + 1) + ")-" + decks.get(i).getName();
+            // AI 設定檔跟一般對打一樣（Forge 偏好設定裡選的那個）
+            String profile = ((LobbyPlayerAi) GamePlayerUtil.createAiPlayer(name, i)).getAiProfile();
+            TourneyLobby lp = new TourneyLobby(name, sideboard, first);
+            lp.setAiProfile(profile);
+            RegisteredPlayer rp = new RegisteredPlayer(decks.get(i));
+            rp.setPlayer(lp);
+            players.add(rp);
+        }
+        GameRules rules = new GameRules(GameType.Constructed);
+        rules.setAppliedVariants(EnumSet.of(GameType.Constructed));
+        rules.setGamesPerMatch(3);
+        Match match = new Match(rules, players, "Tournament");
+
+        int[] wins = {0, 0};
+        int draws = 0;
+        int g = 0;
+        while (g < maxGames && wins[0] < winsNeeded && wins[1] < winsNeeded) {
+            forge.util.MyRandom.setRandom(new java.util.Random(gameSeed(seed, g)));
+            List<Map<String, Integer>> before = new ArrayList<>();
+            for (RegisteredPlayer rp : players) before.add(mainCounts(rp.getDeck()));
+            Game game = match.createGame();
+            Recorder rec = new Recorder(game, decks);
+            game.getGameLog().addObserver(rec);
+            game.setNoGUIUser();
+            long t0 = System.currentTimeMillis();
+            Thread th = new Thread(() -> {
+                try {
+                    match.startGame(game);
+                } catch (Throwable t) {
+                    rec.error = t.toString();
+                    t.printStackTrace();
+                }
+            });
+            th.setDaemon(true);
+            th.start();
+            th.join(timeout * 1000L);
+            if (th.isAlive()) {
+                rec.timedOut = true;
+                try {
+                    game.setGameOver(forge.game.GameEndReason.Draw);
+                } catch (Throwable ignored) {
+                }
+                th.join(5000);
+            }
+            long ms = System.currentTimeMillis() - t0;
+            Path file = out.resolve(String.format("game-%03d.json.gz", g));
+            try (Writer w = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(file)),
+                    StandardCharsets.UTF_8)) {
+                rec.write(w, ms, g, seed);
+            }
+            Integer win = rec.winnerSeat();
+            if (win == null) draws++;
+            else wins[win]++;
+            List<List<String>> swaps = new ArrayList<>();
+            for (int i = 0; i < players.size(); i++) swaps.add(swapText(before.get(i), mainCounts(players.get(i).getDeck())));
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("type", "game");
+            m.put("id", id);
+            m.put("index", g);
+            m.put("file", file.getFileName().toString());
+            m.put("winner", win);
+            m.put("turns", game.getPhaseHandler().getTurn());
+            m.put("ms", ms);
+            m.put("steps", rec.steps.size());
+            m.put("sideboard", swaps);
+            emit(m);
+            g++;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", "match");
+        m.put("id", id);
+        m.put("wins", List.of(wins[0], wins[1]));
+        m.put("draws", draws);
+        m.put("error", null);
+        emit(m);
+    }
+
+    static Map<String, Integer> mainCounts(Deck deck) {
+        Map<String, Integer> m = new TreeMap<>();
+        for (PaperCard c : deck.getMain().toFlatList()) m.merge(c.getName(), 1, Integer::sum);
+        return m;
+    }
+
+    /** 這局開打前換了什麼：「-2 卡名」「+1 卡名」，換下來的在前面。 */
+    static List<String> swapText(Map<String, Integer> before, Map<String, Integer> after) {
+        List<String> out = new ArrayList<>();
+        List<String> in = new ArrayList<>();
+        java.util.Set<String> names = new java.util.TreeSet<>(before.keySet());
+        names.addAll(after.keySet());
+        for (String n : names) {
+            int d = after.getOrDefault(n, 0) - before.getOrDefault(n, 0);
+            if (d < 0) out.add(d + " " + n);
+            else if (d > 0) in.add("+" + d + " " + n);
+        }
+        out.addAll(in);
+        return out;
+    }
+
+    /** 店家賽的玩家：Forge AI，只是換備牌和第一局先後手由這裡決定。 */
+    static class TourneyLobby extends LobbyPlayerAi {
+        final boolean sideboard;
+        final int first;
+
+        TourneyLobby(String name, boolean sideboard, int first) {
+            super(name, null);
+            this.sideboard = sideboard;
+            this.first = first;
+        }
+
+        @Override
+        public Player createIngamePlayer(Game game, int id) {
+            Player p = new Player(getName(), game, id);
+            p.setFirstController(new TourneyController(game, p, this));
+            return p;
+        }
+    }
+
+    static class TourneyController extends PlayerControllerAi {
+        final TourneyLobby lobby;
+
+        TourneyController(Game game, Player p, TourneyLobby lobby) {
+            super(game, p, lobby);
+            this.lobby = lobby;
+        }
+
+        /** 換備牌：沒打開就不換；打開時用 SideboardAdvisor 看對手上一局的主牌組換（不必開 Monte Carlo）。 */
+        @Override
+        public List<PaperCard> sideboard(Deck deck, GameType gameType, String message) {
+            if (!lobby.sideboard || !deck.has(DeckSection.Sideboard)) return null;
+            List<PaperCard> main = deck.get(DeckSection.Main).toFlatList();
+            List<PaperCard> side = deck.get(DeckSection.Sideboard).toFlatList();
+            Match match = getGame().getMatch();
+            List<List<PaperCard>> opponents = new ArrayList<>();
+            List<String> names = new ArrayList<>();
+            for (RegisteredPlayer rp : match.getPlayers()) {
+                if (rp == player.getRegisteredPlayer()) continue;
+                List<PaperCard> known = match.getPlayedMain(rp);
+                if (known != null && !known.isEmpty()) {
+                    opponents.add(known);
+                    names.add(rp.getPlayer().getName());
+                }
+            }
+            if (opponents.isEmpty()) return null;
+            SideboardAdvisor.Result plan = SideboardAdvisor.advise(player, main, side, opponents, names,
+                    SideboardAdvisor.maxSwapsFor(main.size()));
+            if (plan.swaps.isEmpty()) return null;
+            List<PaperCard> next = new ArrayList<>(main);
+            for (SideboardAdvisor.Swap s : plan.swaps) {
+                if (next.remove(s.out)) next.add(s.in);
+            }
+            return next;
+        }
+
+        /** 第一局有指定先手（決賽圈的高種子）就照指定；之後照 Forge：上一局的輸家選，AI 一律先手。 */
+        @Override
+        public Player chooseStartingPlayer(boolean isFirstGame) {
+            List<Player> ps = new ArrayList<>(getGame().getPlayers());
+            if (isFirstGame && lobby.first >= 0 && lobby.first < ps.size()) return ps.get(lobby.first);
+            return super.chooseStartingPlayer(isFirstGame);
+        }
     }
 
     /** 第 g 局的亂數種子（splitmix64）：相鄰局號的種子差很多，java.util.Random 的前幾個數才不會相關。 */

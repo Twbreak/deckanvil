@@ -20,7 +20,7 @@ UNLOAD_BLOCKED = """() => {
 @feature("app.tabs")
 def test_top_tabs(page: Page):
     expect(page.locator("#tab-replay")).to_have_class(re.compile(r"\bactive\b"))
-    for name in ("battle", "decks", "settings", "replay"):
+    for name in ("battle", "tournament", "decks", "settings", "replay"):
         open_tab(page, name)
         expect(page.locator(f"#tab-{name}")).to_have_class(re.compile(r"\bactive\b"))
         expect(page.locator(f'.tabs button[data-tab="{name}"]')).to_have_attribute("aria-selected", "true")
