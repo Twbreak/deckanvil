@@ -370,10 +370,43 @@
 
   <!-- 牌組 -->
   <section id="tab-decks" class="tab">
-    <div class="panel deck-editor">
-      <h2>貼上牌表</h2>
-      <p class="muted small">Arena 匯出格式：About／Name、Deck、Sideboard 三段，卡名後面不用系列代碼。</p>
-      <textarea id="deck-text" spellcheck="false" placeholder="About
+    <!-- 牌組庫：依分組列出 decks/ 的全部牌組，點一副進到單副牌的頁面 -->
+    <div id="deck-library" class="deck-library">
+      <div class="lib-bar">
+        <h2>牌組</h2>
+        <input type="search" id="deck-search" placeholder="搜尋牌組名稱或檔名" aria-label="搜尋牌組">
+        <span class="lib-count muted small" id="deck-count"></span>
+        <button type="button" id="group-add">＋ 新增分組</button>
+        <button type="button" id="deck-new" class="primary">＋ 新增牌組</button>
+      </div>
+      <p id="lib-msg" class="ok small" hidden role="status"></p>
+      <p class="muted small lib-hint" id="lib-hint">把牌組卡片拖到分組裡就能整理；分組只是畫面上的分類，不會搬動 decks/ 裡的檔案。</p>
+      <div id="deck-groups" class="deck-groups"></div>
+    </div>
+
+    <!-- 單副牌：看組成、抽牌模擬；按「編輯」才能改牌表 -->
+    <div id="deck-detail" class="deck-detail" hidden>
+      <div class="dd-bar">
+        <button type="button" id="dd-back" class="link">← 所有牌組</button>
+        <h2 id="dd-title"></h2>
+        <span id="dd-path" class="muted small dd-path"></span>
+        <span id="dd-msg" class="ok small" role="status"></span>
+        <span class="dd-spacer"></span>
+        <label class="field inline dd-group-field">分組 <select id="dd-group"></select></label>
+        <span class="dd-view-only">
+          <button type="button" id="dd-edit" class="primary">編輯</button>
+          <button type="button" id="dd-delete" class="danger" title="移到資源回收筒">刪除</button>
+        </span>
+      </div>
+      <nav class="subtabs dd-view-only" id="dd-tabs" role="tablist" aria-label="牌組分頁">
+        <button role="tab" data-dd="cards" aria-selected="true">組成</button>
+        <button role="tab" data-dd="goldfish" aria-selected="false" title="沒有對手，只看調度、上地、顏色和法術力曲線">抽牌模擬</button>
+      </nav>
+      <div class="dd-body">
+        <div class="panel deck-editor">
+          <h2 id="editor-title">貼上牌表</h2>
+          <p class="muted small">Arena 匯出格式：About／Name、Deck、Sideboard 三段，卡名後面不用系列代碼。</p>
+          <textarea id="deck-text" spellcheck="false" placeholder="About
 Name Mono Red Aggro
 
 Deck
@@ -382,25 +415,54 @@ Deck
 
 Sideboard
 2 Roiling Vortex"></textarea>
-      <div class="row">
-        <button id="deck-check">檢查</button>
-        <label class="field inline" title="存到 decks/；對打時雙方都從這裡挑">檔名 <input id="deck-filename" placeholder="自動用牌組名稱"></label>
-        <button id="deck-save" class="primary">儲存</button>
+          <div class="row">
+            <button type="button" id="deck-check">檢查</button>
+            <label class="field inline dd-new-only" title="存到 decks/；對打時雙方都從這裡挑">檔名 <input id="deck-filename" placeholder="自動用牌組名稱"></label>
+          </div>
+          <div class="row">
+            <button type="button" id="deck-save" class="primary">儲存</button>
+            <button type="button" id="deck-save-as" class="dd-edit-only" title="原本的牌組不動，存成另一個檔案（例如改一版來比較）">另存新牌組</button>
+            <button type="button" id="deck-cancel">取消</button>
+          </div>
+          <div id="deck-result" class="result"></div>
+        </div>
+        <div id="deck-view" class="panel deck-view">
+          <div class="dv-head">
+            <h2>牌組組成</h2>
+            <span id="dv-stale" class="warn small" hidden>牌表有改動，按「檢查」更新</span>
+          </div>
+          <div id="dv-issues" class="result"></div>
+          <div id="dv-body">
+            <p class="muted small">貼上牌表後按「檢查」，這裡會用卡圖列出牌組組成。</p>
+          </div>
+        </div>
+        <div id="deck-goldfish" class="panel deck-goldfish">
+          <h2>抽牌模擬</h2>
+          <p class="muted small">沒有對手，自己跟自己打幾萬局：看調度、上地、顏色到位和法術力有沒有用掉，用來調地數和顏色。</p>
+          <div class="gf-form">
+            <label class="field">局數
+              <select id="gf-games"><option value="5000">5,000（快）</option><option value="20000" selected>20,000</option><option value="50000">50,000（準）</option></select>
+            </label>
+            <label class="field">模擬到第幾回合 <input id="gf-turns" type="number" min="1" max="12" value="7"></label>
+            <label class="field">先後手
+              <select id="gf-on"><option value="both" selected>先手和後手</option><option value="play">只看先手</option><option value="draw">只看後手</option></select>
+            </label>
+            <label class="field" title="7 張起手的地數在這個範圍才留，不然調度（6 張以下一律留）">7 張起手留幾張地
+              <span class="gf-range"><input id="gf-keep-min" type="number" min="0" max="7" value="2"> ～ <input id="gf-keep-max" type="number" min="0" max="7" value="5"></span>
+            </label>
+            <label class="field gf-needs">湊齊條件（選填，一行一個）
+              <textarea id="gf-needs" rows="3" spellcheck="false" placeholder="卡名A|卡名B
+卡名A + 卡名C"></textarea>
+              <span class="muted small">「|」是任一張都可以，「+」是每一組都要有：第一行是抓到 A 或 B 其中一張，第二行是 A 和 C 都要抓到。卡名用英文，雙面牌打正面名稱就好。</span>
+            </label>
+          </div>
+          <div class="row">
+            <button type="button" id="gf-run" class="primary">開始模擬</button>
+            <span id="gf-status" class="muted small"></span>
+          </div>
+          <div id="gf-result" class="gf-result"></div>
+        </div>
       </div>
-      <div id="deck-result" class="result"></div>
-    </div>
-    <div id="deck-view" class="panel deck-view">
-      <div class="dv-head">
-        <h2>牌組組成</h2>
-        <span id="dv-stale" class="warn small" hidden>牌表有改動，按「檢查」更新</span>
-      </div>
-      <div id="dv-body">
-        <p class="muted small">按「檢查」或從右邊選一副牌，這裡會用卡圖列出牌組組成，也可以指定代表牌。</p>
-      </div>
-    </div>
-    <div class="panel deck-list">
-      <h2>現有牌組</h2>
-      <div id="deck-list" class="deck-cards"></div>
     </div>
   </section>
 </main>
@@ -436,10 +498,11 @@ Sideboard
 <dialog id="deck-picker" class="deck-picker" aria-labelledby="dp-title">
   <div class="dp-head">
     <h2 id="dp-title">選擇牌組</h2>
+    <input type="search" id="dp-search" placeholder="搜尋牌組" aria-label="搜尋牌組">
     <button type="button" id="dp-close" class="small-btn">關閉</button>
   </div>
   <div id="dp-list" class="dp-list"></div>
-  <p class="muted small">要加新的牌組：到 <button type="button" id="dp-to-decks" class="link">牌組</button> 頁貼上牌表並儲存。</p>
+  <p class="muted small">清單裡沒有？<button type="button" id="dp-to-decks" class="link">到牌組頁新增牌組</button></p>
 </dialog>
 
 <script>
@@ -466,5 +529,6 @@ Sideboard
 <script src="/static/translate.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/analysis.js"></script>
+<script src="/static/goldfish.js"></script>
 </body>
 </html>

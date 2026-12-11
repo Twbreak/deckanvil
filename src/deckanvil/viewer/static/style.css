@@ -73,7 +73,7 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 #tab-replay.view-analysis .replay-only, #tab-replay:not(.view-analysis) .analysis-only { display: none !important; }
 #tab-battle, #tab-decks, #tab-settings { padding: 16px; gap: 16px; align-content: start; }
 /* 對打、牌組、設定的內容置中，寬螢幕上不要擠在左邊 */
-#tab-decks.active { grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); width: 100%; max-width: 1320px; margin: 0 auto; }
+#tab-decks.active { grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 1320px; margin: 0 auto; }
 
 /* ---------- 左欄：結果 */
 .runs { border-right: 1px solid var(--border); padding: 12px; overflow-y: auto; background: var(--surface); }
@@ -406,16 +406,60 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .dp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .dp-head h2 { margin: 0; }
 .dp-list .dk-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+.dp-head input[type="search"] { flex: 1; max-width: 280px; margin-left: auto; }
+.dp-group h3 { font-size: 14px; margin: 12px 0 8px; }
+.dp-group:first-child h3 { margin-top: 4px; }
 .log-tools { display: flex; align-items: center; gap: 10px; padding: 4px 10px; margin-top: 8px; }
 .side .log-tools { margin-top: 0; border-bottom: 1px solid var(--border); }
 .log-tools .small-btn { margin-left: auto; }
 .small-btn { font-size: 12px; padding: 1px 10px; }
-.deck-editor textarea { width: 100%; height: 360px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+.deck-editor textarea { width: 100%; height: 420px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .result p, .result div { margin: 6px 0; }
-/* 牌組頁：左邊是編輯區和組成圖，右邊的現有牌組跨兩列，捲動時留在畫面上 */
-.deck-editor, .deck-view { grid-column: 1; min-width: 0; }
-.deck-list { grid-column: 2; grid-row: 1 / span 2; align-self: start; position: sticky; top: 16px; max-height: calc(100vh - 82px); overflow-y: auto; }
+/* 牌組頁：牌組庫（依分組）和單副牌頁面兩個畫面 */
+.deck-library[hidden], .deck-detail[hidden] { display: none; }
+.lib-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.lib-bar h2 { margin: 0 6px 0 0; }
+.lib-bar input[type="search"] { flex: 1 1 220px; max-width: 360px; }
+.lib-count { margin-right: auto; }
+.lib-hint, #lib-msg { margin: 8px 0 0; }
+.lib-empty { padding: 40px 0; text-align: center; color: var(--muted); }
+.deck-groups { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.dg { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 8px 12px 12px; transition: border-color 0.15s ease, background 0.15s ease; }
+.dg.collapsed { padding-bottom: 8px; }
+.dg-none { background: none; border-style: dashed; }
+body.dragging-deck .dg { border-style: dashed; }
+.dg.drop-target { border: 2px solid var(--accent); background: var(--accent-bg); padding: 7px 11px 11px; }
+.dg-head { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.dg:not(.collapsed) .dg-head { margin-bottom: 8px; }
+.dg-toggle { display: flex; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 4px; font-size: 15px; font-weight: 600; }
+.dg-toggle:disabled { cursor: default; opacity: 1; }
+.dg-caret { width: 1em; color: var(--muted); }
+.dg-n { font-weight: 400; font-size: 13px; }
+.dg-tools { display: flex; gap: 4px; margin-left: auto; opacity: 0; transition: opacity 0.15s ease; }
+.dg-head:hover .dg-tools, .dg-tools:focus-within { opacity: 1; }
+@media (hover: none) { .dg-tools { opacity: 1; } }
+.dg-rename { font-size: 15px; font-weight: 600; min-width: 220px; }
+.dg-empty { margin: 4px 0 2px; }
+.dk[draggable="true"] { cursor: grab; }
+.dk[draggable="true"]:active { cursor: grabbing; }
+
+.dd-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.dd-bar h2 { margin: 0; }
+.dd-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+.dd-spacer { flex: 1; }
+.dd-view-only { display: inline-flex; gap: 8px; }
+nav.dd-view-only { display: flex; }
+.deck-detail:not([data-mode="view"]) .dd-view-only, .deck-detail:not([data-mode="new"]) .dd-new-only, .deck-detail:not([data-mode="edit"]) .dd-edit-only { display: none; }
+.dd-body { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+/* 編輯、新增：左邊牌表、右邊組成圖；看一副牌：組成和抽牌模擬用分頁切換 */
+.deck-detail[data-mode="edit"] .dd-body, .deck-detail[data-mode="new"] .dd-body { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); }
+.deck-detail[data-mode="view"] .deck-editor { display: none; }
+.deck-detail[data-mode="view"][data-sub="goldfish"] .deck-view { display: none; }
+.deck-detail:not([data-mode="view"]) .deck-goldfish, .deck-detail[data-mode="view"]:not([data-sub="goldfish"]) .deck-goldfish { display: none; }
+.deck-editor, .deck-view, .deck-goldfish { min-width: 0; }
+#dv-issues:empty { display: none; }
+#dv-issues { margin-bottom: 8px; }
 .dk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .dk { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; background: var(--surface); transition: border-color 0.15s ease, box-shadow 0.15s ease; }
 .dk:hover { border-color: var(--accent); }
@@ -473,8 +517,7 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
   .run-gallery { overflow-y: visible; } /* 整頁一起捲；清單自己捲的話選取列的 sticky 會失效 */
   .side { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); max-height: 50vh; }
   .board { min-height: 70vh; }
-  #tab-decks.active { grid-template-columns: 1fr; }
-  .deck-list { grid-column: 1; grid-row: auto; position: static; max-height: none; order: -1; } /* 一欄時先選牌組 */
+  .deck-detail[data-mode="edit"] .dd-body, .deck-detail[data-mode="new"] .dd-body { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 700px) {
   #tab-replay, #tab-replay.view-analysis:not(.browsing) { grid-template-columns: 1fr; }
@@ -695,3 +738,30 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .cache-size { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
 .cache-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); margin: 4px 0 6px; }
 .cache-meta code { color: var(--text); }
+
+/* 牌組頁「抽牌模擬」 */
+.gf-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px 16px; margin: 12px 0 4px; }
+.gf-form input[type="number"] { width: 5em; }
+.gf-range { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.gf-needs { grid-column: 1 / -1; }
+.gf-needs textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--text); }
+.gf-result { margin-top: 8px; }
+.gf-summary { padding: 10px 12px; border-radius: var(--radius); background: var(--bg); }
+.gf-summary p { margin: 0 0 4px; }
+.gf-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; }
+.gf-sources { display: inline-flex; align-items: center; gap: 8px; }
+.gf-src { display: inline-flex; align-items: center; gap: 2px; }
+.gf-sec { margin-top: 20px; }
+.gf-sec > h3 { margin-bottom: 2px; }
+.gf-sec > p.muted { margin: 0 0 4px; }
+.gf-sub h4 { font-size: 13px; margin: 10px 0 0; color: var(--muted); }
+.gf-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 20px; align-items: end; }
+@media (max-width: 700px) { .gf-split { grid-template-columns: 1fr; } }
+.gf-fig { margin: 8px 0; }
+.gf-bars { height: 96px; }
+.gf-table td:first-child { white-space: normal; }
+.gf-p { display: inline-block; min-width: 4.2em; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--accent) calc(var(--p) * 28%), transparent); }
+.gf-low td { color: var(--err); }
+.gf-flag { color: var(--err); font-weight: 700; }
+.gf-notes { margin-top: 20px; color: var(--muted); }
+.gf-notes ul { margin: 6px 0 0; padding-left: 20px; }

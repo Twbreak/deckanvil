@@ -68,7 +68,7 @@ document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("cli
 function showSettings(sub) {
   if (!document.getElementById(`sub-${sub}`)) sub = "display";
   store("deckanvil.settingsTab", sub);
-  document.querySelectorAll(".subtabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.sub === sub));
+  document.querySelectorAll("#tab-settings .subtabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.sub === sub));
   document.querySelectorAll(".settings-pane").forEach((p) => p.classList.toggle("active", p.id === `sub-${sub}`));
   if (sub === "pilot") (pilotLoaded ? loadCatalog().then(renderPilot) : loadPilotSettings());
   if (sub === "language") {
@@ -78,7 +78,7 @@ function showSettings(sub) {
   if (sub === "cache") loadCaches();
   if (sub === "battle") renderBulkSettings();
 }
-document.querySelectorAll(".subtabs button").forEach((b) => b.addEventListener("click", () => showSettings(b.dataset.sub)));
+document.querySelectorAll("#tab-settings .subtabs button").forEach((b) => b.addEventListener("click", () => showSettings(b.dataset.sub)));
 
 // ------------------------------------------------------------------ 設定
 
@@ -1816,14 +1816,33 @@ function showPile(seat, zone, label) {
 // ------------------------------------------------------------------ 牌組
 
 let decks = [];
-let deckPath = null; // 編輯區目前載入的牌組（從右邊點的）
+let deckGroups = []; // 分組：[{id, name, decks: [path]}]，存在 data/deck-groups.json，不搬動檔案
+let deckPath = null; // 單副牌頁面目前的牌組；新增時是 null
+let deckMode = "library"; // library（牌組庫）／view（看一副）／edit（改牌表）／new（新增）
+let deckSub = store("deckanvil.deckSub") === "goldfish" ? "goldfish" : "cards"; // 單副牌頁面的分頁
+let deckSaved = ""; // 打開時（或上次儲存後）的牌表，用來判斷有沒有沒存的改動
+let newDeckGroup = ""; // 新增牌組時選的分組，儲存後才放進去
+let deckAsFrom = null; // 「另存新牌組」是從哪一副來的；取消時回到那一副
 let deckView = null; // 最後一次「檢查」的結果，組成圖用
+let renamingGroup = null; // 正在改名的分組
+let pickerSide = null; // 對打頁選牌視窗正在選哪一邊
+const DECK_MIME = "application/x-deckanvil-deck"; // 拖曳牌組卡片時帶的資料
+const collapsedGroups = new Set((() => {
+  try {
+    return JSON.parse(store("deckanvil.collapsedGroups") || "[]");
+  } catch {
+    return [];
+  }
+})());
 
 async function loadDecks() {
   try {
-    decks = await api("/api/decks");
+    [decks, deckGroups] = await Promise.all([
+      api("/api/decks"),
+      api("/api/deck-groups").then((r) => r.groups).catch(() => deckGroups), // 分組讀不到不擋住牌組
+    ]);
   } catch (e) {
-    $("#deck-list").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
+    $("#deck-groups").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
     return;
   }
   // 對打頁的牌組：上次選的還在就沿用，不然挑能用的前兩副（只有一副就兩邊都用它）
@@ -1838,11 +1857,13 @@ async function loadDecks() {
   opp.value = exists(keepOpp) ? keepOpp : usable.find((p) => p !== mine.value) || mine.value;
   await loadCardInfo(decks.map((d) => d.cover)).catch(() => {});
   renderDeckList();
+  if (deckMode !== "library") renderDeckHead();
 }
 
-// 一副牌的小卡片：代表牌當封面，加上名稱、顏色、張數、檔名。牌組頁的清單和對打頁的選牌視窗共用；
-// seat 決定封面底線的顏色（選對手牌組時是紅色），onPick 沒給就是不能選（例如張數不合法，不能拿來對打）
-function deckCard(d, { active = false, onPick = null, tag = null, preview = true, seat = 0 } = {}) {
+// 一副牌的小卡片：代表牌當封面，加上名稱、顏色、張數、檔名。牌組庫和對打頁的選牌視窗共用；
+// seat 決定封面底線的顏色（選對手牌組時是紅色），onPick 沒給就是不能選（例如張數不合法，不能拿來對打）；
+// draggable：牌組庫裡可以拖到別的分組
+function deckCard(d, { active = false, onPick = null, tag = null, preview = true, seat = 0, draggable = false } = {}) {
   const pick = onPick
     ? {
         role: "button",
@@ -1857,9 +1878,23 @@ function deckCard(d, { active = false, onPick = null, tag = null, preview = true
         },
       }
     : {};
+  const drag = draggable
+    ? {
+        draggable: "true",
+        ondragstart: (e) => {
+          e.dataTransfer.setData(DECK_MIME, d.path);
+          e.dataTransfer.effectAllowed = "move";
+          document.body.classList.add("dragging-deck");
+        },
+        ondragend: () => {
+          document.body.classList.remove("dragging-deck");
+          document.querySelectorAll(".dg.drop-target").forEach((s) => s.classList.remove("drop-target"));
+        },
+      }
+    : {};
   return el(
     "div",
-    { class: `dk${active ? " active" : ""}${onPick ? "" : " blocked"}`, ...pick },
+    { class: `dk${active ? " active" : ""}${onPick ? "" : " blocked"}`, ...pick, ...drag },
     el("div", { class: "dk-cover" }, coverTile(d, seat, { preview })),
     el(
       "div",
@@ -1873,30 +1908,312 @@ function deckCard(d, { active = false, onPick = null, tag = null, preview = true
   );
 }
 
-// 牌組頁右邊的現有牌組（decks/ 裡的全部；對打時雙方都從這裡挑）
-function renderDeckList() {
-  const card = (d) => deckCard(d, { active: d.path === deckPath, onPick: () => loadDeckText(d.path) });
-  $("#deck-list").replaceChildren(
-    decks.length ? el("div", { class: "dk-grid" }, ...decks.map(card)) : el("p", { class: "muted small", text: "decks/ 裡還沒有牌組，在左邊貼上牌表儲存就會出現在這裡。" }),
-  );
-  renderBattleDecks(); // 對打頁的牌組卡片用同一份資料，換卡圖設定、換語言時一起重畫
+// ---------- 牌組庫：依分組列出，可以搜尋、收合、拖曳換分組
+
+const groupOf = (path) => (path ? deckGroups.find((g) => g.decks.includes(path)) || null : null);
+const deckMatches = (d, q) => !q || `${d.name}\n${d.path}`.toLowerCase().includes(q);
+
+// 分組（照使用者排的順序）加上最後的「未分組」；每組裡的牌組依名稱排序
+function groupedDecks(q = "") {
+  const byPath = new Map(decks.map((d) => [d.path, d]));
+  const placed = new Set();
+  const sort = (list) => list.sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
+  const out = deckGroups.map((g) => {
+    const list = g.decks.map((p) => byPath.get(p)).filter(Boolean);
+    list.forEach((d) => placed.add(d.path));
+    return { group: g, decks: sort(list.filter((d) => deckMatches(d, q))), total: list.length };
+  });
+  const rest = decks.filter((d) => !placed.has(d.path));
+  out.push({ group: null, decks: sort(rest.filter((d) => deckMatches(d, q))), total: rest.length });
+  return out;
 }
 
-async function loadDeckText(path) {
-  let d;
-  try { // 每一段都要編碼：檔名有 # 或 % 時，沒編碼的網址會被截斷或解錯
-    d = await api(`/api/decks/${path.split("/").map(encodeURIComponent).join("/")}`);
+function libMessage(text, cls = "ok") {
+  const m = $("#lib-msg");
+  m.className = `${cls} small`;
+  m.textContent = text;
+  m.hidden = !text;
+}
+
+function renderDeckList() {
+  const q = $("#deck-search").value.trim().toLowerCase();
+  const sections = groupedDecks(q);
+  const found = sections.reduce((n, s) => n + s.decks.length, 0);
+  $("#deck-count").textContent = decks.length ? `共 ${decks.length} 副` + (q ? `，符合 ${found} 副` : "") : "";
+  $("#lib-hint").hidden = !decks.length;
+  const root = $("#deck-groups");
+  if (!decks.length && !deckGroups.length) {
+    root.replaceChildren(
+      el(
+        "div",
+        { class: "lib-empty" },
+        el("p", { text: "decks/ 裡還沒有牌組。" }),
+        el("button", { type: "button", class: "primary", text: "＋ 新增牌組", onclick: () => newDeck() }),
+      ),
+    );
+  } else {
+    const shown = sections.filter((s) => (q ? s.decks.length : s.group || s.total || deckGroups.length));
+    root.replaceChildren(...(shown.length ? shown.map((s, i) => groupSection(s, q, i, sections.length - 1)) : [el("p", { class: "muted", text: `沒有符合「${q}」的牌組` })]));
+  }
+  renderBattleDecks(); // 對打頁的牌組卡片用同一份資料，換卡圖設定、換語言時一起重畫
+  if ($("#deck-picker").open) renderPicker();
+}
+
+function toolButton(text, title, onclick, disabled = false) {
+  return el("button", { type: "button", class: "small-btn", text, title, "aria-label": title, onclick, disabled });
+}
+
+function groupSection({ group, decks: list, total }, q, index, groupCount) {
+  const id = group?.id ?? "";
+  const collapsed = !q && !!group && collapsedGroups.has(id);
+  const title = group ? group.name : deckGroups.length ? "未分組" : "全部牌組";
+  const sec = el("section", { class: `dg${collapsed ? " collapsed" : ""}${group ? "" : " dg-none"}`, "aria-label": title });
+  const head = el("div", { class: "dg-head" });
+  if (group && renamingGroup === id) {
+    const input = el("input", { class: "dg-rename", value: group.name, maxlength: "40", "aria-label": "分組名稱" });
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      renamingGroup = null;
+      const name = input.value.trim();
+      if (ok && name && name !== group.name) saveGroups(deckGroups.map((g) => (g.id === id ? { ...g, name } : g)));
+      else renderDeckList();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") finish(true);
+      if (e.key === "Escape") finish(false);
+    });
+    input.addEventListener("blur", () => finish(true));
+    head.append(input);
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    });
+  } else {
+    head.append(
+      el(
+        "button",
+        {
+          type: "button",
+          class: "dg-toggle",
+          "aria-expanded": group ? String(!collapsed) : null,
+          disabled: !group || !!q,
+          title: group ? (collapsed ? "展開" : "收合") : null,
+          onclick: () => toggleGroup(id),
+        },
+        el("span", { class: "dg-caret", "aria-hidden": "true", text: group ? (collapsed ? "▸" : "▾") : "" }),
+        el("span", { class: "dg-name", text: title }),
+        el("span", { class: "dg-n muted", text: q ? `${list.length}／${total}` : String(total) }),
+      ),
+    );
+    if (group) {
+      head.append(
+        el(
+          "span",
+          { class: "dg-tools" },
+          toolButton("＋ 牌組", `在「${title}」新增牌組`, () => newDeck(id)),
+          toolButton("改名", `把「${title}」改名`, () => {
+            renamingGroup = id;
+            renderDeckList();
+          }),
+          toolButton("↑", "往上移", () => moveGroup(id, -1), index === 0),
+          toolButton("↓", "往下移", () => moveGroup(id, 1), index >= groupCount - 1),
+          toolButton("刪除分組", `刪除分組「${title}」（牌組不會刪除）`, () => deleteGroup(id)),
+        ),
+      );
+    }
+  }
+  sec.append(head);
+  if (!collapsed) {
+    const card = (d) => deckCard(d, { onPick: () => openDeck(d.path), draggable: true });
+    sec.append(
+      list.length
+        ? el("div", { class: "dk-grid" }, ...list.map(card))
+        : el("p", { class: "dg-empty muted small", text: group ? "還沒有牌組：把牌組卡片拖到這裡，或按「＋ 牌組」新增" : "全部的牌組都有分組了；拖到這裡可以移出分組" }),
+    );
+  }
+  // 拖曳牌組卡片到這一區（收合時拖到標題列也可以）就換到這個分組
+  sec.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer.types.includes(DECK_MIME)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    sec.classList.add("drop-target");
+  });
+  sec.addEventListener("dragleave", (e) => {
+    if (!sec.contains(e.relatedTarget)) sec.classList.remove("drop-target");
+  });
+  sec.addEventListener("drop", (e) => {
+    e.preventDefault();
+    sec.classList.remove("drop-target");
+    const path = e.dataTransfer.getData(DECK_MIME);
+    if (path) setDeckGroup(path, group ? id : null);
+  });
+  return sec;
+}
+
+// 先畫上去再存；存不進去就還原並說明
+async function saveGroups(next) {
+  const prev = deckGroups;
+  deckGroups = next;
+  renderDeckList();
+  if (deckMode !== "library") renderDeckHead();
+  try {
+    deckGroups = (await api("/api/deck-groups", { method: "PUT", body: { groups: next } })).groups;
+    libMessage("");
   } catch (e) {
-    $("#deck-result").replaceChildren(el("p", { class: "err", text: `讀不到 ${path}：${e.message}` }));
+    deckGroups = prev;
+    libMessage("分組沒有存成功：" + e.message, "err");
+  }
+  renderDeckList();
+  if (deckMode !== "library") renderDeckHead();
+}
+
+function setDeckGroup(path, groupId) {
+  if ((groupOf(path)?.id ?? null) === (groupId || null)) return Promise.resolve();
+  return saveGroups(deckGroups.map((g) => ({ ...g, decks: [...g.decks.filter((p) => p !== path), ...(g.id === groupId ? [path] : [])] })));
+}
+
+function addGroup() {
+  const names = new Set(deckGroups.map((g) => g.name));
+  let name = "新分組";
+  for (let i = 2; names.has(name); i++) name = `新分組 ${i}`;
+  const id = `g-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  renamingGroup = id; // 建好就直接進入改名
+  $("#deck-search").value = "";
+  saveGroups([...deckGroups, { id, name, decks: [] }]);
+}
+
+function moveGroup(id, dir) {
+  const i = deckGroups.findIndex((g) => g.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= deckGroups.length) return;
+  const next = [...deckGroups];
+  [next[i], next[j]] = [next[j], next[i]];
+  saveGroups(next);
+}
+
+function deleteGroup(id) {
+  const g = deckGroups.find((x) => x.id === id);
+  if (!g) return;
+  const n = g.decks.filter((p) => decks.some((d) => d.path === p)).length;
+  if (n && !confirm(`刪除分組「${g.name}」？\n裡面的 ${n} 副牌組會移到「未分組」，牌組檔案不會刪除。`)) return;
+  collapsedGroups.delete(id);
+  store("deckanvil.collapsedGroups", JSON.stringify([...collapsedGroups]));
+  saveGroups(deckGroups.filter((x) => x.id !== id));
+}
+
+function toggleGroup(id) {
+  if (collapsedGroups.has(id)) collapsedGroups.delete(id);
+  else collapsedGroups.add(id);
+  store("deckanvil.collapsedGroups", JSON.stringify([...collapsedGroups]));
+  renderDeckList();
+}
+
+$("#deck-search").addEventListener("input", renderDeckList);
+$("#group-add").addEventListener("click", addGroup);
+$("#deck-new").addEventListener("click", () => newDeck());
+
+// ---------- 單副牌頁面：看組成、抽牌模擬；按「編輯」才能改牌表
+
+function showDeckMode(mode) {
+  deckMode = mode;
+  const lib = mode === "library";
+  $("#deck-library").hidden = !lib;
+  $("#deck-detail").hidden = lib;
+  $("#deck-detail").dataset.mode = mode;
+  $("#deck-detail").dataset.sub = deckSub;
+  if (lib) renderDeckList();
+  else renderDeckHead();
+  window.scrollTo({ top: 0 });
+}
+
+function renderDeckHead() {
+  const d = decks.find((x) => x.path === deckPath);
+  const name = d?.name || deckView?.name || (deckPath || "").split("/").pop();
+  $("#dd-title").textContent = deckMode === "new" ? (deckAsFrom ? "另存新牌組" : "新增牌組") : deckMode === "edit" ? `編輯：${name}` : name;
+  $("#dd-path").textContent = deckPath ? deckPath.replace(/^decks\//, "") : "";
+  $("#dd-path").title = deckPath || "";
+  const sel = $("#dd-group");
+  sel.replaceChildren(el("option", { value: "", text: "未分組" }), ...deckGroups.map((g) => el("option", { value: g.id, text: g.name })));
+  sel.value = deckMode === "new" ? (deckGroups.some((g) => g.id === newDeckGroup) ? newDeckGroup : "") : groupOf(deckPath)?.id ?? "";
+  $("#editor-title").textContent = deckMode === "new" && !deckAsFrom ? "貼上牌表" : "修改牌表";
+  $("#deck-save").textContent = deckMode === "new" ? "儲存" : "儲存修改";
+  document.querySelectorAll("#dd-tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.dd === deckSub)));
+}
+
+function deckMessage(text, cls = "ok") {
+  const m = $("#dd-msg");
+  m.className = `${cls} small`;
+  m.textContent = text;
+  clearTimeout(deckMessage.timer);
+  if (cls === "ok" && text) deckMessage.timer = setTimeout(() => (m.textContent = ""), 4000);
+}
+
+const encodeDeckPath = (path) => path.split("/").map(encodeURIComponent).join("/"); // 檔名有 # 或 % 時，沒編碼的網址會被截斷或解錯
+
+async function openDeck(path) {
+  let d;
+  try {
+    d = await api(`/api/decks/${encodeDeckPath(path)}`);
+  } catch (e) {
+    libMessage(`讀不到 ${path}：${e.message}`, "err");
     return;
   }
-  $("#deck-text").value = d.text;
-  $("#deck-filename").value = path.split("/").pop().replace(/\.[^.]+$/, "");
   deckPath = path;
-  renderDeckList();
-  // 一欄的版面（窄視窗）牌組清單排在最上面，選完捲到編輯區；兩欄時清單在旁邊，不用捲
-  if (getComputedStyle($(".deck-list")).position !== "sticky") $(".deck-editor").scrollIntoView({ block: "start", behavior: "smooth" });
-  checkDeck(); // 順便檢查，組成圖跟著換
+  deckAsFrom = null;
+  deckSaved = d.text;
+  $("#deck-text").value = d.text;
+  $("#deck-result").replaceChildren();
+  deckView = null;
+  $("#dv-body").replaceChildren(el("p", { class: "muted small", text: "讀取中…" }));
+  deckMessage("");
+  libMessage("");
+  if (typeof gfReset === "function") gfReset();
+  showDeckMode("view");
+  checkDeck();
+}
+
+function newDeck(groupId = "") {
+  if (deckMode !== "library" && !confirmDiscard()) return;
+  deckPath = null;
+  deckSaved = "";
+  deckAsFrom = null;
+  newDeckGroup = groupId || "";
+  $("#deck-text").value = "";
+  $("#deck-filename").value = "";
+  $("#deck-result").replaceChildren();
+  $("#dv-issues").replaceChildren();
+  deckView = null;
+  $("#dv-body").replaceChildren(el("p", { class: "muted small", text: "貼上牌表後按「檢查」，這裡會用卡圖列出牌組組成。" }));
+  deckMessage("");
+  showDeckMode("new");
+  $("#deck-text").focus();
+}
+
+function editDeck() {
+  $("#deck-result").replaceChildren();
+  showDeckMode("edit");
+  $("#deck-text").focus();
+}
+
+const deckDirty = () => (deckMode === "edit" || deckMode === "new") && $("#deck-text").value !== deckSaved;
+const confirmDiscard = () => !deckDirty() || confirm("牌表有改動還沒儲存，要放棄這些改動嗎？");
+
+function cancelEdit() {
+  if (!confirmDiscard()) return;
+  if (deckMode === "new") return deckAsFrom ? openDeck(deckAsFrom) : showDeckMode("library");
+  $("#deck-text").value = deckSaved;
+  $("#deck-result").replaceChildren();
+  showDeckMode("view");
+  checkDeck(); // 編輯時按過「檢查」的話，組成圖要換回存檔的版本
+}
+
+function backToLibrary() {
+  if (!confirmDiscard()) return;
+  if (deckMode === "edit") $("#deck-text").value = deckSaved;
+  deckAsFrom = null;
+  showDeckMode("library");
 }
 
 function resultList(title, items, cls) {
@@ -1904,9 +2221,13 @@ function resultList(title, items, cls) {
 }
 
 async function checkDeck() {
-  const out = $("#deck-result");
+  const out = $("#dv-issues");
   out.replaceChildren(el("p", { class: "muted", text: "檢查中（第一次可能要向 Scryfall 下載卡牌資料）…" }));
   const text = $("#deck-text").value;
+  if (!text.trim()) {
+    out.replaceChildren(el("p", { class: "warn", text: "先貼上牌表" }));
+    return;
+  }
   try {
     const r = await api("/api/decks/check", { method: "POST", body: { text } });
     if ($("#deck-text").value !== text) return; // 檢查途中又改了牌表（或換了一副），等下一次
@@ -1933,22 +2254,92 @@ $("#deck-text").addEventListener("input", () => {
   $("#dv-stale").hidden = !deckView;
 });
 
+// 存好之後回到這副牌的頁面；groupId 有給就放進那個分組
+async function afterSave(path, text, message, groupId) {
+  deckPath = path;
+  deckAsFrom = null;
+  deckSaved = text;
+  await loadDecks();
+  if (groupId) await setDeckGroup(path, groupId);
+  if (typeof gfReset === "function") gfReset();
+  showDeckMode("view");
+  deckMessage(message);
+  checkDeck();
+}
+
 async function saveDeck(overwrite = false) {
   const out = $("#deck-result");
+  const text = $("#deck-text").value;
+  const editing = deckMode === "edit";
+  const body = editing ? { text, path: deckPath } : { text, filename: $("#deck-filename").value || null, overwrite };
   try {
-    const r = await api("/api/decks", {
-      method: "POST",
-      body: { text: $("#deck-text").value, filename: $("#deck-filename").value || null, overwrite },
-    });
-    out.replaceChildren(el("p", { class: "ok", text: `已儲存 ${r.path}` }));
-    deckPath = r.path;
-    loadDecks();
+    const r = await api("/api/decks", { method: "POST", body });
+    await afterSave(r.path, text, editing ? "已儲存修改" : `已${deckAsFrom ? "另存" : "儲存"}到 ${r.path}`, editing ? null : newDeckGroup);
   } catch (e) {
-    if (/已經存在/.test(e.message) && confirm(`${e.message}，要覆蓋嗎？`)) return saveDeck(true);
+    if (!editing && /已經存在/.test(e.message) && confirm(`${e.message}，要覆蓋嗎？`)) return saveDeck(true);
     out.replaceChildren(el("p", { class: "err", text: e.message }));
   }
 }
+
+// 另存新牌組：換到新增的畫面，牌表沿用、檔名先填好、分組跟原本一樣；原本的檔案不動
+function saveDeckAs() {
+  const from = deckPath;
+  const nameOf = (t) => (t.match(/^\s*Name\s+(.+?)\s*$/im) || [])[1] || "";
+  const text = $("#deck-text").value;
+  deckAsFrom = from;
+  newDeckGroup = groupOf(from)?.id ?? "";
+  deckPath = null;
+  $("#deck-filename").value = `${from.split("/").pop().replace(/\.[^.]+$/, "")} 改`;
+  showDeckMode("new");
+  $("#deck-result").replaceChildren(
+    nameOf(text) && nameOf(text) === nameOf(deckSaved)
+      ? el("p", { class: "warn small", text: "提醒：牌表的 Name 跟原本一樣，結果頁會分不出是哪一副，建議先把 About 裡的 Name 改掉。" })
+      : "",
+  );
+  $("#deck-filename").focus();
+  $("#deck-filename").select();
+}
+
+async function deleteDeck() {
+  const d = decks.find((x) => x.path === deckPath);
+  if (!d || !confirm(`把「${d.name}」（${d.path}）移到資源回收筒？\n刪錯可以從資源回收筒還原。`)) return;
+  try {
+    await api("/api/decks/delete", { method: "POST", body: { path: d.path } });
+  } catch (e) {
+    deckMessage(e.message, "err");
+    return;
+  }
+  deckPath = null;
+  showDeckMode("library");
+  libMessage(`已把「${d.name}」移到資源回收筒`);
+  loadDecks();
+}
+
 $("#deck-save").addEventListener("click", () => saveDeck());
+$("#deck-save-as").addEventListener("click", saveDeckAs);
+$("#deck-cancel").addEventListener("click", cancelEdit);
+$("#dd-back").addEventListener("click", backToLibrary);
+$("#dd-edit").addEventListener("click", editDeck);
+$("#dd-delete").addEventListener("click", deleteDeck);
+$("#dd-group").addEventListener("change", (e) => {
+  if (deckMode === "new") newDeckGroup = e.target.value;
+  else if (deckPath) setDeckGroup(deckPath, e.target.value || null);
+});
+document.querySelectorAll("#dd-tabs button").forEach((b) =>
+  b.addEventListener("click", () => {
+    deckSub = b.dataset.dd;
+    store("deckanvil.deckSub", deckSub);
+    $("#deck-detail").dataset.sub = deckSub;
+    renderDeckHead();
+  }),
+);
+// 有沒存的牌表就關分頁或重新整理：瀏覽器會先問
+window.addEventListener("beforeunload", (e) => {
+  if (deckDirty()) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
 
 // ---------- 牌組組成：依類別分組的卡圖，可以指定代表牌
 
@@ -2154,11 +2545,21 @@ function renderBattleDecks() {
 
 function openDeckPicker(side) {
   if (!decks.length) return showTab("decks");
+  pickerSide = side;
+  $("#dp-title").textContent = `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
+  $("#dp-search").value = "";
+  renderPicker();
+  $("#deck-picker").showModal();
+  ($("#dp-list .dk.active[role=button]") || $("#dp-list .dk[role=button]"))?.focus();
+}
+
+// 選牌視窗：跟牌組頁一樣依分組列出（兩邊都從 decks/ 的全部牌組挑，鏡像對戰也可以），上面可以搜尋
+function renderPicker() {
+  const side = pickerSide;
   const s = BT_SIDES[side];
   const current = $(s.input).value;
   const other = $(BT_SIDES[side === "mine" ? "opp" : "mine"].input).value;
-  $("#dp-title").textContent = `選擇${LABELS[s.seat]}牌組`;
-  // 兩邊都從 decks/ 的全部牌組挑（鏡像對戰也可以）
+  const q = $("#dp-search").value.trim().toLowerCase();
   const card = (d) =>
     deckCard(d, {
       active: d.path === current,
@@ -2167,11 +2568,21 @@ function openDeckPicker(side) {
       preview: false,
       seat: s.seat,
     });
-  $("#dp-list").replaceChildren(el("div", { class: "dk-grid" }, ...decks.map(card)));
-  const dlg = $("#deck-picker");
-  dlg.showModal();
-  ($("#dp-list .dk.active[role=button]") || $("#dp-list .dk[role=button]"))?.focus();
+  const sections = groupedDecks(q).filter((x) => x.decks.length);
+  $("#dp-list").replaceChildren(
+    ...(sections.length
+      ? sections.map((x) =>
+          el(
+            "section",
+            { class: "dp-group" },
+            deckGroups.length ? el("h3", {}, x.group?.name ?? "未分組", el("span", { class: "muted", text: ` ${x.decks.length}` })) : null,
+            el("div", { class: "dk-grid" }, ...x.decks.map(card)),
+          ),
+        )
+      : [el("p", { class: "muted", text: `沒有符合「${q}」的牌組` })]),
+  );
 }
+$("#dp-search").addEventListener("input", renderPicker);
 
 function pickDeck(side, path) {
   const s = BT_SIDES[side];
@@ -2187,6 +2598,7 @@ $("#dp-close").addEventListener("click", () => $("#deck-picker").close());
 $("#dp-to-decks").addEventListener("click", () => {
   $("#deck-picker").close();
   showTab("decks");
+  newDeck();
 });
 // 點視窗外面的陰影也關掉
 $("#deck-picker").addEventListener("click", (e) => {

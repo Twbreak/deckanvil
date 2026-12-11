@@ -16,7 +16,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .cards import SimCard, SimDeck
-from .mana import pay
+from .mana import COLORS, pay
 from .scryfall import norm
 
 SCREW_TURN = 4  # 這回合時場上地 <= 2 張，算卡地
@@ -238,3 +238,94 @@ def _play_one(rng, library0, deck: SimDeck, cfg: Config, by_mv, res: Result) -> 
             if need_done[i] or all(group & seen for group in need.groups):
                 need_done[i] = True
                 res.need_seen[need.label][t] += 1
+
+
+# ---------------------------------------------------------------- 給 CLI 和網頁共用的統計
+
+
+def deck_stats(deck: SimDeck) -> dict:
+    """牌組的靜態數字：地數、法術力曲線（非地，7 以上併成一格）、各色來源、非地法術力來源。"""
+    pairs = list(zip(deck.cards, deck.counts))
+    curve = [0] * 8
+    for c, n in pairs:
+        if not c.is_land:
+            curve[min(c.mv, 7)] += n
+    needs_c = any("C" in pip for c in deck.cards for cost in c.spell_costs for pip in cost.pips)
+    shown = [col for col in COLORS if col in deck.colors] + (["C"] if needs_c else [])
+    return {
+        "name": deck.name,
+        "size": deck.size,
+        "commander": len(deck.commander),
+        "size_warning": deck.size not in (40, 60, 99, 100),
+        "lands": sum(n for c, n in pairs if c.is_land),
+        "mdfc_lands": sum(n for c, n in pairs if c.mdfc_land),
+        "curve": curve,
+        "sources": [{"color": col, "count": sum(n for c, n in pairs if (c.is_land or c.mdfc_land) and col in c.land_colors)}
+                    for col in shown],
+        "rocks": [{"name": c.name, "count": n} for c, n in pairs if c.mana_source],
+    }
+
+
+def resolve_needs(exprs: list[str], name_of, deck: SimDeck) -> tuple[tuple[Need, ...], list[str]]:
+    """把條件裡的卡名對到牌組裡的正式名稱（name_of：卡名 → 正式名稱，查不到回傳 None；雙面牌只打正面也認得）。
+    回傳（條件, 注意事項），條件裡的牌不在主牌時那組條件不會成立。"""
+    known = {c.key for c in [*deck.cards, *deck.commander]}
+    needs, notes = [], []
+    for expr in exprs:
+        if not expr.strip():
+            continue
+        need = Need.parse(expr)
+        groups = []
+        for group in need.groups:
+            resolved = set()
+            for name in group:
+                official = name_of(name)
+                key = norm(official) if official else name
+                if key not in known:
+                    notes.append(f"條件裡的「{name}」不在主牌裡，這組條件不會成立")
+                resolved.add(key)
+            groups.append(frozenset(resolved))
+        needs.append(Need(need.label, tuple(groups)))
+    return tuple(needs), notes
+
+
+def report(results: list[Result], labels: list[str], deck: SimDeck) -> dict:
+    """把模擬結果整理成比例（0～1）。results 和 labels 一一對應（例如先手、後手）。"""
+    T = results[0].turns
+    turns = range(1, T + 1)
+    opening: Counter[int] = Counter()
+    for r in results:
+        opening.update(r.opening_lands)
+    total = sum(opening.values()) or 1
+    cards = {c.name: c for c in [*deck.cards, *deck.commander]}
+    colors, perfect = [], 0
+    for name in sorted(results[0].color_ok, key=lambda n: (cards[n].mv, n)):
+        rates = [ok / tries if tries else None for ok, tries in (r.color_ok[name] for r in results)]
+        known = [x for x in rates if x is not None]
+        if known and min(known) >= 0.9995:
+            perfect += 1
+            continue
+        c = cards[name]
+        colors.append({"name": name, "mv": c.mv, "cost": c.cost_text, "rates": rates,
+                       "low": bool(known) and min(known) < 0.9})
+    upto = min(4, T)
+    return {
+        "labels": labels,
+        "games": results[0].games,
+        "turns": T,
+        "mulligan": [
+            *({"label": f"留 {size} 張", "rates": [r.rate(r.hand_sizes[size]) for r in results]} for size in (7, 6, 5)),
+            {"label": "4 張以下", "rates": [r.rate(sum(v for k, v in r.hand_sizes.items() if k <= 4)) for r in results]},
+        ],
+        "opening_lands": [opening[k] / total for k in range(8)],
+        "land_drop": [[r.rate(r.land_drop[t]) for t in turns] for r in results],
+        "screw": {"turn": SCREW_TURN, "rates": [r.rate(r.screw) for r in results]} if T >= SCREW_TURN else None,
+        "flood": {"turn": FLOOD_TURN, "rates": [r.rate(r.flood) for r in results]} if T >= FLOOD_TURN else None,
+        "mana": [{"spent": [r.mana_spent[t] / r.games for t in turns],
+                  "cast_any": [r.rate(r.cast_any[t]) for t in turns],
+                  "used_all": [r.rate(r.used_all[t]) for t in turns]} for r in results],
+        "spent_upto": {"turns": upto, "values": [sum(r.mana_spent[1:upto + 1]) / r.games for r in results]},
+        "colors": {"rows": colors, "perfect": perfect},
+        "needs": [{"label": need, "rates": [[r.rate(r.need_seen[need][t]) for t in turns] for r in results]}
+                  for need in results[0].need_seen],
+    }
