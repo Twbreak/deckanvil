@@ -1,4 +1,5 @@
-"""決策後端：forge（全部交給 Forge AI，測流程用）、claude（Claude API）、ollama（本機模型）。"""
+"""決策後端：forge（全部交給 Forge AI，測流程用）、claude（Claude API）、ollama（本機模型）、
+openai（OpenAI 相容伺服器：LM Studio、llama-server…）。"""
 
 from __future__ import annotations
 
@@ -277,8 +278,84 @@ class OllamaBackend(Backend):
                         seconds=secs, prompt=text if self.keep_prompts else None)
 
 
+class OpenAICompatBackend(Backend):
+    """OpenAI 相容的 Chat Completions 端點（LM Studio、llama.cpp 的 llama-server、vLLM…）。
+
+    用 response_format 傳 JSON schema 強制輸出格式。context 長度要在伺服器那邊設定（LM Studio 載入模型時、
+    llama-server 的 -c），API 沒辦法指定。Ollama 請用 OllamaBackend，理由見 openai_compat.OLLAMA_HINT。
+    """
+
+    name = "openai"
+
+    def __init__(self, model: str, effort: str = "medium", instructions: str = "",
+                 base_url: str = "http://127.0.0.1:1234/v1", timeout: float = 300.0, keep_prompts: bool = False):
+        from . import openai_compat as oc
+
+        self.oc = oc
+        try:
+            self.base_url = oc.check_base_url(base_url)
+        except ValueError as e:
+            raise RuntimeError(str(e)) from None
+        self.model = model
+        self.effort = effort
+        self.instructions = instructions
+        self.timeout = timeout
+        self.keep_prompts = keep_prompts
+        # 伺服器拒絕 reasoning_effort（模型不會思考）後就不再送
+        self.reasoning: str | None = oc.reasoning_effort(effort)
+        self.system = ""
+        self.known: set[str] = set()
+        self.notes = ""
+        info = oc.list_models(self.base_url)  # 連到 Ollama 時 ok 也是 False，error 說明要改用 Ollama 後端
+        if not info["ok"]:
+            raise RuntimeError(info["error"])
+        ids = [m["id"] for m in info["models"]]
+        if ids and model not in ids:
+            raise RuntimeError(f"{self.base_url} 沒有模型 {model}，目前有：{'、'.join(ids)}")
+
+    def start_game(self, hello: dict) -> None:
+        self.notes = ""
+        self.known = {c["name"] for c in hello.get("deck", [])}
+        # 系統提示放前面且每次一樣，伺服器可以重用這段前綴的 KV 快取（llama-server、LM Studio 預設都會）
+        self.system = system_prompt(self.instructions) + "\n\n" + deck_block(hello)
+
+    def decide(self, req: dict) -> Decision:
+        text = render_request(req, self.notes, self.known)
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
+            "response_format": self.oc.response_format(ANSWER_SCHEMA),
+        }
+        if self.reasoning:
+            body["reasoning_effort"] = self.reasoning
+        t0 = time.perf_counter()
+        prompt = text if self.keep_prompts else None
+        try:
+            resp, dropped = self.oc.chat(self.base_url, body, self.timeout)
+        except (self.oc.CompatError, TimeoutError, OSError, ValueError) as e:
+            msg = f"OpenAI 相容伺服器：{e}" if not isinstance(e, TimeoutError) else f"超過 {self.timeout:.0f} 秒沒有回應"
+            return Decision({"delegate": True, "reason": msg}, error=msg, seconds=time.perf_counter() - t0, prompt=prompt)
+        if dropped:
+            self.reasoning = None
+        secs = time.perf_counter() - t0
+        u = resp.get("usage") or {}
+        usage = {"input_tokens": int(u.get("prompt_tokens") or 0), "output_tokens": int(u.get("completion_tokens") or 0)}
+        choice = (resp.get("choices") or [{}])[0]
+        raw = (choice.get("message") or {}).get("content") or ""
+        answer, data, problem = parse_answer(raw, req["kind"])
+        if answer is None:
+            if choice.get("finish_reason") == "length":
+                problem = f"輸出被截斷（伺服器的 context 長度不夠），{problem}"
+            return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, seconds=secs,
+                            prompt=prompt)
+        if data.get("notes"):
+            self.notes = str(data["notes"])[:600]
+        return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
+                        seconds=secs, prompt=prompt)
+
+
 def make_backend(name: str, model: str | None, effort: str, keep_prompts: bool = False,
-                 ollama_host: str = "http://127.0.0.1:11434") -> Backend:
+                 ollama_host: str = "http://127.0.0.1:11434", base_url: str = "http://127.0.0.1:1234/v1") -> Backend:
     if name == "forge":
         return ForgeBackend(keep_prompts=keep_prompts)
     if name == "claude":
@@ -286,4 +363,8 @@ def make_backend(name: str, model: str | None, effort: str, keep_prompts: bool =
     if name == "ollama":
         return OllamaBackend(model=model or "gemma4:26b", effort=effort, host=ollama_host,
                              keep_prompts=keep_prompts)
-    raise ValueError(f"不認得的後端：{name}（目前有 forge、claude、ollama）")
+    if name == "openai":
+        if not model:
+            raise RuntimeError("OpenAI 相容伺服器要用 --model 指定模型（伺服器上的模型名稱）")
+        return OpenAICompatBackend(model=model, effort=effort, base_url=base_url, keep_prompts=keep_prompts)
+    raise ValueError(f"不認得的後端：{name}（目前有 forge、claude、ollama、openai）")

@@ -828,7 +828,7 @@ function aiReport(data, deck) {
     if (draft && usable.some((p) => p.id === draft.profile)) sel.value = draft.profile;
     else if (usable.some((p) => p.id === st.profile)) sel.value = st.profile;
     else {
-      const local = usable.find((p) => p.backend === "ollama"); // 沒選過就先用本機模型（免費）
+      const local = usable.find((p) => p.backend !== "claude"); // 沒選過就先用本機模型（免費）
       if (local) sel.value = local.id;
     }
     prompt.value = draft ? draft.prompt : st.prompt || st.default_prompt;

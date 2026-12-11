@@ -813,8 +813,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(400, str(e)) from None
 
     @app.get("/api/pilot/models")
-    def pilot_models(host: str = pilot_settings.DEFAULT_OLLAMA_HOST) -> dict:
-        return pilot_settings.model_catalog(host)
+    def pilot_models(host: str = pilot_settings.DEFAULT_OLLAMA_HOST,
+                     base_url: str = pilot_settings.DEFAULT_BASE_URL) -> dict:
+        return pilot_settings.model_catalog(host, base_url)
 
     @app.post("/api/pilot/test")
     def pilot_test(profile: dict) -> dict:
