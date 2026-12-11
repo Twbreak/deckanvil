@@ -18,6 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from featuremark import feature
 from fastapi.testclient import TestClient
 
 from deckanvil import forge, forgecheck, forgeupdate
@@ -449,6 +451,7 @@ def run_update(p, **kw):
     return forgeupdate.update(p.env, **kw), lines
 
 
+@feature("cli.forge_update")
 def test_update_swaps_in_new_version_after_checks(project, monkeypatch):
     checked = []
     monkeypatch.setattr(forgeupdate, "run_checks",
@@ -540,6 +543,7 @@ def test_update_refuses_non_forge_folder(project):
         run_update(project)
 
 
+@feature("cli.forge_update")
 def test_cli_rollback_and_errors(project, capsys):
     from deckanvil.cli import main
 

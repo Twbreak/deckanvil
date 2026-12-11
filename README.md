@@ -409,6 +409,18 @@ uv run deckanvil export results/replay-20261211-000214-23331f92
 
 局數多時預設只附 10 局細節（優先附輸掉的局），可以用 `--game game-003` 指定或 `--max-games` 調整。`forge-*`（文字 log）也能匯出，但看不到手牌。
 
+## 功能清單與測試
+
+所有使用者看得到的功能都列在 [docs/features.md](docs/features.md)：每一列寫了「怎樣算正常」，以及是自動測試還是手動驗證。
+
+```powershell
+uv run pytest
+```
+
+會跑全部測試，包括 `tests/e2e/` 的瀏覽器測試：用電腦上已經裝好的 Edge 或 Chrome（無頭模式，不會跳出視窗）實際操作每一頁，大約一分多鐘。測試只用臨時資料夾裡的假專案，不會動到你的牌組、結果和設定，也不連網。兩種瀏覽器都沒有時，執行 `uv run playwright install chromium` 下載一個。
+
+`tests/test_feature_list.py` 會檢查清單和測試對不對得上：清單上標「自動」的功能一定要有測試，改版時功能被弄丟就會被抓到。標「手動」的（要 Forge、LLM 或 Chrome 內建翻譯）在改到那一頁時照清單上的步驟走一遍。
+
 ## 專案結構
 
 ```
@@ -430,7 +442,8 @@ src/deckanvil/
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
 tools/agent-pilot/  LLM 駕駛的 Java 控制器（Forge PlayerController）
 decks/          牌組（自己的和對手的都放這裡）
-tests/          uv run pytest
+tests/          uv run pytest（e2e/ 是瀏覽器測試）
+docs/features.md  功能清單（每個功能怎樣算正常、怎麼驗證）
 tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
 .claude/skills/ Claude Code skill（deck-analysis：寫分析報告）

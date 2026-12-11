@@ -1,0 +1,383 @@
+"""牌組頁：牌組庫、分組、單副牌頁面（組成、代表牌、編輯、另存、刪除、新增）、抽牌模擬。"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+from playwright.sync_api import Page, expect
+
+from conftest import BLUE, RED, Site, open_tab
+from featuremark import feature
+
+
+def card(page: Page, name: str):
+    """牌組庫或選牌視窗裡的一張牌組卡片。"""
+    return page.locator(f'.dk[aria-label^="{name}，"]')
+
+
+def open_deck(page: Page, name: str) -> None:
+    open_tab(page, "decks")
+    card(page, name).click()
+    expect(page.locator("#dd-title")).to_have_text(name)
+    expect(page.locator("#dv-body .dv-top")).to_be_visible()
+
+
+def groups_on_disk(site: Site) -> list[dict]:
+    path = site.root / "data" / "deck-groups.json"
+    return json.loads(path.read_text(encoding="utf-8"))["groups"] if path.exists() else []
+
+
+def disk_groups_become(site: Site, check, timeout: float = 5) -> list[dict]:
+    """畫面先更新、存檔在背景送：等檔案變成預期的樣子（check 回傳 True），逾時就讓 assert 報出最後的內容。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            groups = groups_on_disk(site)
+        except PermissionError:  # Windows：伺服器剛好在把新檔換上去（write_atomic），等一下再讀
+            if time.monotonic() > deadline:
+                raise
+        else:
+            if check(groups) or time.monotonic() > deadline:
+                return groups
+        time.sleep(0.05)
+
+
+def group_names_on_disk(site: Site, expected: list[str]) -> list[str]:
+    return [g["name"] for g in disk_groups_become(site, lambda gs: [g["name"] for g in gs] == expected)]
+
+
+def first_group_decks_on_disk(site: Site, expected: list[str]) -> list[str]:
+    groups = disk_groups_become(site, lambda gs: bool(gs) and gs[0]["decks"] == expected)
+    return groups[0]["decks"] if groups else []
+
+
+# ---------------------------------------------------------------- 牌組庫
+
+
+@feature("decks.library")
+def test_library_lists_all_decks(page: Page):
+    open_tab(page, "decks")
+    expect(page.locator("#deck-count")).to_have_text("共 3 副")
+    for name in ("Test Red", "Test Blue", "Tiny"):
+        expect(card(page, name)).to_be_visible()
+    expect(card(page, "Test Red")).to_contain_text("主牌 60・備牌 2")
+    expect(card(page, "Tiny")).to_contain_text("不能用來對打")
+    expect(page.locator(".dg-name")).to_have_text(["全部牌組"])  # 還沒有分組
+
+
+@feature("decks.empty")
+def test_empty_library_offers_new_deck(page: Page, site: Site):
+    for f in (site.root / "decks").iterdir():
+        f.unlink()
+    open_tab(page, "decks")
+    lib = page.locator("#deck-groups")
+    expect(lib).to_contain_text("decks/ 裡還沒有牌組。")
+    lib.get_by_role("button", name="＋ 新增牌組").click()
+    expect(page.locator("#deck-detail")).to_have_attribute("data-mode", "new")
+
+
+@feature("decks.search")
+def test_search_filters_decks(page: Page):
+    open_tab(page, "decks")
+    page.fill("#deck-search", "blue")
+    expect(page.locator("#deck-groups .dk")).to_have_count(1)
+    expect(page.locator("#deck-count")).to_have_text("共 3 副，符合 1 副")
+    page.fill("#deck-search", "red.txt")  # 檔名也搜得到
+    expect(page.locator("#deck-groups .dk")).to_have_count(1)
+    page.fill("#deck-search", "沒有這副")
+    expect(page.locator("#deck-groups")).to_contain_text("沒有符合「沒有這副」的牌組")
+
+
+# ---------------------------------------------------------------- 單副牌頁面
+
+
+@feature("decks.open", "decks.check")
+def test_open_deck_shows_composition(page: Page):
+    open_deck(page, "Test Red")
+    expect(page.locator("#dd-path")).to_have_text("red.txt")
+    expect(page.locator("#dv-issues")).to_contain_text("Test Red：主牌 60 張、備牌 2 張")
+    expect(page.locator(".dv-group h3").first).to_contain_text("生物")
+    expect(page.locator(".dv-sideboard")).to_contain_text("備牌")
+    expect(page.locator("#deck-editor, .deck-editor")).to_be_hidden()  # 沒按「編輯」不能改牌表
+    page.click("#dd-back")
+    expect(page.locator("#deck-library")).to_be_visible()
+
+
+@feature("decks.open")
+def test_deck_always_opens_on_composition(page: Page):
+    """用過抽牌模擬之後，再打開牌組也要回到「組成」（之前會一直停在模擬，代表牌看起來像不見了）。"""
+    open_deck(page, "Test Red")
+    page.click('#dd-tabs button[data-dd="goldfish"]')
+    expect(page.locator("#deck-goldfish")).to_be_visible()
+    expect(page.locator("#deck-view")).to_be_hidden()
+    page.click("#dd-back")
+    open_deck(page, "Test Blue")
+    expect(page.locator("#deck-view")).to_be_visible()
+    expect(page.locator(".dv-pick").first).to_be_attached()
+    page.reload()
+    open_deck(page, "Test Red")
+    expect(page.locator("#deck-view")).to_be_visible()
+
+
+@feature("decks.cover")
+def test_set_and_reset_cover(page: Page, site: Site):
+    open_deck(page, "Test Red")
+    expect(page.locator(".dv-cover-name")).to_contain_text("Soul-Scar Mage")  # 自動挑：張數多的生物
+    tile = page.locator(".dv-card", has_text="Lightning Strike").first
+    tile.hover()
+    tile.locator(".dv-pick").click()
+    expect(page.locator(".dv-cover-name")).to_contain_text("Lightning Strike")
+    expect(page.locator(".dv-card.is-cover")).to_contain_text("Lightning Strike")
+    covers = json.loads((site.root / "data" / "deck-covers.json").read_text(encoding="utf-8"))
+    assert covers == {"Test Red": "Lightning Strike"}
+    page.click("#dd-back")
+    expect(card(page, "Test Red")).to_contain_text("手動代表牌")  # 牌組庫的封面跟著換
+    card(page, "Test Red").click()
+    page.get_by_role("button", name=re.compile("改回自動")).click()
+    expect(page.locator(".dv-cover-name")).to_contain_text("Soul-Scar Mage")
+    assert json.loads((site.root / "data" / "deck-covers.json").read_text(encoding="utf-8")) == {}
+
+
+# ---------------------------------------------------------------- 分組
+
+
+def add_group(page: Page, name: str) -> None:
+    page.click("#group-add")
+    box = page.locator(".dg-rename")
+    expect(box).to_be_focused()
+    box.fill(name)
+    box.press("Enter")
+    expect(page.locator(".dg-name", has_text=name)).to_be_visible()
+
+
+def section(page: Page, name: str):
+    return page.locator(".dg", has=page.locator(".dg-name", has_text=re.compile(f"^{re.escape(name)}$")))
+
+
+@feature("decks.group.create", "decks.group.rename")
+def test_create_and_rename_group(page: Page, site: Site):
+    open_tab(page, "decks")
+    add_group(page, "快攻")
+    expect(page.locator(".dg-name")).to_have_text(["快攻", "未分組"])  # 有分組之後，「全部牌組」變成「未分組」
+    assert group_names_on_disk(site, ["快攻"]) == ["快攻"]
+    head = section(page, "快攻").locator(".dg-head")
+    head.hover()
+    head.get_by_role("button", name="把「快攻」改名").click()
+    box = page.locator(".dg-rename")
+    box.fill("紅色快攻")
+    box.press("Enter")
+    expect(page.locator(".dg-name").first).to_have_text("紅色快攻")
+    assert group_names_on_disk(site, ["紅色快攻"]) == ["紅色快攻"]
+    page.reload()
+    open_tab(page, "decks")
+    expect(page.locator(".dg-name").first).to_have_text("紅色快攻")
+
+
+@feature("decks.group.drag")
+def test_drag_deck_into_group_and_back(page: Page, site: Site):
+    open_tab(page, "decks")
+    add_group(page, "控制")
+    card(page, "Test Blue").drag_to(section(page, "控制"))
+    expect(section(page, "控制").locator(".dk")).to_have_count(1)
+    expect(section(page, "控制")).to_contain_text("Test Blue")
+    assert first_group_decks_on_disk(site, ["decks/blue.txt"]) == ["decks/blue.txt"]
+    card(page, "Test Blue").drag_to(section(page, "未分組"))
+    expect(section(page, "控制").locator(".dk")).to_have_count(0)
+    assert first_group_decks_on_disk(site, []) == []
+    assert (site.root / "decks" / "blue.txt").read_text(encoding="utf-8") == BLUE  # 分組不動牌組檔案
+
+
+@feature("decks.group.select")
+def test_change_group_from_deck_page(page: Page, site: Site):
+    open_tab(page, "decks")
+    add_group(page, "控制")
+    card(page, "Test Blue").click()
+    page.select_option("#dd-group", label="控制")
+    expect(page.locator("#dd-group option:checked")).to_have_text("控制")
+    page.click("#dd-back")
+    expect(section(page, "控制")).to_contain_text("Test Blue")
+    assert first_group_decks_on_disk(site, ["decks/blue.txt"]) == ["decks/blue.txt"]
+
+
+@feature("decks.group.collapse")
+def test_collapse_group_is_remembered(page: Page):
+    open_tab(page, "decks")
+    add_group(page, "控制")
+    card(page, "Test Blue").drag_to(section(page, "控制"))
+    section(page, "控制").locator(".dg-toggle").click()
+    expect(section(page, "控制").locator(".dk")).to_have_count(0)
+    expect(section(page, "控制").locator(".dg-n")).to_have_text("1")
+    page.reload()
+    open_tab(page, "decks")
+    expect(section(page, "控制").locator(".dk")).to_have_count(0)
+    page.fill("#deck-search", "blue")  # 搜尋時收合的分組也會打開
+    expect(section(page, "控制").locator(".dk")).to_have_count(1)
+
+
+@feature("decks.group.reorder", "decks.group.delete")
+def test_reorder_and_delete_groups(page: Page, site: Site):
+    open_tab(page, "decks")
+    add_group(page, "甲")
+    add_group(page, "乙")
+    card(page, "Test Red").drag_to(section(page, "甲"))
+    head = section(page, "乙").locator(".dg-head")
+    head.hover()
+    head.get_by_role("button", name="往上移").click()
+    expect(page.locator(".dg-name")).to_have_text(["乙", "甲", "未分組"])
+    assert group_names_on_disk(site, ["乙", "甲"]) == ["乙", "甲"]
+    head = section(page, "甲").locator(".dg-head")
+    head.hover()
+    page.once("dialog", lambda d: d.dismiss())  # 有牌組的分組會先問；按取消就不刪
+    head.get_by_role("button", name="刪除分組「甲」（牌組不會刪除）").click()
+    expect(page.locator(".dg-name")).to_have_text(["乙", "甲", "未分組"])
+    page.once("dialog", lambda d: d.accept())
+    head.get_by_role("button", name="刪除分組「甲」（牌組不會刪除）").click()
+    expect(page.locator(".dg-name")).to_have_text(["乙", "未分組"])
+    expect(section(page, "未分組")).to_contain_text("Test Red")
+    assert (site.root / "decks" / "red.txt").exists()
+
+
+# ---------------------------------------------------------------- 編輯、另存、新增、刪除
+
+
+@feature("decks.edit")
+def test_edit_and_save_back_to_same_file(page: Page, site: Site):
+    open_deck(page, "Test Blue")
+    page.click("#dd-edit")
+    expect(page.locator("#dd-title")).to_have_text("編輯：Test Blue")
+    expect(page.locator("#deck-text")).to_be_visible()
+    expect(page.locator("#dd-edit")).to_be_hidden()
+    page.fill("#deck-text", BLUE.replace("8 Counterspell", "4 Counterspell\n4 Lightning Strike"))
+    expect(page.locator("#dv-stale")).to_be_visible()
+    page.click("#deck-check")
+    expect(page.locator(".dv-card", has_text="Lightning Strike")).to_be_visible()
+    page.click("#deck-save")
+    expect(page.locator("#dd-msg")).to_have_text("已儲存修改")
+    expect(page.locator("#deck-text")).to_be_hidden()
+    assert "4 Lightning Strike" in (site.root / "decks" / "blue.txt").read_text(encoding="utf-8")
+    assert sorted(p.name for p in (site.root / "decks").iterdir()) == ["blue.txt", "red.txt", "tiny.txt"]
+
+
+@feature("decks.edit.guard")
+def test_unsaved_changes_are_not_lost_silently(page: Page, site: Site):
+    open_deck(page, "Test Blue")
+    page.click("#dd-edit")
+    page.fill("#deck-text", BLUE + "\n1 Opt\n")
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    page.click("#dd-back")  # 按取消：留在編輯
+    expect(page.locator("#deck-text")).to_be_visible()
+    assert asked and "還沒儲存" in asked[0]
+    page.once("dialog", lambda d: d.accept())
+    page.click("#deck-cancel")  # 放棄改動：回到看牌組，牌表還原
+    expect(page.locator("#deck-text")).to_be_hidden()
+    expect(page.locator("#dd-title")).to_have_text("Test Blue")
+    assert (site.root / "decks" / "blue.txt").read_text(encoding="utf-8") == BLUE
+
+
+@feature("decks.save_as")
+def test_save_as_keeps_original_and_group(page: Page, site: Site):
+    open_tab(page, "decks")
+    add_group(page, "控制")
+    card(page, "Test Blue").drag_to(section(page, "控制"))
+    card(page, "Test Blue").click()
+    page.click("#dd-edit")
+    page.click("#deck-save-as")
+    expect(page.locator("#dd-title")).to_have_text("另存新牌組")
+    expect(page.locator("#deck-filename")).to_have_value("blue 改")
+    expect(page.locator("#deck-result")).to_contain_text("Name 跟原本一樣")
+    expect(page.locator("#dd-group option:checked")).to_have_text("控制")
+    page.fill("#deck-text", BLUE.replace("Test Blue", "Test Blue v2"))
+    page.click("#deck-save")
+    expect(page.locator("#dd-msg")).to_have_text("已另存到 decks/blue 改.txt")
+    expect(page.locator("#dd-title")).to_have_text("Test Blue v2")
+    assert (site.root / "decks" / "blue.txt").read_text(encoding="utf-8") == BLUE
+    assert first_group_decks_on_disk(site, ["decks/blue.txt", "decks/blue 改.txt"]) == ["decks/blue.txt", "decks/blue 改.txt"]
+
+
+@feature("decks.new")
+def test_new_deck_into_group_and_overwrite_prompt(page: Page, site: Site, errors):
+    open_tab(page, "decks")
+    add_group(page, "新的")
+    head = section(page, "新的").locator(".dg-head")
+    head.hover()
+    head.get_by_role("button", name="在「新的」新增牌組").click()
+    expect(page.locator("#dd-title")).to_have_text("新增牌組")
+    expect(page.locator("#dd-group option:checked")).to_have_text("新的")
+    expect(page.locator("#dd-tabs")).to_be_hidden()
+    page.fill("#deck-text", "About\nName Fresh\n\nDeck\n24 Mountain\n36 Lightning Strike\n")
+    page.click("#deck-save")
+    expect(page.locator("#dd-msg")).to_have_text("已儲存到 decks/Fresh.txt")
+    assert first_group_decks_on_disk(site, ["decks/Fresh.txt"]) == ["decks/Fresh.txt"]
+    # 同名檔案已經存在：先問要不要覆蓋，按取消就不存
+    page.click("#dd-back")
+    page.click("#deck-new")
+    page.fill("#deck-text", "About\nName Other\n\nDeck\n60 Island\n")
+    page.fill("#deck-filename", "red")
+    errors.allow("HTTP 409 POST")  # 檔名重複，伺服器回 409，網頁問要不要覆蓋
+    page.once("dialog", lambda d: d.dismiss())
+    page.click("#deck-save")
+    expect(page.locator("#deck-result")).to_contain_text("已經存在")
+    assert (site.root / "decks" / "red.txt").read_text(encoding="utf-8") == RED
+
+
+@feature("decks.delete")
+def test_delete_deck_moves_to_trash(page: Page, site: Site):
+    open_deck(page, "Test Blue")
+    page.once("dialog", lambda d: d.dismiss())
+    page.click("#dd-delete")
+    expect(page.locator("#dd-title")).to_have_text("Test Blue")
+    assert site.trashed == []
+    page.once("dialog", lambda d: d.accept())
+    page.click("#dd-delete")
+    expect(page.locator("#lib-msg")).to_have_text("已把「Test Blue」移到資源回收筒")
+    expect(card(page, "Test Blue")).to_have_count(0)
+    assert site.trashed == ["blue.txt"]
+
+
+# ---------------------------------------------------------------- 抽牌模擬
+
+
+@feature("decks.goldfish")
+def test_goldfish_runs_and_shows_every_section(page: Page):
+    open_deck(page, "Test Red")
+    page.click('#dd-tabs button[data-dd="goldfish"]')
+    page.select_option("#gf-games", "5000")
+    page.fill("#gf-turns", "6")
+    page.fill("#gf-needs", "Lightning Strike\nSoul-Scar Mage + Nope Card")
+    page.click("#gf-run")
+    expect(page.locator("#gf-status")).to_contain_text("完成", timeout=60000)
+    result = page.locator("#gf-result")
+    for heading in ("調度", "上地", "法術力使用", "顏色到位率", "湊齊條件"):
+        expect(result.locator("h3", has_text=heading)).to_be_visible()
+    expect(result).to_contain_text("模擬 5,000 局 × 2（先手／後手），到第 6 回合")
+    expect(result).to_contain_text("「nope card」不在主牌裡")
+    expect(result.locator(".gf-sec", has_text="上地").locator("table").first.locator("thead th")).to_have_count(7)  # 空白＋T1～T6
+
+
+@feature("decks.goldfish.settings")
+def test_goldfish_settings_are_remembered_and_validated(page: Page):
+    open_deck(page, "Test Red")
+    page.click('#dd-tabs button[data-dd="goldfish"]')
+    page.fill("#gf-keep-min", "5")
+    page.fill("#gf-keep-max", "3")
+    page.click("#gf-run")
+    expect(page.locator("#gf-status")).to_contain_text("最少不能比最多大")
+    page.fill("#gf-keep-min", "3")
+    page.select_option("#gf-on", "draw")
+    page.select_option("#gf-games", "5000")
+    page.fill("#gf-needs", "Kumano Faces Kakkazan")
+    page.click("#gf-run")
+    expect(page.locator("#gf-status")).to_contain_text("完成", timeout=60000)
+    page.reload()
+    open_deck(page, "Test Red")
+    page.click('#dd-tabs button[data-dd="goldfish"]')
+    expect(page.locator("#gf-on")).to_have_value("draw")
+    expect(page.locator("#gf-keep-min")).to_have_value("3")
+    expect(page.locator("#gf-needs")).to_have_value("Kumano Faces Kakkazan")  # 湊齊條件跟著牌組記
+    page.click("#dd-back")
+    open_deck(page, "Test Blue")
+    page.click('#dd-tabs button[data-dd="goldfish"]')
+    expect(page.locator("#gf-needs")).to_have_value("")
