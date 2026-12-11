@@ -243,11 +243,13 @@ public class ReplayRecorder {
         int timeout = job.has("timeout") ? job.get("timeout").getAsInt() : 120;
 
         forge.util.MyRandom.setRandom(new java.util.Random(seed));
+        com.google.gson.JsonArray ai = job.has("ai") && job.get("ai").isJsonArray() ? job.getAsJsonArray("ai") : null;
         List<RegisteredPlayer> players = new ArrayList<>();
         for (int i = 0; i < decks.size(); i++) {
             String name = "Ai(" + (i + 1) + ")-" + decks.get(i).getName();
-            // AI 設定檔跟一般對打一樣（Forge 偏好設定裡選的那個）
-            String profile = ((LobbyPlayerAi) GamePlayerUtil.createAiPlayer(name, i)).getAiProfile();
+            // 人格（AI 設定檔，res/ai/*.ai）：有指定就用指定的，沒有就跟一般對打一樣用 Forge 偏好設定裡選的那個
+            String profile = ai != null && i < ai.size() && !ai.get(i).isJsonNull() ? ai.get(i).getAsString()
+                    : ((LobbyPlayerAi) GamePlayerUtil.createAiPlayer(name, i)).getAiProfile();
             TourneyLobby lp = new TourneyLobby(name, sideboard, first);
             lp.setAiProfile(profile);
             RegisteredPlayer rp = new RegisteredPlayer(decks.get(i));
