@@ -1852,6 +1852,7 @@ let deckAsFrom = null; // 「另存新牌組」是從哪一副來的；取消時
 let deckView = null; // 最後一次「檢查」的結果，組成圖用
 let renamingGroup = null; // 正在改名的分組
 let pickerSide = null; // 對打頁選牌視窗正在選哪一邊
+let pickerPicked = new Set(); // 店家賽選牌視窗裡勾了哪些牌組（依勾的順序）
 const DECK_MIME = "application/x-deckanvil-deck"; // 拖曳牌組卡片時帶的資料
 const collapsedGroups = new Set((() => {
   try {
@@ -1890,13 +1891,14 @@ async function loadDecks() {
 
 // 一副牌的小卡片：代表牌當封面，加上名稱、顏色、張數、檔名。牌組庫和對打頁的選牌視窗共用；
 // seat 決定封面底線的顏色（選對手牌組時是紅色），onPick 沒給就是不能選（例如張數不合法，不能拿來對打）；
-// draggable：牌組庫裡可以拖到別的分組
-function deckCard(d, { active = false, onPick = null, tag = null, preview = true, seat = 0, draggable = false } = {}) {
+// draggable：牌組庫裡可以拖到別的分組；picked 不是 null 時是可以勾選的卡片（店家賽一次加入好幾副），true 是勾了
+function deckCard(d, { active = false, onPick = null, tag = null, preview = true, seat = 0, draggable = false, picked = null } = {}) {
   const pick = onPick
     ? {
         role: "button",
         tabindex: 0,
         "aria-label": `${d.name}，${d.path}${tag ? `，${tag}` : ""}`,
+        ...(picked === null ? {} : { "aria-pressed": String(picked) }),
         onclick: onPick,
         onkeydown: (e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -1922,7 +1924,7 @@ function deckCard(d, { active = false, onPick = null, tag = null, preview = true
     : {};
   return el(
     "div",
-    { class: `dk${active ? " active" : ""}${onPick ? "" : " blocked"}`, ...pick, ...drag },
+    { class: `dk${active ? " active" : ""}${picked ? " picked" : ""}${onPick ? "" : " blocked"}`, ...pick, ...drag },
     el("div", { class: "dk-cover" }, coverTile(d, seat, { preview })),
     el(
       "div",
@@ -2596,8 +2598,10 @@ function renderBattleDecks() {
 function openDeckPicker(side) {
   if (!decks.length) return showTab("decks");
   pickerSide = side;
+  pickerPicked = new Set();
   $("#dp-title").textContent = side === "tourney" ? "加入牌組池" : `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
   $("#dp-search").value = "";
+  $("#dp-batch").hidden = side !== "tourney";
   renderPicker();
   $("#deck-picker").showModal();
   ($("#dp-list .dk.active[role=button]") || $("#dp-list .dk[role=button]"))?.focus();
@@ -2609,14 +2613,15 @@ function renderPicker() {
   const q = $("#dp-search").value.trim().toLowerCase();
   let card;
   if (side === "tourney") {
-    // 店家賽：已經在牌組池裡的牌組標出來
+    // 店家賽：點一下是勾選，可以勾好幾副再按「加入」；已經在牌組池裡的標出來、不能勾
     const added = new Set(tnPool);
     card = (d) =>
       deckCard(d, {
         active: added.has(d.path),
-        onPick: d.problem || d.error || added.has(d.path) ? null : () => addTourneyDeck(d.path),
+        onPick: tnPickable(d) ? () => togglePickerDeck(d.path) : null,
         tag: added.has(d.path) ? "已經加入" : null,
         preview: false,
+        picked: pickerPicked.has(d.path),
       });
   } else {
     const s = BT_SIDES[side];
@@ -2644,8 +2649,45 @@ function renderPicker() {
         )
       : [el("p", { class: "muted", text: `沒有符合「${q}」的牌組` })]),
   );
+  if (side === "tourney") renderPickerBatch();
 }
 $("#dp-search").addEventListener("input", renderPicker);
+
+// 店家賽選牌視窗下面那一列：勾了幾副、全選目前顯示的、加入
+function tnPickable(d) {
+  return !d.problem && !d.error && !tnPool.includes(d.path);
+}
+
+function pickerShown() {
+  const q = $("#dp-search").value.trim().toLowerCase();
+  return groupedDecks(q).flatMap((x) => x.decks).filter(tnPickable).map((d) => d.path);
+}
+
+function renderPickerBatch() {
+  const n = pickerPicked.size;
+  const shown = pickerShown();
+  const all = shown.length > 0 && shown.every((x) => pickerPicked.has(x));
+  $("#dp-count").textContent = n ? `勾了 ${n} 副` : "點牌組勾選，可以一次勾好幾副";
+  $("#dp-all").textContent = all ? "取消勾選目前顯示的" : "全選目前顯示的";
+  $("#dp-all").disabled = !shown.length;
+  $("#dp-add").textContent = n ? `加入 ${n} 副` : "加入";
+  $("#dp-add").disabled = !n;
+}
+
+function togglePickerDeck(path) {
+  if (!pickerPicked.delete(path)) pickerPicked.add(path);
+  const focused = document.activeElement?.closest?.("#dp-list .dk")?.getAttribute("aria-label");
+  renderPicker();
+  if (focused) [...document.querySelectorAll("#dp-list .dk[role=button]")].find((x) => x.getAttribute("aria-label") === focused)?.focus();
+}
+
+$("#dp-all").addEventListener("click", () => {
+  const shown = pickerShown();
+  if (shown.every((x) => pickerPicked.has(x))) shown.forEach((x) => pickerPicked.delete(x));
+  else shown.forEach((x) => pickerPicked.add(x));
+  renderPicker();
+});
+$("#dp-add").addEventListener("click", () => addTourneyDecks([...pickerPicked]));
 
 function pickDeck(side, path) {
   const s = BT_SIDES[side];
@@ -3192,9 +3234,13 @@ function renderTnLineup() {
   renderTnStructure();
 }
 
-function addTourneyDeck(path) {
-  tnPool.push(path);
-  for (const p of tnLineup) if (!p.deck) p.deck = path; // 還沒選牌組的人先用新加入的這副
+function addTourneyDecks(paths) {
+  const fresh = paths.filter((x) => !tnPool.includes(x));
+  if (!fresh.length) return;
+  tnPool.push(...fresh);
+  // 還沒選牌組的人先用新加入的牌組，加入好幾副時依序輪流給
+  let k = 0;
+  for (const p of tnLineup) if (!p.deck) p.deck = fresh[k++ % fresh.length];
   saveTnSetup();
   $("#deck-picker").close();
   renderTnSetup();

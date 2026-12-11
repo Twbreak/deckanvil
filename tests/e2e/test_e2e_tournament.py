@@ -29,11 +29,14 @@ def open_tournament(page: Page) -> None:
     expect(page.locator("#tn-home")).to_be_visible()
 
 
-def add_deck(page: Page, filename: str) -> None:
+def add_deck(page: Page, *filenames: str) -> None:
+    """用選牌視窗把牌組加進牌組池：勾好再按「加入」，可以一次勾好幾副。"""
     page.click("#tn-add")
     dialog = page.locator("#deck-picker")
     expect(dialog).to_be_visible()
-    dialog.locator(".dk", has_text=filename).click()
+    for f in filenames:
+        dialog.locator(".dk", has_text=f).click()
+    dialog.locator("#dp-add").click()
     expect(dialog).to_be_hidden()
 
 
@@ -84,37 +87,67 @@ def expect_structure(page: Page, rounds: str, cut: str) -> None:
 @feature("tournament.pool")
 def test_pool_is_picked_used_and_remembered(page: Page):
     open_tournament(page)
+    # 參賽者在上、牌組池在下
+    assert page.evaluate("""() => !!(document.querySelector('#tn-lineup').compareDocumentPosition(
+        document.querySelector('#tn-pool')) & Node.DOCUMENT_POSITION_FOLLOWING)""")
     expect(page.locator("#tn-pool")).to_contain_text("牌組池是空的")
     expect(page.locator("#tn-structure")).to_have_text("先按「＋ 加入牌組」挑牌組池。")
     expect(page.locator("#tn-start")).to_be_disabled()
     expect(page.locator("#tn-random-decks")).to_be_disabled()
-    add_deck(page, "red.txt")
-    expect(pool_row(page, "decks/red.txt")).to_contain_text("Test Red")
-    expect(pool_row(page, "decks/red.txt")).to_contain_text("8 人")  # 還沒選牌組的人先用剛加入的這副
-    expect(page.locator("#tn-start")).to_be_enabled()
+
+    # 選牌視窗：點牌組是勾選，可以勾好幾副再一起加入
     page.click("#tn-add")
     dialog = page.locator("#deck-picker")
     expect(dialog.locator("#dp-title")).to_have_text("加入牌組池")
+    add = dialog.locator("#dp-add")
+    expect(add).to_be_disabled()
     expect(dialog.locator(".dk", has_text="Tiny")).to_have_class(re.compile(r"\bblocked\b"))  # 張數不合法
-    expect(dialog.locator(".dk", has_text="red.txt")).to_contain_text("已經加入")
-    dialog.locator(".dk", has_text="blue.txt").click()
+    red = dialog.locator(".dk", has_text="red.txt")
+    red.click()
+    expect(red).to_have_attribute("aria-pressed", "true")
+    expect(dialog.locator("#dp-count")).to_have_text("勾了 1 副")
+    expect(add).to_have_text("加入 1 副")
+    red.press(" ")  # 鍵盤也能勾，焦點留在原本那張
+    expect(red).to_have_attribute("aria-pressed", "false")
+    expect(red).to_be_focused()
+    expect(add).to_be_disabled()
+    dialog.locator("#dp-all").click()  # 全選目前顯示的（張數不合法的不算）
+    expect(add).to_have_text("加入 2 副")
+    expect(dialog.locator("#dp-all")).to_have_text("取消勾選目前顯示的")
+    expect(page.locator("#tn-pool tr[data-deck]")).to_have_count(0)  # 按「加入」之前還沒加
+    add.click()
     expect(dialog).to_be_hidden()
-    expect(pool_row(page, "decks/blue.txt")).to_contain_text("0 人")
-    deck_select(page, 2).select_option("decks/blue.txt")
-    expect(pool_row(page, "decks/red.txt")).to_contain_text("7 人")
-    expect(pool_row(page, "decks/blue.txt")).to_contain_text("1 人")
+
+    pool = [r.get_attribute("data-deck") for r in page.locator("#tn-pool tr[data-deck]").all()]
+    assert sorted(pool) == ["decks/blue.txt", "decks/red.txt"]
+    expect(pool_row(page, "decks/red.txt")).to_contain_text("Test Red")
+    assert lineup_values(page) == pool * 4  # 還沒選牌組的人依序輪流用剛加入的牌組
+    expect(pool_row(page, "decks/red.txt")).to_contain_text("4 人")
+    expect(pool_row(page, "decks/blue.txt")).to_contain_text("4 人")
+    expect(page.locator("#tn-start")).to_be_enabled()
+    page.click("#tn-add")
+    expect(dialog.locator(".dk", has_text="red.txt")).to_contain_text("已經加入")
+    expect(dialog.locator(".dk", has_text="red.txt")).to_have_class(re.compile(r"\bblocked\b"))
+    expect(dialog.locator("#dp-all")).to_be_disabled()  # 能加的都加了
+    dialog.locator("#dp-close").click()
+    expect(dialog).to_be_hidden()
 
     page.reload()
     open_tournament(page)
     expect(page.locator("#tn-pool tr[data-deck]")).to_have_count(2)
-    expect(deck_select(page, 2)).to_have_value("decks/blue.txt")
+    assert lineup_values(page) == pool * 4
+    seat = pool.index("decks/blue.txt")
     pool_row(page, "decks/blue.txt").get_by_role("button", name="移除 Test Blue").click()
     expect(page.locator("#tn-pool tr[data-deck]")).to_have_count(1)
-    expect(deck_select(page, 2)).to_have_value("")  # 用它的人變成還沒選
-    expect(deck_select(page, 2)).to_have_class(re.compile(r"\bmissing\b"))
-    expect(page.locator("#tn-structure")).to_have_text("還有 1 個人沒選牌組")
+    expect(deck_select(page, seat)).to_have_value("")  # 用它的人變成還沒選
+    expect(deck_select(page, seat)).to_have_class(re.compile(r"\bmissing\b"))
+    expect(page.locator("#tn-structure")).to_have_text("還有 4 個人沒選牌組")
     expect(page.locator("#tn-start")).to_be_disabled()
-    deck_select(page, 2).select_option("decks/red.txt")
+    deck_select(page, seat).select_option("decks/red.txt")
+    expect(page.locator("#tn-structure")).to_have_text("還有 3 個人沒選牌組")
+    add_deck(page, "blue.txt")  # 加回來：還沒選的 3 個人先用它
+    expect(pool_row(page, "decks/blue.txt")).to_contain_text("3 人")
+    expect(pool_row(page, "decks/red.txt")).to_contain_text("5 人")
     expect(page.locator("#tn-start")).to_be_enabled()
 
 
