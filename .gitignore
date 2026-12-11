@@ -27,3 +27,6 @@ data/deck-groups.json
 # 自己的牌組不進 repo，只保留範例牌組
 decks/*
 !decks/example-*
+# 自己的評測組不進 repo，只保留範例
+benches/*
+!benches/example*

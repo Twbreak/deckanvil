@@ -1,6 +1,6 @@
 # 輸出檔的格式與版本
 
-DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名稱/版本」。批次指令的任務檔是輸入，不是輸出，但一樣有 `schema` 和版本。格式名稱集中在 `src/deckanvil/schemas.py`。
+DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名稱/版本」。批次指令的任務檔和評測組是輸入，不是輸出，但一樣有 `schema` 和版本。格式名稱集中在 `src/deckanvil/schemas.py`。
 
 ## 版本規則
 
@@ -20,6 +20,8 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-summary` | `summary.json` | `forge.write_summary`（`forge-sim`、錄製器、店家賽每一場） | 勝率表：每組對戰的勝負和勝率 95% 信賴區間；`summary.csv` 是同一份表。`forge-sim` 沒有 `run.json`，執行環境記在這裡（`environment`） |
 | `deckanvil-rollout` | `rollout.json` | `rollout.py` | 批次指令：任務檔副本、種子、執行環境、每一組的牌表（路徑和內容雜湊）、駕駛設定、進度和勝負。見 [rollout.md](rollout.md) |
 | `deckanvil-job` | 任務檔（使用者寫的） | — | 批次指令的輸入：配對、局數、平行數量、駕駛。見 [rollout.md](rollout.md) |
+| `deckanvil-eval` | `eval.json` | `evaluate.py` | 評測指令：一個駕駛跑完一份評測組的勝率、合法率、重問率、退回 Forge AI 的比例、秒數、費用，以及每一局的結果。見 [eval.md](eval.md) |
+| `deckanvil-bench` | 評測組（使用者寫的） | — | 評測指令的輸入：受測牌組、對手牌組、局數、種子。見 [eval.md](eval.md) |
 | `deckanvil-tournament` | `tournament.json` | `viewer/tourneyrun.py` | 店家賽：設定、參賽者、每一屆的配對和名次、很多屆的彙整、執行環境（`environment`） |
 
 不算輸出格式、沒有 `schema` 的：`analysis/` 底下的分析快取（`analysis.json`、`games.jsonl`、`games.json`、`games.log`，隨時可以從回放或 log 重新產生）、`recorder.log`、`summary.csv`，以及 `data/` 裡的設定和快取。
@@ -45,3 +47,5 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-tournament/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `tournament.json` 相同（`version: 1` 保留）。同一天新增 `environment`；同一天改成分區排程：進行中的屆，`swiss`、`playoff` 的同一輪可能只排了一部分（欄位不變，不升版） |
 | `deckanvil-rollout/1` | 2026-12-11 | 第一版 |
 | `deckanvil-job/1` | 2026-12-11 | 第一版 |
+| `deckanvil-bench/1` | 2026-12-11 | 第一版 |
+| `deckanvil-eval/1` | 2026-12-11 | 第一版 |

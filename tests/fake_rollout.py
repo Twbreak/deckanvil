@@ -5,6 +5,9 @@
 - stop_after：所有假行程合計打完這麼多局後就「當機」（後面的局不打，exit code 1），模擬中途中斷；
   有 bridge 時是打到一半當機（下一局的決策已經送出，但沒有 game_over、沒有回放）。
 - 勝負固定：局號除以 3 餘 2 是平手，否則局號是偶數座位 0 勝、奇數座位 1 勝。
+- statuses：(局號, 座位) → 那一局那個座位的決策每次嘗試的結果，例如 ["retry", "ok"]（Forge 判定不合法、
+  帶著錯誤再問一次）、["retry", "fallback"]（再問還是不合法，交給 Forge AI）。預設每次都 ok；
+  駕駛自己交給 Forge AI 時一律是 delegated，跟 Java 端一樣。
 """
 
 from __future__ import annotations
@@ -38,12 +41,13 @@ class FakeRecorder:
     started: list[list[str]] = []
     stop_after: int | None = None
     delay = 0.0  # 每局花幾秒（測中途停止時用）
+    statuses = None  # (局號, 座位) → 每次嘗試的結果
     played = 0
     _lock = threading.Lock()
 
     @classmethod
     def reset(cls) -> None:
-        cls.started, cls.stop_after, cls.played, cls.delay = [], None, 0, 0.0
+        cls.started, cls.stop_after, cls.played, cls.delay, cls.statuses = [], None, 0, 0.0, None
 
     def __init__(self, cmd, **kwargs):
         with FakeRecorder._lock:
@@ -114,9 +118,18 @@ class FakeRecorder:
                     for seat in seats:
                         send(dict(SAMPLE_HELLO, game=g, seat=seat))
                     for seat in seats:
-                        send(dict(SAMPLE_REQUEST, id=n, seat=seat, log_index=0))
-                        ans = json.loads(f.readline())
-                        send({"type": "outcome", "id": n, "status": "delegated" if ans.get("delegate") else "ok"})
+                        plan = FakeRecorder.statuses(g, seat) if FakeRecorder.statuses else ["ok"]
+                        for attempt, planned in enumerate(plan, 1):
+                            req = dict(SAMPLE_REQUEST, id=n, seat=seat, log_index=0, attempt=attempt)
+                            if attempt > 1:
+                                req["error"] = "Forge 判定不合法"
+                            send(req)
+                            ans = json.loads(f.readline())
+                            status = "delegated" if ans.get("delegate") else planned
+                            send({"type": "outcome", "id": n, "status": status,
+                                  **({"error": "Forge 判定不合法"} if status in ("retry", "fallback") else {})})
+                            if status != "retry":
+                                break
                         n += 1
                     w = winner_of(g)
                     send({"type": "game_over", "game": g, "winner": w, "draw": w is None, "turns": g + 3, "ms": 100})

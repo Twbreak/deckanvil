@@ -420,6 +420,16 @@ uv run deckanvil rollout jobs/student-vs-forge.json
 
 任務檔是 JSON（`deckanvil-job/1`），寫配對、每組局數、平行數量、駕駛（`forge`、任務檔裡的 LLM 設定、或網頁存的 LLM 設定）。結果在 `results/rollout-<任務檔名>/`：每一組一個資料夾，格式跟對打頁錄的回放一樣，網頁的結果列表看得到、可以回放。任務檔格式、續跑規則見 [docs/rollout.md](docs/rollout.md)。
 
+## 評測駕駛（eval）
+
+拿一份固定的評測組（受測牌組 × 對手牌組、局數、種子）評測一個駕駛：勝率和 95% 信賴區間、合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。換不同駕駛跑，輸出格式一樣，可以直接比較。
+
+```powershell
+uv run deckanvil eval benches/example.json --pilot forge
+```
+
+`--pilot` 可以是 `forge`（Forge AI，當基準）、`profile:<id>`（網頁存的 LLM 設定）或駕駛設定 JSON 檔。結果在 `results/eval-<評測組>-<駕駛名>/eval.json`，中斷後再執行同樣的指令會接著跑。評測組格式和每個指標的定義見 [docs/eval.md](docs/eval.md)。
+
 ## 匯出分析檔（給任何 AI 分析）
 
 回放畫面左邊的「匯出分析檔」可以下載整批或單局的 Markdown：開頭是給 AI 的分析指示，接著是雙方牌表、勝負表、每回合雙方的生命／手牌／戰場和動作，有 LLM 駕駛時含每個決策的選擇與理由。上傳或貼到 ChatGPT、Gemini、claude.ai 等任何 AI 就能請它分析，不需要 Claude Code。命令列：
@@ -460,6 +470,7 @@ src/deckanvil/
   pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／openai／forge）、網頁設定
   export.py     匯出給 AI 分析的 Markdown
   rollout.py    批次指令：任務檔、好幾組配對平行跑、續跑（rollout）
+  evaluate.py   評測指令：評測組、受測駕駛、勝率和決策指標（eval）
   environment.py  結果記下的執行環境（DeckAnvil commit、Forge 版本）
   schemas.py    每種輸出檔的格式名稱和版本（變更紀錄在 docs/formats.md）
   cli.py        命令列
@@ -472,5 +483,6 @@ tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
 docs/formats.md  所有輸出檔的格式與版本紀錄
 docs/rollout.md  批次指令的任務檔與續跑規則
+docs/eval.md     評測指令：評測組格式、受測駕駛、指標的定義
 .claude/skills/ Claude Code skill（deck-analysis：寫分析報告）
 ```

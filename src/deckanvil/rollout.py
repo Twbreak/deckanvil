@@ -97,6 +97,8 @@ class Job:
     timeout: int | None
     out: Path
     groups: list[Group]
+    # 跟上次跑的不一樣、不能續跑時，最後告訴使用者怎麼辦
+    resume_hint: str = "要用新的設定請改任務檔的 out（或刪掉那個資料夾）"
 
 
 def _sha1(path: Path) -> str:
@@ -163,14 +165,25 @@ def _safe_name(stem: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.") or "job"
 
 
-def load_job(path: Path, root: Path = Path(".")) -> Job:
-    """讀任務檔並檢查。root 是 DeckAnvil 專案（牌組的相對路徑、網頁的 LLM 設定從這裡找）。"""
+def read_json(path: Path, what: str) -> dict:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
-        raise JobError(f"讀不到任務檔 {path}：{e}") from None
+        raise JobError(f"讀不到{what} {path}：{e}") from None
     except ValueError as e:
-        raise JobError(f"任務檔 {path} 不是正確的 JSON：{e}") from None
+        raise JobError(f"{what} {path} 不是正確的 JSON：{e}") from None
+    if not isinstance(raw, dict):
+        raise JobError(f"{what}要是 JSON 物件")
+    return raw
+
+
+def load_job(path: Path, root: Path = Path(".")) -> Job:
+    """讀任務檔並檢查。root 是 DeckAnvil 專案（牌組的相對路徑、網頁的 LLM 設定從這裡找）。"""
+    return parse_job(read_json(path, "任務檔"), path, root)
+
+
+def parse_job(raw: dict, path: Path, root: Path = Path(".")) -> Job:
+    """檢查任務檔的內容（評測組也是組好任務檔內容再交給這裡）。path 只用來決定預設的 out 和記在 rollout.json。"""
     if not isinstance(raw, dict):
         raise JobError("任務檔要是 JSON 物件")
     if raw.get("schema") != schemas.JOB:
@@ -256,7 +269,7 @@ def check_resume(prev: dict, job: Job, root: Path) -> int:
             problems.append(f"{g['id']} 的駕駛設定改了（模型、停點、提示詞等）")
     if problems:
         raise JobError(f"任務檔跟 {job.out} 上次跑的不一樣，不能接著跑：" + "；".join(dict.fromkeys(problems))
-                       + "。要用新的設定請改任務檔的 out（或刪掉那個資料夾）")
+                       + f"。{job.resume_hint}")
     return int(seed)
 
 

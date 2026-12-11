@@ -8,6 +8,8 @@ uv run deckanvil rollout jobs/student-vs-forge.json
 
 Forge 路徑參數跟其他指令一樣（`--forge-dir`、`--user-dir`），另有 `--xmx`、`--javac`。
 
+要用固定的評測組比較駕駛，用 `deckanvil eval`（[eval.md](eval.md)）：它把評測組和受測駕駛組成任務檔交給這個指令跑，再算出指標。
+
 ## 任務檔
 
 ```json
