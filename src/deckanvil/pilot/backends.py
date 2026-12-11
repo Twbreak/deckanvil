@@ -104,6 +104,27 @@ class ForgeBackend(Backend):
         return Decision({"delegate": True, "reason": "forge 後端"}, reason="交給 Forge AI", prompt=prompt)
 
 
+class PassBackend(Backend):
+    """不呼叫 LLM、什麼都不做的駕駛：拿到優先權一律讓過（不下地、不施放），不攻擊、不阻擋、留起手牌；
+    要選牌放到牌庫底時交給 Forge AI。明顯比任何正常駕駛弱，給評測和配對比較當「一定比較弱」的對照組。"""
+
+    name = "pass"
+
+    def decide(self, req: dict) -> Decision:
+        kind = req.get("kind")
+        if kind == "mulligan":
+            answer: dict[str, Any] = {"keep": True}
+        elif kind == "attack":
+            answer = {"attacks": []}
+        elif kind == "block":
+            answer = {"blocks": []}
+        elif kind == "priority" and any(a.get("id") == "pass" for a in req.get("actions") or []):
+            answer = {"action": "pass"}
+        else:
+            return Decision({"delegate": True, "reason": "pass 駕駛：交給 Forge AI"}, reason="交給 Forge AI")
+        return Decision(answer, reason="pass 駕駛：什麼都不做")
+
+
 def price(model: str, usage: dict[str, int]) -> float:
     p = PRICES.get(model)
     if not p:

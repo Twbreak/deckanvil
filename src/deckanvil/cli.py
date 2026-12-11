@@ -318,6 +318,83 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _signed(x: float | None, digits: int = 3) -> str:
+    return "-" if x is None else f"{x:+.{digits}f}"
+
+
+def _verdict(c: dict) -> str:
+    p = c["sign_test"]["p"]
+    if c["verdict"] == "a":
+        return f"A 比較強（p = {p:.3f} < 0.05）"
+    if c["verdict"] == "b":
+        return f"B 比較強（p = {p:.3f} < 0.05）"
+    return f"看不出差異（p = {p:.3f}，要小於 0.05 才算）"
+
+
+def _who(side: dict) -> str:
+    """駕駛名稱：label 已經含名稱時（例如「base：gemma-4-12b」）只印 label。"""
+    name, label = side.get("name") or "", side.get("label") or ""
+    return label if label.startswith(name) else f"{name}（{label}）"
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    import json
+
+    from .compare import CompareError, compare_all
+    from .fileio import write_atomic
+
+    if len(args.results) < 2:
+        print("錯誤：至少要兩份評測結果：deckanvil compare <新的結果> <基準1> [基準2 …]", file=sys.stderr)
+        return 2
+    try:
+        data = compare_all(args.results[0], args.results[1:])
+    except CompareError as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 2
+    for c in data["comparisons"]:
+        a, b, s, st = c["a"], c["b"], c["score"], c["sign_test"]
+        un = c["unpaired"]
+        print(f"A：{_who(a)}  對上  B：{_who(b)}")
+        print(f"評測組 {c['bench']['name']}（種子 {c['bench']['seed']}），配對 {c['paired']} 局"
+              + (f"（沒配到：只有 A 有 {un['a_only']} 局、只有 B 有 {un['b_only']} 局、牌表改過 {un['decks_changed']} 局）"
+                 if any(un.values()) else ""))
+        for side in ("a", "b"):
+            if c[side]["status"] != "done":
+                print(f"注意：{side.upper()} 還沒打完（{c[side]['status']}），只比已經打完的局")
+        rows = []
+        for side, label in (("a", "A"), ("b", "B")):
+            r = c["result"][side]
+            rate, ci = _rate_ci(r)
+            rows.append([f"{label} {c[side]['name']}", r["wins"], r["losses"], r["draws"], rate, ci,
+                         f"{s[side]:.3f}"])
+        print(render(["", "勝", "敗", "平", "勝率", "95% 信賴區間", "平均得分"], rows, align="lrrrrrr"))
+        ci = s["ci95"]
+        print(f"得分差（A − B，贏 1、平 0.5、輸 0）：{_signed(s['diff'])}"
+              + (f"（95% 信賴區間 {_signed(ci[0])}～{_signed(ci[1])}）" if ci else ""))
+        print(f"結果不同的局：A 比較好 {st['a_better']} 局、B 比較好 {st['b_better']} 局、一樣 {st['same']} 局 → "
+              + _verdict(c))
+        if len(c["pairings"]) > 1:
+            rows = [[p["deck_name"] or p["deck"], p["opponent_name"] or p["opponent"], p["paired"],
+                     f"{p['score']['a']:.3f}", f"{p['score']['b']:.3f}", _signed(p["score"]["diff"]),
+                     p["sign_test"]["a_better"], p["sign_test"]["b_better"], f"{p['sign_test']['p']:.3f}"]
+                    for p in c["pairings"]]
+            print(render(["受測牌組", "對手", "局數", "A 得分", "B 得分", "差", "A 好", "B 好", "p"], rows,
+                         align="llrrrrrrr"))
+        if len(c["by_seat"]) > 1:
+            print("座位：" + "；".join(f"座位 {k} 得分差 {_signed(v['score']['diff'])}（p = {v['sign_test']['p']:.3f}）"
+                                     for k, v in c["by_seat"].items()))
+        for side, label in (("a", "A"), ("b", "B")):
+            d = c[side]["decisions"]
+            if d:
+                print(f"{label} 的決策：合法率 {_share(d['legal_rate'])}、重問率 {_share(d['retry_rate'])}、"
+                      f"退回 Forge AI {_share(d['fallback_rate'])}、每個決策 {d['seconds_mean']} 秒、費用 ${d['cost_total']}")
+        print()
+    if args.json:
+        write_atomic(args.json, json.dumps(data, ensure_ascii=False, indent=2))
+        print(f"比較結果另存在 {args.json}")
+    return 0
+
+
 def cmd_forge_sim(args: argparse.Namespace) -> int:
     env = _env(args)
     _ = env.jar
@@ -582,6 +659,12 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     forge_args(ev)
     ev.set_defaults(func=cmd_eval)
+    cp = sub.add_parser("compare", help="拿兩次評測逐局配對比較（同一份評測組）：得分差和信賴區間、配對檢定；"
+                                        "可以一次跟好幾個基準比")
+    cp.add_argument("results", type=Path, nargs="+",
+                    help="評測結果資料夾（results/eval-…）或 eval.json：第一個是要比的（例如新模型），後面每一個都跟它比")
+    cp.add_argument("--json", type=Path, help="比較結果另存成 JSON（deckanvil-compare/1，格式見 docs/eval.md）")
+    cp.set_defaults(func=cmd_compare)
     r = sub.add_parser("forge-record", help="用 Forge AI 對打少量局數，錄製可逐步回放的完整盤面")
     r.add_argument("deck", type=Path, help="我方牌組")
     r.add_argument("--vs", type=Path, required=True, help="對手牌組")

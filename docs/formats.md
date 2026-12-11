@@ -22,6 +22,7 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-job` | 任務檔（使用者寫的） | — | 批次指令的輸入：配對、局數、平行數量、駕駛。見 [rollout.md](rollout.md) |
 | `deckanvil-eval` | `eval.json` | `evaluate.py` | 評測指令：一個駕駛跑完一份評測組的勝率、合法率、重問率、退回 Forge AI 的比例、秒數、費用，以及每一局的結果。見 [eval.md](eval.md) |
 | `deckanvil-bench` | 評測組（使用者寫的） | — | 評測指令的輸入：受測牌組、對手牌組、局數、種子。見 [eval.md](eval.md) |
+| `deckanvil-compare` | `deckanvil compare --json` 指定的檔案 | `compare.py` | 兩次評測逐局配對比較：得分差和信賴區間、配對檢定、每組配對和每個座位的統計。見 [eval.md](eval.md) |
 | `deckanvil-tournament` | `tournament.json` | `viewer/tourneyrun.py` | 店家賽：設定、參賽者、每一屆的配對和名次、很多屆的彙整、執行環境（`environment`） |
 
 不算輸出格式、沒有 `schema` 的：`analysis/` 底下的分析快取（`analysis.json`、`games.jsonl`、`games.json`、`games.log`，隨時可以從回放或 log 重新產生）、`recorder.log`、`summary.csv`，以及 `data/` 裡的設定和快取。
@@ -49,3 +50,4 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-job/1` | 2026-12-11 | 第一版 |
 | `deckanvil-bench/1` | 2026-12-11 | 第一版 |
 | `deckanvil-eval/1` | 2026-12-11 | 第一版 |
+| `deckanvil-compare/1` | 2026-12-11 | 第一版 |

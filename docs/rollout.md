@@ -56,7 +56,7 @@ Forge 路徑參數跟其他指令一樣（`--forge-dir`、`--user-dir`），另�
 | `policy:<名稱>` | 任務檔 `policies` 裡的設定。欄位跟網頁「設定 → LLM 駕駛」的一樣：`backend`（`openai`、`ollama`、`claude`）、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops` |
 | `profile:<id>` | 網頁「設定 → LLM 駕駛」存的設定（`data/pilot-settings.json` 裡的 id） |
 
-`policies` 的 `backend` 也可以是 `forge`：走 LLM 駕駛的流程（bridge、訓練檔、決策紀錄），但每一題都交給 Forge AI，不花錢，用來測整條流程。外部策略伺服器（`"type": "http"`）是需求 A1，還沒做。
+`policies` 的 `backend` 也可以是 `forge`：走 LLM 駕駛的流程（bridge、訓練檔、決策紀錄），但每一題都交給 Forge AI，不花錢，用來測整條流程。也可以是 `pass`：什麼都不做（拿到優先權一律讓過、不下地、不施放、不攻擊、不阻擋、留起手牌，選牌放到牌庫底時交給 Forge AI），明顯比任何正常駕駛弱，評測時當「一定比較弱」的對照組。這兩種只能在任務檔和駕駛設定檔用，網頁設定沒有。外部策略伺服器（`"type": "http"`）是需求 A1，還沒做。
 
 ## 輸出
 
