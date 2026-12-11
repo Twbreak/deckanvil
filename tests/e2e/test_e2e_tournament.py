@@ -382,6 +382,58 @@ def test_interrupted_tournament_is_marked(page: Page, site: Site):
     expect(item).to_contain_text("打完 0／10 屆")
     item.click()
     expect(page.locator("#tn-detail")).to_contain_text("沒打完 viewer 就被關掉了")
+    # 沒有「我的成績」、還沒有資料的區塊不能印出「null」
+    assert "null" not in page.locator("#tn-detail").inner_text()
+
+
+@feature("tournament.events")
+def test_half_scheduled_rounds_say_what_is_left(page: Page, site: Site):
+    """打到一半的屆：同一輪只排了一部分時寫還有幾桌沒排；四強只排了一場時，標籤還是「四強」。"""
+    from deckanvil.tournament import Result, Tournament, event_rows, summarize
+
+    decks = [{"name": "Test Red", "file": "decks/red.txt", "snapshot": "decks/0-red.txt", "count": 16}]
+    entrants = [{"name": f"Test Red #{k + 1}", "deck": 0, "me": False} for k in range(16)]
+    win = Result((2, 0))
+    first = Tournament(1, 16, 5, 8, seed=1)  # 第 2 輪只打完第 1～4 桌：第 3 輪只排了第一區
+    for p in first.advance():
+        first.report(p.id, win)
+    for p in first.advance()[:4]:
+        first.report(p.id, win)
+    first.advance()
+    assert len(first.swiss[2]) == 4
+    second = Tournament(2, 16, 5, 8, seed=2)  # 八強打完前兩場：四強只排了第一場
+    batch = second.advance()
+    while batch[0].stage == "swiss":
+        for p in batch:
+            second.report(p.id, win)
+        batch = second.advance()
+    for p in batch[:2]:
+        second.report(p.id, win)
+    second.advance()
+    assert [len(r) for r in second.playoff] == [4, 1]
+    events = [first, second]
+    d = site.root / "results" / "tournament-20261201-100000-0ddba11"
+    d.mkdir()
+    (d / "tournament.json").write_text(json.dumps({
+        "kind": "tournament", "created": "2026-12-01T10:00:00", "running": False, "finished": False, "cancelled": True,
+        "config": {"players": 16, "swiss_rounds": 5, "top_cut": 8, "events": 2, "sideboard": False, "seed": 1},
+        "decks": decks, "entrants": entrants,
+        "events": [dict(t.to_json(), rows=event_rows(t, entrants)) for t in events],
+        "summary": summarize(entrants, decks, events)}), encoding="utf-8")
+    open_tournament(page)
+    page.locator("#tn-list .tn-item").click()
+    rounds = page.locator("#tn-round-chips button")
+    expect(rounds).to_have_text(["第 1 輪", "第 2 輪", "第 3 輪"])
+    expect(rounds.last).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#tn-pairings li")).to_have_count(4)
+    expect(page.locator("#tn-unscheduled")).to_have_text("還有 4 桌要等同一區打完上一輪才排")
+    rounds.nth(1).click()  # 排完的輪不寫
+    expect(page.locator("#tn-pairings li")).to_have_count(8)
+    expect(page.locator("#tn-unscheduled")).to_have_count(0)
+    page.locator("#tn-events-chips button").nth(1).click()
+    expect(rounds).to_have_text(["第 1 輪", "第 2 輪", "第 3 輪", "第 4 輪", "第 5 輪", "八強", "四強"])
+    expect(page.locator("#tn-pairings li")).to_have_count(1)
+    expect(page.locator("#tn-unscheduled")).to_have_text("還有 1 場等前一輪打完才排")
 
 
 def pie(page: Page, key: str):

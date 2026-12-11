@@ -238,3 +238,15 @@ def test_settings_page_has_bulk_mode_and_consent(client: TestClient):  # noqa: F
     html = client.get("/").text
     for needle in ('id="opt-bulk"', 'id="opt-parallel"', 'id="sys-detect"', 'id="sys-consent"', 'data-games="1000"'):
         assert needle in html
+
+
+def test_first_game_runs_a_later_range_with_its_own_numbers(tmp_path: Path, monkeypatch):
+    """first_game：只跑第 5、6 局。局號決定檔名和亂數種子，所以跟整批裡的第 5、6 局一樣（A3）。"""
+    env, deck = _fake_env(tmp_path, monkeypatch)
+    out = tmp_path / "results" / "replay-later"
+    run = record_games(env, deck, deck, games=2, db=CardDB(tmp_path / "cards.json"), out_dir=out, seed=7,
+                       cache_dir=tmp_path / "cache", first_game=5)
+    [cmd] = FakeForge.started
+    assert cmd[cmd.index("--first") + 1] == "5" and cmd[cmd.index("--seed") + 1] == "7"
+    assert [g.index for g in run.games] == [5, 6]
+    assert sorted(p.name for p in (out / "games").iterdir()) == ["game-005.json.gz", "game-006.json.gz"]

@@ -54,11 +54,12 @@ import java.util.zip.GZIPOutputStream;
  *
  * 用法（工作目錄必須是 Forge 安裝資料夾，才會讀到 forge.profile.properties）：
  *   java -cp forge-gui-desktop-...jar;tools/forge-events/build ReplayRecorder \
- *        --out out_dir --games N [--first F --step K] [--seed S] [--timeout SEC]
+ *        --out out_dir --games N [--first F --step K | --only G1,G2,...] [--seed S] [--timeout SEC]
  *        [--bridge host:port --agent 0 [--agent 1] [--stops SEAT=SPEC]...] deckA.dck deckB.dck
  *
  * --first／--step：這個行程跑第 F、F+K、F+2K… 局（共 N 局），讓好幾個 Forge 行程平行錄同一批；
  * 局號決定檔名和亂數：第 g 局的亂數種子是 gameSeed(S, g)，不管拆成幾個行程，同一局都打得一模一樣。
+ * --only：只跑這幾局（逗號分隔的局號，取代 --games／--first／--step），批次指令續跑時補沒打完的局用。
  *
  * --agent 指定由外部 agent（LLM）駕駛的座位，決策透過 --bridge 問 Python 端（tools/agent-pilot 的
  * deckanvil.pilot.AgentSeats）；沒給就是雙方都是 Forge AI。
@@ -83,6 +84,7 @@ public class ReplayRecorder {
         int games = 1;
         int first = 0;
         int step = 1;
+        List<Integer> only = null;
         Long seed = null;
         int timeout = 120;
         List<String> decks = new ArrayList<>();
@@ -97,6 +99,10 @@ public class ReplayRecorder {
                 case "--games" -> games = Integer.parseInt(args[++i]);
                 case "--first" -> first = Integer.parseInt(args[++i]);
                 case "--step" -> step = Integer.parseInt(args[++i]);
+                case "--only" -> {
+                    only = new ArrayList<>();
+                    for (String x : args[++i].split(",")) if (!x.isBlank()) only.add(Integer.parseInt(x.trim()));
+                }
                 case "--seed" -> seed = Long.parseLong(args[++i]);
                 case "--timeout" -> timeout = Integer.parseInt(args[++i]);
                 case "--bridge" -> bridgeAddr = args[++i];
@@ -130,8 +136,9 @@ public class ReplayRecorder {
             System.exit(2);
         }
         AgentSeats agents = agentSeats.isEmpty() ? null : new AgentSeats(bridgeAddr, agentSeats, agentStops);
+        if (only != null) games = only.size();
         for (int j = 0; j < games; j++) {
-            int g = first + j * step;
+            int g = only != null ? only.get(j) : first + j * step;
             if (agents != null && !agents.readyForGame(g, games)) {
                 agents.close();
                 System.exit(AgentSeats.EXIT_DISCONNECTED);

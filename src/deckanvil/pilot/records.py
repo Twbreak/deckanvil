@@ -1,0 +1,231 @@
+"""LLM 駕駛的訓練檔：每局一個 games/game-XXX.pilot.jsonl.gz，存重組 prompt 需要的原始資料。
+
+decisions.jsonl 是給人看的摘要（選項、答案、理由），網頁回放和匯出用它，格式不動。訓練檔另外存
+Java 送來的請求原文和當時的記憶，訓練專案換 prompt 格式時，只靠紀錄就能重組新的訓練輸入。
+
+格式（deckanvil-pilot/1），一行一個 JSON：
+
+- 第一行 ``{"type": "header", "schema": "deckanvil-pilot/1", "game": 局號}``
+- 每個 LLM 座位一行 ``{"type": "start", "game", "seat", "hello": Java 送來的 hello 原文,
+  "pilot": 駕駛設定（後端、模型、effort、額外指示、停點…）}``
+- 每個決策一行 ``{"type": "decision", "game", "seat", "id", "attempt", "obs": Java 送來的請求原文,
+  "memory": {"notes": 決策前的筆記}, "response": 模型的原始回應, "answer": 送回 Java 的答案,
+  "error": 後端錯誤, "status": 引擎的結果（ok／retry／fallback／delegated）, "engine_error"}``
+
+``obs`` 只有那個座位看得到的東西（Java 組盤面時已經過濾隱藏資訊）。``id`` 跟 decisions.jsonl 的 ``id``
+一樣，可以對起來。一局打完才一次寫出，所以檔案只會是整局，或者沒有。
+
+資訊邊界：訓練用 ``training_view``（只有那個座位看得到的東西）；回放（games/game-XXX.json.gz）有雙方手牌，
+是全知資訊，只給教練復盤用。``find_leaks`` 拿回放對照每個 ``obs``，檢查對手沒公開的手牌有沒有漏進去。
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+from .. import schemas
+from ..fileio import write_atomic
+from .prompt import deck_block, render_request, system_prompt
+
+SCHEMA = schemas.PILOT
+SUFFIX = ".pilot.jsonl.gz"
+
+
+def record_path(run_dir: Path, game: int) -> Path:
+    return run_dir / "games" / f"game-{game:03d}{SUFFIX}"
+
+
+def write_game(path: Path, lines: list[dict]) -> None:
+    text = "".join(json.dumps(x, ensure_ascii=False, default=str) + "\n" for x in lines)
+    write_atomic(path, gzip.compress(text.encode("utf-8"), compresslevel=6))
+
+
+def read_game(path: Path) -> dict:
+    """讀一局的訓練檔：{"game", "starts": {座位: 開局資料}, "decisions": [決策…]}。"""
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        lines = [json.loads(x) for x in f if x.strip()]
+    if not lines or lines[0].get("type") != "header":
+        raise ValueError(f"{path.name} 不是 LLM 駕駛的訓練檔")
+    head = lines[0]
+    if head.get("schema") != SCHEMA:
+        raise ValueError(f"{path.name} 的格式是 {head.get('schema')}，這版 DeckAnvil 讀的是 {SCHEMA}")
+    return {
+        "game": head.get("game"),
+        "starts": {x["seat"]: x for x in lines if x.get("type") == "start"},
+        "decisions": [x for x in lines if x.get("type") == "decision"],
+    }
+
+
+def iter_decisions(run_dir: Path) -> Iterator[dict]:
+    """一批結果裡的每個決策，依局號、決策順序；每筆多一個 start（那個座位那一局的開局資料）。"""
+    for path in sorted((run_dir / "games").glob(f"game-*{SUFFIX}")):
+        game = read_game(path)
+        for d in game["decisions"]:
+            yield dict(d, start=game["starts"].get(d["seat"]))
+
+
+def known_cards(start: dict) -> set[str]:
+    """這個座位自己牌組裡的牌（prompt 不重複列出這些牌的規則敘述）。"""
+    return {c["name"] for c in start["hello"].get("deck", [])}
+
+
+def rebuild_prompt(decision: dict, start: dict | None = None) -> str:
+    """只用紀錄，照 prompt.py 重組當時送給模型的那一則訊息（跟 --keep-prompts 存的一樣）。"""
+    start = start or decision["start"]
+    return render_request(decision["obs"], (decision.get("memory") or {}).get("notes") or "", known_cards(start))
+
+
+def _game_results(run_dir: Path) -> dict[int, dict]:
+    """run.json 裡每局的勝負和回合數（一局結束時公開的資訊）。"""
+    try:
+        meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {g["index"]: g for g in meta.get("games") or [] if isinstance(g, dict) and "index" in g}
+
+
+# 訓練用的決策欄位：都是那個座位當時看得到、或是它自己產生的東西
+VIEW_FIELDS = ("id", "attempt", "obs", "memory", "response", "answer", "error", "status", "engine_error")
+
+
+def training_view(run_dir: Path, seat: int) -> Iterator[dict]:
+    """一個座位在每一局看得到的東西，給訓練用；不讀回放，所以不會混進雙方手牌、牌庫順序這些全知資訊。
+
+    每局一筆：{"game", "seat", "hello"（開局訊息：雙方玩家、自己的牌表）, "pilot"（駕駛設定）,
+    "decisions"（每個決策的 VIEW_FIELDS）, "result"（{"outcome": win／loss／draw, "turns"}，沒有 run.json 時是 None）}。
+    這個座位不是 LLM 駕駛的局會略過。"""
+    results = _game_results(run_dir)
+    for path in sorted((run_dir / "games").glob(f"game-*{SUFFIX}")):
+        game = read_game(path)
+        start = game["starts"].get(seat)
+        if start is None:
+            continue
+        r = results.get(game["game"])
+        result = None
+        if r is not None:
+            winner = r.get("winner")
+            result = {"outcome": "draw" if winner is None else "win" if winner == seat else "loss", "turns": r.get("turns")}
+        yield {
+            "game": game["game"], "seat": seat, "hello": start["hello"], "pilot": start["pilot"],
+            "decisions": [{k: d.get(k) for k in VIEW_FIELDS} for d in game["decisions"] if d["seat"] == seat],
+            "result": result,
+        }
+
+
+# obs 裡放卡牌 id 的欄位（Forge card id，跟回放的 Card.id 一樣）。候選目標的 ref 是牌時是整數，是玩家時是 "p0"。
+_CARD_ID_KEYS = {"id", "card", "source", "attacker", "blocker", "defender", "attached_to", "ref"}
+# 請求最外層的這些欄位不是卡牌（id 是決策編號）
+_REQUEST_META = {"type", "id", "seat", "kind", "attempt", "log_index", "error"}
+
+
+def _card_ids(x, path: str) -> Iterator[tuple[int, str]]:
+    """obs 裡出現的每個卡牌 id 和它的位置。"""
+    if isinstance(x, dict):
+        for k, v in x.items():
+            p = f"{path}.{k}"
+            if k in _CARD_ID_KEYS and isinstance(v, int) and not isinstance(v, bool):
+                yield v, p
+            elif k in ("blockers", "cards") and isinstance(v, list):
+                for i, b in enumerate(v):
+                    if isinstance(b, int) and not isinstance(b, bool):
+                        yield b, f"{p}[{i}]"
+                    else:
+                        yield from _card_ids(b, f"{p}[{i}]")
+            else:
+                yield from _card_ids(v, p)
+    elif isinstance(x, list):
+        for i, v in enumerate(x):
+            yield from _card_ids(v, f"{path}[{i}]")
+
+
+def _named_cards(x) -> Iterator[dict]:
+    """obs 裡每個有名稱的卡牌物件（這個座位看得到的牌）。"""
+    if isinstance(x, dict):
+        if "name" in x and ("id" in x or "source" in x) and x.get("name"):
+            yield x
+        for v in x.values():
+            yield from _named_cards(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _named_cards(v)
+
+
+def _state_before(steps: list[dict], log_index) -> dict | None:
+    """決策當下的盤面：log_index 是當時 GameLog 的筆數，最後一筆紀錄是 steps[log_index - 1]。"""
+    if not steps:
+        return None
+    if not isinstance(log_index, int):
+        return None
+    before = [s for s in steps if s.get("i", 0) < log_index]
+    return (before[-1] if before else steps[0]).get("state")
+
+
+def _public_names(state: dict) -> set[str]:
+    """回放盤面上公開區域（戰場、墳墓場、放逐區、指揮區、堆疊）的牌名。"""
+    names = set()
+    for p in state.get("players") or []:
+        for zone in ("battlefield", "graveyard", "exile", "command"):
+            names.update(c.get("name") for c in (p.get("zones") or {}).get(zone) or [] if c.get("name"))
+    names.update(x.get("name") for x in state.get("stack") or [] if x.get("name"))
+    return names
+
+
+def decision_leaks(obs: dict, state: dict, seat: int, own_deck: set[str]) -> list[dict]:
+    """對照回放的全知盤面，找出 obs 裡不該看到的對手手牌。
+
+    - 對手手牌（沒有出現在 obs 的 revealed_hand 裡）的 id 出現在 obs 任何地方；
+    - 對手手牌的名稱出現在 card_texts 或候選目標的說明，但那個名稱不是公開的牌、也不在自己的牌表裡。"""
+    opp = next((p for p in state.get("players") or [] if p.get("seat") == 1 - seat), None)
+    hand = [c for c in ((opp or {}).get("zones") or {}).get("hand") or [] if isinstance(c, dict)]
+    if not hand:
+        return []
+    revealed = {c.get("id") for c in ((obs.get("state") or {}).get("opponent") or {}).get("revealed_hand") or []}
+    hidden = {c["id"]: c.get("name") for c in hand if c.get("id") is not None and c.get("id") not in revealed}
+    if not hidden:
+        return []
+    body = {k: v for k, v in obs.items() if k not in _REQUEST_META}
+    leaks = [{"card": hidden[cid], "card_id": cid, "where": path.lstrip(".")}
+             for cid, path in _card_ids(body, "") if cid in hidden]
+    # 名稱：obs 裡看得到的牌、公開區域、最近的公開 log、自己的牌表都可以合法提到這個名稱
+    seen = {c["name"] for c in _named_cards(body)} | _public_names(state) | own_deck
+    recent = "\n".join(str(x) for x in obs.get("recent") or [])
+    texts = set((obs.get("card_texts") or {}).keys())
+    targets = [str(c.get("text", "")) for a in obs.get("actions") or [] for t in a.get("targets") or []
+               for c in t.get("candidates") or []]
+    for name in {n for n in hidden.values() if n} - seen:
+        if name in recent:
+            continue
+        if name in texts:
+            leaks.append({"card": name, "card_id": None, "where": f"card_texts.{name}"})
+        if any(name in t for t in targets):
+            leaks.append({"card": name, "card_id": None, "where": "actions[].targets[].candidates[].text"})
+    return leaks
+
+
+def find_leaks(run_dir: Path) -> list[dict]:
+    """拿回放（全知）對照訓練檔的每個 obs，回傳洩漏清單（空的就是沒有）：
+    [{"game", "seat", "id"（決策編號）, "card", "card_id", "where"}]。沒有回放的局略過。"""
+    out = []
+    for path in sorted((run_dir / "games").glob(f"game-*{SUFFIX}")):
+        game = read_game(path)
+        replay = path.with_name(path.name.removesuffix(SUFFIX) + ".json.gz")
+        if not replay.exists():
+            continue
+        with gzip.open(replay, "rt", encoding="utf-8") as f:
+            steps = json.load(f).get("steps") or []
+        decks = {seat: known_cards(st) for seat, st in game["starts"].items()}
+        for d in game["decisions"]:
+            state = _state_before(steps, d["obs"].get("log_index"))
+            if state is None:
+                continue
+            for leak in decision_leaks(d["obs"], state, d["seat"], decks.get(d["seat"], set())):
+                out.append({"game": game["game"], "seat": d["seat"], "id": d["id"], **leak})
+    return out
+
+
+def rebuild_system(start: dict) -> str:
+    """重組系統提示：固定的說明、額外指示、雙方牌表。Claude 後端是同樣的兩段分開送（後一段當快取前綴）。"""
+    return system_prompt(start["pilot"].get("instructions") or "") + "\n\n" + deck_block(start["hello"])

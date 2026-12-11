@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+import re
 import shutil
 import zipfile
 
@@ -109,6 +111,8 @@ def test_open_run_and_come_back(page: Page):
     run_card(page, REPLAY_RUN).click()
     expect(page.locator("#tab-replay")).not_to_have_class("tab active browsing")
     expect(page.locator("#run-head")).to_contain_text("Test Red")
+    # 沒有標籤的結果不能多出一行「null」（replaceChildren 收到 null 會印出來）
+    assert "null" not in page.locator("#run-head").inner_text()
     expect(page.locator("#game-list li.game")).to_have_count(3)
     page.click("#back-to-runs")
     expect(page.locator("#tab-replay")).to_have_class("tab active browsing")
@@ -204,3 +208,51 @@ def test_delete_moves_runs_to_trash(page: Page, site: Site):
     expect(run_card(page, LOG_RUN)).to_have_count(0)
     assert site.trashed == [LOG_RUN]
     assert not (site.root / "results" / LOG_RUN).exists()
+
+
+def add_rollout(root, name: str = "rollout-demo") -> None:
+    """批次指令（deckanvil rollout）的結果：rollout.json，每一組在 matches/ 底下，格式跟對打頁錄的回放一樣。"""
+    base = root / "results" / name
+    for gid in ("m01", "m01-swap"):
+        d = base / "matches" / gid
+        shutil.copytree(root / "results" / REPLAY_RUN, d)
+        meta = json.loads((d / "run.json").read_text(encoding="utf-8"))
+        meta["deck_snapshots"] = ["decks/red.txt", "decks/blue.txt"]  # 錄製器一定會留牌表副本
+        (d / "run.json").write_text(json.dumps(meta), encoding="utf-8")
+    (base / "rollout.json").write_text(json.dumps({"schema": "deckanvil-rollout/1", "status": "done",
+                                                   "groups": [{"id": "m01"}, {"id": "m01-swap"}]}), encoding="utf-8")
+
+
+@feature("results.rollout")
+def test_rollout_groups_are_listed_and_open_as_replay_only(page: Page, site: Site):
+    add_rollout(site.root)
+    page.reload()
+    expect(cards(page)).to_have_count(6)  # 原本 4 張，加上批次的 2 組
+    group = run_card(page, "rollout-demo~m01")
+    expect(group.locator(".rc-tag")).to_contain_text(["完整回放", "批次"])
+    expect(group.locator(".rc-art")).to_have_count(2)  # 代表牌從這一組的牌表副本找
+    expect(group).to_have_attribute("title", "批次指令的結果（results/rollout-demo/）：只能回放；要刪除或匯出請整批處理那個資料夾")
+
+    # 選取模式：批次的組不能勾，全選也不算進去（刪除、匯出只能整批）
+    start_selecting(page, "delete")
+    group.click()
+    expect(group).to_have_attribute("aria-pressed", "false")
+    page.click("#rg-sel-all")
+    expect(page.locator("#rg-sel-go")).to_have_text("刪除 3 批")
+    page.keyboard.press("Escape")
+
+    # 先在一般的結果切到分析畫面，再進批次的組：還是回放畫面，而且沒有分析、匯出
+    run_card(page, REPLAY_RUN).click()
+    page.click('#run-view [data-view="analysis"]')
+    page.click("#back-to-runs")
+    group.click()
+    expect(page.locator("#run-head")).to_contain_text("Test Red")
+    expect(page.locator("#run-head")).to_contain_text("批次")
+    expect(page.locator("#game-list li.game")).to_have_count(3)
+    expect(page.locator("#run-view")).to_be_hidden()
+    expect(page.locator("#tab-replay")).not_to_have_class("view-analysis")
+    expect(page.locator("#board")).not_to_contain_text("從左邊選一局開始回放")  # 自動開了第一局
+    expect(page.locator("#back-to-runs")).to_have_text("← 所有結果")
+    page.click("#back-to-runs")
+    expect(page.locator("#tab-replay")).to_have_class(re.compile(r"\bbrowsing\b"))
+    expect(group).to_have_class("rc last rc-batch")

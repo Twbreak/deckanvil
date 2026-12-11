@@ -1,0 +1,16 @@
+"""每一種輸出檔的格式名稱和版本（JSON 裡的 "schema" 欄位）。
+
+改變既有欄位的意義或刪除欄位時，版本號加一，並在 docs/formats.md 的變更紀錄加一列；只新增欄位不必升版，
+讀的人要忽略不認得的欄位。tests/test_schemas.py 檢查這裡的每個版本在 docs/formats.md 都有紀錄。
+"""
+
+REPLAY = "deckanvil-replay/1"          # games/game-XXX.json.gz（Java 錄製器寫，見 tools/forge-events）
+PILOT = "deckanvil-pilot/1"            # games/game-XXX.pilot.jsonl.gz：LLM 駕駛的訓練檔
+DECISIONS = "deckanvil-decisions/1"    # decisions.jsonl 的每一行
+RUN = "deckanvil-run/1"                # run.json：一批回放的設定和每局勝負
+SUMMARY = "deckanvil-summary/1"        # summary.json：勝率表
+TOURNAMENT = "deckanvil-tournament/1"  # tournament.json：店家賽
+ROLLOUT = "deckanvil-rollout/1"        # rollout.json：批次指令的進度和設定
+JOB = "deckanvil-job/1"                # 批次指令的任務檔（輸入，不是輸出；一樣有版本）
+
+ALL = (REPLAY, PILOT, DECISIONS, RUN, SUMMARY, TOURNAMENT, ROLLOUT, JOB)

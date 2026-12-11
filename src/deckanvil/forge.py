@@ -23,6 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import schemas
 from .cards import forge_name
 from .deck import Deck, ascii_hash, parse_deck, to_dck_text
 from .fileio import write_atomic
@@ -590,7 +591,9 @@ def run_gauntlet(env: ForgeEnv, mine: list[Path], opponents: list[Path], *, game
     return list(matchups.values())
 
 
-def write_summary(results: list[Matchup], out_dir: Path) -> None:
+def write_summary(results: list[Matchup], out_dir: Path, environment: dict | None = None) -> None:
+    """summary.csv 和 summary.json（勝率表）。environment 是執行環境（environment.environment），
+    forge-sim 沒有 run.json，記在這裡；錄製器和店家賽記在 run.json。"""
     rows = []
     for mu in results:
         lo, hi = wilson(mu.tally.wins, mu.tally.decided)
@@ -607,7 +610,8 @@ def write_summary(results: list[Matchup], out_dir: Path) -> None:
         writer.writeheader()
         writer.writerows(rows)
     (out_dir / "summary.json").write_text(
-        json.dumps({"created": dt.datetime.now().isoformat(timespec="seconds"), "matchups": rows},
+        json.dumps({"schema": schemas.SUMMARY, "created": dt.datetime.now().isoformat(timespec="seconds"),
+                    **({"environment": environment} if environment else {}), "matchups": rows},
                    ensure_ascii=False, indent=2),
         encoding="utf-8",
     )

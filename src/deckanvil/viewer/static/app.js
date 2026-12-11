@@ -592,7 +592,8 @@ function endSelect() {
 }
 
 // 目前畫面上的結果（照顯示順序，同一批只算一次）
-const visibleRunIds = () => [...new Set([...document.querySelectorAll("#rg-list .rc")].map((c) => c.dataset.run))];
+// 批次指令的每一組（.rc-batch）不能勾：匯出、刪除只能整批（刪 results/ 裡的批次資料夾）
+const visibleRunIds = () => [...new Set([...document.querySelectorAll("#rg-list .rc:not(.rc-batch)")].map((c) => c.dataset.run))];
 
 // range：按住 Shift 點，從上一次點的那張到這張整段一起勾（或一起取消）
 function toggleRun(id, range = false) {
@@ -899,17 +900,19 @@ function runTags(run) {
     tags.push(el("span", { class: "rc-tag llm", text: short, title: `我方駕駛：${pilots[0]}\n對手駕駛：${pilots[1]}` }));
   }
   if (run.pairings.length > 1) tags.push(el("span", { class: "rc-tag", text: `同一批 ${run.pairings.length} 組對戰` }));
+  if (run.batch) tags.push(el("span", { class: "rc-tag", text: "批次", title: `deckanvil rollout 的結果：results/${run.batch}/` }));
   if (run.cancelled) tags.push(el("span", { class: "rc-tag", text: "中途停止" }));
   return el("div", { class: "rc-tags" }, ...tags);
 }
 
 function runCard({ run, p, i }) {
-  // 選取模式時點卡片是勾選，按住 Shift 可以一次勾一段
-  const open = (e) => (rgSel.mode ? toggleRun(run.id, e.shiftKey) : enterRun(run.id, i, true));
+  // 選取模式時點卡片是勾選，按住 Shift 可以一次勾一段；批次指令的組不能勾（只能整批刪）
+  const open = (e) => (rgSel.mode ? run.batch || toggleRun(run.id, e.shiftKey) : enterRun(run.id, i, true));
   return el(
     "div",
     {
-      class: `rc${run.id === store("deckanvil.run") ? " last" : ""}`,
+      class: `rc${run.id === store("deckanvil.run") ? " last" : ""}${run.batch ? " rc-batch" : ""}`,
+      title: run.batch ? `批次指令的結果（results/${run.batch}/）：只能回放；要刪除或匯出請整批處理那個資料夾` : null,
       role: "button",
       tabindex: 0,
       "data-run": run.id,
@@ -1046,7 +1049,8 @@ function openPairingGame(run) {
 
 function setRunView(view, { openFirst = true } = {}) {
   runView = RUN_VIEWS.includes(view) ? view : "replay";
-  if (!runs.find((r) => r.id === runId)?.nested) store("deckanvil.runView", runView); // 店家賽的比賽只看回放，不改記住的畫面
+  const r = runs.find((x) => x.id === runId);
+  if (!r?.nested && !r?.batch) store("deckanvil.runView", runView); // 店家賽的比賽、批次的組只看回放，不改記住的畫面
   replayTab.classList.toggle("view-analysis", inAnalysis());
   document.querySelectorAll("#run-view [data-view]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === runView)));
   hidePreview();
@@ -1066,6 +1070,7 @@ document.querySelectorAll("#run-view [data-view]").forEach((b) => b.addEventList
 async function enterRun(id, idx = null, openFirst = false, view = runView) {
   const run = runs.find((r) => r.id === id);
   if (!run) return;
+  if (run.nested || run.batch) view = "replay"; // 店家賽的比賽、批次的組沒有分析畫面
   const same = runId === id;
   if (!same) clearReplay();
   runId = id;
@@ -1122,7 +1127,8 @@ function renderRunHead() {
     head.replaceChildren(el("div", { class: "muted small", text: run.id }));
     return;
   }
-  head.replaceChildren(
+  // replaceChildren 收到 null 會印出 "null"，沒有的項目要先濾掉
+  head.replaceChildren(...[
     run.label ? el("div", { class: "rh-label", text: run.label }) : null,
     el("div", { class: "rh-cover" }, coverTile(p.decks[0], 0, { preview: false }), coverTile(p.decks[1], 1, { preview: false })),
     el("div", { class: "rh-names" }, deckLabel(p, 0), el("span", { class: "rh-vs muted", text: "vs" }), deckLabel(p, 1)),
@@ -1131,13 +1137,13 @@ function renderRunHead() {
     el("div", { class: "muted small", text: [timeLabel(run.created, true), `${p.games} 局`].filter(Boolean).join("・") }),
     runTags(run),
     el("div", { class: "rh-id muted small", text: run.id, title: "結果資料夾（results/ 底下）" }),
-  );
+  ].filter(Boolean));
 }
 
 function renderRun() {
   const run = runs.find((r) => r.id === runId);
   if (!run) return;
-  replayTab.classList.toggle("nested-run", !!run.nested);
+  replayTab.classList.toggle("nested-run", !!(run.nested || run.batch)); // 只看回放：沒有分析、匯出
   $("#back-to-runs").textContent = run.nested ? "← 回到店家賽" : "← 所有結果";
   renderRunHead();
   const sum = $("#run-summary");
@@ -3505,7 +3511,7 @@ function renderTnDetail() {
   const d = tnDetail;
   const c = d.config;
   const s = d.summary;
-  $("#tn-detail").replaceChildren(
+  $("#tn-detail").replaceChildren(...[
     el("button", { type: "button", class: "back-link", text: "← 店家賽", onclick: showTnHome }),
     el(
       "div",
@@ -3531,7 +3537,7 @@ function renderTnDetail() {
     s.me ? tnMeSection(d) : null,
     s.decks.length ? tnDeckSection(d) : null,
     d.events.some((e) => e.swiss.length || e.playoff.length) ? tnEventSection(d) : null,
-  );
+  ].filter(Boolean));
 }
 
 function tnMeSection(d) {
@@ -3750,10 +3756,23 @@ function tnDeckSection(d) {
   );
 }
 
-// 決賽圈第 r 輪的名稱（跟 tournament.stage_label 一樣）
+// 決賽圈的籤表大小：進決賽圈的人數往上取 2 的次方（跟 Tournament.bracket_size 一樣）
+function tnBracketSize(ev) {
+  let size = 1;
+  while (size < ev.top_cut) size *= 2;
+  return size;
+}
+
+// 決賽圈第 r 輪的名稱（跟 tournament.stage_label 一樣）：看籤表，不看這一輪現在排了幾場（可能只排了一部分）
 function tnStageLabel(ev, stage, r) {
   if (stage === "swiss") return `第 ${r} 輪`;
-  return { 2: "決賽", 4: "四強", 8: "八強" }[ev.playoff[r - 1].length * 2] || `決賽圈第 ${r} 輪`;
+  return { 2: "決賽", 4: "四強", 8: "八強" }[tnBracketSize(ev) >> (r - 1)] || `決賽圈第 ${r} 輪`;
+}
+
+// 這一輪還有幾桌沒排（同一區的上一輪還沒打完）：瑞士輪每輪 ⌈人數/2⌉ 桌（含輪空），決賽圈第 r 輪是籤表/2^r 場
+function tnUnscheduled(ev, stage, r, pairings) {
+  const expected = stage === "swiss" ? Math.ceil(ev.players / 2) : tnBracketSize(ev) >> r;
+  return Math.max(0, expected - pairings.length);
 }
 
 function tnEventSection(d) {
@@ -3799,6 +3818,14 @@ function tnEventSection(d) {
   );
   const pairings = picked ? (picked[0] === "swiss" ? ev.swiss : ev.playoff)[picked[1] - 1] : [];
   const label = picked ? tnStageLabel(ev, ...picked) : "";
+  const missing = picked ? tnUnscheduled(ev, ...picked, pairings) : 0;
+  const missingNote = !missing
+    ? null
+    : el("p", {
+        class: "muted small",
+        id: "tn-unscheduled",
+        text: picked[0] === "swiss" ? `還有 ${missing} 桌要等同一區打完上一輪才排` : `還有 ${missing} 場等前一輪打完才排`,
+      });
   return el(
     "div",
     { class: "panel", id: "tn-event" },
@@ -3826,6 +3853,7 @@ function tnEventSection(d) {
     el("h4", { text: "對戰" }),
     roundChips,
     el("ul", { class: "tn-pairings", id: "tn-pairings" }, ...pairings.map((p) => tnPairingRow(d, p, label))),
+    missingNote,
   );
 }
 

@@ -1,7 +1,8 @@
 """店家賽測試用的假 Forge：不開 Java，比賽結果固定，回放檔是假的。
 
 - fake_prepare：代替 tourneyrun.prepare（不編譯錄製器、不轉 .dck，.dck 路徑用牌表檔名代替）。
-- FakePool：代替 tourneyrun.ForgePool，在背景執行緒「打」比賽，照協定把 game／match 訊息放進 inbox。
+- FakePool：代替 tourneyrun.ForgePool，在一個背景執行緒「打」比賽，照協定把 game／match 訊息放進 inbox，
+  跟 ForgePool 一樣等主執行緒處理完這場（job.handled）才拿下一場。
   勝負：牌組強弱照 POWER（檔名）決定，一樣強就看比賽的亂數種子。gate 設了才開始打（測接回、停止）。
 """
 
@@ -105,6 +106,9 @@ class FakePool:
                                               "sideboard": [[], []] if g == 0 or not job.sideboard
                                               else [["-1 Opt", "+1 Counterspell"], []]}))
             self.inbox.put(("match", job, {"type": "match", "id": job.folder, "error": None}))
+            while not job.handled.wait(0.05):  # 跟 ForgePool 一樣：等這場處理完才拿下一場
+                if self.closed.is_set():
+                    return
             if FakePool.delay:
                 time.sleep(FakePool.delay)
 

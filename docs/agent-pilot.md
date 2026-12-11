@@ -16,19 +16,20 @@ LLM 不需要懂所有規則細節：每次決策只能從 Forge 列出的合法
 
 ```
 ┌──────────────── Java（tools/agent-pilot/）────────────────┐      ┌──────── Python（src/deckanvil/pilot/）────────┐
-│ AgentPilotMain（自己的 main，classpath 帶 Forge jar）      │      │ deckanvil pilot（CLI）                          │
+│ ReplayRecorder --bridge（tools/forge-events）+ AgentSeats  │      │ deckanvil pilot（CLI）／網頁對打               │
 │  ├─ LobbyPlayerAgent  extends LobbyPlayerAi               │      │  ├─ bridge：本機 TCP 伺服器，JSON lines      │
 │  └─ PlayerControllerAgent extends PlayerControllerAi      │ TCP  │  ├─ prompt：盤面 → 文字、卡牌 Oracle 文字    │
 │       ├─ 關鍵決策 → 列合法動作 → 問 bridge ─────────────────┼─────►│  ├─ backends：claude / ollama /              │
 │       │   ← 回答 → 驗證 → 執行（失敗就交給 super）         │◄─────┼──┤            human / forge（不呼叫 LLM）       │
-│       └─ 其餘決策 → 直接用 PlayerControllerAi（Forge AI）  │      │  └─ log：decisions.jsonl、對局摘要          │
+│       └─ 其餘決策 → 直接用 PlayerControllerAi（Forge AI）  │      │  └─ records：decisions.jsonl、每局訓練檔    │
 │ 另一方：一般 LobbyPlayerAi（Forge AI）                     │      └─────────────────────────────────────────────┘
 └───────────────────────────────────────────────────────────┘
 ```
 
 - Python 先開 bridge（`127.0.0.1` 的隨機埠），再啟動 Java 子行程，用 `--bridge 127.0.0.1:PORT` 告訴它連回來。
 - 不用 stdin/stdout：Forge 會往 stdout 印大量 log，跟協定混在一起很難處理。用獨立的 TCP 連線比較乾淨，Forge log 照常寫進檔案。
-- Java 端寫法跟視覺化那條線的 `tools/forge-events/ReplayRecorder` 一樣：無頭 `GuiDesktop`、`FModel.initialize`、自己建 `Match`。用 `javac -cp forge-gui-desktop-2.0.16-jar-with-dependencies.jar` 編譯，不需要 Maven。工作目錄必須是 `forge/`，才讀得到 `forge.profile.properties`（只讀，不改）。
+- Java 端就是視覺化那條線的錄製器 `tools/forge-events/ReplayRecorder`：無頭 `GuiDesktop`、`FModel.initialize`、自己建 `Match`。`--bridge`／`--agent N` 時，`AgentSeats` 把指定座位換成 LLM 控制器。`tools/agent-pilot/src` 跟錄製器一起用 `javac -cp forge-gui-desktop-…-jar-with-dependencies.jar` 編譯（結果在 `data/cache/forge-events/`），不需要 Maven。工作目錄必須是 `forge/`，才讀得到 `forge.profile.properties`（只讀，不改）。
+- 2026-12-11 以前 CLI 用另一個主程式 `AgentPilotMain`，只寫文字 log、整批只設一次亂數種子；之後改成跟網頁一樣經過錄製器，`AgentPilotMain` 已移除（見第 10 節）。
 
 ### 為什麼繼承 `PlayerControllerAi`
 
@@ -302,23 +303,40 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 
 - Forge AI 那一方的思考時間每局只有幾秒，可以忽略。
 - 可以同時跑多局：每局一個 Java 行程（約 3 GB RAM），這台電腦能開 4～6 個。API 會受速率限制，本機模型同時只能跑一個請求比較實際。
-- 現有 `forge-sim` 的 120 秒逾時會把 LLM 對局判和局，所以 `AgentPilotMain` 不用 `SimulateMatch` 的逾時機制。改成每個決策各自逾時，整局另設上限（預設 2 小時）。
+- 現有 `forge-sim` 的 120 秒逾時會把 LLM 對局判和局，所以有 LLM 駕駛時錄製器的每局上限改成 2 小時（`--timeout 7200`），另外每個決策各自逾時。
 
 ## 10. Log 與輸出
 
-每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`：
+CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對打寫 `results/replay-…`，內容格式相同，網頁的結果列表都看得到：
 
-- `decisions.jsonl`：每次決策一行。包含局數、回合、步驟、類型、合法動作清單、選擇、理由、筆記、後端與模型、token 用量、耗時、是否重問、是否退回。
-- `game-NNN.log`：Forge 原始 GameLog（跟 `forge-sim` 相同格式，現有的解析程式可以直接用）。
-- `summary.json`：勝負、回合數、每局呼叫次數、總 token、總費用、退回次數。
+- `games/game-XXX.json.gz`：完整回放（`docs/replay-schema.md`）。錄製器逐局設亂數種子，種子記在 `run.json`。
+- `games/game-XXX.pilot.jsonl.gz`：訓練檔（`deckanvil-pilot/1`，見下面），一局打完才寫出。
+- `decisions.jsonl`：每次決策一行（`deckanvil-decisions/1`），給人看的摘要。包含局數、回合、步驟、類型、合法動作清單、選擇、理由、筆記、後端與模型、token 用量、耗時、是否重問、是否退回；`log_index` 對應回放的 `steps[].i`。`--keep-prompts` 時多一個 `prompt` 欄位（送給模型的那一則訊息全文）。
+- `run.json`：雙方牌組、駕駛名稱、亂數種子、每局勝負、每個座位的決策統計（`pilot_stats`）、每個 LLM 座位的駕駛設定（`pilot_config`：後端、模型、思考強度、停點），以及執行環境（`environment`：DeckAnvil 版本和 git commit、Forge 版本，見 [formats.md](formats.md)）。
+- `summary.json`／`summary.csv`：勝率表（跟 `forge-sim` 同格式）；`recorder.log`：Forge 的輸出；`decks/`：當時的牌表。
 
-跟視覺化那條線的關係：每筆決策記錄當時的 GameLog 序號（對應回放 JSON 的 `steps[].i`），之後回放檢視器可以把「LLM 在這一步選了什麼、為什麼」疊上去。如果 `docs/replay-schema.md` 定案，可以加一個選項，直接輸出含 `decisions` 欄位的 `deckanvil-replay/1` JSON。這需要兩邊對一下欄位，不在原型範圍內。
+2026-12-11 以前 CLI 寫的是 `game-NNN.log`（文字 log）、`forge-stdout.log` 和另一種格式的 `summary.json`，沒有回放；那些舊資料夾不會出現在結果列表。
+
+### 10.1 訓練檔（`deckanvil-pilot/1`）
+
+`decisions.jsonl` 只有摘要，不夠拿來重組模型的輸入。訓練檔另外存「重組 prompt 需要的原始資料」，訓練專案換 prompt 格式時不用重打。一行一個 JSON：
+
+| `type` | 欄位 |
+|---|---|
+| `header` | `schema`（`deckanvil-pilot/1`）、`game` |
+| `start` | 每個 LLM 座位一行：`seat`、`hello`（Java 送來的開局訊息原文：雙方玩家、自己的牌表）、`pilot`（`backend`、`model`、`effort`、`instructions`、`stops`，加上各後端自己的設定，例如 `base_url`） |
+| `decision` | `seat`、`id`、`attempt`、`obs`（Java 送來的決策請求原文，只有那個座位看得到的資訊）、`memory`（決策**前**的記憶：`{"notes": …}`）、`response`（模型原始回應：`content`，加上 `thinking`／`reasoning` 等思考內容和停止原因；沒呼叫模型時是 `null`）、`answer`（送回 Java 的答案）、`error`（後端錯誤）、`status`（引擎的結果：`ok`／`retry`／`fallback`／`delegated`）、`engine_error` |
+
+- `id` 跟 `decisions.jsonl` 的 `id` 一樣，可以對起來；重問的決策 `attempt` 會加 1，`obs` 裡有 `error`／`previous`。
+- 讀取：`deckanvil.pilot.records` 的 `read_game`、`iter_decisions`。重組：`rebuild_prompt(decision, start)` 是送給模型的那一則訊息，`rebuild_system(start)` 是系統提示，都照 `prompt.py`，跟當時送出的逐字相同（`tests/test_pilot_records.py` 驗證）。
+- 資訊邊界：訓練用 `training_view(run, seat)`，只有那個座位看得到的東西（開局訊息、每個決策的 `obs`、筆記、模型回應、答案，加上一局結束時公開的勝負）。回放有雙方手牌，是全知資訊，只給教練復盤用。`find_leaks(run)` 拿回放對照每個 `obs`，找出對手沒公開的手牌（id 出現在任何地方，或名稱出現在 `card_texts`、候選目標說明卻不是公開的牌）；`deckanvil forge-check` 的 LLM 駕駛試打每次都會跑這項檢查（停點全開）。
+- 版本規則和變更紀錄見 [formats.md](formats.md)。
 
 ## 11. 原型範圍與步驟
 
 完成條件：用 LLM 駕駛一方，完整跑完 1 局，對手是 Forge AI。
 
-1. **Java 骨架**：`AgentPilotMain`、`LobbyPlayerAgent`、`PlayerControllerAgent`。先接 `--pilot forge` 跑通（所有決策都問 bridge，bridge 一律回答「交給 Forge AI」）。這一步可以驗證盤面 JSON、合法動作清單和整條通訊。
+1. **Java 骨架**：`AgentPilotMain`（後來移除，改走錄製器）、`LobbyPlayerAgent`、`PlayerControllerAgent`。先接 `--pilot forge` 跑通（所有決策都問 bridge，bridge 一律回答「交給 Forge AI」）。這一步可以驗證盤面 JSON、合法動作清單和整條通訊。
 2. **Python bridge 與 CLI**：`deckanvil pilot` 子指令（`cli.py` 只新增）、TCP bridge、log 輸出。
 3. **第一階段決策**：調度、主要動作（含目標）、攻擊、阻擋，加上第 8 節的驗證與退回。
 4. **`claude` 後端**：prompt、提示快取、結構化輸出、費用統計。
@@ -373,8 +391,8 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 
 - **對打頁**：我方、對手各有一個「駕駛」選單，選 Forge AI 或任何一組 LLM 設定；兩邊都選 LLM 就是 LLM 對 LLM。有 LLM 時一次最多 10 局，進度區即時列出每個決策（選擇、理由、秒數、費用、有沒有被引擎拒絕），可以隨時按「停止」，已經打完的局會保留。
 - **設定 → LLM 駕駛**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／OpenAI 相容伺服器／Claude API）、伺服器位址（OpenAI 相容）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 不經過網頁。
-- **錄製**：LLM 對局一樣用 `ReplayRecorder` 錄完整回放。`--bridge`／`--agent N` 讓指定座位改用 `AgentSeats` 建立的 LLM 控制器。決策寫在結果資料夾的 `decisions.jsonl`，`log_index` 對應回放的 `steps[].i`，`/api/replay` 會把那一局的決策放在 `decisions` 欄位（回放畫面還沒顯示）。
-- **CLI**：`deckanvil pilot` 只駕駛一個座位（`--seat 0` 或 `--seat 1`），LLM 對 LLM 目前要從網頁開。
+- **錄製**：LLM 對局一樣用 `ReplayRecorder` 錄完整回放。`--bridge`／`--agent N` 讓指定座位改用 `AgentSeats` 建立的 LLM 控制器。決策寫在結果資料夾的 `decisions.jsonl`，`log_index` 對應回放的 `steps[].i`，`/api/replay` 會把那一局的決策放在 `decisions` 欄位；每局另有訓練檔（第 10.1 節）。
+- **CLI**：`deckanvil pilot` 也經過同一個錄製器（2026-12-11 起），只駕駛一個座位（`--seat 0` 或 `--seat 1`），LLM 對 LLM 目前要從網頁開。
 
 雙方都是 LLM 時，每個座位各有一個後端實例（各自的筆記和已知牌），bridge 依決策請求裡的 `seat` 轉給對應的後端。
 

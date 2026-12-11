@@ -254,10 +254,11 @@ uv run deckanvil viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mt
   - 大概的量：每局 1～3 秒，1000 局開 3 個 Forge 約 10～20 分鐘；回放加上分析檔每 1000 局約 60 MB。錄製中每 2 秒把進度寫進 `run.json`，viewer 中途被關掉時已經打完的局不會遺失；打完的分析只要幾秒（錄的時候就順便轉好文字 log）。
   - 上萬局的勝率統計請用 `deckanvil forge-sim`：它不錄回放，檔案小得多。
 - **店家賽**：模擬一場店家賽，以「人」為單位。先按「＋ 加入牌組」挑這次店家可能出現的牌組（牌組池），再設定有幾個人來（5～64 人）：每個人一列，選用牌組池裡的哪一副、用哪一種 Forge 人格（Forge 的 AI 設定檔：預設、謹慎、莽撞、實驗、困難、最難）；第一個人是「我」。「🎲 隨機分配牌組」「🎲 隨機分配人格」讓每個人（包括我）各抽一個，可以重複，抽完還能手動改。
-  - 賽制照 MTR：瑞士輪三戰兩勝，勝 3 分、平 1 分、負 0 分，輪空算 2-0 勝；同分依序比 OMW%、GW%、OGW%（最低算 33%）。第一輪隨機配對，之後同分的優先配在一起、不重複碰到同一個對手，奇數人時排名最低、還沒輪空過的人輪空。前幾名進單淘汰的決賽圈（1 對 8、4 對 5、2 對 7、3 對 6），高種子第一局先手，決賽圈不能平手（逾時的局重打，最多五局）。
+  - 賽制照 MTR：瑞士輪三戰兩勝，勝 3 分、平 1 分、負 0 分，輪空算 2-0 勝；同分依序比 OMW%、GW%、OGW%（最低算 33%）。前幾名進單淘汰的決賽圈（1 對 8、4 對 5、2 對 7、3 對 6），高種子第一局先手，決賽圈不能平手（逾時的局重打，最多五局）。
+  - 配對（跟 MTR 不同的地方是不用等全場打完）：第一輪隨機抽籤分桌。之後分區配對：第 2 輪每兩桌一區，那兩桌打完就往下打（勝者對勝者、輸家對輸家），不用等其他桌；之後每輪把相鄰兩區併成一區，一區的人都打完上一輪就配下一輪，併到整場一區後就跟一般瑞士輪一樣等全場打完。區內同分的優先配在一起、不重複碰到同一個對手，奇數人時排名最低、還沒輪空過的人輪空（每輪只有一個輪空）。例如 16 人打 5 輪：第 2 輪 4 人一區、第 3 輪 8 人一區，第 4、5 輪整場。MTR 是全場同分的人隨機配；因為第一輪是隨機分桌，同一區裡同分的配在統計上跟它幾乎一樣。決賽圈也一樣，前一輪相鄰兩場打完就打下一場。配對只跟結果有關，跟哪一場先打完無關。
   - 輪數和決賽圈依人數照 MTR 建議帶入：5～8 人全部直接單淘汰、9～16 人瑞士 5 輪前 4 名、17～32 人 5 輪前 8 名、33～64 人 6 輪前 8 名，也可以自己改。不模擬比賽時間，一局在 Forge 裡超過時限（120 秒）才算平手；也不模擬協議平手（ID）。
   - 「換備牌」預設關閉；打開後第二、三局雙方由 Forge 的 AI 看對手上一局的牌組換備牌（沒有備牌的牌組照原樣打）。換牌只在記憶體裡做，不會改到 `decks/` 的牌表。
-  - 「屆數」可以一次打好幾屆（預設 10 屆），看名次分布。同一輪的比賽同時開好幾個 Forge 打（數量照「設定 → 對打」的設定）。
+  - 「屆數」可以一次打好幾屆（預設 10 屆），看名次分布。比賽同時開好幾個 Forge 打（數量照「設定 → 對打」的設定），前面的屆優先；前面的屆暫時排不出比賽時（例如等全場打完才能排決賽圈、決賽只有一場），空著的 Forge 先打下一屆，所以第 1 屆快打完時第 2 屆已經開始是正常的，每屆各自獨立、不影響結果。
   - 結果存在 `results/tournament-<時間>/`（不出現在「結果」頁的列表），在店家賽分頁的「歷史」點進去看：我的平均名次、進決賽圈率、奪冠率、名次分布、對每副牌組的戰績，每副牌組的表現和參賽／進決賽圈／冠軍的主題分布圓餅圖，以及每一屆的名次表（牌組、人格、積分、OMW%、GW%、OGW%）和每一輪的對戰。圓餅圖依主題分塊：主牌（不算基本地）平均重疊一半以上的牌組自動算同一個主題，例如同一套牌改了幾張的兩個版本。每場比賽都錄了完整回放，按對戰旁的「回放」用結果頁的回放畫面看。
 - **結果**：先列出所有結果，每組對戰一張卡片，有雙方牌組名稱、代表牌、勝負和時間，可以搜尋牌組名稱、篩選完整回放／文字 log。點卡片進入那個結果，左欄的「回放｜分析」切換兩個畫面（下次點進來沿用上次的畫面），按「← 所有結果」回到列表。
   - 回放：打開這組對戰的第一局，左邊換局。
@@ -405,7 +406,19 @@ uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.
 
 **停點**：拿到優先權時什麼時候要問 LLM。每組 LLM 設定都有一個停點拉桿：精簡（預設，只問主要階段、阻擋之後、對手回合結束、回應對手的咒語）、加強（再加上戰鬥前後和對手的維持步驟）、完整（每次拿到優先權都問）。停點越多，能用到的瞬間時機越多，但決策次數越多、越慢。CLI 用 `--stops minimal|standard|full`。詳細見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 4 節。
 
-Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。第一次執行會用 `javac` 編譯 `tools/agent-pilot/`。結果寫到 `results/pilot-*/`：`decisions.jsonl`（每次決策的選擇與理由）、`game-*.log`、`summary.json`。
+Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。CLI 跟網頁對打走同一個錄製器（第一次執行會用 `javac` 編譯），結果寫到 `results/pilot-*/`，格式跟網頁對打一樣，`deckanvil viewer` 的結果列表看得到、可以回放：`games/`（每局的回放，和訓練檔 `game-XXX.pilot.jsonl.gz`）、`decisions.jsonl`（每次決策的選擇與理由）、`run.json`（亂數種子、駕駛和設定、決策統計、DeckAnvil 和 Forge 的版本）、`summary.json`、`recorder.log`。每局用各自的亂數種子，`--seed` 可以用同樣的亂數重跑。
+
+**訓練檔**：每局的 `game-XXX.pilot.jsonl.gz` 存 Java 送來的決策請求原文、決策前的筆記和模型的原始回應（含思考內容），只靠它就能重組當時送給模型的 prompt（`deckanvil.pilot.records.rebuild_prompt`），給訓練模型用。訓練請用 `training_view(結果資料夾, 座位)`，只有那個座位看得到的東西；回放有雙方手牌，是全知的。格式見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 10.1 節；所有輸出檔的格式名稱和版本紀錄見 [docs/formats.md](docs/formats.md)。
+
+## 批次對局（rollout）
+
+照一個任務檔跑一批對局：好幾組配對、雙方各坐一次、平行好幾個 Forge，LLM 駕駛也能平行。中斷後再執行同一個任務檔會接著跑，只打沒打完的局。給訓練專案大量錄對局、跑評測用。
+
+```powershell
+uv run deckanvil rollout jobs/student-vs-forge.json
+```
+
+任務檔是 JSON（`deckanvil-job/1`），寫配對、每組局數、平行數量、駕駛（`forge`、任務檔裡的 LLM 設定、或網頁存的 LLM 設定）。結果在 `results/rollout-<任務檔名>/`：每一組一個資料夾，格式跟對打頁錄的回放一樣，網頁的結果列表看得到、可以回放。任務檔格式、續跑規則見 [docs/rollout.md](docs/rollout.md)。
 
 ## 匯出分析檔（給任何 AI 分析）
 
@@ -446,6 +459,9 @@ src/deckanvil/
   analyze.py    對局分析：統計與報告
   pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／openai／forge）、網頁設定
   export.py     匯出給 AI 分析的 Markdown
+  rollout.py    批次指令：任務檔、好幾組配對平行跑、續跑（rollout）
+  environment.py  結果記下的執行環境（DeckAnvil commit、Forge 版本）
+  schemas.py    每種輸出檔的格式名稱和版本（變更紀錄在 docs/formats.md）
   cli.py        命令列
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
 tools/agent-pilot/  LLM 駕駛的 Java 控制器（Forge PlayerController）
@@ -454,5 +470,7 @@ tests/          uv run pytest（e2e/ 是瀏覽器測試）
 docs/features.md  功能清單（每個功能怎樣算正常、怎麼驗證）
 tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
+docs/formats.md  所有輸出檔的格式與版本紀錄
+docs/rollout.md  批次指令的任務檔與續跑規則
 .claude/skills/ Claude Code skill（deck-analysis：寫分析報告）
 ```

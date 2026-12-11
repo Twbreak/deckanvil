@@ -72,6 +72,7 @@ def test_whole_run_is_saved_with_replays_for_every_match(project: Path):
     assert job.total == 3 * (5 * 4 + 3) and job.done == job.total and job.events_done == 3
     assert job.message.startswith("完成 3 屆")
     data = saved(runner)
+    assert data["schema"] == "deckanvil-tournament/1" and set(data["environment"]) >= {"deckanvil", "forge"}
     assert data["finished"] and not data["cancelled"] and not data["running"]
     assert [e["name"] for e in data["entrants"]][:3] == ["我", "玩家 2", "玩家 3"]
     assert [data["decks"][e["deck"]]["name"] for e in data["entrants"]][:4] == ["Test Green", "Test Red", "Test Red", "Test Red"]
@@ -93,6 +94,9 @@ def test_whole_run_is_saved_with_replays_for_every_match(project: Path):
     assert all(p is not None for p in run["pairings"][0]["deck_paths"])  # 比賽資料夾裡有牌表副本
     assert load_replay(project / "results", run_id, run["games"][0]["id"])["schema"] == "deckanvil-replay/1"
     meta = json.loads((runner.out_dir / "matches" / f"e01-{final['id']}" / "run.json").read_text(encoding="utf-8"))
+    assert meta["schema"] == "deckanvil-run/1" and meta["environment"] == data["environment"]
+    match_dir = runner.out_dir / "matches" / f"e01-{final['id']}"
+    assert json.loads((match_dir / "summary.json").read_text(encoding="utf-8"))["schema"] == "deckanvil-summary/1"
     assert meta["tournament"]["stage"] == "playoff" and meta["tournament"]["sideboard"] is True
     assert meta["games"][1]["sideboard"][0] == ["-1 Opt", "+1 Counterspell"]
 
@@ -164,6 +168,18 @@ def test_earlier_events_are_queued_first(project: Path):
         assert priority[0] == job.event
         assert priority[1] == (p.round if p.stage == "swiss" else t.swiss_rounds + p.round)
     assert len(list((runner.out_dir / "matches").iterdir())) == runner.job.total
+
+
+@feature("tournament.schedule")
+def test_one_forge_finishes_each_event_before_the_next(project: Path):
+    """FakePool 只有一個工作執行緒：前面的屆一直有比賽可排（同一區打完就往下排），Forge 又等這場處理完才拿下一場，
+    所以第 1 屆每一場都在第 2 屆之前打。"""
+    FakePool.instances = []
+    runner = make_runner(project, events=2)
+    run_job(runner)
+    played = [job.event for job in FakePool.instances[-1].played]
+    assert len(played) == runner.job.total
+    assert played == sorted(played)
 
 
 def test_cancel_keeps_finished_events(project: Path):

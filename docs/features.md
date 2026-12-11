@@ -38,6 +38,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `runs.export` | 匯出 zip | 勾選後按「匯出 N 批」，下載一個 zip | 自動 |
 | `runs.import` | 匯入 zip | 選 zip 檔（或拖到列表上）匯入，結果出現在列表；不是 zip 會提示 | 自動 |
 | `runs.delete` | 刪除結果 | 勾選後按「刪除 N 批」，確認視窗按刪除後移到資源回收筒，列表少掉那幾批 | 自動 |
+| `results.rollout` | 批次指令的結果 | `deckanvil rollout` 的每一組（`results/rollout-*/matches/*`）各一張卡片，有「批次」標籤；點進去是回放畫面（沒有分析、匯出），自動開第一局，「← 所有結果」回列表；選取模式不能勾、「全選」也不算進去（只能整批刪資料夾） | 自動 |
 
 ## 結果：回放
 
@@ -105,7 +106,8 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `tournament.summary` | 很多屆的彙整 | 結果頁有「我的成績」（平均名次、進決賽圈率、奪冠率、平均瑞士戰績和積分、名次分布、對每副牌組的戰績）和「每副牌組的表現」（人數、平均名次、進決賽圈率、冠軍次數、對戰勝率） | 自動 |
 | `tournament.share` | 主題分布圓餅圖 | 結果頁「每副牌組的表現」上方有參賽、進決賽圈（有決賽圈時）、冠軍三張圓餅圖：每個主題一塊（見 `tournament.themes`），扇形填代表牌組的代表牌插畫（沒開卡圖時用牌組顏色），圓外標名稱（好幾副牌的主題寫「代表牌組 等 N 副」）、百分比和人數；三張圖的順序一樣，超過 7 個主題時參賽人數前 6 名以外併成「其他」；滑鼠停在扇形上顯示完整名稱和數字，一塊有好幾副牌時列出每一副各自的數字 | 自動 |
 | `tournament.themes` | 主題自動歸類 | 參賽牌組依主牌相似度自動分主題：不算基本地，平均重疊一半以上的算同一個主題（例如同一套牌換了幾張的兩個版本），代表牌組是用的人最多的那副；有合併時圓餅圖下方說明哪幾副算同一個主題；以前打的店家賽打開時也依當時的牌表副本歸類 | 自動 |
-| `tournament.events` | 每一屆的名次和對戰 | 選第幾屆（標出我第幾名），看名次表（選手、牌組、人格、積分、戰績、OMW%、GW%、OGW%、進決賽圈）和每一輪的對戰（比分、輪空、決賽圈種子），預設看決賽 | 自動 |
+| `tournament.events` | 每一屆的名次和對戰 | 選第幾屆（標出我第幾名），看名次表（選手、牌組、人格、積分、戰績、OMW%、GW%、OGW%、進決賽圈）和每一輪的對戰（比分、輪空、決賽圈種子），預設看決賽；打到一半的一輪只排了一部分時，對戰下面寫「還有 N 桌要等同一區打完上一輪才排」（決賽圈寫「還有 N 場等前一輪打完才排」），八強／四強／決賽照籤表標，不受只排了幾場影響 | 自動 |
+| `tournament.schedule` | 分區排程 | 每一屆一開始就抽籤排好第一輪；之後同一區的人打完上一輪就排下一輪，不等全場：第 2 輪兩桌一區（勝對勝、負對負），之後每輪相鄰兩區併一區（區數奇數時最後一區併進前一區），併到整場為止；區內同分的優先配、不重複碰到同一個對手；奇數人時每輪只有一個輪空，同一個人不會輪空兩次；決賽圈前一輪相鄰兩場打完就排下一場；配對只跟結果有關，跟打完的順序無關；前面的屆優先，Forge 等這場處理完才拿下一場，後面的屆只用前面的屆排不出比賽時空著的 Forge | 自動 |
 | `tournament.replay` | 比賽的回放 | 對戰旁的「回放」用結果頁的回放畫面打開那場比賽，標頭寫第幾屆哪一輪，只有回放（沒有分析、匯出）；「← 回到店家賽」回到原本那一輪；這些比賽不出現在結果列表 | 自動 |
 | `tournament.delete` | 刪除 | 結果頁的「刪除」問過之後把整個店家賽（含每場回放）移到資源回收筒 | 自動 |
 | `tournament.forge` | 真的用 Forge 打店家賽 | 用 Forge 實際打完，每場三戰兩勝、決賽圈不平手；打開換備牌時第二局起會換牌 | 手動（要 Forge）：牌組池加三副牌（其中兩副是同一個主軸、主牌很像的牌組）、人數 6（全部單淘汰，比較快）、每副牌都有人用、按「隨機分配人格」，屆數 1、打開換備牌，按開始，等完成後按「看結果」，確認名次表和對戰都有比分和人格、圓餅圖把相近的兩副合成一塊；打開一場比賽的回放，確認盤面正常；到 results/ 裡那場比賽的 run.json 看 games 的 sideboard 有換牌紀錄、`tournament.ai` 是雙方的人格；tournament.log 沒有人格相關的錯誤 |
@@ -166,4 +168,8 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.forge_setup` | `deckanvil forge-setup` | 寫好 Forge 的設定檔 | 手動（要 Forge）：在新的 forge-user 資料夾跑一次，確認 preferences 有寫出來，接著 forge-sim 能跑 |
 | `cli.forge_sim` | `deckanvil forge-sim` | 用 Forge 批次對打，印出勝率表 | 手動（要 Forge）：`uv run deckanvil forge-sim decks/example-mono-red.txt --vs decks/example-azorius-control.txt -n 4`，確認有勝率表 |
 | `cli.forge_record` | `deckanvil forge-record` | 用 Forge 錄製對局，結果可以在網頁回放 | 手動（要 Forge）：錄 2 局，用 viewer 打開確認可以回放 |
-| `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局確認流程，再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio 或 llama-server）跑 1 局 |
+| `cli.rollout` | `deckanvil rollout` | 照任務檔（`deckanvil-job/1`，見 `docs/rollout.md`）跑好幾組配對、雙方各坐一次，最多同時開 `parallel` 個 Forge（LLM 駕駛也能平行，每個 Forge 各自一個 bridge）；每一組寫成一般的回放資料夾（`results/rollout-*/matches/*`），進度在 `rollout.json`；中斷後再跑同一個任務檔只打沒打完的局，不會重複，沒打完的局的決策紀錄會先清掉；沒打到的局自動再試一次；種子、配對、牌表內容、駕駛設定改過就拒絕並說明，局數可以加；任務檔有錯時說明哪裡錯；結束時印出每組勝負和勝率 | 自動 |
+| `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局；跟網頁對打一樣錄完整回放，結果寫到 `results/pilot-*`，出現在網頁的結果列表 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局，確認終端機印出每局結果和亂數種子、`results/pilot-*/games/` 有回放和 `.pilot.jsonl.gz` 訓練檔、`deckanvil viewer` 的結果列表看得到這批而且可以回放；再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio、llama-server 或 vLLM）跑 1 局 |
+| `pilot.records` | LLM 駕駛的訓練檔 | 有 LLM 駕駛的對局（命令列和網頁都是），每局多一個 `games/game-XXX.pilot.jsonl.gz`：開局資料、每個決策的請求原文、決策前的筆記、模型原始回應；只靠這個檔就能用 `pilot.records.rebuild_prompt` 重組出當時送給模型的 prompt，跟 `--keep-prompts` 存的逐字相同；`decisions.jsonl` 格式不變 | 自動 |
+| `pilot.boundary` | 訓練資料的資訊邊界 | `pilot.records.training_view` 只給那個座位看得到的東西（不讀回放）；`find_leaks` 拿回放對照每個決策的盤面，對手沒公開的手牌（id 或名稱）漏進去就列出來；`deckanvil forge-check` 的 LLM 駕駛試打會跑這項檢查，有洩漏就失敗 | 自動 |
+| `results.environment` | 結果記下執行環境 | 錄製器和 `deckanvil pilot` 的 `run.json`、店家賽的 `tournament.json` 和每一場的 `run.json`、`forge-sim` 的 `summary.json` 都有 `environment`：DeckAnvil 版本和 git commit（有沒有還沒提交的修改）、Forge 版本和指紋、Python、作業系統；有 LLM 駕駛時 `run.json` 另有 `pilot_config`（每個座位的後端、模型、停點）。拿不到 git 資訊時寫 null，不影響對打 | 自動 |

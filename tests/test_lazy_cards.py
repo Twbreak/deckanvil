@@ -277,27 +277,27 @@ def test_recorder_prepares_and_flags_dropped_cards(tmp_path: Path, monkeypatch):
     assert len(run.games) == 2
 
 
-def test_pilot_prepares_card_loading(tmp_path: Path, monkeypatch):
+def test_pilot_goes_through_the_recorder(tmp_path: Path, monkeypatch):
+    """deckanvil pilot 跟網頁對打一樣經過 record_games，卡片載入方式由錄製器決定（見上一個測試）。"""
     from deckanvil.pilot import runner
+    from deckanvil.pilot.backends import ForgeBackend
 
     env = make_forge(tmp_path / "forge")
-    prepared = []
-    monkeypatch.setattr(runner, "compile_java", lambda env, javac: tmp_path / "build")
-    monkeypatch.setattr(runner, "forge_card_index", lambda env: {})
-    monkeypatch.setattr(runner, "_install_deck", lambda p, env, fmt, db, used, index: (p.stem, f"{p.stem}.dck"))
-    monkeypatch.setattr(runner, "prepare_card_loading", lambda env, files: prepared.append(files) or True)
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.txt").write_text("Deck\n60 Mountain\n", encoding="utf-8")
+    calls = []
 
-    class Stop(Exception):
-        pass
+    def record(env, mine, opponent, **kw):
+        calls.append((mine.name, opponent.name, kw))
+        return recorder.RecordRun(kw["out_dir"], "A", "B", seed=5)
 
-    def bridge(*a, **kw):
-        raise Stop  # 決定好載入方式之後就停，不用真的開 Forge
-
-    monkeypatch.setattr(runner, "PilotBridge", bridge)
-    with pytest.raises(Stop):
-        runner.run_pilot(env, tmp_path / "a.txt", tmp_path / "b.txt", backend=None, out_dir=tmp_path / "out",
-                         verbose=False)
-    assert [p.name for p in prepared[0]] == ["a.dck", "b.dck"]
+    monkeypatch.setattr(runner, "record_games", record)
+    backend = ForgeBackend()
+    runner.run_pilot(env, tmp_path / "a.txt", tmp_path / "b.txt", backend, seat=1, out_dir=tmp_path / "out",
+                     db=CardDB(tmp_path / "cards.json"), verbose=False)
+    [(mine, opp, kw)] = calls
+    assert (mine, opp) == ("a.txt", "b.txt") and kw["agents"] == {1: backend} and kw["timeout"] == 7200
+    assert kw["pilots"] == {0: "Forge AI", 1: "forge"}
 
 
 # ---------------------------------------------------------------- forge-check 抓得到延遲載入出問題
@@ -343,37 +343,11 @@ def test_pilot_warns_when_forge_drops_a_card(tmp_path: Path, monkeypatch, capsys
     from deckanvil.pilot.backends import ForgeBackend
 
     env = make_forge(tmp_path / "forge")
-    out = tmp_path / "out"
-    out.mkdir()
-    monkeypatch.setattr(runner, "compile_java", lambda env, javac: tmp_path / "build")
-    monkeypatch.setattr(runner, "forge_card_index", lambda env: {})
-    monkeypatch.setattr(runner, "_install_deck", lambda p, env, fmt, db, used, index: (p.stem, f"{p.stem}.dck"))
-    monkeypatch.setattr(runner, "prepare_card_loading", lambda env, files: True)
-
-    class Bridge:
-        error, results, address = None, [], "127.0.0.1:1"
-
-        def __init__(self, *a, **kw):
-            pass
-
-        def run(self):
-            pass
-
-        def stats_total(self):
-            raise SystemExit  # 掃完 Forge 輸出就停
-
-    class Proc:
-        returncode = 0
-
-        def __init__(self, cmd, stdout, **kw):
-            stdout.write(FORGE_UNSUPPORTED)
-
-        def wait(self, timeout=None):
-            return 0
-
-    monkeypatch.setattr(runner, "PilotBridge", Bridge)
-    monkeypatch.setattr(runner.subprocess, "Popen", Proc)
-    with pytest.raises(SystemExit):
-        runner.run_pilot(env, tmp_path / "a.txt", tmp_path / "b.txt", backend=ForgeBackend(), out_dir=out,
-                         verbose=False)
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.txt").write_text("Deck\n60 Mountain\n", encoding="utf-8")
+    note = "Forge 找不到 Goblin Bruiser，這些局是少了這些牌打的，結果不能信"
+    monkeypatch.setattr(runner, "record_games", lambda env, mine, opponent, **kw: recorder.RecordRun(
+        kw["out_dir"], "A", "B", seed=5, missing_cards=["Goblin Bruiser"], warning=note))
+    runner.run_pilot(env, tmp_path / "a.txt", tmp_path / "b.txt", backend=ForgeBackend(), out_dir=tmp_path / "out",
+                     db=CardDB(tmp_path / "cards.json"), verbose=False)
     assert "Forge 找不到 Goblin Bruiser" in capsys.readouterr().out

@@ -141,6 +141,8 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .rg-flat { margin-top: 14px; }
 .rc-check { display: none; }
 .selecting .rc { user-select: none; }
+.selecting .rc.rc-batch { opacity: 0.45; cursor: not-allowed; }
+.selecting .rc.rc-batch .rc-check { display: none; }
 .selecting .rc-check { display: grid; place-items: center; position: absolute; top: 8px; left: 8px; z-index: 2; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: rgba(0, 0, 0, 0.45); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4); }
 .selecting .rc.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .selecting .rc.picked .rc-check { background: var(--accent); border-color: var(--accent); }

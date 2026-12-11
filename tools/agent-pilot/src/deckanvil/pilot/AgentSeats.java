@@ -19,8 +19,8 @@ import java.util.TreeSet;
 
 /**
  * 哪些座位由外部 agent 駕駛，以及跟 bridge 之間的開局／結束訊息。
- * AgentPilotMain 和 tools/forge-events 的 ReplayRecorder 共用：任何會自己建立 Forge 對局的程式，
- * 只要用 {@link #lobbyPlayer} 建玩家、開局後呼叫 {@link #startGame}，那些座位就改由 agent 決策。
+ * 給 tools/forge-events 的 ReplayRecorder 用（CLI 的 deckanvil pilot 和網頁對打都經過它）：任何會自己建立
+ * Forge 對局的程式，只要用 {@link #lobbyPlayer} 建玩家、開局後呼叫 {@link #startGame}，那些座位就改由 agent 決策。
  */
 public final class AgentSeats implements AutoCloseable {
     private final Bridge bridge;

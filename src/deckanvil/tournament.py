@@ -7,6 +7,16 @@
 - 同分依序比 OMW%、GW%、OGW%；每個勝率最低算 1/3；算對手的勝率時不算輪空。還是一樣就隨機。
 - 輪數和決賽圈人數照附錄 E 的構築表（recommended_structure）；5～8 人不打瑞士，全部人直接單淘汰。
 - 決賽圈單淘汰，依瑞士輪排名排種子（1 對 8、4 對 5、2 對 7、3 對 6），高種子第一局先手；不能平手。
+
+排程（跟 MTR 不同的地方：不用等全場打完才排下一輪）：
+
+- 第 1 輪隨機抽籤分桌，奇數人時最後一個人輪空。
+- 分區：第 2 輪每兩桌一區（四個人，配出來就是勝對勝、負對負），之後每輪相鄰兩區併成一區，區數是奇數時最後一區
+  併進前一區，併到整場一區為止。一區的人都打完上一輪，就配這一區的下一輪：同分的優先配在一起、不重複碰到
+  同一個對手，人數奇數時排名最低、還沒輪空過的人輪空（只有含第一輪輪空那桌的區是奇數，所以每輪只有一個輪空）。
+  MTR 是全場同分的人隨機配；第一輪是隨機分桌，所以「同一區裡同分的配」在統計上跟它幾乎一樣。
+- 決賽圈：前一輪相鄰兩場都打完，就排下一輪那一場。
+- 配對只跟結果有關，跟哪一場先打完無關。進行中的屆，同一輪可能只排了一部分。
 """
 
 from __future__ import annotations
@@ -171,7 +181,7 @@ def _pair_players(order: list[int], played: dict[int, set[int]]) -> list[tuple[i
 
 
 class Tournament:
-    """一屆店家賽。advance() 排出下一批要打的比賽，report() 回報結果，打完所有輪就 finished。"""
+    """一屆店家賽。advance() 排出現在可以打的比賽，report() 回報結果，打完所有輪就 finished。"""
 
     def __init__(self, number: int, players: int, swiss_rounds: int, top_cut: int, seed: int) -> None:
         self.number = number
@@ -185,6 +195,20 @@ class Tournament:
         self.playoff: list[list[Pairing]] = []
         self.cut: list[int] = []  # 進決賽圈的參賽者，依種子
         self.finished = False
+
+    @property
+    def bracket_size(self) -> int:
+        """決賽圈的籤表大小：進決賽圈的人數往上取 2 的次方（5 人全部單淘汰是 8）。沒有決賽圈是 0。"""
+        if not self.top_cut:
+            return 0
+        size = 1
+        while size < self.top_cut:
+            size *= 2
+        return size
+
+    @property
+    def playoff_rounds(self) -> int:
+        return self.bracket_size.bit_length() - 1 if self.top_cut else 0
 
     # ---------------------------------------------------------------- 進行
 
@@ -203,12 +227,11 @@ class Tournament:
         p.run = run
 
     def pending(self) -> list[Pairing]:
-        """目前這一輪排好了、還沒有結果的比賽（從存檔接著打時用）。"""
-        current = self.playoff[-1] if self.playoff else self.swiss[-1] if self.swiss else []
-        return [p for p in current if not p.done]
+        """已經排了、還沒有結果的比賽。"""
+        return [p for p in self.pairings() if not p.done]
 
     def _rng(self, what: str) -> random.Random:
-        """某一步（第幾輪配對、決賽圈種子）專用的亂數：只跟這屆的種子有關，存檔後接著打也一樣。"""
+        """某一步（第幾輪第幾區的配對、決賽圈種子）專用的亂數：只跟這屆的種子有關，存檔後接著打也一樣。"""
         return random.Random(f"{self.seed}:{what}")
 
     def match_seed(self, pid: str) -> int:
@@ -216,29 +239,90 @@ class Tournament:
         return self._rng(pid).randrange(1, 2**31 - 1)
 
     def advance(self) -> list[Pairing]:
-        """目前這一輪都打完了就排下一輪，回傳要打的比賽（輪空已經自動記好）。
-        這一輪還有比賽沒打完、或整屆打完了，回傳 []。"""
+        """把現在可以排、還沒排的比賽都排出來（輪空直接記好），回傳要打的比賽；沒有新的可以排就回傳 []。
+        每回報一場就可以呼叫一次。全部打完時 finished。"""
+        new: list[Pairing] = []
         while not self.finished:
-            current = self.playoff[-1] if self.playoff else self.swiss[-1] if self.swiss else []
-            if any(not p.done for p in current):
-                return []
-            if len(self.swiss) < self.swiss_rounds:
-                new = self._next_swiss()
-            elif self.top_cut and not self.playoff:
-                new = self._first_playoff()
-            elif self.playoff and len(self.playoff[-1]) > 1:
-                new = self._next_playoff()
-            else:
+            batch = self._schedule()
+            if batch:
+                new += batch  # 排了輪空可能又解鎖下一場，再排一次
+                continue
+            if self._complete():
                 self.finished = True
-                return []
-            playable = [p for p in new if not p.bye]
-            if playable:
-                return playable
+            elif not self.pending():
+                raise RuntimeError(f"第 {self.number} 屆排不下去：沒有比賽在打，也排不出新的比賽")
+            break
+        return [p for p in new if not p.bye]
 
+    def _schedule(self) -> list[Pairing]:
+        if self.swiss_rounds and not self.swiss:
+            return self._first_swiss()
+        new: list[Pairing] = []
+        for rnd in range(2, min(len(self.swiss) + 1, self.swiss_rounds) + 1):
+            new += self._ready_pods(rnd)
+        if new:
+            return new
+        if self.top_cut and self._swiss_done():
+            return self._next_playoff() if self.playoff else self._first_playoff()
         return []
 
-    def _next_swiss(self) -> list[Pairing]:
-        rnd = len(self.swiss) + 1
+    def _swiss_done(self) -> bool:
+        """瑞士輪每一輪都排完、打完了。"""
+        if len(self.swiss) < self.swiss_rounds:
+            return False
+        if not self.swiss_rounds:
+            return True
+        seated = sum(x is not None for p in self.swiss[-1] for x in p.players)
+        return seated == self.players and all(p.done for r in self.swiss for p in r)
+
+    def _complete(self) -> bool:
+        if not self._swiss_done():
+            return False
+        if not self.top_cut:
+            return True
+        return len(self.playoff) == self.playoff_rounds and bool(self.playoff[-1]) and self.playoff[-1][0].done
+
+    def _first_swiss(self) -> list[Pairing]:
+        """第 1 輪：隨機抽籤分桌，奇數人時最後一個人輪空。"""
+        order = list(range(self.players))
+        self._rng("swiss1").shuffle(order)
+        bye = order.pop() if len(order) % 2 else None
+        new = [Pairing(f"r1-m{k + 1:02d}", "swiss", 1, [order[i], order[i + 1]])
+               for k, i in enumerate(range(0, len(order), 2))]
+        if bye is not None:
+            new.append(Pairing("r1-bye", "swiss", 1, [bye, None], result=Result((2, 0))))
+        self.swiss.append(new)
+        return new
+
+    def _pods(self, rnd: int) -> list[list[int]]:
+        """第 rnd 輪（2 起）的分區，每區是一串參賽者：第 1 輪的桌次（輪空那桌在最後）兩兩一區，之後每輪
+        相鄰兩區併一區，區數是奇數時最後一區併進前一區，併到整場一區為止。"""
+        groups = [[x for x in p.players if x is not None] for p in self.swiss[0]]
+        for _ in range(rnd - 1):
+            if len(groups) == 1:
+                break
+            merged = [groups[i] + groups[i + 1] for i in range(0, len(groups) - 1, 2)]
+            if len(groups) % 2:
+                merged[-1] += groups[-1]
+            groups = merged
+        return groups
+
+    def _ready_pods(self, rnd: int) -> list[Pairing]:
+        """第 rnd 輪還沒配、而且區裡每個人都打完上一輪的區，配好回傳。"""
+        pods = self._pods(rnd)
+        seated = ({x for p in self.swiss[rnd - 1] for x in p.players if x is not None}
+                  if len(self.swiss) >= rnd else set())
+        finished = {x for p in self.swiss[rnd - 2] if p.done for x in p.players if x is not None}
+        new: list[Pairing] = []
+        for j, pod in enumerate(pods):
+            if pod[0] not in seated and all(x in finished for x in pod):
+                new += self._pair_pod(rnd, j, pods)
+        return new
+
+    def _pair_pod(self, rnd: int, j: int, pods: list[list[int]]) -> list[Pairing]:
+        """配第 rnd 輪第 j 區：同分的人隨機排、優先配同分的，避開對過的人；人數奇數時排名最低、還沒輪空過的人輪空。
+        桌號接在前面幾區後面，不管哪一區先配，桌號都一樣。"""
+        pod = pods[j]
         played: dict[int, set[int]] = {i: set() for i in range(self.players)}
         byes: set[int] = set()
         for p in (p for r in self.swiss for p in r):
@@ -248,23 +332,22 @@ class Tournament:
             else:
                 played[a].add(b)
                 played[b].add(a)
-        if rnd == 1:
-            order = list(range(self.players))
-            self._rng(f"swiss{rnd}").shuffle(order)
-        else:  # 同分的人隨機排，配對時優先配同分組
-            points = {s.player: s.points for s in self.standings()}
-            rng = self._rng(f"swiss{rnd}")
-            shuffle = {i: rng.random() for i in range(self.players)}
-            order = sorted(range(self.players), key=lambda i: (-points[i], shuffle[i]))
+        points = {s.player: s.points for s in self.standings()}
+        rng = self._rng(f"swiss{rnd}-{j}")
+        shuffle = {i: rng.random() for i in pod}
+        order = sorted(pod, key=lambda i: (-points[i], shuffle[i]))
         bye = None
         if len(order) % 2:
-            bye = next((i for i in reversed(order) if i not in byes), order[-1])  # 排名最低、還沒輪空過的人
+            bye = next((i for i in reversed(order) if i not in byes), order[-1])
             order.remove(bye)
-        pairs = _pair_players(order, played)
-        new = [Pairing(f"r{rnd}-m{k + 1:02d}", "swiss", rnd, [a, b]) for k, (a, b) in enumerate(pairs)]
+        start = sum(len(pods[i]) // 2 for i in range(j))
+        new = [Pairing(f"r{rnd}-m{start + k + 1:02d}", "swiss", rnd, [a, b])
+               for k, (a, b) in enumerate(_pair_players(order, played))]
         if bye is not None:
             new.append(Pairing(f"r{rnd}-bye", "swiss", rnd, [bye, None], result=Result((2, 0))))
-        self.swiss.append(new)
+        while len(self.swiss) < rnd:
+            self.swiss.append([])
+        self.swiss[rnd - 1] = sorted(self.swiss[rnd - 1] + new, key=lambda p: (p.bye, p.id))
         return new
 
     def _first_playoff(self) -> list[Pairing]:
@@ -273,9 +356,7 @@ class Tournament:
         else:  # 不打瑞士：全部人隨機排種子
             self.cut = list(range(self.players))
             self._rng("cut").shuffle(self.cut)
-        size = 1
-        while size < len(self.cut):
-            size *= 2
+        size = self.bracket_size
         order = bracket_order(size)
         new = []
         for k in range(0, size, 2):
@@ -288,14 +369,27 @@ class Tournament:
         return new
 
     def _next_playoff(self) -> list[Pairing]:
-        prev = self.playoff[-1]
-        rnd = len(self.playoff) + 1
+        """決賽圈第 r 輪第 k 場：第 r-1 輪的第 2k-1、2k 場都打完就排，高種子坐座位 0。"""
         seed_of = {p: i + 1 for i, p in enumerate(self.cut)}
         new = []
-        for k in range(0, len(prev), 2):
-            a, b = sorted((prev[k].advancer(), prev[k + 1].advancer()), key=lambda x: seed_of[x])
-            new.append(Pairing(f"p{rnd}-m{k // 2 + 1:02d}", "playoff", rnd, [a, b], seeds=[seed_of[a], seed_of[b]]))
-        self.playoff.append(new)
+        for rnd in range(2, self.playoff_rounds + 1):
+            if len(self.playoff) < rnd - 1:
+                break
+            prev = {p.id: p for p in self.playoff[rnd - 2]}
+            have = {p.id for p in self.playoff[rnd - 1]} if len(self.playoff) >= rnd else set()
+            added = []
+            for k in range(self.bracket_size >> rnd):
+                pid = f"p{rnd}-m{k + 1:02d}"
+                f1, f2 = prev.get(f"p{rnd - 1}-m{2 * k + 1:02d}"), prev.get(f"p{rnd - 1}-m{2 * k + 2:02d}")
+                if pid in have or not (f1 and f2 and f1.done and f2.done):
+                    continue
+                a, b = sorted((f1.advancer(), f2.advancer()), key=lambda x: seed_of[x])
+                added.append(Pairing(pid, "playoff", rnd, [a, b], seeds=[seed_of[a], seed_of[b]]))
+            if added:
+                if len(self.playoff) < rnd:
+                    self.playoff.append([])
+                self.playoff[rnd - 1] = sorted(self.playoff[rnd - 1] + added, key=lambda p: p.id)
+                new += added
         return new
 
     # ---------------------------------------------------------------- 排名
@@ -351,9 +445,8 @@ class Tournament:
                     continue
                 loser = p.players[1] if p.advancer() == p.players[0] else p.players[0]
                 out_round[loser] = p.round
-        last = self.playoff[-1]
-        if len(last) == 1 and last[0].done:
-            out_round[last[0].advancer()] = len(self.playoff) + 1
+        if self._complete():
+            out_round[self.playoff[-1][0].advancer()] = self.playoff_rounds + 1
         cut = sorted(self.cut, key=lambda x: (-out_round.get(x, 0), seed_of[x]))
         return cut + [p for p in standings if p not in seed_of]
 
@@ -379,7 +472,7 @@ def stage_label(t: Tournament, p: Pairing) -> str:
     """「第 2 輪」「八強」「四強」「決賽」。"""
     if p.stage == "swiss":
         return f"第 {p.round} 輪"
-    size = len(t.playoff[p.round - 1]) * 2
+    size = t.bracket_size >> (p.round - 1)  # 看籤表，不看這一輪現在排了幾場（可能只排了一部分）
     return {2: "決賽", 4: "四強", 8: "八強"}.get(size, f"決賽圈第 {p.round} 輪")
 
 

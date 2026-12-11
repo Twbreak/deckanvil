@@ -28,6 +28,13 @@ class Decision:
     seconds: float = 0.0
     error: str | None = None
     prompt: str | None = None
+    # 模型的原始回應（解析前的完整輸出、思考內容、停止原因），寫進訓練檔；沒呼叫模型時是 None
+    response: dict[str, Any] | None = None
+
+
+def _response(**fields: Any) -> dict[str, Any]:
+    """原始回應只留有值的欄位。"""
+    return {k: v for k, v in fields.items() if v not in (None, "")}
 
 
 def parse_answer(raw: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, Any], str | None]:
@@ -60,6 +67,17 @@ class Backend:
 
     def decide(self, req: dict) -> Decision:
         raise NotImplementedError
+
+    def memory(self) -> dict[str, Any]:
+        """決策前的記憶：組這次 prompt 用到、而且會隨對局改變的東西（目前只有筆記）。
+
+        訓練檔每個決策存一份，之後只靠紀錄就能重組當時的 prompt（見 records.rebuild_prompt）。"""
+        return {"notes": getattr(self, "notes", "") or ""}
+
+    def config(self) -> dict[str, Any]:
+        """這個駕駛的設定，寫進訓練檔的開局資料。額外指示會放進系統提示，重組系統提示要用。"""
+        return {"backend": self.name, "model": self.model, "effort": getattr(self, "effort", None),
+                "instructions": getattr(self, "instructions", "") or "", "stops": self.stops}
 
     def end_game(self, over: dict) -> None:
         pass
@@ -125,6 +143,9 @@ class ClaudeBackend(Backend):
             {"type": "text", "text": deck_block(hello), "cache_control": {"type": "ephemeral"}},
         ]
 
+    def config(self) -> dict[str, Any]:
+        return dict(super().config(), fallbacks=self.fallbacks)
+
     def _call(self, text: str):
         kwargs: dict[str, Any] = dict(
             model=self.model,
@@ -155,20 +176,22 @@ class ClaudeBackend(Backend):
         usage = {k: int(getattr(u, k, 0) or 0) for k in
                  ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}
         cost = price(self.model, usage)
+        raw = next((b.text for b in resp.content if b.type == "text"), "")
+        thinking = "\n".join(getattr(b, "thinking", "") or "" for b in resp.content if b.type == "thinking")
+        response = _response(content=raw, thinking=thinking, stop_reason=resp.stop_reason)
         if resp.stop_reason in ("refusal", "max_tokens"):
             d = self._fail(f"模型停止：{resp.stop_reason}", t0, text)
-            d.usage, d.cost = usage, cost
+            d.usage, d.cost, d.response = usage, cost, response
             return d
-        raw = next((b.text for b in resp.content if b.type == "text"), "")
         answer, data, problem = parse_answer(raw, req["kind"])
         if answer is None:
             d = self._fail(problem, t0, text)
-            d.usage, d.cost = usage, cost
+            d.usage, d.cost, d.response = usage, cost, response
             return d
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
         return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
-                        cost=cost, seconds=secs, prompt=text if self.keep_prompts else None)
+                        cost=cost, seconds=secs, prompt=text if self.keep_prompts else None, response=response)
 
     def _fail(self, msg: str, t0: float, text: str) -> Decision:
         return Decision({"delegate": True, "reason": msg}, error=msg, seconds=time.perf_counter() - t0,
@@ -231,6 +254,9 @@ class OllamaBackend(Backend):
         except urllib.error.URLError as e:
             raise RuntimeError(f"連不到 Ollama（{self.host}），請確認 Ollama 有在執行：{e.reason}") from e
 
+    def config(self) -> dict[str, Any]:
+        return dict(super().config(), host=self.host, num_ctx=self.num_ctx, think=self.think)
+
     def close(self) -> None:
         # 打完就卸載模型，把 VRAM 還給其他程式
         try:
@@ -265,17 +291,19 @@ class OllamaBackend(Backend):
         secs = time.perf_counter() - t0
         usage = {"input_tokens": int(resp.get("prompt_eval_count") or 0),
                  "output_tokens": int(resp.get("eval_count") or 0)}
-        raw = (resp.get("message") or {}).get("content", "")
+        message = resp.get("message") or {}
+        raw = message.get("content", "")
+        response = _response(content=raw, thinking=message.get("thinking"), done_reason=resp.get("done_reason"))
         answer, data, problem = parse_answer(raw, req["kind"])
         if answer is None:
             if resp.get("done_reason") == "length":
                 problem = f"輸出被截斷（num_ctx {self.num_ctx} 不夠），{problem}"
             return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, seconds=secs,
-                            prompt=text if self.keep_prompts else None)
+                            prompt=text if self.keep_prompts else None, response=response)
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
         return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
-                        seconds=secs, prompt=text if self.keep_prompts else None)
+                        seconds=secs, prompt=text if self.keep_prompts else None, response=response)
 
 
 class OpenAICompatBackend(Backend):
@@ -313,6 +341,9 @@ class OpenAICompatBackend(Backend):
         if ids and model not in ids:
             raise RuntimeError(f"{self.base_url} 沒有模型 {model}，目前有：{'、'.join(ids)}")
 
+    def config(self) -> dict[str, Any]:
+        return dict(super().config(), base_url=self.base_url, reasoning_effort=self.reasoning)
+
     def start_game(self, hello: dict) -> None:
         self.notes = ""
         self.known = {c["name"] for c in hello.get("deck", [])}
@@ -341,17 +372,21 @@ class OpenAICompatBackend(Backend):
         u = resp.get("usage") or {}
         usage = {"input_tokens": int(u.get("prompt_tokens") or 0), "output_tokens": int(u.get("completion_tokens") or 0)}
         choice = (resp.get("choices") or [{}])[0]
-        raw = (choice.get("message") or {}).get("content") or ""
+        message = choice.get("message") or {}
+        raw = message.get("content") or ""
+        # 思考內容：vLLM 放在 reasoning，llama-server、LM Studio 放在 reasoning_content
+        response = _response(content=raw, reasoning=message.get("reasoning") or message.get("reasoning_content"),
+                             finish_reason=choice.get("finish_reason"))
         answer, data, problem = parse_answer(raw, req["kind"])
         if answer is None:
             if choice.get("finish_reason") == "length":
                 problem = f"輸出被截斷（伺服器的 context 長度不夠），{problem}"
             return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, seconds=secs,
-                            prompt=prompt)
+                            prompt=prompt, response=response)
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
         return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
-                        seconds=secs, prompt=prompt)
+                        seconds=secs, prompt=prompt, response=response)
 
 
 def make_backend(name: str, model: str | None, effort: str, keep_prompts: bool = False,

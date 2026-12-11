@@ -26,6 +26,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .. import schemas
+from ..environment import environment
 from ..fileio import write_atomic
 from ..deck import parse_deck
 from ..forge import (ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card_index, prepare_card_loading,
@@ -136,6 +138,8 @@ class MatchJob:
     sideboard: bool
     ai: tuple[str, str] = (DEFAULT_AI, DEFAULT_AI)  # 雙方的人格
     attempts: int = 0
+    # 主執行緒處理完這場（新解鎖的比賽都送進佇列）才 set；Forge 等它才拿下一場，免得先拿到後面的屆
+    handled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
 
     def payload(self, timeout: int) -> dict:
         return {"id": self.folder, "decks": [str(d) for d in self.decks], "out": str((self.out_dir / "games").resolve()),
@@ -200,6 +204,12 @@ class ForgePool:
 
     def submit(self, job: MatchJob, priority: tuple) -> None:
         self.jobs.put((priority, next(self.counter), job))
+
+    def wait_handled(self, job: MatchJob) -> None:
+        """等主執行緒處理完這場（新解鎖的比賽都進了佇列）再拿下一場；關掉時不等。"""
+        while not job.handled.wait(0.3):
+            if self.closed.is_set():
+                return
 
     def close(self) -> None:
         self.closed.set()
@@ -276,6 +286,7 @@ class ForgePool:
                 msg = self._play(i, proc, job)
                 if msg is not None:
                     self.inbox.put(("match", job, msg))
+                    self.wait_handled(job)
                     continue
                 proc = None
                 if self.closed.is_set():
@@ -288,6 +299,7 @@ class ForgePool:
                 else:
                     self.inbox.put(("match", job, {"type": "match", "id": job.folder,
                                                    "error": "Forge 異常結束（重打一次也一樣）"}))
+                    self.wait_handled(job)
         finally:
             if proc is not None:
                 try:
@@ -297,8 +309,9 @@ class ForgePool:
 
 
 class TourneyRunner:
-    """打一次店家賽（N 屆）。屆和屆之間沒有關係，全部一起排進佇列；佇列先打前面的屆，
-    所以前面幾屆會先打完，網頁可以先看。"""
+    """打一次店家賽（N 屆）。屆和屆之間沒有關係，每一屆的第一輪一開始就全部排進佇列；之後每打完一場，
+    那一屆能排的比賽馬上排進去（同一區打完就往下排，見 deckanvil.tournament）。佇列照（屆, 輪, 桌）先打前面的屆，
+    Forge 等這場處理完才拿下一場，所以後面的屆只會用到前面的屆沒有比賽可排時空著的 Forge，前面幾屆會先打完。"""
 
     def __init__(self, env: ForgeEnv, db: CardDB, out_dir: Path, cfg: TourneyConfig, job: TourneyJob, *,
                  cache_dir: Path, cancel: threading.Event,
@@ -307,6 +320,7 @@ class TourneyRunner:
         self.cache_dir, self.cancel = cache_dir, cancel
         self.prepare_fn, self.pool_factory = prepare_fn, pool_factory
         self.created = dt.datetime.now().isoformat(timespec="seconds")
+        self.environment = environment(env)
         self.decks: list[dict] = []
         self.entrants: list[dict] = []
         self.themes: list[dict] = []
@@ -343,7 +357,8 @@ class TourneyRunner:
     def state(self, final: bool) -> dict:
         cfg = self.cfg
         return {
-            "kind": KIND, "version": 1, "created": self.created, "finished": final and not self.cancel.is_set()
+            "schema": schemas.TOURNAMENT, "kind": KIND, "version": 1, "created": self.created,
+            "environment": self.environment, "finished": final and not self.cancel.is_set()
             and self.error is None, "cancelled": self.cancel.is_set(), "running": not final, "error": self.error,
             "config": {"players": cfg.players, "swiss_rounds": cfg.swiss_rounds, "top_cut": cfg.top_cut,
                        "events": cfg.events, "sideboard": cfg.sideboard, "seed": cfg.seed, "parallel": cfg.parallel,
@@ -382,11 +397,12 @@ class TourneyRunner:
             write_summary([mu], job.out_dir)
         decks = [self.decks[self.entrants[x]["deck"]] for x in (a, b)]
         write_atomic(job.out_dir / "run.json", json.dumps({
-            "kind": "replay", "created": dt.datetime.now().isoformat(timespec="seconds"),
+            "schema": schemas.RUN, "kind": "replay", "created": dt.datetime.now().isoformat(timespec="seconds"),
             "deck": names[0], "opponent": names[1],
             "deck_files": [d["file"] for d in decks], "deck_snapshots": [f"decks/{s}-{Path(d['file']).name}"
                                                                          for s, d in enumerate(decks)],
             "seed": job.seed, "pilots": {"0": "Forge AI", "1": "Forge AI"}, "decisions": None,
+            "environment": self.environment,
             "finished": True, "cancelled": False, "error": error,
             "tournament": {"id": self.out_dir.name, "event": job.event + 1, "match": p.id, "stage": p.stage,
                            "round": p.round, "players": [self.entrants[a]["name"], self.entrants[b]["name"]],
@@ -411,7 +427,8 @@ class TourneyRunner:
                            out, t.match_seed(p.id), PLAYOFF_GAMES if playoff else SWISS_GAMES,
                            0 if playoff else -1, self.cfg.sideboard,
                            (self.entrants[p.players[0]]["ai"], self.entrants[p.players[1]]["ai"]))
-            pool.submit(job, (k, len(t.swiss) + len(t.playoff), order))
+            stage_round = t.swiss_rounds + p.round if playoff else p.round
+            pool.submit(job, (k, stage_round, order))
         return len(pairings)
 
     def _where(self, job: MatchJob) -> str:
@@ -456,6 +473,7 @@ class TourneyRunner:
                     elif kind == "match":
                         outstanding -= 1
                         outstanding += self._finish(pool, who, data, log)
+                        who.handled.set()  # 新解鎖的比賽都進佇列了，那個 Forge 可以拿下一場
                         self.save()
             finally:
                 pool.close()

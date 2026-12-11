@@ -1,7 +1,10 @@
 """本機 TCP bridge：Java 端（AgentSeats）連進來，依座位把決策請求交給對應的後端。
 
-CLI（runner.run_pilot）和網頁對打（viewer.recorder.record_games）共用。一條連線可以有一或兩個
+CLI 的 deckanvil pilot 和網頁對打都經過 viewer.recorder.record_games 用它。一條連線可以有一或兩個
 agent 座位，每個座位各有自己的 Backend（各自的筆記和已知牌）。
+
+寫兩種紀錄：decisions.jsonl（給人看的摘要，網頁回放和匯出用）和每局一個訓練檔
+games/game-XXX.pilot.jsonl.gz（請求原文、記憶、模型原始回應，見 records.py）。
 """
 
 from __future__ import annotations
@@ -14,6 +17,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import schemas
+from . import records
 from .backends import Backend, Decision
 
 
@@ -29,6 +34,55 @@ class SeatStats:
     def as_dict(self) -> dict:
         return {"decisions": self.decisions, "cost": round(self.cost, 4), "seconds": round(self.seconds, 1),
                 "retries": self.retries, "fallbacks": self.fallbacks, "delegated": self.delegated}
+
+
+class LineWriter:
+    """decisions.jsonl 的寫入端。平行開好幾個 Forge 行程時，每個行程一個 bridge，共用同一個 LineWriter，
+    一行一行寫，不會交錯。"""
+
+    def __init__(self, path: Path):
+        self._f = path.open("a", encoding="utf-8")
+        self._lock = threading.Lock()
+
+    def write(self, line: str) -> None:
+        with self._lock:
+            self._f.write(line)
+            self._f.flush()
+
+    def close(self) -> None:
+        with self._lock:
+            self._f.close()
+
+
+def stats_from_decisions(path: Path, seats) -> dict[int, dict]:
+    """從 decisions.jsonl 算每個座位的決策統計，跟 PilotBridge.stats_total 一樣的欄位。
+
+    平行好幾個 bridge、或批次指令續跑（前面的局是上一次跑的）時，整批的統計用這個算。"""
+    tot = {int(s): SeatStats() for s in seats}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        st = tot.get(r.get("seat"))
+        if st is None:
+            continue
+        if not (r.get("answer") or {}).get("delegate"):
+            st.decisions += 1
+        st.cost += r.get("cost") or 0
+        st.seconds += r.get("seconds") or 0
+        status = r.get("status")
+        if status == "retry":
+            st.retries += 1
+        elif status == "fallback":
+            st.fallbacks += 1
+        elif status == "delegated":
+            st.delegated += 1
+    return {s: st.as_dict() for s, st in tot.items()}
 
 
 @dataclass
@@ -154,7 +208,8 @@ class PilotBridge:
                  on_decision: Callable[[DecisionEvent], None] | None = None,
                  on_outcome: Callable[[DecisionEvent], None] | None = None,
                  on_game: Callable[[GameResult], None] | None = None,
-                 accept_timeout: float = 300.0):
+                 accept_timeout: float = 300.0, decisions: LineWriter | None = None):
+        """decisions：共用的 decisions.jsonl 寫入端（平行好幾個 bridge 時），由呼叫端關閉；沒給就自己開一個。"""
         self.backends = backends
         self.out_dir = out_dir
         self.on_decision = on_decision
@@ -163,8 +218,11 @@ class PilotBridge:
         self.results: list[GameResult] = []
         self.error: str | None = None
         out_dir.mkdir(parents=True, exist_ok=True)
-        self._decisions = (out_dir / "decisions.jsonl").open("a", encoding="utf-8")
+        self._own_decisions = decisions is None
+        self._decisions = decisions or LineWriter(out_dir / "decisions.jsonl")
         self._pending: dict[int, tuple[dict, DecisionEvent]] = {}
+        self._train: dict[int, list[dict]] = {}  # 局號 → 這一局訓練檔的每一行（打完才寫出去）
+        self._train_open: dict[int, dict] = {}  # 決策 id → 訓練檔裡那一行（等 outcome 回來補上結果）
         self._stats: dict[int, SeatStats] = {s: SeatStats() for s in backends}
         self._game = 0
         self._in_game = False
@@ -229,6 +287,8 @@ class PilotBridge:
                         self._stats = {s: SeatStats() for s in self.backends}
                         self._in_game = True
                     self.backends[seat].start_game(msg)
+                    self._train_line(self._game, {"type": "start", "game": self._game, "seat": seat, "hello": msg,
+                                                  "pilot": self.backends[seat].config()})
                 elif t == "decide":
                     try:
                         ans = self._decide(msg)
@@ -249,6 +309,7 @@ class PilotBridge:
         backend = self.backends.get(seat)
         if backend is None:
             return {"type": "answer", "id": req["id"], "delegate": True}
+        memory = backend.memory()  # 決策前的記憶：decide 會更新筆記
         t0 = time.perf_counter()
         try:
             d = backend.decide(req)
@@ -264,6 +325,7 @@ class PilotBridge:
         ev = DecisionEvent(self._game, seat, req["kind"], state.get("turn"), state.get("phase"),
                            describe_choice(req, d), d.reason, round(d.seconds, 1), round(d.cost, 5), d.error)
         rec = {
+            "schema": schemas.DECISIONS,
             "game": self._game, "seat": seat, "id": req["id"], "attempt": req.get("attempt", 1),
             "kind": req["kind"], "turn": state.get("turn"), "phase": state.get("phase"),
             "active": state.get("active"), "log_index": req.get("log_index"),
@@ -275,6 +337,11 @@ class PilotBridge:
         if d.prompt:
             rec["prompt"] = d.prompt
         self._pending[req["id"]] = (rec, ev)
+        line = {"type": "decision", "game": self._game, "seat": seat, "id": req["id"], "attempt": req.get("attempt", 1),
+                "obs": req, "memory": memory, "response": d.response, "answer": d.answer, "error": d.error,
+                "status": None}
+        self._train_line(self._game, line)
+        self._train_open[req["id"]] = line
         if self.on_decision:
             self.on_decision(ev)
         ans = dict(d.answer)
@@ -287,8 +354,12 @@ class PilotBridge:
         rec["status"] = status
         if msg.get("error"):
             rec["engine_error"] = msg["error"]
+        line = self._train_open.pop(msg["id"], None)
+        if line is not None:
+            line["status"] = status
+            if msg.get("error"):
+                line["engine_error"] = msg["error"]
         self._decisions.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        self._decisions.flush()
         seat = rec.get("seat")
         if seat in self._stats:
             st = self._stats[seat]
@@ -311,10 +382,16 @@ class PilotBridge:
                          {s: st.as_dict() for s, st in self._stats.items()}, msg.get("log") or [])
         self.results.append(res)
         self._in_game = False
+        lines = self._train.pop(res.game, None)
+        if lines:
+            records.write_game(records.record_path(self.out_dir, res.game), lines)
         for b in self.backends.values():
             b.end_game(msg)
         if self.on_game:
             self.on_game(res)
+
+    def _train_line(self, game: int, line: dict) -> None:
+        self._train.setdefault(game, [{"type": "header", "schema": records.SCHEMA, "game": game}]).append(line)
 
     def stats_total(self) -> dict[int, dict]:
         """所有局加總；中途停止時，打到一半那局的決策也算進去。"""
@@ -339,7 +416,8 @@ class PilotBridge:
             self._srv.close()
         except OSError:
             pass
-        self._decisions.close()
+        if self._own_decisions:
+            self._decisions.close()
         # 後端的 close（例如請 Ollama 卸載模型）可能要等進行中的請求結束，放到另一個執行緒，
         # 不卡住呼叫端；不設 daemon，程式結束前還是會等它做完
         backends = list({id(b): b for b in self.backends.values()}.values())

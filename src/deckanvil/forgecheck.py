@@ -359,12 +359,16 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
         return f"{g.turns} 回合、{g.steps} 步"
 
     def check_pilot(s: Step) -> str:
+        from .pilot import records
         from .pilot.backends import ForgeBackend
+        from .pilot.settings import stop_points
 
+        backend = ForgeBackend()
+        backend.stops = stop_points("full")  # 每次拿到優先權都問：資訊邊界檢查看得到最多盤面
         with tempfile.TemporaryDirectory(prefix="deckanvil-check-") as tmp:
             out = Path(tmp) / "pilot"
             try:
-                run = _record({0: ForgeBackend()}, out)
+                run = _record({0: backend}, out)
             except RuntimeError as e:
                 raise CheckFailed(f"LLM 駕駛的流程打不完一局：{e}", "deckanvil", _recorder_log(out)) from None
             decisions = out / "decisions.jsonl"
@@ -372,7 +376,15 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
             if len(run.games) != 1 or run.warning or n == 0:
                 raise CheckFailed(f"LLM 駕駛的流程不對：{len(run.games)} 局、{n} 個決策"
                                   + (f"、{run.warning}" if run.warning else ""), "deckanvil", _recorder_log(out))
-        return f"{n} 個決策（不呼叫 LLM，全部交給 Forge AI）"
+            train = records.record_path(out, run.games[0].index)
+            if not train.exists():
+                raise CheckFailed(f"LLM 駕駛沒有寫出訓練檔 {train.name}", "deckanvil", _recorder_log(out))
+            # 拿回放（全知）對照每個決策看到的盤面：對手沒公開的手牌不能出現（Java 端 StateBuilder 要過濾）
+            leaks = records.find_leaks(out)
+            if leaks:
+                shown = "；".join(f"決策 {x['id']} 的 {x['where']} 有 {x['card']}" for x in leaks[:5])
+                raise CheckFailed(f"LLM 駕駛看到了對手沒公開的手牌（{len(leaks)} 處）：{shown}", "deckanvil")
+        return f"{n} 個決策（不呼叫 LLM，全部交給 Forge AI），訓練檔沒有洩漏對手的手牌"
 
     log(f"檢查 Forge{f'（{label}）' if label else ''}：{env.forge_dir}")
     step("install", "Forge 安裝與設定檔", check_install)
