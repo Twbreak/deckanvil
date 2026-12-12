@@ -22,7 +22,7 @@
 - forge：Forge AI。
 - policy:<名稱>：任務檔 policies 裡的設定，欄位跟網頁「設定」分頁的 LLM 設定一樣（backend、model、effort、
   base_url、ollama_host、num_ctx、timeout、instructions、stops），另外可以加 keep_prompts（把送出的 prompt
-  原文存進訓練檔）。backend 也可以是 forge：走 LLM 駕駛的流程，
+  原文存進訓練檔）；openai 後端還可以加取樣參數（settings.SAMPLING）。backend 也可以是 forge：走 LLM 駕駛的流程，
   但每題都交給 Forge AI，不花錢，測流程用；或是 pass：什麼都不做（一律讓過、不攻擊、不阻擋），
   評測時當「一定比較弱」的對照組。type 是 http 的外部策略伺服器是 A1，還沒做。
 - profile:<id>：網頁「設定」分頁存的 LLM 設定（data/pilot-settings.json）。
@@ -299,6 +299,13 @@ def batch_prompt_version(prev: dict | None, job: Job) -> str:
                    f"一批結果會混了兩種 prompt。{job.resume_hint}")
 
 
+def parallel_used(state: dict) -> list[int]:
+    """打這一批的局時用過的平行數，照先後；中途改過才會有好幾個。不能看 job.parallel：那是最後一次執行時寫的，
+    全部打完後再跑一次（評測只重算 eval.json）就會被蓋掉。舊的 rollout.json 沒有記，只能用它。"""
+    used = state.get("parallel_used")
+    return list(used) if isinstance(used, list) else [int((state.get("job") or {}).get("parallel") or 1)]
+
+
 @dataclass
 class GroupState:
     group: Group
@@ -350,7 +357,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
         data = {"schema": schemas.ROLLOUT, "created": created,
                 "updated": dt.datetime.now().isoformat(timespec="seconds"), "status": status,
                 "job_file": str(job.path), "job": job.raw, "seed": seed, "environment": env_info,
-                "prompt_version": prompt_version,
+                "prompt_version": prompt_version, "parallel_used": parallels,
                 "games_total": job.games * len(job.groups),
                 "games_done": sum(min(len(states[g.id].games), job.games) for g in job.groups), "groups": groups}
         write_atomic(state_path, json.dumps(data, ensure_ascii=False, indent=2))
@@ -364,6 +371,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
         if gdir.exists():
             prune_unfinished(gdir, {x.index for x in done})
         states[g.id].games = done
+    parallels = parallel_used(prev) if prev and any(st.games for st in states.values()) else []
     save("running")
 
     todo = {g.id: [i for i in range(job.games) if i not in {x.index for x in states[g.id].games}] for g in job.groups}
@@ -410,7 +418,10 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
             names = states[g.id].names
             who = "平手" if rg.winner is None else f"{names[rg.winner]} 勝"
             log(f"[{g.id}] 第 {rg.index + 1} 局：{who}（{rg.turns} 回合）  {done_count}／{grand_total}")
-            if time.monotonic() - last_save >= SAVE_SECONDS:
+            new_parallel = job.parallel not in parallels
+            if new_parallel:
+                parallels.append(job.parallel)
+            if new_parallel or time.monotonic() - last_save >= SAVE_SECONDS:
                 last_save = time.monotonic()
                 save("running")
 

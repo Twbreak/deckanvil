@@ -10,16 +10,20 @@ from deckanvil import report
 from deckanvil.pilot import openai_compat, settings
 from deckanvil.pilot.backends import OpenAICompatBackend, make_backend
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
+from featuremark import feature
 
 ANSWER = {"reason": "對手剩 3 點，直接燒臉", "notes": "n", "action": "a1", "targets": [["p1"]], "keep": True,
           "cards": [], "attacks": [], "blocks": []}
 
 
 class FakeServer:
-    """假的 OpenAI 相容伺服器。requests 記下收到的每個 chat 請求。"""
+    """假的 OpenAI 相容伺服器。requests 記下收到的每個 chat 請求。info 是 /models 每個模型多給的欄位，
+    slots 有給時像 llama-server 一樣有 /props。"""
 
-    def __init__(self, *, ollama=False, thinking=True, content=None, finish="stop", models=("m1", "m2")):
+    def __init__(self, *, ollama=False, thinking=True, content=None, finish="stop", models=("m1", "m2"), info=None,
+                 slots=None):
         self.requests: list[dict] = []
+        self.info, self.slots = info or {}, slots
         self.ollama, self.thinking, self.finish, self.models = ollama, thinking, finish, models
         self.content = json.dumps(ANSWER, ensure_ascii=False) if content is None else content
         fake = self
@@ -40,7 +44,10 @@ class FakeServer:
                 if self.path == "/api/version" and fake.ollama:
                     return self._json(200, {"version": "0.40.21"})
                 if self.path == "/v1/models":
-                    return self._json(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in fake.models]})
+                    return self._json(200, {"object": "list", "data": [{"id": m, "object": "model", **fake.info}
+                                                                       for m in fake.models]})
+                if self.path == "/props" and fake.slots:
+                    return self._json(200, {"total_slots": fake.slots})
                 self._json(404, {"error": "not found"})
 
             def do_POST(self):
@@ -118,7 +125,50 @@ def test_model_that_cannot_think_drops_reasoning_effort_once(server):
 def test_truncated_output_delegates_with_context_hint(server):
     s = server(content='{"reason": "先', finish="length")
     d = ask(OpenAICompatBackend("m1", base_url=s.base_url))
-    assert d.answer.get("delegate") is True and "context" in d.error
+    assert d.answer.get("delegate") is True and "context" in d.error and "max_tokens" not in d.error
+    d = ask(OpenAICompatBackend("m1", base_url=s.base_url, sampling={"max_tokens": 50}))
+    assert "max_tokens 50 或" in d.error  # 設了上限時，也可能是它太小
+
+
+SAMPLING = {"temperature": 0, "top_p": 0.9, "max_tokens": 4000, "seed": 0,
+            "chat_template_kwargs": {"enable_thinking": False}}
+
+
+@feature("pilot.sampling")
+def test_sampling_is_sent_as_is_and_recorded(server):
+    """取樣參數原樣放進每個請求，並寫進駕駛設定（run.json、訓練檔用的 config）；0 也算有填。"""
+    s = server(thinking=False)
+    profile = settings.normalize({"backend": "openai", "name": "x", "model": "m1", "base_url": s.base_url, **SAMPLING})
+    be = settings.make_backend(profile)
+    assert ask(be).error is None
+    assert len(s.requests) == 2  # 模型不會思考：拿掉 reasoning_effort 再送一次，取樣參數不能跟著不見
+    assert "reasoning_effort" in s.requests[0] and "reasoning_effort" not in s.requests[1]
+    for body in s.requests:
+        assert {k: body[k] for k in SAMPLING} == SAMPLING
+    assert {k: be.config()[k] for k in SAMPLING} == SAMPLING
+
+
+@feature("pilot.sampling")
+def test_unset_sampling_is_not_sent_or_recorded(server):
+    s = server()
+    profile = settings.normalize({"backend": "openai", "name": "x", "model": "m1", "base_url": s.base_url})
+    be = settings.make_backend(profile)
+    ask(be)
+    assert set(s.requests[0]) == {"model", "messages", "response_format", "reasoning_effort", "stream"}
+    assert not set(SAMPLING) & (set(profile) | set(be.config()))
+
+
+@feature("pilot.sampling")
+def test_server_model_info_is_recorded(server):
+    """記下伺服器說的模型資訊；每次問都不一樣的欄位（created、permission）不留。"""
+    vllm = {"created": 1, "owned_by": "vllm", "root": "/models/gemma-ft", "parent": None, "max_model_len": 16384,
+            "permission": [{"id": "modelperm-123"}]}
+    be = OpenAICompatBackend("m2", base_url=server(info=vllm).base_url)
+    assert be.config()["server_model"] == {"owned_by": "vllm", "root": "/models/gemma-ft", "max_model_len": 16384}
+    llama = server(info={"owned_by": "llamacpp", "meta": {"n_params": 7}}, slots=4)
+    assert OpenAICompatBackend("m1", base_url=llama.base_url).config()["server_model"] == \
+        {"owned_by": "llamacpp", "meta": {"n_params": 7}, "slots": 4}
+    assert "server_model" not in OpenAICompatBackend("m1", base_url=server().base_url).config()  # 伺服器只給名稱
 
 
 def test_ollama_address_is_refused_with_hint(server):

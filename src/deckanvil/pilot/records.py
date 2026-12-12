@@ -66,6 +66,15 @@ def read_game(path: Path) -> dict:
     }
 
 
+def read_start(path: Path, seat: int) -> dict | None:
+    """一局的訓練檔裡，那個座位的開局資料；沒有就是 None。找到就停，不用讀完整局的決策。"""
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            if line.strip() and (x := json.loads(line)).get("type") == "start" and x.get("seat") == seat:
+                return x
+    return None
+
+
 def iter_decisions(run_dir: Path) -> Iterator[dict]:
     """一批結果裡的每個決策，依局號、決策順序；每筆多一個 start（那個座位那一局的開局資料）。"""
     for path in sorted((run_dir / "games").glob(f"game-*{SUFFIX}")):

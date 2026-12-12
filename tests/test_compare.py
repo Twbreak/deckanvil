@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from deckanvil import cli
-from deckanvil.compare import CompareError, compare, compare_all, load_eval, sign_test, t95
+from deckanvil.compare import CompareError, compare, compare_all, load_eval, settings_diff, sign_test, t95
 from deckanvil.pilot.backends import PassBackend
 from deckanvil.rollout import load_job, pilot_name
 from featuremark import feature
@@ -141,6 +141,67 @@ def test_cli_compare_against_several_baselines(tmp_path, capsys):
     assert "至少要兩份" in capsys.readouterr().err
     assert cli.main(["compare", str(new), str(tmp_path / "nope")]) == 2
     assert "讀不到" in capsys.readouterr().err
+
+
+def with_pilot(path: Path, config: dict | None, parallel: list[int] | None = None, label: str = "p：m", **pilot) -> Path:
+    """把 fake_eval 寫的 eval.json 換成 LLM 駕駛跑出來的樣子。"""
+    data = json.loads((path / "eval.json").read_text(encoding="utf-8"))
+    data["pilot"] = {"name": "p", "label": label, "config": config, **pilot}
+    data["decisions"] = {"points": 9, "legal_rate": 1.0, "retry_rate": 0.0, "fallback_rate": 0.0,
+                         "seconds": {"mean": 30.0}, "cost": {"total": 0.0}}
+    if parallel is not None:
+        data["parallel"] = parallel
+    (path / "eval.json").write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+OPENAI = {"id": "a", "name": "a", "backend": "openai", "model": "m", "effort": "medium", "num_ctx": 16384, "timeout": 300,
+          "ollama_host": "http://127.0.0.1:11434", "base_url": "http://127.0.0.1:8000/v1", "instructions": "",
+          "stops": "minimal"}
+
+
+@feature("cli.compare")
+def test_settings_diff_lists_only_what_matters():
+    def diff(b: dict, a: dict = OPENAI, **pilot_b):
+        out = settings_diff({"pilot": {"config": a}}, {"pilot": {"config": b, **pilot_b}})
+        return out if out is None else {d["field"]: (d["a"], d["b"]) for d in out}
+
+    # 名字、這個後端用不到的欄位、只影響存檔的欄位不列；沒有 prompt_version 的舊結果等於第 1 版
+    assert diff(dict(OPENAI, id="b", name="b", num_ctx=8192, keep_prompts=True,
+                     prompt_version="deckanvil-prompt/1")) == {}
+    assert diff(dict(OPENAI, temperature=0, stops="full", prompt_version="deckanvil-prompt/2")) == {
+        "stops": ("minimal", "full"), "prompt_version": ("deckanvil-prompt/1", "deckanvil-prompt/2"),
+        "temperature": (None, 0)}
+    # 後端不同：各自才有的欄位（伺服器位址、取樣參數）不列
+    assert diff(dict(OPENAI, backend="claude", model="c", base_url="http://x/v1")) == {
+        "backend": ("openai", "claude"), "model": ("m", "c")}
+    assert diff(None) is None  # Forge AI 沒有駕駛設定
+    assert diff(OPENAI, server_models=[{"root": "/m"}]) == {}  # 有一邊沒記模型資訊，看不出來
+
+
+@feature("cli.compare")
+def test_cli_compare_shows_settings_and_parallel(tmp_path, capsys):
+    """標籤一樣、設定不同的兩份結果：印得出哪一份是哪一份、差在哪裡。"""
+    games = {("decks/a.txt", 0, g): "win" for g in range(3)}
+
+    def side(name: str, config: dict | None, parallel=None) -> str:
+        return str(with_pilot(fake_eval(tmp_path / name, games), config, parallel))
+
+    def run(*paths: str) -> str:
+        assert cli.main(["compare", *paths]) == 0
+        return capsys.readouterr().out
+
+    a = side("a", dict(OPENAI, temperature=0.7), [4])
+    text = run(a, side("b", OPENAI, [1]))
+    assert f"A：p：m（{a}）" in text and "temperature：A 0.7；B 沒設定（用伺服器的預設）" in text
+    assert "平行數不同（A 平行 4 局、B 平行 1 局）" in text
+    same = run(a, side("c", dict(OPENAI, temperature=0.7), [4]))
+    assert "駕駛設定不同" not in same and "平行數" not in same
+    assert "有一邊沒有記錄平行數" in run(a, side("d", OPENAI))  # 舊的 eval.json
+    assert "中途改過平行數" in run(side("e", OPENAI, [4, 2]), side("f", OPENAI, [4, 2]))
+    forge = str(fake_eval(tmp_path / "forge", games))  # Forge AI 沒有設定也沒有秒數
+    text = run(a, forge)
+    assert "駕駛設定不同" not in text and "平行數" not in text
 
 
 @feature("cli.compare", "pilot.pass")

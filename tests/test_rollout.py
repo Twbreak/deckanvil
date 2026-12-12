@@ -266,6 +266,26 @@ def test_job_problems_are_explained(proj, change, message):
 
 
 @feature("cli.rollout")
+def test_parallel_used_is_what_the_games_were_played_with(proj):
+    """rollout.json 的 parallel_used 記打那些局時的平行數；打完後再跑一次（預設 1）不會被蓋掉。"""
+    root, env = proj
+    FakeRecorder.stop_after = 2
+    state = go(root, env, write_job(root, games=4, parallel=4))
+    assert 0 < state["games_done"] < 8 and state["parallel_used"] == [4]
+    FakeRecorder.reset()
+    assert go(root, env, write_job(root, games=4, parallel=2))["parallel_used"] == [4, 2]  # 中途改過
+    again = go(root, env, write_job(root, games=4, parallel=1))
+    assert again["job"]["parallel"] == 1 and again["parallel_used"] == [4, 2]
+
+    path = root / "results" / "rollout-job" / "rollout.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    del old["parallel_used"]  # 以前的 rollout.json 沒有這個欄位，只能用最後一次任務檔裡的
+    old["job"]["parallel"] = 3
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert go(root, env, write_job(root, games=4, parallel=1))["parallel_used"] == [3]
+
+
+@feature("cli.rollout")
 def test_job_resolves_policies_and_web_profiles(proj):
     root, _ = proj
     job = load_job(write_job(root, games=1, stops="standard", pairings=[

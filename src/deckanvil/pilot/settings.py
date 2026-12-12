@@ -7,6 +7,7 @@ ANTHROPIC_API_KEY，這裡只回報有沒有偵測到；OpenAI 相容伺服器�
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -81,6 +82,37 @@ DEFAULT_PROFILES = [
 
 class SettingsError(ValueError):
     pass
+
+
+# 選填、只有 openai 後端有的欄位：原樣放進每個請求。沒填就不送（用伺服器的預設），也不會出現在設定和紀錄裡。
+# 網頁的設定表單沒有這些欄位；手動寫進 data/pilot-settings.json 的，從網頁存檔時會留著
+SAMPLING = ("temperature", "top_p", "max_tokens", "seed", "chat_template_kwargs")
+
+
+def _sampling(x: dict, name: str, backend: str) -> dict:
+    """檢查取樣參數，回傳有填的。null 和空的 chat_template_kwargs 當成沒填；temperature 0、seed 0 是有填。"""
+    given = {k: x[k] for k in SAMPLING if x.get(k) is not None and x[k] != {}}
+    if given and backend != "openai":  # 默默忽略的話，使用者會以為有作用
+        raise SettingsError(f"「{name}」：{'、'.join(given)} 只有 openai 後端能用（這組是 {backend}）")
+
+    def number(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    def whole(v) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    rules = {
+        "temperature": (lambda v: number(v) and v >= 0, " 0 以上的數字"),
+        "top_p": (lambda v: number(v) and 0 < v <= 1, "大於 0、不超過 1 的數字"),
+        "max_tokens": (lambda v: whole(v) and v >= 1, " 1 以上的整數"),
+        "seed": (whole, "整數"),
+        "chat_template_kwargs": (lambda v: isinstance(v, dict), " JSON 物件，例如 {\"enable_thinking\": false}"),
+    }
+    for k, v in given.items():
+        ok, want = rules[k]
+        if not ok(v):
+            raise SettingsError(f"「{name}」的 {k} 要是{want}（現在是 {v!r}）")
+    return given
 
 
 def settings_path(root: Path) -> Path:
@@ -262,7 +294,7 @@ def normalize(x: dict) -> dict:
     if keep is not None and not isinstance(keep, bool):
         raise SettingsError(f"「{name}」的 keep_prompts 要是 true 或 false")
     # 選填欄位沒開就不放進去：批次指令續跑時逐字比對駕駛設定，多一個欄位會讓以前的結果不能接著跑
-    optional = {"keep_prompts": True} if keep else {}
+    optional = {**_sampling(x, name, backend), **({"keep_prompts": True} if keep else {})}
     return {
         "id": str(x.get("id") or uuid.uuid4().hex[:8]),
         "name": name[:60],
@@ -304,7 +336,8 @@ def _make_backend(profile: dict, keep_prompts: bool) -> Backend:
     if profile["backend"] == "openai":
         return OpenAICompatBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                                    base_url=profile["base_url"], timeout=float(profile["timeout"]),
-                                   keep_prompts=keep_prompts)
+                                   keep_prompts=keep_prompts,
+                                   sampling={k: profile[k] for k in SAMPLING if k in profile})
     return OllamaBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                          host=profile["ollama_host"], num_ctx=profile["num_ctx"], timeout=float(profile["timeout"]),
                          keep_prompts=keep_prompts)
