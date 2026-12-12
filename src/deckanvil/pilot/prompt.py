@@ -39,7 +39,7 @@ KINDS = {
 }
 
 SYSTEM_PROMPT = """\
-你是一位很強的萬智牌（Magic: The Gathering）玩家，正在 Forge 規則引擎裡駕駛一副牌，對手由 Forge 內建 AI 操作。
+你是一位很強的萬智牌（Magic: The Gathering）玩家，正在 Forge 規則引擎裡駕駛一副牌。
 規則、合法性、法術力支付、結算都由引擎處理；你只負責做選擇。
 
 每次決策你會看到：
@@ -170,15 +170,34 @@ def system_prompt(instructions: str = "") -> str:
     return SYSTEM_PROMPT + "\n\n使用者給你的附加打牌指示（跟上面的回答格式衝突時，以回答格式為準）：\n" + extra
 
 
-def deck_block(hello: dict) -> str:
+def _players(hello: dict) -> tuple[dict, dict | None]:
+    """開局訊息裡的（自己, 對手）。"""
     players = hello["players"]
     seat = hello.get("seat")
     if seat is None:
         seat = next(i for i, p in enumerate(players) if p["pilot"] == "agent")
-    me = players[seat]
-    opp = next((p for i, p in enumerate(players) if i != seat), None)
+    return players[seat], next((p for i, p in enumerate(players) if i != seat), None)
+
+
+def opponent_name(hello: dict) -> str | None:
+    """對手的玩家名稱，例如「Ai(2)-Azorius Control」：前面是誰在操作、後面是牌組名稱，所以藏對手資訊時要整個換掉。"""
+    opp = _players(hello)[1]
+    return opp["name"] if opp else None
+
+
+def hide_name(text: str, name: str) -> str:
+    """把對手的玩家名稱換成「對手」。事件紀錄、目標候選、堆疊敘述都是 Java 組好的文字，裡面會有這個名稱；
+    目標候選原本是「對手（名稱，生命 20）」，換成「對手（生命 20）」。"""
+    return text.replace(f"對手（{name}，", "對手（").replace(name, "對手")
+
+
+def deck_block(hello: dict, hide_opponent: bool = False) -> str:
+    """雙方是誰、自己的牌表。對手的身分（Forge AI 還是另一個 LLM）只寫在這裡。"""
+    me, opp = _players(hello)
     lines = [f"你是 {me['ref']}（{me['name']}），牌組：{me['deck']}。"]
-    if opp:
+    if opp and hide_opponent:
+        lines.append(f"對手是 {opp['ref']}，牌組未知。")
+    elif opp:
         who = "另一個 AI agent" if opp.get("pilot") == "agent" else "Forge 內建 AI"
         lines.append(f"對手是 {opp['ref']}（{opp['name']}，由{who}操作），牌組名稱：{opp['deck']}（內容未知）。")
     lines.append("")
@@ -336,7 +355,8 @@ def render_card_texts(texts: dict[str, dict], known: set[str]) -> list[str]:
     return out
 
 
-def render_request(req: dict, notes: str, known: set[str]) -> str:
+def render_request(req: dict, notes: str, known: set[str], hidden_name: str | None = None) -> str:
+    """一題的 prompt。hidden_name 是要藏起來的對手玩家名稱（見 hide_name）；對整段文字換，筆記和錯誤訊息裡的也蓋得到。"""
     state = req.get("state", {})
     phase = PHASES.get(state.get("phase") or "", state.get("phase") or "")
     if not state.get("turn"):
@@ -361,4 +381,5 @@ def render_request(req: dict, notes: str, known: set[str]) -> str:
     lines += ["## 這次的選項"] + render_actions(req) + [""]
     fields = "、".join(ANSWER_FIELDS.get(req["kind"], ()))
     lines.append(f"這次要填的欄位：reason、notes、{fields}。")
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    return hide_name(text, hidden_name) if hidden_name else text

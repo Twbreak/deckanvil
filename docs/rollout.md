@@ -53,12 +53,14 @@ Forge 路徑參數跟其他指令一樣（`--forge-dir`、`--user-dir`），另�
 | 寫法 | 意思 |
 |---|---|
 | `forge` | Forge AI |
-| `policy:<名稱>` | 任務檔 `policies` 裡的設定。欄位跟網頁「設定 → LLM 駕駛」的一樣：`backend`（`openai`、`ollama`、`claude`）、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`。另外可以加 `keep_prompts`（見下面）；`openai` 還可以加取樣參數 `temperature`、`top_p`、`max_tokens`、`seed`、`chat_template_kwargs`（見 [agent-pilot.md](agent-pilot.md) 7.3 節） |
+| `policy:<名稱>` | 任務檔 `policies` 裡的設定。欄位跟網頁「設定 → LLM 駕駛」的一樣：`backend`（`openai`、`ollama`、`claude`）、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`。另外可以加 `keep_prompts`、`hide_opponent`（見下面）；`openai` 還可以加取樣參數 `temperature`、`top_p`、`max_tokens`、`seed`、`chat_template_kwargs`（見 [agent-pilot.md](agent-pilot.md) 7.3 節） |
 | `profile:<id>` | 網頁「設定 → LLM 駕駛」存的設定（`data/pilot-settings.json` 裡的 id） |
 
 `policies` 的 `backend` 也可以是 `forge`：走 LLM 駕駛的流程（bridge、訓練檔、決策紀錄），但每一題都交給 Forge AI，不花錢，用來測整條流程。也可以是 `pass`：什麼都不做（拿到優先權一律讓過、不下地、不施放、不攻擊、不阻擋、留起手牌，選牌放到牌庫底時交給 Forge AI），明顯比任何正常駕駛弱，評測時當「一定比較弱」的對照組。這兩種只能在任務檔和駕駛設定檔用，網頁設定沒有。外部策略伺服器（`"type": "http"`）是需求 A1，還沒做。
 
 `"keep_prompts": true`：把送給模型的系統提示和每個決策的 prompt 原文存進訓練檔（`start.system`、`decision.prompt`），不寫進 `decisions.jsonl`。平常不用開，用 `rebuild_prompt` 就能重組；要在 `prompt.py` 改版以後還拿得到原文（例如 DPO、RL）時才開。格式見 [agent-pilot.md](agent-pilot.md) 10.1 節。
+
+`"hide_opponent": true`：讓模型看不到對手的牌組名稱、身分（Forge AI 還是另一個 LLM）和玩家名稱，細節見 [agent-pilot.md](agent-pilot.md) 10.1 節。這會改變模型看到的東西，所以打到一半不能改。想先看模型會看到什麼、不花錢，就用 `{"backend": "forge", "keep_prompts": true, "hide_opponent": true}` 跑一局，再看訓練檔裡的 `prompt`。
 
 ## 輸出
 

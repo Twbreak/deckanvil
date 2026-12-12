@@ -112,12 +112,36 @@ def _requests() -> list[tuple[str, dict, str]]:
     return out
 
 
+def _named_request() -> dict:
+    """對手的玩家名稱會出現的每個地方，文字照 Java 端實際送來的樣子：事件、目標候選、堆疊、錯誤訊息。"""
+    me, opp = (p["name"] for p in SAMPLE_HELLO["players"])
+    req = copy.deepcopy(SAMPLE_REQUEST)
+    req.update(attempt=2, error=f"目標 {opp} 不合法", previous={"action": "a1", "targets": [["p1"]]})
+    req["recent"] = [f"{opp} has kept a hand of 7 cards", f"{me} cast Shock (21) targeting {opp}", f"Turn 2 ({opp})"]
+    req["state"]["opponent"]["name"] = opp
+    req["state"]["stack"] = [{"source": 44, "name": "Absorb", "controller": "opponent",
+                              "text": f"Absorb (44) - Counter Shock (21). {opp} gains 3 life."}]
+    return req
+
+
+def _named_attack() -> dict:
+    opp = SAMPLE_HELLO["players"][1]["name"]
+    return {"kind": "attack", "state": SAMPLE_REQUEST["state"], "attackers": [{"id": 11, "name": "Goblin", "can_attack": ["p1"]}],
+            "defenders": [{"ref": "p1", "text": f"對手（{opp}，生命 3）"}]}
+
+
 def render_samples() -> str:
     """prompt.py 會送給模型的東西：系統提示、牌組段落、每種請求、答案格式（JSON schema 會限制模型的輸出）。"""
     parts = [("系統提示", prompt.system_prompt()), ("系統提示，有附加指示", prompt.system_prompt("優先打臉"))]
     parts += [(f"牌組段落：{title}", prompt.deck_block(hello)) for title, hello in _hellos()]
     known = {c["name"] for c in SAMPLE_HELLO["deck"]}
     parts += [(f"請求：{title}", prompt.render_request(req, notes, known)) for title, req, notes in _requests()]
+    # 隱藏對手資訊（hide_opponent）
+    parts += [(f"牌組段落，隱藏對手資訊：{title}", prompt.deck_block(hello, True)) for title, hello in _hellos()]
+    hidden = prompt.opponent_name(SAMPLE_HELLO)
+    for title, req in (("有對手名稱的請求", _named_request()), ("有對手名稱的攻擊", _named_attack())):
+        parts.append((title, prompt.render_request(req, f"{hidden} 可能有反制", known)))
+        parts.append((f"{title}，隱藏對手資訊", prompt.render_request(req, f"{hidden} 可能有反制", known, hidden)))
     parts.append(("答案格式", json.dumps(prompt.ANSWER_SCHEMA, ensure_ascii=False, indent=2)))
     return "".join(f"======== {title}\n{text}\n\n" for title, text in parts)
 
@@ -156,6 +180,38 @@ def test_samples_cover_every_text():
     assert len(texts) > 80
     missing = [t for t in texts if t not in out]
     assert not missing, f"tests/test_prompt_version.py 的範例沒有用到這些文字，請加一題：{missing}"
+
+
+@feature("pilot.hide_opponent")
+def test_hidden_opponent_leaves_nothing_behind():
+    """A7 完成條件：打開 hide_opponent 時，系統提示和每題的 prompt 都不含對手的牌組名稱、身分、玩家名稱。"""
+    for title, hello in _hellos():
+        me, opp = prompt._players(hello)
+        swap = {SAMPLE_HELLO["players"][1]["name"]: opp["name"]}
+        req = json.loads(json.dumps(_named_request(), ensure_ascii=False).replace(*next(iter(swap.items()))))
+        known = {c["name"] for c in hello["deck"]}
+
+        def texts(hide: bool) -> str:
+            system = prompt.system_prompt() + prompt.deck_block(hello, hide)
+            return system + prompt.render_request(req, f"{opp['name']} 有反制", known, prompt.opponent_name(hello) if hide else None)
+
+        identity = ("Forge 內建 AI", "AI agent", "Ai(", "Pilot(2)" if opp["name"].startswith("Pilot(2)") else "Ai(2)")
+        shown, hidden = texts(False), texts(True)
+        assert opp["name"] in shown and opp["deck"] in shown and any(w in shown for w in identity[:2]), title
+        for word in (opp["name"], opp["deck"], *identity):
+            assert word not in hidden, (title, word)
+        assert me["name"] in hidden and f"對手是 {opp['ref']}" in hidden  # 自己的名稱、對手的代號還在
+        assert "對手（生命 3）" in hidden and "對手 has kept a hand of 7 cards" in hidden
+
+
+@feature("pilot.hide_opponent")
+def test_opponent_identity_is_only_in_the_deck_block():
+    """LLM 對 LLM 時，以前系統提示說對手是 Forge AI、牌組段落說是另一個 AI agent，互相矛盾。"""
+    (_, forge), (_, llm), _ = _hellos()
+    assert "對手由" not in prompt.system_prompt() and "內建 AI" not in prompt.system_prompt()
+    assert "由Forge 內建 AI操作" in prompt.deck_block(forge)
+    both = prompt.system_prompt() + prompt.deck_block(llm)
+    assert "由另一個 AI agent操作" in both and "內建 AI" not in both
 
 
 def _record(version: str | None) -> tuple[dict, dict]:

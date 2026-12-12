@@ -37,7 +37,7 @@ SAMPLE_REQUEST = {
         {"id": "a1", "kind": "spell", "card": 31, "name": "Lightning Strike", "cost": "{1}{R}", "from": "Hand",
          "text": "Lightning Strike deals 3 damage to any target.",
          "targets": [{"slot": 0, "min": 1, "max": 1, "for": "",
-                      "candidates": [{"ref": "p0", "text": "你自己"}, {"ref": "p1", "text": "對手 Ai(2)-Azorius Control"}]}]},
+                      "candidates": [{"ref": "p0", "text": "你自己（Pilot(1)-Mono Red，生命 12）"}, {"ref": "p1", "text": "對手（Ai(2)-Azorius Control，生命 3）"}]}]},
         {"id": "a2", "kind": "spell", "card": 32, "name": "Monastery Swiftspear", "cost": "{R}", "from": "Hand",
          "text": "Haste / Prowess"},
         {"id": "pass", "text": "讓過（進入下一個步驟）"},

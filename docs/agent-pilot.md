@@ -339,13 +339,17 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對�
 | `type` | 欄位 |
 |---|---|
 | `header` | `schema`（`deckanvil-pilot/1`）、`game` |
-| `start` | 每個 LLM 座位一行：`seat`、`hello`（Java 送來的開局訊息原文：雙方玩家、自己的牌表）、`pilot`（`backend`、`model`、`effort`、`instructions`、`stops`、`prompt_version`，加上各後端自己的設定，例如 `base_url`、有填的取樣參數、`server_model`）；存送出的 prompt 時多 `system`（系統提示全文） |
+| `start` | 每個 LLM 座位一行：`seat`、`hello`（Java 送來的開局訊息原文：雙方玩家、自己的牌表）、`pilot`（`backend`、`model`、`effort`、`instructions`、`stops`、`prompt_version`，有開的 `hide_opponent`，加上各後端自己的設定，例如 `base_url`、有填的取樣參數、`server_model`）；存送出的 prompt 時多 `system`（系統提示全文） |
 | `decision` | `seat`、`id`、`attempt`、`obs`（Java 送來的決策請求原文，只有那個座位看得到的資訊）、`memory`（決策**前**的記憶：`{"notes": …}`）、`response`（模型原始回應：`content`，加上 `thinking`／`reasoning` 等思考內容和停止原因；沒呼叫模型時是 `null`）、`answer`（送回 Java 的答案）、`error`（後端錯誤）、`status`（引擎的結果：`ok`／`retry`／`fallback`／`delegated`）、`engine_error`；存送出的 prompt 時多 `prompt`（那一題送給模型的訊息全文） |
 
 - `id` 跟 `decisions.jsonl` 的 `id` 一樣，可以對起來；重問的決策 `attempt` 會加 1，`obs` 裡有 `error`／`previous`。
 - 讀取：`deckanvil.pilot.records` 的 `read_game`、`iter_decisions`。重組：`rebuild_prompt(decision, start)` 是送給模型的那一則訊息，`rebuild_system(start)` 是系統提示，都照 `prompt.py`，版本相同時跟當時送出的逐字相同（`tests/test_pilot_records.py` 驗證）。
 - prompt 格式版本：重組用的是現在的 `prompt.py`。紀錄的 `prompt_version` 跟現在不同時，`rebuild_*` 會發出 `PromptVersionWarning`，因為組出來的不是模型當時看到的文字。要當成錯誤就用 `warnings.simplefilter("error", PromptVersionWarning)`。版本規則見 [formats.md](formats.md)。
 - 存送出的 prompt：要留模型當時看到的原文時（例如 DPO、RL），在任務檔的 `policies` 或評測的駕駛設定檔加 `"keep_prompts": true`，或用 CLI 的 `--keep-prompts`。之後 `prompt.py` 改版也不影響這些原文。預設不存。
+- 隱藏對手資訊：駕駛設定加 `"hide_opponent": true`（任務檔的 `policies`、評測的駕駛設定檔、`data/pilot-settings.json` 都可以），模型就看不到對手的牌組名稱、身分（Forge AI 還是另一個 LLM）和玩家名稱（`Ai(2)-牌組名稱`）。
+  - 牌組段落只寫對手的代號。事件紀錄、目標候選、堆疊敘述、錯誤訊息、筆記裡的對手名稱都換成「對手」。自己的名稱不變。
+  - 只影響送給模型的文字。訓練檔的 `hello` 和 `obs` 仍是原文，裡面還有對手的名稱，所以自己從 `obs` 或 `training_view` 組訓練資料時要自己拿掉；用 `rebuild_prompt`、`rebuild_system` 重組時會照紀錄的設定隱藏。
+  - 預設不隱藏。
 - 資訊邊界：訓練用 `training_view(run, seat)`，只有那個座位看得到的東西（開局訊息、每個決策的 `obs`、筆記、模型回應、答案，加上一局結束時公開的勝負）。回放有雙方手牌，是全知資訊，只給教練復盤用。`find_leaks(run)` 拿回放對照每個 `obs`，找出對手沒公開的手牌（id 出現在任何地方，或名稱出現在 `card_texts`、候選目標說明卻不是公開的牌；請求最外層和重問時附上的上一次回答 `previous` 裡的 `id` 是決策編號，不算）；`deckanvil forge-check` 的 LLM 駕駛試打每次都會跑這項檢查（停點全開）。
 - 版本規則和變更紀錄見 [formats.md](formats.md)。
 

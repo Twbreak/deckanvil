@@ -66,6 +66,18 @@ STOP_POINT_LABELS = {
 }
 
 
+# 選填的開關，打開才會出現在設定和紀錄裡：keep_prompts 把送出的 prompt 原文存進訓練檔，
+# hide_opponent 讓模型看不到對手的牌組名稱、身分、玩家名稱。網頁的設定表單沒有，從網頁存檔時會留著
+SWITCHES = ("keep_prompts", "hide_opponent")
+
+
+def switches(x: dict, name: str) -> dict:
+    for k in SWITCHES:
+        if x.get(k) is not None and not isinstance(x[k], bool):
+            raise SettingsError(f"「{name}」的 {k} 要是 true 或 false")
+    return {k: True for k in SWITCHES if x.get(k)}
+
+
 def stop_points(level: str) -> list[str]:
     for x in STOP_LEVELS:
         if x["id"] == level:
@@ -290,11 +302,8 @@ def normalize(x: dict) -> dict:
             raise SettingsError(f"「{name}」的 {key} 要是整數") from None
         return max(lo, min(hi, v))
 
-    keep = x.get("keep_prompts")
-    if keep is not None and not isinstance(keep, bool):
-        raise SettingsError(f"「{name}」的 keep_prompts 要是 true 或 false")
     # 選填欄位沒開就不放進去：批次指令續跑時逐字比對駕駛設定，多一個欄位會讓以前的結果不能接著跑
-    optional = {**_sampling(x, name, backend), **({"keep_prompts": True} if keep else {})}
+    optional = {**_sampling(x, name, backend), **switches(x, name)}
     return {
         "id": str(x.get("id") or uuid.uuid4().hex[:8]),
         "name": name[:60],
@@ -323,6 +332,7 @@ def make_backend(profile: dict, keep_prompts: bool = False, unload: bool = True)
     設定裡的 keep_prompts 是把送出的 prompt 存進訓練檔，不寫進 decisions.jsonl。"""
     backend = _make_backend(profile, keep_prompts or bool(profile.get("keep_prompts")))
     backend.prompts_in_decisions = keep_prompts
+    backend.hide_opponent = bool(profile.get("hide_opponent"))
     backend.stops = stop_points(profile.get("stops") or DEFAULT_STOPS)
     if not unload and isinstance(backend, OllamaBackend):
         backend.unload = False

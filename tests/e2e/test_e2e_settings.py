@@ -172,11 +172,12 @@ def test_openai_compatible_pilot(page: Page, site: Site):
     assert saved["name"] == "local-model（OpenAI 相容）"
 
 
-@feature("settings.pilot", "pilot.sampling")
+@feature("settings.pilot", "pilot.sampling", "pilot.hide_opponent")
 def test_saving_keeps_hand_written_sampling(page: Page, site: Site):
-    """表單沒有取樣參數的欄位；手動寫進設定檔的，從網頁改別的欄位再儲存時要留著。"""
+    """表單沒有取樣參數和 hide_opponent 這些欄位；手動寫進設定檔的，從網頁改別的欄位再儲存時要留著。"""
     path = site.root / "data" / "pilot-settings.json"
-    extra = {"temperature": 0, "chat_template_kwargs": {"enable_thinking": False}, "keep_prompts": True}
+    extra = {"temperature": 0, "chat_template_kwargs": {"enable_thinking": False}, "keep_prompts": True,
+             "hide_opponent": True}
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"version": 1, "profiles": [
         {"id": "vllm", "name": "vLLM", "backend": "openai", "model": "local-model",

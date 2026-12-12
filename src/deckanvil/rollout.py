@@ -22,7 +22,7 @@
 - forge：Forge AI。
 - policy:<名稱>：任務檔 policies 裡的設定，欄位跟網頁「設定」分頁的 LLM 設定一樣（backend、model、effort、
   base_url、ollama_host、num_ctx、timeout、instructions、stops），另外可以加 keep_prompts（把送出的 prompt
-  原文存進訓練檔）；openai 後端還可以加取樣參數（settings.SAMPLING）。backend 也可以是 forge：走 LLM 駕駛的流程，
+  原文存進訓練檔）、hide_opponent（讓模型看不到對手的牌組名稱、身分、玩家名稱）；openai 後端還可以加取樣參數（settings.SAMPLING）。backend 也可以是 forge：走 LLM 駕駛的流程，
   但每題都交給 Forge AI，不花錢，測流程用；或是 pass：什麼都不做（一律讓過、不攻擊、不阻擋），
   評測時當「一定比較弱」的對照組。type 是 http 的外部策略伺服器是 A1，還沒做。
 - profile:<id>：網頁「設定」分頁存的 LLM 設定（data/pilot-settings.json）。
@@ -131,10 +131,12 @@ def _profile(spec: str, policies: dict, stops: str | None, root: Path) -> dict |
             level = stops or raw.get("stops") or settings.DEFAULT_STOPS
             if level not in settings.STOP_LEVEL_IDS:
                 raise JobError(f"駕駛 {spec}：停點等級 {level} 不正確（可用 {'、'.join(settings.STOP_LEVEL_IDS)}）")
-            if not isinstance(raw.get("keep_prompts", False), bool):
-                raise JobError(f"駕駛 {spec}：keep_prompts 要是 true 或 false")
-            keep = {"keep_prompts": True} if raw["backend"] == "forge" and raw.get("keep_prompts") else {}
-            return {"id": name, "name": name, "backend": raw["backend"], "stops": level, **keep}
+            try:
+                on = settings.switches(raw, name)
+            except settings.SettingsError as e:
+                raise JobError(f"駕駛 {spec}：{e}") from None
+            on = on if raw["backend"] == "forge" else {}  # pass 不組 prompt
+            return {"id": name, "name": name, "backend": raw["backend"], "stops": level, **on}
         try:
             profile = settings.normalize({"id": name, "name": name, **raw})
         except settings.SettingsError as e:
@@ -154,6 +156,7 @@ def make_backend(profile: dict) -> Backend:
         b: Backend = (ForgeBackend(keep_prompts=bool(profile.get("keep_prompts")))
                       if profile["backend"] == "forge" else PassBackend())
         b.prompts_in_decisions = False
+        b.hide_opponent = bool(profile.get("hide_opponent"))
         b.stops = settings.stop_points(profile["stops"])
         return b
     return settings.make_backend(profile)

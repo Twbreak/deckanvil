@@ -33,7 +33,7 @@ _T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2
 
 # 比較駕駛設定時看哪些欄位。每組設定都有全部後端的欄位（例如 openai 也有 num_ctx），只列那個後端真的會用的；
 # keep_prompts 只影響存檔，不影響怎麼打，不列
-_FIELDS = ("backend", "model", "effort", "stops", "instructions", "timeout", "prompt_version")
+_FIELDS = ("backend", "model", "effort", "stops", "instructions", "hide_opponent", "timeout", "prompt_version")
 _BACKEND_FIELDS = {"openai": ("base_url", *SAMPLING), "ollama": ("ollama_host", "num_ctx"),
                    "forge": (), "pass": (), "claude": ()}
 

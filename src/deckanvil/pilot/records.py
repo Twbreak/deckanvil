@@ -35,7 +35,7 @@ from pathlib import Path
 from .. import schemas
 from ..fileio import write_atomic
 from . import prompt
-from .prompt import deck_block, render_request, system_prompt
+from .prompt import deck_block, opponent_name, render_request, system_prompt
 
 SCHEMA = schemas.PILOT
 SUFFIX = ".pilot.jsonl.gz"
@@ -98,6 +98,11 @@ def prompt_version(start: dict) -> str:
     return prompt.recorded_version(start.get("pilot"))
 
 
+def _hides_opponent(start: dict) -> bool:
+    """這一局的駕駛有沒有打開 hide_opponent（見 Backend.hide_opponent）。"""
+    return bool((start.get("pilot") or {}).get("hide_opponent"))
+
+
 def _check_version(start: dict) -> None:
     old = prompt_version(start)
     if old != prompt.VERSION:
@@ -111,7 +116,8 @@ def rebuild_prompt(decision: dict, start: dict | None = None) -> str:
     紀錄的 prompt 格式版本跟現在不同時發出 PromptVersionWarning。"""
     start = start or decision["start"]
     _check_version(start)
-    return render_request(decision["obs"], (decision.get("memory") or {}).get("notes") or "", known_cards(start))
+    hidden = opponent_name(start["hello"]) if _hides_opponent(start) else None
+    return render_request(decision["obs"], (decision.get("memory") or {}).get("notes") or "", known_cards(start), hidden)
 
 
 def _game_results(run_dir: Path) -> dict[int, dict]:
@@ -272,4 +278,4 @@ def rebuild_system(start: dict) -> str:
     """重組系統提示：固定的說明、額外指示、雙方牌表。Claude 後端是同樣的兩段分開送（後一段當快取前綴）。
     紀錄的 prompt 格式版本跟現在不同時發出 PromptVersionWarning。"""
     _check_version(start)
-    return system_prompt(start["pilot"].get("instructions") or "") + "\n\n" + deck_block(start["hello"])
+    return system_prompt(start["pilot"].get("instructions") or "") + "\n\n" + deck_block(start["hello"], _hides_opponent(start))
