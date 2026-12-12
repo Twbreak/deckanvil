@@ -17,6 +17,20 @@ API = "https://api.scryfall.com"
 HEADERS = {"User-Agent": "deckanvil/0.1", "Accept": "application/json"}
 DEFAULT_CACHE = Path("data/cache/cards.json")
 
+# Scryfall 的速率上限按端點算（https://scryfall.com/docs/api/rate-limits）。
+# 只管 api.scryfall.com；卡圖和 bulk 檔案所在的 *.scryfall.io 不限速。
+_GAPS = {  # 同一個端點兩次請求之間至少隔幾秒
+    "/cards/search": 0.5,  # 每秒 2 次
+    "/cards/named": 0.5,
+    "/cards/random": 0.5,
+    "/cards/collection": 0.5,
+    "/cards/manifest": 6.0,  # 每分鐘 10 次
+}
+OTHER_GAP = 0.1  # 其他端點：每秒 10 次
+PAUSE_429 = 30.0  # 收到 429 之後，Scryfall 會限制存取 30 秒
+MAX_WAIT = 60.0  # 要等比這更久就不等了，直接當成 429 失敗，不卡住呼叫的人
+IMAGE_KEYS = ("normal", "art_crop")  # 卡片快取裡存的卡圖網址（viewer 用得到的版本）
+
 _CARD_FIELDS = (
     "name",
     "layout",
@@ -35,16 +49,122 @@ def norm(name: str) -> str:
     return " ".join(name.lower().split())
 
 
+def _read(req: urllib.request.Request, timeout: float) -> bytes:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _retry_after(headers) -> float:
+    """429 回應的 Retry-After（秒）；沒給或是日期格式，就照 Scryfall 文件等 30 秒。"""
+    try:
+        return max(1.0, float((headers or {}).get("Retry-After") or PAUSE_429))
+    except (TypeError, ValueError):
+        return PAUSE_429
+
+
+class Gate:
+    """向 api.scryfall.com 送請求前排隊；整個程式共用一個（GATE），卡片資料、繁中搜尋、卡圖都經過這裡。
+
+    - 同一個端點：上一次請求結束後，至少隔 _GAPS 的秒數才送下一次。不同端點各算各的。
+    - 收到 429：所有端點暫停 Retry-After 秒（沒給就 30 秒），之後再試一次；還是 429 就丟出錯誤。
+      Scryfall 規定不能無視 429，繼續打可能被封鎖。
+    - 要等超過 MAX_WAIT 秒的話，不送出請求，直接丟 429 錯誤。
+    其他網域（cards.scryfall.io 等）不限速，直接送。
+    """
+
+    def __init__(self, clock=time.monotonic, sleep=time.sleep):
+        self.clock, self.sleep = clock, sleep
+        self._lock = threading.Lock()
+        self._slots: dict[str, threading.Lock] = {}
+        self._last: dict[str, float] = {}
+        self._paused_until = 0.0
+
+    def fetch(self, req: urllib.request.Request, timeout: float = 30) -> bytes:
+        parts = urllib.parse.urlsplit(req.full_url)
+        if parts.hostname != "api.scryfall.com":
+            return _read(req, timeout)
+        key = parts.path if parts.path in _GAPS else "*"
+        gap = _GAPS.get(key, OTHER_GAP)
+        with self._lock:
+            slot = self._slots.setdefault(key, threading.Lock())
+        with slot:  # 同一個端點一次只送一個請求
+            for attempt in (1, 2):
+                last = self._last.get(key)
+                ready = max(self._paused_until, last + gap if last is not None else 0.0)
+                wait = ready - self.clock()
+                if wait > MAX_WAIT:
+                    raise urllib.error.HTTPError(req.full_url, 429, f"Scryfall 限制存取中，還要 {wait:.0f} 秒", {}, None)
+                if wait > 0:
+                    self.sleep(wait)
+                try:
+                    return _read(req, timeout)
+                except urllib.error.HTTPError as e:
+                    if e.code != 429:
+                        raise
+                    pause = _retry_after(e.headers)
+                    with self._lock:  # 每次 429 都重新算：Scryfall 會再限制一段時間
+                        self._paused_until = max(self._paused_until, self.clock() + pause)
+                    print(f"Scryfall 回 429（請求太頻繁）：所有請求暫停 {pause:.0f} 秒", flush=True)
+                    if attempt == 2:
+                        raise
+                finally:
+                    self._last[key] = self.clock()
+        raise AssertionError("unreachable")
+
+
+GATE = Gate()
+
+
+def fetch(req: urllib.request.Request, timeout: float = 30) -> bytes:
+    """經過 GATE 送出請求，回傳內容（測試會把 GATE 換成不真的睡的）。"""
+    return GATE.fetch(req, timeout)
+
+
+DFC_LAYOUTS = {"transform", "modal_dfc", "reversible_card", "double_faced_token"}  # 兩面各有一張卡圖
+
+
+def is_dfc(card: dict) -> bool:
+    """雙面牌：正反面各有一張卡圖（分割牌、冒險牌雖然也有 card_faces，但只有一張圖）。"""
+    return card.get("layout") in DFC_LAYOUTS and len(card.get("card_faces") or []) >= 2
+
+
+def _image_uris(obj: dict) -> dict:
+    uris = obj.get("image_uris") or {}
+    return {k: uris[k] for k in IMAGE_KEYS if k in uris}
+
+
+def has_image_urls(card: dict) -> bool:
+    """快取裡有沒有存卡圖網址（以前的版本沒存）。"""
+    return bool(card.get("image_uris")) or any(f.get("image_uris") for f in card.get("card_faces") or [])
+
+
+def image_url(card: dict, version: str, face: str = "front") -> str | None:
+    """卡片快取裡的卡圖網址（cards.scryfall.io，不限速）。舊的快取沒存網址，回傳 None。
+
+    雙面牌的卡圖在各面裡；單面牌（包括分割牌、冒險牌這種一張圖的）在整張牌上。"""
+    faces = card.get("card_faces") or []
+    if face == "back":
+        src = faces[1] if len(faces) > 1 else {}
+    else:
+        src = card if card.get("image_uris") else (faces[0] if faces else {})
+    return (src.get("image_uris") or {}).get(version)
+
+
 class CardNotFound(Exception):
     pass
 
 
 def _slim(card: dict) -> dict:
     out = {k: card[k] for k in _CARD_FIELDS if k in card}
+    if uris := _image_uris(card):
+        out["image_uris"] = uris
     if "card_faces" in card:
-        out["card_faces"] = [
-            {k: f[k] for k in _FACE_FIELDS if k in f} for f in card["card_faces"]
-        ]
+        out["card_faces"] = []
+        for f in card["card_faces"]:
+            face = {k: f[k] for k in _FACE_FIELDS if k in f}
+            if uris := _image_uris(f):
+                face["image_uris"] = uris
+            out["card_faces"].append(face)
     return out
 
 
@@ -84,6 +204,29 @@ class CardDB:
                 if len(self.cards) != before:  # 中途出錯或被中斷，已經下載的也先存起來
                     self.save()
 
+    def refresh_images(self, names: Iterable[str]) -> int:
+        """以前的快取沒存卡圖網址：這些牌重新向 Scryfall 拿一次資料（每次 75 張），補上網址。回傳補了幾張。"""
+        with self._lock:
+            stale: dict[str, list[str]] = {}  # 正式牌名 → 要一起更新的其他名字（牌表上寫的名字）
+            ask: dict[str, str] = {}  # 正式牌名 → 向 Scryfall 查的名字
+            for n in dict.fromkeys(names):
+                card = self.cards.get(norm(n))
+                if card and not has_image_urls(card):
+                    stale.setdefault(card["name"], []).append(n)
+                    # /cards/collection 認不得「A // B」這種全名，雙面牌、分割牌、冒險牌要用第一面的名字查
+                    ask[card["name"]] = (card.get("card_faces") or [card])[0].get("name") or card["name"]
+            todo, done = list(ask.values()), 0
+            try:
+                for i in range(0, len(todo), 75):
+                    data = self._request(f"{API}/cards/collection", {"identifiers": [{"name": n} for n in todo[i:i + 75]]})
+                    for card in data.get("data", []):
+                        self._store(card, *stale.get(card["name"], []))
+                        done += 1
+            finally:
+                if done:  # 中途出錯，已經補好的也先存起來
+                    self.save()
+            return done
+
     def _download(self, missing: list[str]) -> None:
         if not missing:
             return
@@ -96,7 +239,6 @@ class CardDB:
             )
             for card in data.get("data", []):
                 self._store(card)
-            time.sleep(0.1)
         not_found = []
         for n in [n for n in missing if norm(n) not in self.cards]:
             try:
@@ -106,7 +248,6 @@ class CardDB:
                 if e.code != 404:
                     raise
                 not_found.append(n)
-            time.sleep(0.1)
         if not_found:
             raise CardNotFound("Scryfall 找不到這些牌：" + "、".join(not_found))
 
@@ -133,5 +274,4 @@ class CardDB:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers)
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        return json.loads(fetch(req).decode("utf-8"))  # 經過 GATE 排隊，不會超過 Scryfall 的速率上限

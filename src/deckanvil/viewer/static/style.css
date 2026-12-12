@@ -717,6 +717,13 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .opt-group { display: flex; flex-direction: column; }
 .tr-status { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
 .gl-text { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.5; resize: vertical; color: var(--text); margin: 6px 0; }
+.prefetch-bar { display: block; width: 100%; max-width: 760px; margin-top: 8px; }
+.prefetch-bar[hidden] { display: none; }
+/* 聲明 */
+.notice { max-width: 760px; line-height: 1.7; }
+.notice ul { padding-left: 1.3em; margin: 4px 0; }
+.notice li { margin: 4px 0; }
+.notice blockquote { margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--border); background: var(--surface); font-size: 13px; }
 
 /* 詳細資料的語言列：官方繁中／機器翻譯標籤、機翻按鈕 */
 .d-en { margin-top: -2px; }

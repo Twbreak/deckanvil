@@ -80,6 +80,7 @@ function showSettings(sub) {
     Translate.availability().then(() => renderTrStatus());
   }
   if (sub === "cache") loadCaches();
+  if (sub === "display") pollPrefetch();
   if (sub === "battle") {
     renderBulkSettings();
     renderLlmSlots();
@@ -378,6 +379,75 @@ async function loadCaches() {
   }
 }
 $("#cache-refresh").addEventListener("click", loadCaches);
+
+// ------------------------------------------------------------------ 下載牌組卡圖（設定 → 顯示）
+
+let prefetchTimer = null;
+
+function prefetchText(j) {
+  if (j.status === "running") {
+    if (j.stage === "cards") return "準備卡牌資料…";
+    if (j.stage === "printed") return "查官方繁中印刷…";
+    return `下載卡圖 ${j.done}／${j.total} 張…`;
+  }
+  if (j.status === "idle") return "";
+  const parts = [
+    j.status === "error" ? `下載失敗：${j.error}` :
+    j.status === "cancelled" ? `已停止，處理了 ${j.done}／${j.total} 張` : `完成：${j.total} 張卡圖`,
+  ];
+  if (j.done) parts.push(`新下載 ${j.downloaded} 張、原本就有 ${j.existing} 張`);
+  if (j.missing) parts.push(`Scryfall 沒有卡圖的 ${j.missing} 張`);
+  if (j.failed) parts.push(`${j.failed} 張暫時下載不到，再按一次會重試`);
+  if (j.unknown.length) {
+    const more = j.unknown.length > 5 ? ` 等 ${j.unknown.length} 張` : "";
+    parts.push(`Scryfall 找不到的牌：${j.unknown.slice(0, 5).join("、")}${more}`);
+  }
+  return parts.join("；");
+}
+
+function renderPrefetch(job) {
+  const running = job.status === "running";
+  $("#prefetch-start").disabled = running;
+  $("#prefetch-cancel").hidden = !running;
+  $("#prefetch-cancel").disabled = false;
+  const bar = $("#prefetch-bar");
+  bar.hidden = !running || job.stage !== "images" || !job.total;
+  bar.value = job.total ? job.done / job.total : 0;
+  $("#prefetch-msg").textContent = prefetchText(job);
+}
+
+async function pollPrefetch() {
+  clearTimeout(prefetchTimer);
+  try {
+    const job = await api("/api/card-images/prefetch");
+    renderPrefetch(job);
+    if (job.status === "running") prefetchTimer = setTimeout(pollPrefetch, 800);
+  } catch (e) {
+    $("#prefetch-msg").textContent = "讀不到下載進度：" + e.message;
+  }
+}
+
+$("#prefetch-start").addEventListener("click", async () => {
+  $("#prefetch-start").disabled = true;
+  try {
+    renderPrefetch(await api(`/api/card-images/prefetch?lang=${cardLang()}`, { method: "POST" }));
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(pollPrefetch, 400);
+  } catch (e) {
+    $("#prefetch-start").disabled = false;
+    $("#prefetch-msg").textContent = "沒辦法開始下載：" + e.message;
+  }
+});
+
+$("#prefetch-cancel").addEventListener("click", async () => {
+  $("#prefetch-cancel").disabled = true;
+  $("#prefetch-msg").textContent = "停止中…";
+  try {
+    await api("/api/card-images/prefetch/cancel", { method: "POST" });
+  } finally {
+    pollPrefetch();
+  }
+});
 loadGlossary();
 Translate.availability().then(() => {
   renderTrStatus();

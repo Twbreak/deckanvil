@@ -1,4 +1,4 @@
-"""設定頁：子分頁、顯示、卡片語言、詞彙表、LLM 駕駛、依電腦配置設定、快取。
+"""設定頁：子分頁、顯示、下載牌組卡圖、卡片語言、詞彙表、LLM 駕駛、依電腦配置設定、快取、聲明。
 
 LLM 駕駛的模型清單是 conftest 給的固定假資料（不連 Ollama、不查 Claude 憑證）。
 測試不會按「試問一題」（那會真的呼叫模型），那是清單上的手動項目。
@@ -6,10 +6,15 @@ LLM 駕駛的模型清單是 conftest 給的固定假資料（不連 Ollama、�
 
 from __future__ import annotations
 
+import io
 import json
 import re
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 
-from conftest import Site, open_tab
+from conftest import CARDS, PNG, Site, open_tab
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -26,7 +31,7 @@ def open_sub(page: Page, sub: str) -> None:
 def test_subtabs_remember_the_last_one(page: Page):
     open_tab(page, "settings")
     expect(page.locator("#sub-display")).to_have_class(re.compile(r"\bactive\b"))
-    for sub in ("language", "pilot", "battle", "cache", "display"):
+    for sub in ("language", "pilot", "battle", "cache", "notice", "display"):
         page.click(f'#tab-settings .subtabs button[data-sub="{sub}"]')
         expect(page.locator(f"#sub-{sub}")).to_have_class(re.compile(r"\bactive\b"))
         expect(page.locator(f'#tab-settings .subtabs button[data-sub="{sub}"]')).to_have_attribute("aria-selected", "true")
@@ -320,3 +325,106 @@ def test_cache_sizes_and_clear(page: Page, site: Site):
     expect(zht).to_contain_text("查過 2 張")
     saved = json.loads((site.root / "data" / "cache" / "cards-zht.json").read_text(encoding="utf-8"))
     assert sorted(saved) == ["lightning strike", "mountain"]
+
+
+def fake_scryfall(monkeypatch, no_images=("Opt",), hold: threading.Event | None = None) -> list[str]:
+    """不連網的 Scryfall：/cards/collection 回卡牌資料加上卡圖網址（no_images 裡的牌不回，只能問 /cards/named），
+    cards.scryfall.io 的卡圖回小圖，/cards/named 回 404（沒有卡圖）。hold：每張卡圖都等它 set 才回。
+    回傳要過的網址。"""
+    asked: list[str] = []
+
+    def with_images(card: dict) -> dict:
+        slug = card["name"].replace(" ", "-")
+        if card.get("layout") == "transform":
+            return {**card, "card_faces": [{**f, "image_uris": {v: f"https://cards.scryfall.io/{v}/{i}/{slug}.jpg"
+                                                                 for v in ("normal", "art_crop")}}
+                                           for i, f in enumerate(card["card_faces"])]}
+        return {**card, "image_uris": {v: f"https://cards.scryfall.io/{v}/{slug}.jpg" for v in ("normal", "art_crop", "png")}}
+
+    def urlopen(req, timeout=0):
+        url = req.full_url
+        asked.append(url)
+        parts = urllib.parse.urlsplit(url)
+        if parts.path == "/cards/collection":
+            names = [i["name"] for i in json.loads(req.data)["identifiers"]]
+            found = [with_images(CARDS[n.lower()]) for n in names if n.lower() in CARDS and n not in no_images]
+            return io.BytesIO(json.dumps({"data": found}).encode())
+        if parts.hostname == "cards.scryfall.io":
+            if hold is not None:
+                hold.wait(10)
+            return io.BytesIO(PNG)
+        raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return asked
+
+
+@feature("settings.prefetch_images")
+def test_prefetch_deck_images(page: Page, site: Site, monkeypatch):
+    (site.root / "decks" / "typo.txt").write_text("Deck\n4 Lightnig Strike\n56 Mountain\n", encoding="utf-8")
+    asked = fake_scryfall(monkeypatch)
+    open_sub(page, "display")
+    page.click("#prefetch-start")
+    # 8 張牌（Kumano 是雙面牌，兩面），每面完整卡圖和牌桌插畫：(7 + 2) × 2 = 18 張
+    expect(page.locator("#prefetch-msg")).to_contain_text("完成：18 張卡圖")
+    msg = page.locator("#prefetch-msg")
+    expect(msg).to_contain_text("新下載 16 張、原本就有 0 張")
+    expect(msg).to_contain_text("Scryfall 沒有卡圖的 2 張")  # Opt：舊快取沒網址、批次也補不到，/cards/named 回 404
+    expect(msg).to_contain_text("Scryfall 找不到的牌：Lightnig Strike")
+    expect(page.locator("#prefetch-start")).to_be_enabled()
+    expect(page.locator("#prefetch-cancel")).to_be_hidden()
+    # 補卡圖網址：舊快取的牌一次批次查，雙面牌用第一面的名字查
+    batch = [u for u in asked if u.endswith("/cards/collection")]
+    assert len(batch) == 1
+    images = site.root / "data" / "cache" / "images"
+    assert len(list(images.rglob("*.jpg"))) == 16 and len(list(images.rglob("*.missing"))) == 2
+    saved = json.loads((site.root / "data" / "cache" / "cards.json").read_text(encoding="utf-8"))
+    assert saved["mountain"]["image_uris"]["normal"] == "https://cards.scryfall.io/normal/Mountain.jpg"
+    assert "png" not in saved["mountain"]["image_uris"]  # 只存用得到的版本
+
+    # 再按一次：已經有的不重抓
+    asked.clear()
+    page.click("#prefetch-start")
+    expect(msg).to_contain_text("新下載 0 張、原本就有 16 張")
+    assert not [u for u in asked if "cards.scryfall.io" in u]
+    # 跟看牌時用的是同一張圖：網頁要卡圖直接拿已經下載好的
+    assert page.request.get(site.url + "api/card-image?name=Etching%20of%20Kumano&face=back").body() == PNG
+    assert not [u for u in asked if "cards.scryfall.io" in u]
+
+
+@feature("settings.prefetch_images")
+def test_prefetch_can_be_stopped(page: Page, site: Site, monkeypatch):
+    hold = threading.Event()
+    fake_scryfall(monkeypatch, hold=hold)
+    open_sub(page, "display")
+    page.click("#prefetch-start")
+    expect(page.locator("#prefetch-msg")).to_contain_text("下載卡圖 0／18 張")
+    expect(page.locator("#prefetch-bar")).to_be_visible()
+    expect(page.locator("#prefetch-start")).to_be_disabled()
+    page.click("#prefetch-cancel")
+    hold.set()
+    expect(page.locator("#prefetch-msg")).to_contain_text("已停止，處理了 1／18 張")
+    expect(page.locator("#prefetch-bar")).to_be_hidden()
+    expect(page.locator("#prefetch-start")).to_be_enabled()
+    # 換到別的子分頁再回來：顯示上一次的結果
+    page.click('#tab-settings .subtabs button[data-sub="cache"]')
+    page.click('#tab-settings .subtabs button[data-sub="display"]')
+    expect(page.locator("#prefetch-msg")).to_contain_text("已停止")
+
+
+@feature("settings.notice")
+def test_notice_page(page: Page):
+    open_sub(page, "notice")
+    pane = page.locator("#sub-notice")
+    expect(page.locator("#fcp-notice")).to_have_text(
+        "DeckAnvil is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. "
+        "Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.")
+    for text in ("跟 Scryfall 沒有關係", "不經手、不轉發", "每秒最多 2 次", "HTTP 429", "不裁掉版權和畫家資訊", "沒有在同一個畫面列出畫家",
+                 "GPL-3.0", "資料會送到哪裡", "GitHub", "Anthropic", "AI 訓練", "不是法律意見"):
+        expect(pane).to_contain_text(text)
+    links = pane.locator("a")
+    for href in ("https://company.wizards.com/en/legal/fancontentpolicy", "https://scryfall.com/docs/api",
+                 "https://scryfall.com/docs/api/rate-limits", "https://github.com/Card-Forge/forge"):
+        expect(pane.locator(f'a[href="{href}"]')).to_have_count(1)
+    for i in range(links.count()):  # 外部連結在新分頁開，不會離開 DeckAnvil
+        expect(links.nth(i)).to_have_attribute("target", "_blank")

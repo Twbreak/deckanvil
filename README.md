@@ -300,7 +300,10 @@ uv run deckanvil forge-record decks\example-mono-red.txt --vs decks\example-azor
 - 在「設定 → 顯示」勾選「顯示 Scryfall 卡圖」後，滑鼠停在牌上會跳出完整卡圖，卡牌詳細資料裡也會顯示。完整卡面保留畫家與版權列，屬於 Wizards of the Coast 粉絲內容政策允許的非商業個人用途。
 - 再勾「牌桌顯示卡圖」，牌桌上的牌會變成依顏色上色的外框，上方一條牌名、中間是插畫（Scryfall 的 art crop），力量/防禦力在右下角。
 - 雙面牌在滑鼠停留和詳細資料裡會兩面並排，朝上的那面加藍框，詳細資料也會列出兩面的規則敘述。
-- 卡圖由 viewer 從 Scryfall 下載，存在本機 `data/cache/images/`（不進 repo），同一張圖只下載一次，下載時依 Scryfall 的規範每次間隔 0.1 秒。第一次打開一局時圖會陸續出現。
+- 卡圖由 viewer 從 Scryfall 下載，存在本機 `data/cache/images/`（不進 repo），同一張圖只下載一次。第一次打開一局時圖會陸續出現；想先全部抓好，在「設定 → 顯示」按「下載牌組卡圖」，會把 `decks/` 裡所有牌的卡圖下載到本機，顯示進度，可以中途停止。
+- 卡圖網址存在卡片快取裡，直接從不限速的 cards.scryfall.io 下載。比較舊的快取沒存網址，那些牌會改問 Scryfall 的 `/cards/named`，那個端點每秒只能 2 次；按一次「下載牌組卡圖」就會批次補上網址。
+- 所有向 api.scryfall.com 的請求（卡牌資料、繁中搜尋、卡圖）都經過同一個排隊器，依 Scryfall 的[速率上限](https://scryfall.com/docs/api/rate-limits)：同一個端點上一個請求結束後隔 0.5 秒才送下一個（搜尋、查卡名、批次查卡每秒 2 次），收到 429 就全部暫停 30 秒（或照 Retry-After）再試一次。
+- 資料來源、要遵守的規定和哪些資料會送出這台電腦，整理在「設定 → 聲明」。
 
 ### 卡片語言與機翻
 

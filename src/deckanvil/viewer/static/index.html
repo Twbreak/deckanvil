@@ -262,7 +262,7 @@
     <div id="tn-detail" class="tn-detail" hidden></div>
   </section>
 
-  <!-- 設定：顯示／卡片語言／LLM 駕駛／對打／快取 -->
+  <!-- 設定：顯示／卡片語言／LLM 駕駛／對打／快取／聲明 -->
   <section id="tab-settings" class="tab">
     <div class="panel settings-page">
       <nav class="subtabs" role="tablist" aria-label="設定分頁">
@@ -271,6 +271,7 @@
         <button role="tab" data-sub="pilot" aria-selected="false">LLM 駕駛</button>
         <button role="tab" data-sub="battle" aria-selected="false">對打</button>
         <button role="tab" data-sub="cache" aria-selected="false">快取</button>
+        <button role="tab" data-sub="notice" aria-selected="false">聲明</button>
       </nav>
 
       <!-- 顯示 -->
@@ -282,6 +283,15 @@
           <span><b>顯示 Scryfall 卡圖</b><span class="hint">滑鼠停在牌上時顯示完整卡圖，詳細資料裡也會顯示。卡圖從 Scryfall 下載後存在本機 data/cache/images/，完整卡圖保留畫家與版權資訊。</span></span></label>
         <label class="opt-row"><input type="checkbox" id="opt-table-art">
           <span><b>牌桌顯示卡圖</b><span class="hint">牌桌上的格子直接顯示卡圖插畫；完整卡圖用滑鼠停留或點一下看。需要先開「顯示 Scryfall 卡圖」。</span></span></label>
+
+        <h3>下載牌組卡圖</h3>
+        <p class="muted small">把 <code>decks/</code> 裡所有牌組用到的牌的卡圖先下載到本機，之後看牌不用等。完整卡圖和牌桌插畫都抓，雙面牌兩面都抓；卡片語言選繁體中文時，有官方繁中版的抓繁中版。已經下載過的不會重抓。卡圖直接從 Scryfall 下載，存在 <code>data/cache/images/</code>，可以在「快取」清除。</p>
+        <div class="row-buttons">
+          <button id="prefetch-start">下載牌組卡圖</button>
+          <button id="prefetch-cancel" hidden>停止</button>
+          <span id="prefetch-msg" class="muted small" role="status"></span>
+        </div>
+        <progress id="prefetch-bar" class="prefetch-bar" max="1" value="0" hidden></progress>
       </div>
 
       <!-- 卡片語言 -->
@@ -443,6 +453,45 @@
           <span id="cache-msg" class="muted small" role="status"></span>
         </div>
         <div id="cache-list" class="cache-list"></div>
+      </div>
+
+      <!-- 聲明：資料來源、要遵守的規定、資料會送到哪裡 -->
+      <div id="sub-notice" class="settings-pane notice" role="tabpanel">
+        <h2>聲明</h2>
+        <p class="muted small">DeckAnvil 用到的資料從哪裡來、要遵守哪些規定，以及哪些資料會送到這台電腦以外的地方。這是整理給使用者參考的說明，不是法律意見。</p>
+
+        <h3>非官方粉絲作品</h3>
+        <p>DeckAnvil 是非官方的粉絲工具，跟 Wizards of the Coast 沒有關係，也沒有經過 Wizards 認可。依照 Wizards 的<a href="https://company.wizards.com/en/legal/fancontentpolicy" target="_blank" rel="noopener">粉絲內容政策</a>（Fan Content Policy），附上這段聲明：</p>
+        <blockquote id="fcp-notice" lang="en">DeckAnvil is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.</blockquote>
+        <p>卡名、規則敘述、卡圖和官方繁中譯名的權利都屬於 Wizards of the Coast。粉絲作品必須免費：不能收費，也不能要求付費、訂閱或註冊信箱才能使用。</p>
+
+        <h3>卡牌資料和卡圖：Scryfall</h3>
+        <ul>
+          <li>英文卡牌資料、官方繁中印刷和卡圖都來自 <a href="https://scryfall.com/docs/api" target="_blank" rel="noopener">Scryfall</a> 免費提供的 API。DeckAnvil 跟 Scryfall 沒有關係，也沒有經過 Scryfall 認可。</li>
+          <li>資料由這台電腦直接向 Scryfall 下載，存在 <code>data/cache/</code>，DeckAnvil 不經手、不轉發。用到哪張牌才下載（或在「顯示」按「下載牌組卡圖」一次抓好），下載過的不再重抓。</li>
+          <li>遵守 Scryfall 的<a href="https://scryfall.com/docs/api/rate-limits" target="_blank" rel="noopener">速率上限</a>：搜尋、查卡名、批次查卡每秒最多 2 次，其他每秒最多 10 次；Scryfall 回「請求太頻繁」（HTTP 429）時會暫停，不會繼續送。卡圖所在的 cards.scryfall.io 不限速。每個請求都帶程式名稱（User-Agent），不帶個人資訊。</li>
+          <li>完整卡圖照原樣顯示：不裁掉版權和畫家資訊、不變形、不調色、不加浮水印。</li>
+          <li>牌桌格子只用插畫部分，同一個畫面的滑鼠停留預覽和詳細資料看得到完整卡圖，包括畫家和版權。結果、對打、店家賽的封面和圓餅圖也用插畫，會依版面裁切，目前沒有在同一個畫面列出畫家。插畫的權利屬於 Wizards of the Coast 和各畫家。</li>
+          <li>不能把 Scryfall 的資料重新打包或轉發、拿來收費，或用來做別的遊戲。</li>
+        </ul>
+
+        <h3>對局引擎：Forge</h3>
+        <p><a href="https://github.com/Card-Forge/forge" target="_blank" rel="noopener">Forge</a> 是另一個開源專案（GPL-3.0 授權），跟 DeckAnvil 是分開的。DeckAnvil 不附帶 Forge；<code>forge-update</code> 會從 Forge 在 GitHub 的官方發行版下載到這台電腦。</p>
+
+        <h3>資料會送到哪裡</h3>
+        <ul>
+          <li><b>Scryfall</b>：要查的卡名（牌組、回放裡的牌）和要下載的卡圖。</li>
+          <li><b>GitHub</b>：<code>forge-update</code> 檢查、下載 Forge 新版時。</li>
+          <li><b>LLM</b>：用 LLM 駕駛代打時，對局狀態和牌表會送到你設定的伺服器；產生 AI 報告時，對局統計、雙方牌表和關鍵局也會送過去。選 Claude 時送到 Anthropic 的 API。只用 Forge AI 對打、不產生 AI 報告時不會送出。</li>
+          <li><b>機器翻譯</b>：用瀏覽器內建的翻譯，在這台電腦上處理。</li>
+          <li>牌組、回放、對局結果和設定都存在這台電腦的專案資料夾裡。</li>
+        </ul>
+
+        <h3>分享和匯出</h3>
+        <ul>
+          <li>匯出或分享的回放、報告如果含卡牌文字或卡圖，一樣要遵守 Wizards 和 Scryfall 的規定：免費分享、註明是非官方，不要重新打包 Scryfall 的資料。</li>
+          <li>拿卡牌資料訓練模型：Scryfall 的 API 說明和 Wizards 的粉絲內容政策都沒有提到 AI 訓練，沒有禁止，也沒有明說允許。個人、非商業的研究使用風險較低；要公開訓練出來的模型或資料集之前，請另外確認。</li>
+        </ul>
       </div>
     </div>
   </section>
