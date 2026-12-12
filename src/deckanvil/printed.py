@@ -15,7 +15,7 @@ import urllib.parse
 from collections.abc import Iterable
 from pathlib import Path
 
-from .scryfall import API, IMAGE_KEYS, CardDB, norm
+from .scryfall import API, IMAGE_KEYS, CardDB, norm, printing_id
 
 BATCH = 15  # 一個搜尋查幾張牌（query 太長 Scryfall 會拒絕）；請求間隔由 scryfall.GATE 控制
 
@@ -45,9 +45,27 @@ def _slim(card: dict) -> dict:
         "type_line": card.get("printed_type_line"),
         "text": card.get("printed_text"),
         "image": _images(card),
+        "artist": card.get("artist"),
         "faces": [{"name": _printed_name(f), "type_line": f.get("printed_type_line"), "text": f.get("printed_text"),
-                   "image": _images(f)} for f in faces],
+                   "image": _images(f), "artist": f.get("artist")} for f in faces],
     }
+
+
+def _entry_id(entry: dict) -> str | None:
+    """這筆資料是哪一個印刷（從卡圖網址看）；沒有卡圖的是 None。"""
+    for part in (entry, *(entry.get("faces") or [])):
+        if pid := printing_id((part.get("image") or {}).get("normal") or (part.get("image") or {}).get("art_crop")):
+            return pid
+    return None
+
+
+def printed_artist(entry: dict, face: str = "front") -> str | None:
+    """這個印刷的畫家：雙面牌看那一面，一張圖的牌看整張牌。"""
+    faces = entry.get("faces") or []
+    if not entry.get("image") and faces:
+        i = 1 if face == "back" and len(faces) > 1 else 0
+        return faces[i].get("artist") or entry.get("artist")
+    return entry.get("artist")
 
 
 class PrintedDB:
@@ -85,6 +103,31 @@ class PrintedDB:
             finally:
                 if self.cards != before:
                     self.save()
+
+    def refresh_artists(self, names: Iterable[str]) -> int:
+        """以前的快取沒存畫家：用卡圖網址裡的 ID 查同一個印刷（每次 75 張），補上畫家。回傳補了幾個印刷。"""
+        with self._lock:
+            todo = list(dict.fromkeys(pid for n in names if (e := self.get(n)) and "artist" not in e and (pid := _entry_id(e))))
+            if not todo:
+                return 0
+            entries: dict[str, list[dict]] = {}  # 雙面牌、分割牌的同一個印刷會用好幾個名字各存一份
+            for e in self.cards.values():
+                if e and (pid := _entry_id(e)):
+                    entries.setdefault(pid, []).append(e)
+            done = 0
+            try:
+                for i in range(0, len(todo), 75):
+                    data = CardDB._request(f"{API}/cards/collection", {"identifiers": [{"id": p} for p in todo[i:i + 75]]})
+                    for card in data.get("data", []):
+                        for e in entries.get(card["id"], []):
+                            e["artist"] = card.get("artist")
+                            for face, src in zip(e.get("faces") or [], card.get("card_faces") or []):
+                                face["artist"] = src.get("artist")
+                        done += 1
+            finally:
+                if done:
+                    self.save()
+            return done
 
     def _lookup(self, batch: list[str]) -> None:
         quoted = [n for n in batch if '"' not in n]

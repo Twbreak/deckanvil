@@ -40,13 +40,15 @@ expect.set_options(timeout=TIMEOUT_MS)  # expect() 等畫面變化的上限，�
 
 def _card(name, type_line, cost="", cmc=0, text="", colors=(), produced=None, **extra):
     data = {"name": name, "type_line": type_line, "mana_cost": cost, "cmc": cmc, "oracle_text": text,
-            "colors": list(colors), "color_identity": list(colors), "layout": "normal", **extra}
+            "colors": list(colors), "color_identity": list(colors), "layout": "normal",
+            "artist": f"{name} Painter", **extra}  # 要有 artist：沒有的話開卡圖時會向 Scryfall 補（連網）
     if produced:
         data["produced_mana"] = list(produced)
     return data
 
 
 KUMANO = {"name": "Kumano Faces Kakkazan // Etching of Kumano", "layout": "transform", "cmc": 1, "colors": ["R"],
+          "artist": "Kumano Painter",
           "type_line": "Enchantment — Saga // Enchantment Creature — Human Shaman",
           "card_faces": [{"name": "Kumano Faces Kakkazan", "mana_cost": "{R}", "type_line": "Enchantment — Saga",
                           "oracle_text": "I — 1 damage"},
@@ -201,6 +203,7 @@ class Site:
     root: Path
     trashed: list[str] = field(default_factory=list)
     app: object = None  # viewer 的 FastAPI app（app.state.llm_slots 是 LLM 名額表）
+    db: CardDB | None = None  # 卡片資料（假的快取），測試可以改裡面的牌
 
 
 def _free_port() -> int:
@@ -221,7 +224,7 @@ def site(tmp_path: Path, monkeypatch) -> Site:
             raise CardNotFound("、".join(missing))
 
     monkeypatch.setattr(db, "ensure", ensure)
-    out = Site("", root)
+    out = Site("", root, db=db)
 
     def fake_trash(path: Path) -> None:  # 不真的丟進資源回收筒
         out.trashed.append(path.name)

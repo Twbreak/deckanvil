@@ -2,7 +2,7 @@
 
 步驟：
 1. 讀所有牌組的卡名（主牌、備牌、指揮官），缺卡牌資料的先向 Scryfall 下載。
-2. 以前的卡片快取沒存卡圖網址：用 /cards/collection 一次補 75 張（scryfall.CardDB.refresh_images）。
+2. 以前的卡片快取沒存卡圖網址、畫家：用 /cards/collection 一次補 75 張（scryfall.CardDB.refresh_images）。
 3. 卡片語言是繁中時，先查好官方繁中印刷（PrintedDB 一次查 15 張）。
 4. 每張牌下載完整卡圖和牌桌插畫，雙面牌兩面都抓。卡圖在 cards.scryfall.io，不限速；
    跟網頁要卡圖（/api/card-image）用同一套規則選圖，已經有的不重抓。
@@ -72,6 +72,7 @@ def run(job: PrefetchJob, names: list[str], db: CardDB, pdb: PrintedDB | None,
         if pdb is not None:
             job.stage = "printed"
             pdb.ensure(cards)
+            pdb.refresh_artists(cards)
         tasks = [(name, version, face) for name, card in cards.items()
                  for face in (("front", "back") if is_dfc(card) else ("front",)) for version in VERSIONS]
         job.total, job.stage = len(tasks), "images"

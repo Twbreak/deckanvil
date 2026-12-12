@@ -398,6 +398,7 @@ async function anaLoad(refresh = false) {
   if (Ana.data?.run !== run) {
     body.replaceChildren(el("p", { class: "empty", text: "分析中…（第一次需要幾秒）" }));
     $("#ana-decks").replaceChildren();
+    $("#ana-credit").replaceChildren();
     $("#ana-nav").replaceChildren();
   }
   $("#ana-refresh").disabled = true;
@@ -414,6 +415,7 @@ async function anaLoad(refresh = false) {
     if (seq === anaSeq) {
       Ana.data = null;
       $("#ana-decks").replaceChildren();
+      $("#ana-credit").replaceChildren();
       $("#ana-nav").replaceChildren();
       body.replaceChildren(el("p", { class: "empty", text: "分析失敗：" + e.message }));
     }
@@ -488,6 +490,7 @@ function renderAnalysis() {
   const nav = $("#ana-nav");
   nav.replaceChildren();
   $("#ana-decks").replaceChildren(...perspButtons(data));
+  $("#ana-credit").replaceChildren(artCredit("#ana-decks", { names: true, except: "#run-head" }) || ""); // 上面的封面已經標過的不重複
   // 看坐座位 2 的牌組時，圖表的「我方／對手」顏色對調，跟左欄標頭的座位色一致（提示框在 body 底下，所以設在 body）
   document.body.classList.toggle("persp-seat2", deck.seats?.length === 1 && deck.seats[0] === 2);
 

@@ -920,6 +920,79 @@ function colorsClass(colors) {
   return colors.length > 1 ? "c-multi" : `c-${colors.toLowerCase()}`;
 }
 
+// ---------- 插畫的畫家和版權
+// 封面、圓餅圖只用卡圖的插畫部分，看不到卡圖上印的畫家和版權。Scryfall 的圖片規定要求這時在同一個畫面另外列出來。
+
+const artists = {}; // 「語言|牌名」→ [正面, 背面]；null 是查不到，undefined 是正在問
+const artistQueue = new Set();
+let artistTimer = null;
+let creditTimer = null;
+
+// 封面、圓餅圖的每張插畫都要經過這裡：記下是哪張牌，圖載入後去問畫家（伺服器看實際給的是繁中圖還是英文圖）
+function trackArt(img, info, cardName) {
+  const key = `${cardLang()}|${info.name}`;
+  img.dataset.art = key;
+  img.dataset.artFace = faceOf(info, cardName);
+  img.dataset.artCard = cardName;
+  img.addEventListener("load", () => {
+    if (key in artists) return updateCredits();
+    artists[key] = undefined;
+    artistQueue.add(key);
+    artistTimer ??= setTimeout(loadArtists, 50);
+  });
+  img.addEventListener("error", updateCredits); // 載不到的圖會拿掉，標示也跟著拿掉
+}
+
+async function loadArtists() {
+  artistTimer = null;
+  const keys = [...artistQueue];
+  artistQueue.clear();
+  for (const lang of new Set(keys.map((k) => k.split("|")[0]))) {
+    const names = keys.filter((k) => k.startsWith(`${lang}|`)).map((k) => k.slice(lang.length + 1));
+    for (let i = 0; i < names.length; i += 500) {
+      const part = names.slice(i, i + 500);
+      const data = await api(`/api/card-artists${lang === "en" ? "" : `?lang=${lang}`}`, { method: "POST", body: part }).catch(() => ({}));
+      for (const n of part) artists[`${lang}|${n}`] = data[n] ?? null;
+    }
+  }
+  updateCredits();
+}
+
+// 畫家標示：列出 of 這個範圍裡（往上找最近的，沒有就找整頁的）每張插畫的畫家。
+// names：圖很多時用，每個畫家前面寫是哪張牌；except：同一個畫面別處已經標過的範圍，不重複列
+function artCredit(of, { names = false, except = null } = {}) {
+  if (!opts.images.checked) return null;
+  updateCredits();
+  return el("div", { class: "art-credit", "data-of": of, "data-names": names, "data-except": except });
+}
+
+const artKey = (img) => `${img.dataset.art}|${img.dataset.artFace}`;
+
+function creditText(node) {
+  const { of, names, except } = node.dataset;
+  const scope = node.closest(of) || $(of);
+  const done = new Set(except ? [...document.querySelectorAll(`${except} [data-art]`)].map(artKey) : []);
+  const items = new Set();
+  for (const img of scope?.querySelectorAll("[data-art]") || []) {
+    const found = artists[img.dataset.art];
+    if (found === undefined || done.has(artKey(img))) continue;
+    const artist = found?.[img.dataset.artFace === "back" ? 1 : 0] || "查不到畫家";
+    items.add(names === undefined ? artist : `${shownName(img.dataset.artCard)}（${artist}）`);
+  }
+  return items.size ? `插畫：${[...items].join("、")} © Wizards of the Coast` : "";
+}
+
+// 重畫所有標示；封面一次會畫很多張，集中到這一輪畫完再做一次
+function updateCredits() {
+  creditTimer ??= setTimeout(() => {
+    creditTimer = null;
+    for (const node of document.querySelectorAll(".art-credit")) {
+      const text = creditText(node);
+      if (node.textContent !== text) node.textContent = text;
+    }
+  }, 0);
+}
+
 // 一副牌的封面：代表牌的插畫（沒開卡圖時用顏色底＋牌名和費用）；滑鼠停留顯示完整卡圖（preview: false 就不顯示）
 function coverTile(deck, seat, { preview = true } = {}) {
   const name = deck?.cover;
@@ -931,6 +1004,7 @@ function coverTile(deck, seat, { preview = true } = {}) {
       img.remove();
       tile.classList.remove("has-img");
     });
+    trackArt(img, info, name);
     tile.classList.add("has-img");
     tile.append(img);
   } else if (info) {
@@ -1019,6 +1093,7 @@ function runCard({ run, p, i }) {
         el("span", { class: "muted", text: [timeLabel(run.created), `${p.games} 局`].filter(Boolean).join("・"), title: run.id }),
       ),
       runTags(run),
+      artCredit(".rc"),
     ),
   );
 }
@@ -1204,6 +1279,7 @@ function renderRunHead() {
   head.replaceChildren(...[
     run.label ? el("div", { class: "rh-label", text: run.label }) : null,
     el("div", { class: "rh-cover" }, coverTile(p.decks[0], 0, { preview: false }), coverTile(p.decks[1], 1, { preview: false })),
+    artCredit("#run-head"),
     el("div", { class: "rh-names" }, deckLabel(p, 0), el("span", { class: "rh-vs muted", text: "vs" }), deckLabel(p, 1)),
     wlBar(p),
     el("div", { class: "rh-record", text: recordText(p) }),
@@ -2007,6 +2083,7 @@ function deckCard(d, { active = false, onPick = null, tag = null, preview = true
       el("div", { class: "dk-path muted small", text: d.path.replace(/^decks\//, ""), title: d.path }),
       tag ? el("div", { class: "dk-tag small", text: tag }) : null,
       d.problem ? el("div", { class: "err small", text: `⚠ ${d.problem}，不能用來對打` }) : null,
+      artCredit(".dk"),
     ),
   );
 }
@@ -2602,6 +2679,7 @@ function renderDeckView() {
         el("div", { class: "muted small", text: "代表牌" }),
         el("div", { class: "dv-cover-name" }, el("span", { text: r.cover || "（沒有）" }), coverInfo ? manaCost(coverInfo.mana_cost) : null),
         el("div", { class: "muted small", text: how }),
+        artCredit(".dv-top"),
         r.stale ? el("div", { class: "warn small", text: "之前手動指定的牌已經不在牌表裡，改用自動挑選" }) : null,
         r.manual && r.auto !== r.manual
           ? el("button", { type: "button", class: "small-btn", text: `改回自動（${r.auto || "沒有"}）`, onclick: () => setDeckCover(null) })
@@ -2698,6 +2776,7 @@ function renderBattleDecks() {
         el("div", { class: "muted small", text: `主牌 ${d.main ?? "?"}${d.side ? `・備牌 ${d.side}` : ""}` }),
         el("div", { class: "bt-path muted small", text: d.path, title: d.path }), // 路徑太長只顯示一行，兩邊的框才會一樣高
         d.problem ? el("div", { class: "err small", text: `⚠ ${d.problem}，不能用來對打` }) : null,
+        artCredit(".bt-deck"),
       ),
       el("span", { class: "bt-change", "aria-hidden": "true", text: "更換" }),
     );
@@ -3358,6 +3437,7 @@ function renderTnSetup() {
   $("#tn-pool").replaceChildren(
     ...(rows.length ? rows : [el("tr", {}, el("td", { colspan: 3, class: "tn-empty", text: "牌組池是空的。按「＋ 加入牌組」挑這次店家可能出現的牌組。" }))]),
   );
+  $("#tn-pool-credit").replaceChildren(artCredit("#tn-pool", { names: true }) || "");
   renderTnLineup();
 }
 
@@ -3865,12 +3945,12 @@ function tnShares(d) {
 
 // 扇形的底：代表牌的插畫網址（有開卡圖時）和顏色（跟牌組卡片一樣）
 function tnPieFill(deck) {
-  if (!deck) return { color: "var(--border)", img: null };
+  if (!deck) return { color: "var(--border)", img: null, info: null };
   const info = deck.cover ? cardInfo[deck.cover] : null;
   const cls = info ? colorClass(info, {}) : colorsClass(deck.colors);
   const color = `var(--${{ "c-none": "colorless", "c-token": "colorless" }[cls] || cls.slice(2)})`;
   const img = info && opts.images.checked ? imageUrl(info.name, "art_crop", faceOf(info, deck.cover)) : null;
-  return { color, img };
+  return { color, img, info };
 }
 
 // 標籤寬度有限（max 格，中日韓字一個算兩格）：太長的名字截斷，留兩格給「…」（完整的在滑鼠停留的提示裡）
@@ -3927,6 +4007,7 @@ function tnPie(d, key, title, sub, unit, { shares, per }) {
       defs.append(svg("clipPath", { id: `${id}-${k}` }, svg(shape[0], shape[1])));
       const img = svg("image", { href: fill.img, ...box, preserveAspectRatio: "xMidYMid slice", "clip-path": `url(#${id}-${k})` });
       img.addEventListener("error", () => img.remove()); // 載不到圖就留顏色
+      trackArt(img, fill.info, deck.cover);
       g.append(img);
     }
     slices.append(g);
@@ -4000,6 +4081,7 @@ function tnDeckSection(d) {
     { class: "panel", id: "tn-decks" },
     el("h3", { text: "每副牌組的表現" }),
     tnPies(d),
+    artCredit("#tn-detail", { names: true }), // 圓餅圖、這頁每個表格的小圖一起列
     tnThemeNote(d),
     el("p", { class: "muted small", text: "表格是同一副牌的所有座位合起來算，依平均名次排；對戰勝率不算同一副牌互打。" }),
     tnTable(

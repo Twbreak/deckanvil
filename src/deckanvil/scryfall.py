@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 API = "https://api.scryfall.com"
@@ -42,7 +43,7 @@ _CARD_FIELDS = (
     "produced_mana",
     "oracle_text",
 )
-_FACE_FIELDS = ("name", "type_line", "mana_cost", "oracle_text")
+_FACE_FIELDS = ("name", "type_line", "mana_cost", "oracle_text", "artist")
 
 
 def norm(name: str) -> str:
@@ -138,6 +139,27 @@ def has_image_urls(card: dict) -> bool:
     return bool(card.get("image_uris")) or any(f.get("image_uris") for f in card.get("card_faces") or [])
 
 
+_PRINTING_ID = re.compile(r"/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.")
+
+
+def printing_id(url: str | None) -> str | None:
+    """卡圖網址裡的 Scryfall 卡片 ID：同一張牌的每個版本、每種語言都不一樣，用它查才會是同一張圖的資料。"""
+    m = _PRINTING_ID.search(url or "")
+    return m.group(1) if m else None
+
+
+def has_artist(card: dict) -> bool:
+    """快取裡有沒有存畫家（以前的版本沒存；Scryfall 沒寫畫家的牌會存 None，不用再查）。"""
+    return "artist" in card
+
+
+def image_artist(card: dict, face: str = "front") -> str | None:
+    """這張牌快取裡那個版本的畫家。雙面牌兩面可能是不同人畫的；只有一張圖的牌用整張牌的。"""
+    if is_dfc(card) and (artist := card["card_faces"][1 if face == "back" else 0].get("artist")):
+        return artist
+    return card.get("artist")
+
+
 def image_url(card: dict, version: str, face: str = "front") -> str | None:
     """卡片快取裡的卡圖網址（cards.scryfall.io，不限速）。舊的快取沒存網址，回傳 None。
 
@@ -156,6 +178,7 @@ class CardNotFound(Exception):
 
 def _slim(card: dict) -> dict:
     out = {k: card[k] for k in _CARD_FIELDS if k in card}
+    out["artist"] = card.get("artist")  # 一定要有這個欄位：has_artist 靠它分辨「沒查過」和「Scryfall 沒寫」
     if uris := _image_uris(card):
         out["image_uris"] = uris
     if "card_faces" in card:
@@ -205,20 +228,30 @@ class CardDB:
                     self.save()
 
     def refresh_images(self, names: Iterable[str]) -> int:
-        """以前的快取沒存卡圖網址：這些牌重新向 Scryfall 拿一次資料（每次 75 張），補上網址。回傳補了幾張。"""
+        """以前的快取沒存卡圖網址、畫家：這些牌重新向 Scryfall 拿一次資料（每次 75 張）補上。回傳補了幾張。"""
+        return self._refresh(names, lambda card: not has_image_urls(card) or not has_artist(card))
+
+    def refresh_artists(self, names: Iterable[str]) -> int:
+        """只補畫家（封面旁的標示要用）：跟 refresh_images 一樣，但只缺卡圖網址的不查。"""
+        return self._refresh(names, lambda card: not has_artist(card))
+
+    def _refresh(self, names: Iterable[str], is_stale: Callable[[dict], bool]) -> int:
         with self._lock:
             stale: dict[str, list[str]] = {}  # 正式牌名 → 要一起更新的其他名字（牌表上寫的名字）
-            ask: dict[str, str] = {}  # 正式牌名 → 向 Scryfall 查的名字
+            ask: dict[str, dict] = {}  # 正式牌名 → 向 Scryfall 查的條件
             for n in dict.fromkeys(names):
                 card = self.cards.get(norm(n))
-                if card and not has_image_urls(card):
+                if card and is_stale(card):
                     stale.setdefault(card["name"], []).append(n)
-                    # /cards/collection 認不得「A // B」這種全名，雙面牌、分割牌、冒險牌要用第一面的名字查
-                    ask[card["name"]] = (card.get("card_faces") or [card])[0].get("name") or card["name"]
+                    if pid := printing_id(image_url(card, "normal") or image_url(card, "art_crop")):
+                        ask[card["name"]] = {"id": pid}  # 同一個版本：畫家才會跟已經下載的卡圖一致
+                    else:
+                        # /cards/collection 認不得「A // B」這種全名，雙面牌、分割牌、冒險牌要用第一面的名字查
+                        ask[card["name"]] = {"name": (card.get("card_faces") or [card])[0].get("name") or card["name"]}
             todo, done = list(ask.values()), 0
             try:
                 for i in range(0, len(todo), 75):
-                    data = self._request(f"{API}/cards/collection", {"identifiers": [{"name": n} for n in todo[i:i + 75]]})
+                    data = self._request(f"{API}/cards/collection", {"identifiers": todo[i:i + 75]})
                     for card in data.get("data", []):
                         self._store(card, *stale.get(card["name"], []))
                         done += 1

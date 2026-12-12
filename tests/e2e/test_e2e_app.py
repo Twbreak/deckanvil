@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 
-from conftest import Site, fake_card_images, open_tab, turn_on_images
+from conftest import MULTI_RUN, PNG, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -81,6 +82,98 @@ def test_hover_preview_needs_images_on(page: Page):
     open_tab(page, "decks")  # 牌組庫的代表牌也能預覽
     page.locator("#deck-groups .dk .dk-cover").first.hover()
     expect(preview).to_be_visible()
+
+
+RED_ART, BLUE_ART = "Soul-Scar Mage Painter", "Opt Painter"  # 兩副牌代表牌的畫家
+WOTC = " © Wizards of the Coast"
+
+
+def record_decks(page: Page, site: Site) -> None:
+    """讓回放結果記得雙方的牌表副本（真的錄的結果都有），卡片才有代表牌。"""
+    meta = site.root / "results" / REPLAY_RUN / "run.json"
+    data = json.loads(meta.read_text(encoding="utf-8"))
+    meta.write_text(json.dumps({**data, "deck_snapshots": ["decks/red.txt", "decks/blue.txt"]}), encoding="utf-8")
+    page.reload()
+    page.wait_for_function("typeof showTab === 'function'")
+
+
+@feature("app.art_credit")
+def test_art_credit_next_to_every_cover(page: Page, site: Site):
+    """只用插畫的封面：同一個畫面要列出畫家和版權。"""
+    record_decks(page, site)
+    fake_card_images(page)
+    card = page.locator(f'#rg-list .rc[data-run="{REPLAY_RUN}"]')
+    expect(card.locator(".rc-art-name").first).to_have_text("Soul-Scar Mage")
+    expect(page.locator(".art-credit")).to_have_count(0)  # 沒開卡圖：沒有插畫，不標
+
+    turn_on_images(page)
+    both = f"插畫：{RED_ART}、{BLUE_ART}{WOTC}"
+    expect(card.locator(".art-credit")).to_have_text(both)
+    card.click()
+    expect(page.locator("#run-head .art-credit")).to_have_text(both)
+    page.click('#run-view [data-view="analysis"]')
+    expect(page.locator("#ana-decks .rc-art img")).to_have_count(2)
+    expect(page.locator("#ana-credit")).to_be_hidden()  # 同樣的兩張圖，上面標過了不重複
+
+    open_tab(page, "battle")
+    for side, artist in (("red", RED_ART), ("blue", BLUE_ART)):
+        deck = page.locator(".bt-deck", has_text=f"{side}.txt")
+        expect(deck.locator(".art-credit")).to_have_text(f"插畫：{artist}{WOTC}")
+    page.click("#bt-mine-deck")
+    expect(page.locator("#dp-list .dk", has_text="red.txt").locator(".art-credit")).to_have_text(f"插畫：{RED_ART}{WOTC}")
+    page.keyboard.press("Escape")
+
+    open_tab(page, "decks")
+    red = page.locator("#deck-groups .dk", has_text="red.txt")
+    expect(red.locator(".art-credit")).to_have_text(f"插畫：{RED_ART}{WOTC}")
+    red.click()
+    expect(page.locator(".dv-top .art-credit")).to_have_text(f"插畫：{RED_ART}{WOTC}")
+
+    open_tab(page, "settings")
+    page.uncheck("#opt-images")
+    open_tab(page, "decks")
+    expect(page.locator(".dv-top")).to_be_visible()
+    expect(page.locator(".dv-top .art-credit")).to_have_count(0)
+
+
+@feature("app.art_credit")
+def test_art_credit_for_a_batch_lists_the_other_decks(page: Page, site: Site):
+    """一批好幾組對戰：標頭只有一組的封面，分析左欄其他牌組的小圖另外列，寫明是哪張牌。"""
+    run = site.root / "results" / MULTI_RUN
+    (run / "decks").mkdir()
+    for f, card in (("a", "Soul-Scar Mage"), ("b", "Opt"), ("c", "Lightning Strike")):
+        (run / "decks" / f"{f}.dck").write_text(f"[metadata]\nName={f}\n[Main]\n30 {card}\n30 Mountain\n", encoding="utf-8")
+    green = run / "logs" / "c__vs__b__000.log"
+    green.write_text(green.read_text(encoding="utf-8").replace("-d a.dck b.dck", "-d c.dck b.dck"), encoding="utf-8")
+    page.reload()
+    page.wait_for_function("typeof showTab === 'function'")
+    fake_card_images(page)
+    turn_on_images(page)
+    page.locator(f'#rg-list .rc[data-run="{MULTI_RUN}"]', has_text="Mono Red").click()
+    expect(page.locator("#run-head .art-credit")).to_have_text(f"插畫：{RED_ART}、{BLUE_ART}{WOTC}")
+    page.click('#run-view [data-view="analysis"]')
+    expect(page.locator("#ana-decks .rc-art img")).to_have_count(3)
+    expect(page.locator("#ana-credit")).to_have_text(f"插畫：Lightning Strike（Lightning Strike Painter）{WOTC}")
+
+
+@feature("app.art_credit")
+def test_art_credit_when_artist_or_image_is_missing(page: Page, site: Site, errors):
+    """查不到畫家照實寫；圖載不到就沒有插畫，不標畫家。"""
+    site.db.cards["soul-scar mage"] = {**site.db.cards["soul-scar mage"], "artist": None}
+    errors.allow("card-image")
+    record_decks(page, site)
+
+    def handle(route):
+        if "name=Opt" in route.request.url:
+            route.fulfill(status=404, body="")
+        else:
+            route.fulfill(status=200, content_type="image/png", body=PNG)
+
+    page.route("**/api/card-image**", handle)
+    turn_on_images(page)
+    card = page.locator(f'#rg-list .rc[data-run="{REPLAY_RUN}"]')
+    expect(card.locator(".rc-art img")).to_have_count(1)
+    expect(card.locator(".art-credit")).to_have_text(f"插畫：查不到畫家{WOTC}")
 
 
 @feature("app.unsaved_guard")
