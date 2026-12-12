@@ -208,6 +208,21 @@ def test_keep_prompts_stores_what_the_server_received(proj, monkeypatch):
     assert len(sent) == 12 and Counter(stored) == Counter(sent)
 
 
+@feature("pilot.hide_opponent")
+def test_hide_opponent_in_job_files(proj):
+    """任務檔的 policies 可以開；走 forge 後端（不花錢）加 keep_prompts 就能先檢查模型會看到什麼。"""
+    root, env = proj
+    path = write_job(root, games=1, swap_seats=False,
+                     pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:a", "policy:b"]}],
+                     policies={"a": {"backend": "forge", "keep_prompts": True, "hide_opponent": True},
+                               "b": {"backend": "pass", "hide_opponent": True}})
+    profiles = load_job(path, root).groups[0].profiles
+    assert profiles[0]["hide_opponent"] is True and "hide_opponent" not in profiles[1]  # pass 不組 prompt
+    assert go(root, env, path)["status"] == "done"
+    seat0 = [d for d in records.iter_decisions(root / "results" / "rollout-job" / "matches" / "m01") if d["seat"] == 0]
+    assert seat0 and all("Azorius" not in d["prompt"] and d["prompt"] == records.rebuild_prompt(d) for d in seat0)
+
+
 @feature("pilot.prompt_version")
 def test_resume_refuses_another_prompt_version(proj, monkeypatch):
     """打到一半時 prompt.py 升了版：不能接著跑（一批會混了兩種 prompt）。打完的可以再跑，版本維持當時的。"""

@@ -172,6 +172,7 @@ def test_settings_diff_lists_only_what_matters():
     assert diff(dict(OPENAI, temperature=0, stops="full", prompt_version="deckanvil-prompt/2")) == {
         "stops": ("minimal", "full"), "prompt_version": ("deckanvil-prompt/1", "deckanvil-prompt/2"),
         "temperature": (None, 0)}
+    assert diff(dict(OPENAI, hide_opponent=True)) == {"hide_opponent": (None, True)}
     # 後端不同：各自才有的欄位（伺服器位址、取樣參數）不列
     assert diff(dict(OPENAI, backend="claude", model="c", base_url="http://x/v1")) == {
         "backend": ("openai", "claude"), "model": ("m", "c")}
@@ -195,6 +196,7 @@ def test_cli_compare_shows_settings_and_parallel(tmp_path, capsys):
     text = run(a, side("b", OPENAI, [1]))
     assert f"A：p：m（{a}）" in text and "temperature：A 0.7；B 沒設定（用伺服器的預設）" in text
     assert "平行數不同（A 平行 4 局、B 平行 1 局）" in text
+    assert "隱藏對手資訊：A 沒開；B 有開" in run(a, side("h", dict(OPENAI, temperature=0.7, hide_opponent=True), [4]))
     same = run(a, side("c", dict(OPENAI, temperature=0.7), [4]))
     assert "駕駛設定不同" not in same and "平行數" not in same
     assert "有一邊沒有記錄平行數" in run(a, side("d", OPENAI))  # 舊的 eval.json

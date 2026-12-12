@@ -30,6 +30,7 @@ def test_profiles_default_and_roundtrip(tmp_path):
     ({"backend": "ollama", "name": "x", "model": "m", "ollama_host": "ftp://a"}, "http"),
     ({"backend": "ollama", "name": "x", "model": "m", "stops": "sometimes"}, "停點"),
     ({"backend": "ollama", "name": "x", "model": "m", "keep_prompts": "yes"}, "keep_prompts"),
+    ({"backend": "claude", "name": "x", "model": "m", "hide_opponent": 1}, "hide_opponent 要是 true 或 false"),
 ])
 def test_normalize_rejects(bad, msg):
     with pytest.raises(settings.SettingsError, match=msg):
@@ -64,14 +65,15 @@ def test_sampling_is_left_out_unless_set():
     assert "seed" not in settings.normalize({**base, "backend": "ollama", "seed": None})
 
 
-def test_keep_prompts_is_left_out_unless_on(tmp_path):
+@pytest.mark.parametrize("switch", settings.SWITCHES)
+def test_switches_are_left_out_unless_on(tmp_path, switch):
     """沒開就不出現在設定裡：批次指令續跑時逐字比對駕駛設定，多一個欄位會讓以前的結果不能接著跑。"""
     base = {"id": "a", "backend": "ollama", "name": "x", "model": "m"}
-    assert "keep_prompts" not in settings.normalize(base)
-    assert settings.normalize({**base, "keep_prompts": False}) == settings.normalize(base)
+    assert switch not in settings.normalize(base)
+    assert settings.normalize({**base, switch: False}) == settings.normalize(base)
     # 開著的設定從網頁存檔再讀回來還在
-    saved = settings.save_profiles(tmp_path, [{**base, "keep_prompts": True}])
-    assert saved[0]["keep_prompts"] is True and settings.load_profiles(tmp_path) == saved
+    saved = settings.save_profiles(tmp_path, [{**base, switch: True}])
+    assert saved[0][switch] is True and settings.load_profiles(tmp_path) == saved
 
 
 def test_stop_levels():
@@ -126,7 +128,7 @@ def test_duplicate_names_rejected(tmp_path):
 
 def test_describe_choice_target_names():
     d = Decision({"action": "a1", "targets": [["p1"]]})
-    assert describe_choice(SAMPLE_REQUEST, d) == "Lightning Strike → 對手 Ai(2)-Azorius Control"
+    assert describe_choice(SAMPLE_REQUEST, d) == "Lightning Strike → 對手（Ai(2)-Azorius Control，生命 3）"
     assert describe_choice(SAMPLE_REQUEST, Decision({"action": "pass"})) == "讓過（進入下一個步驟）"
     assert describe_choice(SAMPLE_REQUEST, Decision({"delegate": True})) == "交給 Forge AI"
 

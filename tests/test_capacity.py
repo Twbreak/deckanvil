@@ -214,6 +214,8 @@ def test_read_server_kinds(vllm):
     assert capacity.read_server(claude).kind == "claude"
     system, user = capacity.sample_messages(profile(s.url))
     assert capacity.count_prompt_tokens(profile(s.url)) == (len(system) + len(user)) // 2
+    assert "Azorius" in system + user  # 有開 hide_opponent 的設定，範例題也照樣隱藏，量到的才是實際會送的大小
+    assert "Azorius" not in "".join(capacity.sample_messages({**profile(s.url), "hide_opponent": True}))
 
 
 # ---------------------------------------------------------------- 實際對局的大小

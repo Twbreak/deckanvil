@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .prompt import (ANSWER_FIELDS, ANSWER_SCHEMA, VERSION, answer_problem, deck_block, render_request,
+from .prompt import (ANSWER_FIELDS, ANSWER_SCHEMA, VERSION, answer_problem, deck_block, opponent_name, render_request,
                      system_prompt)
 
 # 每百萬 token 的價格（美元）：輸入、輸出、快取讀取。快取寫入（5 分鐘）是輸入的 1.25 倍。
@@ -67,9 +67,23 @@ class Backend:
     # 沒有壓縮，網頁和評測又會整份讀進來，大量對局時會太大
     keep_prompts = False
     prompts_in_decisions = True
+    # 讓模型看不到對手的牌組名稱、身分、玩家名稱（駕駛設定的 hide_opponent）。只影響送給模型的文字，訓練檔存的仍是原文
+    hide_opponent = False
+    known: set[str] = set()  # 自己牌組裡的牌
+    notes: str | None = ""
+    hidden_name: str | None = None  # 這一局要藏起來的對手名稱
 
     def start_game(self, hello: dict) -> None:
         pass
+
+    def _open_game(self, hello: dict) -> None:
+        """會組 prompt 的後端開局時共用：清掉筆記、記下自己的牌和要藏的名稱。"""
+        self.notes = ""
+        self.known = {c["name"] for c in hello.get("deck", [])}
+        self.hidden_name = opponent_name(hello) if self.hide_opponent else None
+
+    def _render(self, req: dict) -> str:
+        return render_request(req, self.notes or "", self.known, self.hidden_name)
 
     def decide(self, req: dict) -> Decision:
         raise NotImplementedError
@@ -78,14 +92,14 @@ class Backend:
         """決策前的記憶：組這次 prompt 用到、而且會隨對局改變的東西（目前只有筆記）。
 
         訓練檔每個決策存一份，之後只靠紀錄就能重組當時的 prompt（見 records.rebuild_prompt）。"""
-        return {"notes": getattr(self, "notes", "") or ""}
+        return {"notes": self.notes or ""}
 
     def config(self) -> dict[str, Any]:
         """這個駕駛的設定，寫進訓練檔的開局資料。額外指示會放進系統提示，重組系統提示要用；
         prompt_version 是組 prompt 的 prompt.py 版本，重組時靠它發現 prompt 改過。"""
         return {"backend": self.name, "model": self.model, "effort": getattr(self, "effort", None),
                 "instructions": getattr(self, "instructions", "") or "", "stops": self.stops,
-                "prompt_version": VERSION}
+                "prompt_version": VERSION, **({"hide_opponent": True} if self.hide_opponent else {})}
 
     def sent_system(self) -> str | None:
         """這一局送給模型的系統提示全文；不呼叫模型的後端是 None。Claude 分兩段送，這裡接成一段，
@@ -109,14 +123,13 @@ class ForgeBackend(Backend):
 
     def __init__(self, keep_prompts: bool = False):
         self.keep_prompts = keep_prompts
-        self.known: set[str] = set()
 
     def start_game(self, hello: dict) -> None:
-        self.known = {c["name"] for c in hello.get("deck", [])}
+        self._open_game(hello)
 
     def decide(self, req: dict) -> Decision:
         # --keep-prompts 時照樣組出 prompt，方便不花錢檢查模型會看到什麼
-        prompt = render_request(req, "", self.known) if self.keep_prompts else None
+        prompt = self._render(req) if self.keep_prompts else None
         return Decision({"delegate": True, "reason": "forge 後端"}, reason="交給 Forge AI", prompt=prompt)
 
 
@@ -169,15 +182,12 @@ class ClaudeBackend(Backend):
         self.fallbacks = fallbacks
         self.keep_prompts = keep_prompts
         self.system: list[dict] = []
-        self.known: set[str] = set()
-        self.notes = ""
 
     def start_game(self, hello: dict) -> None:
-        self.notes = ""
-        self.known = {c["name"] for c in hello.get("deck", [])}
+        self._open_game(hello)
         self.system = [
             {"type": "text", "text": system_prompt(self.instructions)},
-            {"type": "text", "text": deck_block(hello), "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": deck_block(hello, self.hide_opponent), "cache_control": {"type": "ephemeral"}},
         ]
 
     def config(self) -> dict[str, Any]:
@@ -197,7 +207,7 @@ class ClaudeBackend(Backend):
         return self.client.messages.create(**kwargs)
 
     def decide(self, req: dict) -> Decision:
-        text = render_request(req, self.notes, self.known)
+        text = self._render(req)
         t0 = time.perf_counter()
         a = self.anthropic
         try:
@@ -254,8 +264,6 @@ class OllamaBackend(Backend):
         self.timeout = timeout
         self.keep_prompts = keep_prompts
         self.system = ""
-        self.known: set[str] = set()
-        self.notes = ""
         self.think: bool | str | None = None
         tags = self._post_get("/api/tags")
         found = next((m for m in tags.get("models", []) if m.get("name") == model or m.get("model") == model), None)
@@ -303,13 +311,12 @@ class OllamaBackend(Backend):
             unload_ollama(self.host, self.model)
 
     def start_game(self, hello: dict) -> None:
-        self.notes = ""
-        self.known = {c["name"] for c in hello.get("deck", [])}
+        self._open_game(hello)
         # 系統提示放前面且每次一樣，Ollama 會重用這段前綴的 KV 快取
-        self.system = system_prompt(self.instructions) + "\n\n" + deck_block(hello)
+        self.system = system_prompt(self.instructions) + "\n\n" + deck_block(hello, self.hide_opponent)
 
     def decide(self, req: dict) -> Decision:
-        text = render_request(req, self.notes, self.known)
+        text = self._render(req)
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
@@ -387,8 +394,6 @@ class OpenAICompatBackend(Backend):
         # 取樣參數和 chat_template_kwargs（見 settings.SAMPLING）：原樣放進每個請求；沒設定的不送，用伺服器的預設
         self.sampling = dict(sampling or {})
         self.system = ""
-        self.known: set[str] = set()
-        self.notes = ""
         info = oc.list_models(self.base_url)  # 連到 Ollama 時 ok 也是 False，error 說明要改用 Ollama 後端
         if not info["ok"]:
             raise RuntimeError(info["error"])
@@ -407,13 +412,12 @@ class OpenAICompatBackend(Backend):
         return out
 
     def start_game(self, hello: dict) -> None:
-        self.notes = ""
-        self.known = {c["name"] for c in hello.get("deck", [])}
+        self._open_game(hello)
         # 系統提示放前面且每次一樣，伺服器可以重用這段前綴的 KV 快取（llama-server、LM Studio 預設都會）
-        self.system = system_prompt(self.instructions) + "\n\n" + deck_block(hello)
+        self.system = system_prompt(self.instructions) + "\n\n" + deck_block(hello, self.hide_opponent)
 
     def decide(self, req: dict) -> Decision:
-        text = render_request(req, self.notes, self.known)
+        text = self._render(req)
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],

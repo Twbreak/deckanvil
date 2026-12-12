@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from deckanvil import cli, schemas
-from deckanvil.pilot import openai_compat, records
+from deckanvil.pilot import openai_compat, records, settings
 from deckanvil.pilot.backends import ClaudeBackend, ForgeBackend, OpenAICompatBackend
 from deckanvil.pilot.bridge import PilotBridge
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
@@ -147,6 +147,36 @@ def test_prompts_are_stored_only_when_asked(tmp_path: Path, fake_server):
         [game] = records.training_view(out, 0)
         assert game["system"] == (fake_server[-1]["messages"][0]["content"] if keep else None)
         assert game["decisions"][0]["prompt"] == (fake_server[-1]["messages"][1]["content"] if keep else None)
+
+
+@feature("pilot.hide_opponent")
+def test_hidden_opponent_is_what_the_server_gets(tmp_path: Path, fake_server):
+    """打開 hide_opponent：伺服器收到的東西沒有對手資訊；訓練檔存的請求仍是原文，只靠紀錄重組出來的跟送出的一樣。"""
+    backend = settings.make_backend(settings.normalize(
+        {"backend": "openai", "name": "x", "model": "m1", "hide_opponent": True}))
+    out = tmp_path / "run"
+    play(PilotBridge({0: backend}, out, accept_timeout=5), [requests()])
+    opp = SAMPLE_HELLO["players"][1]
+    for body in fake_server:
+        sent = json.dumps(body, ensure_ascii=False)
+        assert opp["name"] not in sent and opp["deck"] not in sent and "內建 AI" not in sent
+        assert "對手是 p1，牌組未知。" in sent
+    ds = list(records.iter_decisions(out))
+    assert [records.rebuild_prompt(d) for d in ds] == [b["messages"][1]["content"] for b in fake_server]
+    assert records.rebuild_system(ds[0]["start"]) == fake_server[0]["messages"][0]["content"]
+    assert ds[0]["start"]["pilot"]["hide_opponent"] is True
+    assert ds[0]["obs"] == dict(SAMPLE_REQUEST, id=1, seat=0) and ds[0]["start"]["hello"]["players"][1] == opp
+
+
+@feature("pilot.hide_opponent")
+def test_claude_hides_the_opponent_too():
+    backend = ClaudeBackend.__new__(ClaudeBackend)  # 不建 API client
+    backend.model, backend.effort, backend.instructions, backend.fallbacks = "m", "medium", "", True
+    backend.hide_opponent = True
+    backend.start_game(SAMPLE_HELLO)
+    text = backend.sent_system() + backend._render(SAMPLE_REQUEST)
+    assert "Azorius" not in text and "內建 AI" not in text and "對手（生命 3）" in text
+    assert backend.sent_system() == records.rebuild_system({"hello": SAMPLE_HELLO, "pilot": backend.config()})
 
 
 @feature("pilot.keep_prompts")

@@ -345,7 +345,7 @@ def _who(side: dict) -> str:
 
 
 _SETTING_NAMES = {"backend": "後端", "model": "模型", "effort": "思考強度（effort）", "stops": "停點",
-                  "instructions": "額外指示", "timeout": "逾時秒數", "prompt_version": "prompt 版本",
+                  "instructions": "額外指示", "hide_opponent": "隱藏對手資訊", "timeout": "逾時秒數", "prompt_version": "prompt 版本",
                   "base_url": "伺服器位址", "ollama_host": "Ollama 位址", "num_ctx": "context 長度（num_ctx）",
                   "server_models": "伺服器的模型資訊", "server_model.root": "伺服器載入的模型（root）",
                   "server_model.max_model_len": "伺服器的 context 長度（max_model_len）",
@@ -357,6 +357,8 @@ def _setting(field: str, v: object) -> str:
 
     from .pilot.settings import SAMPLING
 
+    if field == "hide_opponent":
+        return "有開" if v else "沒開"
     if v is None:
         return "沒設定（用伺服器的預設）" if field in SAMPLING else "沒有記錄"
     if v == "":

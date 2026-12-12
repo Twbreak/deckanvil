@@ -163,10 +163,12 @@ def read_server(profile: dict, timeout: float = 3) -> ServerInfo:
 
 def sample_messages(profile: dict) -> tuple[str, str]:
     """範例盤面的 (系統提示, 盤面)，跟駕駛實際送的一樣格式。"""
-    from .prompt import deck_block, render_request, system_prompt
+    from .prompt import deck_block, opponent_name, render_request, system_prompt
 
-    system = system_prompt(profile.get("instructions") or "") + "\n\n" + deck_block(SAMPLE_HELLO)
-    user = render_request(copy.deepcopy(SAMPLE_REQUEST), "", {c["name"] for c in SAMPLE_HELLO["deck"]})
+    hide = bool(profile.get("hide_opponent"))
+    system = system_prompt(profile.get("instructions") or "") + "\n\n" + deck_block(SAMPLE_HELLO, hide)
+    user = render_request(copy.deepcopy(SAMPLE_REQUEST), "", {c["name"] for c in SAMPLE_HELLO["deck"]},
+                          opponent_name(SAMPLE_HELLO) if hide else None)
     return system, user
 
 

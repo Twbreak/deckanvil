@@ -140,7 +140,7 @@ def test_ollama_truncated_output_delegates(monkeypatch):
     be.system = ""
     monkeypatch.setattr(be, "_post", lambda path, body: {
         "message": {"content": '{"reason": "先'}, "done_reason": "length", "prompt_eval_count": 4000})
-    monkeypatch.setattr("deckanvil.pilot.backends.render_request", lambda req, notes, known: "prompt")
+    monkeypatch.setattr("deckanvil.pilot.backends.render_request", lambda *a: "prompt")
     d = be.decide({"kind": "attack"})
     assert d.answer.get("delegate") is True and "num_ctx" in d.error
 
