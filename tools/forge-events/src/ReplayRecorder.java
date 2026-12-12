@@ -150,7 +150,7 @@ public class ReplayRecorder {
                 System.exit(AgentSeats.EXIT_DISCONNECTED);
             }
             // 每局重設亂數：第 g 局只跟種子和局號有關，跟前面打了幾局、在哪個行程打都無關
-            if (seed != null) forge.util.MyRandom.setRandom(new java.util.Random(gameSeed(seed, g)));
+            if (seed != null) forge.util.MyRandom.setRandom(new GameRandom(gameSeed(seed, g)));
             List<RegisteredPlayer> players = new ArrayList<>();
             if (agents != null) agents.newGame();
             for (int i = 0; i < loaded.size(); i++) {
@@ -316,7 +316,7 @@ public class ReplayRecorder {
                 error = "LLM 連線中斷";
                 break;
             }
-            forge.util.MyRandom.setRandom(new java.util.Random(gameSeed(seed, g)));
+            forge.util.MyRandom.setRandom(new GameRandom(gameSeed(seed, g)));
             List<Map<String, Integer>> before = new ArrayList<>();
             for (RegisteredPlayer rp : players) before.add(mainCounts(rp.getDeck()));
             if (agents != null) {
@@ -526,6 +526,34 @@ public class ReplayRecorder {
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
         z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
         return z ^ (z >>> 31);
+    }
+
+    /**
+     * 對局用的亂數。抽出來的數跟 java.util.Random 完全一樣，只多做一件事：呼叫堆疊超過 MAX_DEPTH 層時丟 StackOverflowError。
+     *
+     * 兩張 Flashback 都在墳場、其中一張可以打時，Forge 2.0.16 的 AI 會無窮遞迴：A 能不能重放 B，要先問 B 能不能重放 A
+     *（ComputerUtil.targetPlayableSpellCard → PumpAi → canPlaySa → targetPlayableSpellCard…）。每一層都抽亂數，
+     * 直到堆疊爆掉才放棄這次決策。真的爆掉的深度每次差幾十層，抽掉的亂數也就不一樣多，之後整局都跟著不同。
+     * 固定在同一層停下來，同一個種子才會每次都打得一樣。
+     * Forge 本來就會接住這個錯誤，所以 AI 的反應不變。
+     *
+     * 實測（7 副牌、322 局）：沒碰到遞迴時最深 74 層；真的爆掉在 3400 層左右，JVM 還沒編譯、只用直譯時約 1700 層。
+     */
+    static class GameRandom extends java.util.Random {
+        static final int MAX_DEPTH = 500;
+        private static final StackWalker WALKER = StackWalker.getInstance();
+
+        GameRandom(long seed) {
+            super(seed);
+        }
+
+        @Override
+        protected int next(int bits) {
+            if (WALKER.walk(s -> s.limit(MAX_DEPTH + 1L).count()) > MAX_DEPTH) {
+                throw new StackOverflowError("AI 遞迴超過 " + MAX_DEPTH + " 層");
+            }
+            return super.next(bits);
+        }
     }
 
     static class Recorder implements Observer {

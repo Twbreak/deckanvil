@@ -326,8 +326,8 @@ class ForgePool:
 
     def command(self) -> list[str]:
         cp = os.pathsep.join([str(self.env.jar.resolve()), str(self.classes.resolve())])
-        return [self.env.java, f"-Xmx{self.env.xmx}", *_ENCODING_ARGS, *self.env.jvm_args(), "-cp", cp,
-                recorder.MAIN_CLASS, "--serve"]
+        return [self.env.java, f"-Xmx{self.env.xmx}", *_ENCODING_ARGS, *self.env.jvm_args(),
+                *recorder.REPEATABLE_JVM_ARGS, "-cp", cp, recorder.MAIN_CLASS, "--serve"]
 
     def submit(self, job: MatchJob, priority: tuple) -> None:
         self.matches.put(job, priority)

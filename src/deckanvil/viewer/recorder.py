@@ -34,6 +34,10 @@ JAVA_SOURCE = Path(__file__).resolve().parents[3] / "tools" / "forge-events" / "
 PILOT_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot" / "src"
 DEFAULT_CACHE = Path("data/cache")
 MAIN_CLASS = "ReplayRecorder"
+# Forge AI 決定攻擊時，用「處理器數量」條執行緒同時檢查必須攻擊的生物，誰先檢查完誰先加進攻擊者名單，
+# 所以同一個種子的攻擊順序每次可能不同。讓 JVM 以為只有一個處理器，就會照固定順序檢查。
+# 錄製器（含 --serve）一局本來就只用到一條執行緒，要平行是多開幾個行程，所以不會變慢。
+REPEATABLE_JVM_ARGS = ["-XX:ActiveProcessorCount=1"]
 EXIT_DISCONNECTED = 3  # 跟 AgentSeats.EXIT_DISCONNECTED 一樣：LLM bridge 斷線，提早結束
 # 每個 Forge 行程至少分到幾局：光是載入卡牌資料就要 10 秒左右，局數太少時多開不划算
 MIN_GAMES_PER_PROCESS = 10
@@ -178,7 +182,8 @@ def recorder_command(env: ForgeEnv, classes: Path, deck_files: tuple[str, str], 
     """only：只跑這幾局（Java 的 --only），取代 games／first／step。"""
     deck_dir = env.deck_dir("Constructed").resolve()
     cp = [str(env.jar.resolve()), str(classes.resolve())]
-    cmd = [env.java, f"-Xmx{env.xmx}", *_ENCODING_ARGS, *env.jvm_args(), "-cp", os.pathsep.join(cp), MAIN_CLASS,
+    cmd = [env.java, f"-Xmx{env.xmx}", *_ENCODING_ARGS, *env.jvm_args(), *REPEATABLE_JVM_ARGS,
+           "-cp", os.pathsep.join(cp), MAIN_CLASS,
            "--out", str(out_dir.resolve()), "--games", str(len(only) if only is not None else games),
            "--timeout", str(timeout)]
     if only is not None:

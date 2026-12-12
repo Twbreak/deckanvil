@@ -38,7 +38,7 @@ def _replay(run_dir: Path, game: int) -> dict:
         return json.load(f)
 
 
-def _record(tmp_path: Path, name: str, **kw):
+def _record(tmp_path: Path, name: str, decks: tuple[Path, Path] | None = None, **kw):
     from deckanvil.forgecheck import SMOKE_DECKS
     from deckanvil.scryfall import CardDB
     from deckanvil.viewer.recorder import record_games
@@ -47,9 +47,9 @@ def _record(tmp_path: Path, name: str, **kw):
     user_dir = Path(os.environ.get("DECKANVIL_FORGE_USER_DIR") or forge_dir.parent / "forge-user")
     cache = Path(os.environ.get("DECKANVIL_CACHE_DIR", "data/cache"))
     root = Path(__file__).resolve().parents[1]
-    mine, opp = (root / p for p in SMOKE_DECKS)
+    mine, opp = decks or (root / p for p in SMOKE_DECKS)
     return record_games(ForgeEnv(forge_dir, user_dir), mine, opp, db=CardDB(cache / "cards.json"),
-                        out_dir=tmp_path / name, seed=20261211, timeout=300, cache_dir=cache, **kw)
+                        out_dir=tmp_path / name, timeout=300, cache_dir=cache, **{"seed": 20261211, **kw})
 
 
 def test_same_seed_same_game_alone_or_in_batch(tmp_path: Path):
@@ -63,6 +63,62 @@ def test_same_seed_same_game_alone_or_in_batch(tmp_path: Path):
     assert events(batch) == events(alone) and len(batch["steps"]) > 50
     assert [s["state"] for s in batch["steps"]] == [s["state"] for s in alone["steps"]]
     assert {k: batch["result"][k] for k in ("winner", "turns")} == {k: alone["result"][k] for k in ("winner", "turns")}
+
+
+# 兩張 Flashback 都在墳場、其中一張可以打時，Forge 2.0.16 的 AI 會無窮遞迴
+FLASHBACK = """Deck
+4 Flashback
+4 Abrade
+4 Sear
+4 Howlsquad Heavy
+4 Burnout Bashtronaut
+4 Stock Up
+4 Steam Vents
+4 Stormcarved Coast
+4 Riverpyre Verge
+24 Mountain
+"""
+# Howlsquad Heavy 讓好幾隻鬼怪同時必須攻擊，AI 用好幾條執行緒決定攻擊順序
+GOBLINS = """Deck
+1 Bitter Triumph
+4 Boggart Cursecrafter
+4 Boggart Mischief
+4 Bolg's Company
+4 Burnout Bashtronaut
+3 Champion of the Weird
+2 Dark Fortress
+4 Eclipsed Realms
+1 Grub, Storied Matriarch
+4 Grub's Command
+4 Howlsquad Heavy
+6 Mountain
+4 Mudbutton Cursetosser
+2 Requiting Hex
+4 Secluded Courtyard
+7 Swamp
+2 The Great Goblin
+"""
+
+
+@pytest.mark.parametrize("text, mirror, game, seed, trigger", [
+    (FLASHBACK, True, 4, 20261211, "StackOverflowError: AI 遞迴超過"),
+    (GOBLINS, False, 2, 20261212, None),
+], ids=["recursion", "attackers"])
+def test_same_seed_same_game_despite_forge_ai_bugs(tmp_path: Path, text, mirror, game, seed, trigger):
+    """A3：這兩局在 2026-12-12 修正之前，每次重打都可能不一樣（見 docs/training-interface.md A3）。"""
+    deck = tmp_path / "deck.txt"
+    deck.write_text(text, encoding="utf-8")
+    opponent = deck if mirror else Path(__file__).resolve().parents[1] / "decks" / "example-azorius-control.txt"
+    runs = []
+    for n in range(3):
+        run = _record(tmp_path, f"run{n}", decks=(deck, opponent), games=1, only=[game], seed=seed)
+        # 只有結束時的「Match Duration 0m : 01s」是實際耗時，每次都不同
+        runs.append([(s["kind"], re.sub(r"Match Duration .*", "", s["text"]), s["state"])
+                     for s in _replay(run.out_dir, game)["steps"]])
+    if trigger:
+        log = (tmp_path / "run0" / "recorder.log").read_text(encoding="utf-8")
+        assert trigger in log, "這一局沒有碰到 AI 的無窮遞迴，測不到東西（Forge 修好了？）"
+    assert len(runs[0]) > 50 and runs[0] == runs[1] == runs[2]
 
 
 def test_same_seed_same_opening_with_llm_seat(tmp_path: Path):
