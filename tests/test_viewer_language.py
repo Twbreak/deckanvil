@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from deckanvil.printed import PrintedDB
+from deckanvil.scryfall import CardDB
 
 from test_viewer_server import client, project  # noqa: F401 — pytest fixtures
 
@@ -83,6 +84,43 @@ def test_card_image_without_printing_is_cached_long(client: TestClient, zht, fak
     assert r.headers["cache-control"] == "max-age=604800"
     r = client.get("/api/card-image", params={"name": "Lightning Strike", "lang": "zht"})
     assert r.headers["cache-control"] == "max-age=604800"
+
+
+def test_card_artists_follow_the_image_that_is_shown(client: TestClient, zht, fake_images, monkeypatch):
+    """畫家標示：繁中圖標繁中印刷的畫家，給的是英文圖就標英文版的；連不上 Scryfall 時查不到的是 null。"""
+    monkeypatch.setitem(ZHT_STRIKE, "artist", "Zht Painter")
+
+    def offline(url, body=None):
+        raise OSError("offline")
+
+    def online(url, body=None):
+        return {"data": [{"name": i["name"], "type_line": "Instant", "artist": f"{i['name']} Painter"} for i in body["identifiers"]]}
+
+    def ask(lang="en"):
+        return client.post("/api/card-artists", params={"lang": lang}, json=["Lightning Strike", "Mountain", "No Such Card"]).json()
+
+    monkeypatch.setattr(CardDB, "_request", staticmethod(offline))
+    assert ask() == {"Lightning Strike": None, "Mountain": None, "No Such Card": None}
+    monkeypatch.setattr(CardDB, "_request", staticmethod(online))
+    assert ask() == {"Lightning Strike": ["Lightning Strike Painter"], "Mountain": ["Mountain Painter"], "No Such Card": None}
+    zh = {"Lightning Strike": ["Zht Painter"], "Mountain": ["Mountain Painter"], "No Such Card": None}
+    assert ask("zht") == zh
+
+    # 繁中圖暫時抓不到，/api/card-image 給的是英文圖：標英文版的畫家
+    art = {"name": "Lightning Strike", "version": "art_crop", "lang": "zht"}
+    urlopen = urllib.request.urlopen
+
+    def zht_down(req, timeout=0):
+        if "cards.example" in req.full_url:
+            raise OSError("down")
+        return urlopen(req, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", zht_down)
+    assert client.get("/api/card-image", params=art).headers["cache-control"] == "max-age=300"
+    assert ask("zht")["Lightning Strike"] == ["Lightning Strike Painter"]
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)  # 恢復後給繁中圖
+    assert client.get("/api/card-image", params=art).headers["cache-control"] == "max-age=604800"
+    assert ask("zht") == zh
 
 
 def test_glossary_save_and_reset(client: TestClient, project: Path):

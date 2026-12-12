@@ -30,9 +30,9 @@ from .. import goldfish
 from ..cards import forge_name, load_sim_deck
 from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index, index_cache_path
-from ..scryfall import API, HEADERS, CardDB, CardNotFound, image_url, is_dfc, norm
+from ..scryfall import API, HEADERS, CardDB, CardNotFound, image_artist, image_url, is_dfc, norm
 from ..scryfall import fetch as scryfall_fetch
-from ..printed import PrintedDB
+from ..printed import PrintedDB, printed_artist
 from ..export import export_markdown
 from ..fileio import write_atomic
 from .. import report as ai_report
@@ -298,11 +298,11 @@ def card_info(db: CardDB, name: str) -> dict | None:
 
 
 def printed_text(data: dict | None) -> dict | None:
-    """PrintedDB 的資料去掉卡圖網址（網頁用 /api/card-image?lang= 拿卡圖）。"""
+    """PrintedDB 的資料去掉卡圖網址和畫家（網頁用 /api/card-image?lang=、/api/card-artists 拿）。"""
     if not data:
         return None
-    out = {k: v for k, v in data.items() if k not in ("image", "faces")}
-    out["faces"] = [{k: v for k, v in f.items() if k != "image"} for f in data.get("faces") or []]
+    out = {k: v for k, v in data.items() if k not in ("image", "artist", "faces")}
+    out["faces"] = [{k: v for k, v in f.items() if k not in ("image", "artist")} for f in data.get("faces") or []]
     return out
 
 
@@ -591,6 +591,36 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
         # 繁中圖暫時抓不到而改給英文圖時只快取 5 分鐘，網路恢復後就會換成繁中圖
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": f"max-age={604800 if final else 300}"})
+
+    @app.post("/api/card-artists")
+    def card_artists(names: list[str], lang: str = "en") -> dict:
+        """插畫的畫家 {牌名: [正面, 背面]}，跟 /api/card-image 給的是同一個版本；單面牌只有一個。查不到的是 null。
+        網頁等卡圖載入後才會問：以前的快取沒存畫家，第一次會向 Scryfall 批次補上。"""
+        cards = {n: db.get(n) for n in names[:500] if n in db}
+        official = [c["name"] for c in cards.values()]
+        try:
+            db.refresh_artists(cards)
+            if lang in printed:
+                printed[lang].ensure(official)
+                printed[lang].refresh_artists(official)
+        except (OSError, ValueError):
+            pass  # 連不上 Scryfall：已經知道的照樣回，其他的下次再補
+
+        def artist(card: dict, face: str) -> str | None:
+            name = card["name"]
+            if lang in printed and printed[lang].known(name):  # 沒查到的不要在這裡一張一張重查
+                src, _ = printed_source(name, "art_crop", face, lang)
+                # 繁中圖抓不到時 /api/card-image 給的是英文圖，畫家也要跟著用英文版的
+                if src and not images.missing(src[0]) and (src[0].exists() or not images.path(name, "art_crop", face).exists()):
+                    return printed_artist(printed[lang].get(name), face)
+            return image_artist(card, face)
+
+        out: dict[str, list | None] = {n: None for n in names[:500]}
+        for n in cards:
+            card = db.get(n)  # 可能剛補過，重新拿
+            found = [artist(card, face) for face in (("front", "back") if is_dfc(card) else ("front",))]
+            out[n] = found if any(found) else None
+        return out
 
     # ---------------------------------------------------------------- 預先下載牌組卡圖（設定 → 顯示）
 

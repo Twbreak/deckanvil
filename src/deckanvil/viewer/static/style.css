@@ -308,6 +308,11 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .card.has-art .c-counters, .card.has-art .c-flags { position: absolute; top: 20px; background: rgba(0,0,0,0.72); color: #fff; border-radius: 3px; padding: 0 3px; }
 .card.has-art .c-counters { left: 5px; color: #bfe0ff; }
 .card.has-art .c-flags { right: 5px; color: #ffcf9e; }
+/* 封面、圓餅圖的插畫：在圖外面列出畫家和版權。封面的先留一行高度，畫家晚一點查到時卡片不會跳動 */
+.art-credit { font-size: 11px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.rc .art-credit, .dk .art-credit, .bt-deck .art-credit, .run-head .art-credit, .dv-top .art-credit { min-height: 1.4em; }
+#tn-pool-credit:not(:empty), #tn-detail .art-credit { margin: 6px 0; }
+#ana-credit:empty, #ana-credit:has(> .art-credit:empty) { display: none; }
 /* 卡圖框：固定卡牌比例（63×88），圖還沒到時顯示牌名和「載入中…」 */
 .card-frame { position: relative; aspect-ratio: 488 / 680; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
 .card-frame .frame-msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px; text-align: center; color: var(--muted); font-size: 13px; }
@@ -873,8 +878,6 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .tn-pie figcaption { display: flex; gap: 8px; align-items: baseline; margin-bottom: 2px; }
 .tn-pie svg { display: block; width: 100%; max-width: 520px; height: auto; margin: 0 auto; }
 .tn-pie-edges path { fill: none; stroke: var(--surface); stroke-width: 2; stroke-linejoin: round; }
-.tn-pie-slice { transition: filter 0.15s ease; }
-.tn-pie-slice:hover { filter: brightness(1.15); }
 .tn-pie-leader { fill: none; stroke: var(--muted); stroke-width: 1; }
 .tn-pie-name { font-size: 13px; font-weight: 600; fill: var(--text); }
 .tn-pie-value { font-size: 12px; fill: var(--muted); }

@@ -419,7 +419,7 @@ def test_notice_page(page: Page):
     expect(page.locator("#fcp-notice")).to_have_text(
         "DeckAnvil is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. "
         "Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.")
-    for text in ("跟 Scryfall 沒有關係", "不經手、不轉發", "每秒最多 2 次", "HTTP 429", "不裁掉版權和畫家資訊", "沒有在同一個畫面列出畫家",
+    for text in ("跟 Scryfall 沒有關係", "不經手、不轉發", "每秒最多 2 次", "HTTP 429", "不裁掉版權和畫家資訊", "畫家和版權列在同一個畫面", "聯名牌還有其他權利人",
                  "GPL-3.0", "資料會送到哪裡", "GitHub", "Anthropic", "AI 訓練", "不是法律意見"):
         expect(pane).to_contain_text(text)
     links = pane.locator("a")

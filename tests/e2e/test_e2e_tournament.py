@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import TINY, Site, open_tab
+from conftest import TINY, Site, fake_card_images, open_tab, turn_on_images
 from fake_tourney import FakePool, install
 from featuremark import feature
 from playwright.sync_api import Page, expect
@@ -519,6 +519,33 @@ def test_deck_share_pies(page: Page, forge, site: Site):
     expect(pie(page, "field").locator(".tn-pie-labels")).to_contain_text("56%・5 人")
     assert pie(page, "field").locator(".tn-pie-slice title").first.text_content() == "Test Blue：5 人（56%）"
     expect(pie(page, "field").locator(".tn-pie-slice path").first).to_have_attribute("fill", re.compile(r"var\(--"))
+
+
+@feature("tournament.share", "app.art_credit")
+def test_pies_use_card_art_and_list_the_artists(page: Page, forge, site: Site):
+    """開了卡圖：圓餅圖用代表牌的插畫填，下方集中列出每張插畫的畫家和版權。"""
+    fake_card_images(page)
+    turn_on_images(page)
+    setup(page, ["red"] * 4 + ["blue"] * 5)
+    red, blue, wotc = "Soul-Scar Mage（Soul-Scar Mage Painter）", "Opt（Opt Painter）", " © Wizards of the Coast"
+    expect(page.locator("#tn-pool-credit")).to_have_text(f"插畫：{red}、{blue}{wotc}")
+    page.fill("#tn-events", "1")
+    page.click("#tn-start")
+    wait_done(page)
+    page.click("#tn-view")
+    expect(pie(page, "field").locator(".tn-pie-slice image")).to_have_count(2)
+    # 滑鼠停在扇形上不能改變卡圖的顏色（Scryfall 的圖片規定），只顯示提示
+    part = pie(page, "field").locator(".tn-pie-slice").first
+    part.hover()
+    assert part.evaluate("n => n.matches(':hover') && getComputedStyle(n).filter") == "none"
+    # 三張圓餅圖和表格用到同一張牌，只列一次
+    expect(page.locator("#tn-decks > .art-credit")).to_have_text(re.compile("^插畫：[^、]+、[^、]+ © Wizards of the Coast$"))
+    for text in (red, blue):
+        expect(page.locator("#tn-decks > .art-credit")).to_contain_text(text)
+    expect(page.locator("#tn-detail .art-credit")).to_have_count(1)
+    page.locator("#tn-detail .back-link").click()
+    pool_row(page, "decks/blue.txt").get_by_role("button", name=re.compile("^移除")).click()
+    expect(page.locator("#tn-pool-credit")).to_have_text(f"插畫：{red}{wotc}")  # 拿掉一副，畫家也跟著少一個
 
 
 @feature("tournament.share")

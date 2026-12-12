@@ -6,7 +6,7 @@ import urllib.request
 
 import pytest
 
-from deckanvil.scryfall import API, CardDB, CardNotFound, Gate, image_url
+from deckanvil.scryfall import API, CardDB, CardNotFound, Gate, image_artist, image_url, printing_id
 
 
 def _card(name):
@@ -162,7 +162,7 @@ def test_refresh_images_fills_in_old_cache_entries(tmp_path, monkeypatch):
     old_dfc = {"name": "Front // Back", "layout": "transform", "card_faces": [{"name": "Front"}, {"name": "Back"}]}
     db = CardDB(path)
     db.cards = {"shock": _card("Shock"), "front // back": old_dfc, "front": old_dfc, "back": old_dfc,
-                "new": {**_card("New"), "image_uris": {"normal": "x"}}}
+                "new": {**_card("New"), "image_uris": {"normal": "x"}, "artist": None}}
     asked = []
 
     def request(url, body=None):
@@ -173,9 +173,41 @@ def test_refresh_images_fills_in_old_cache_entries(tmp_path, monkeypatch):
 
     monkeypatch.setattr(CardDB, "_request", staticmethod(request))
     assert db.refresh_images(["Shock", "Front", "Back", "New", "Not Cached"]) == 2
-    # Scryfall 認不得「A // B」全名，雙面牌用第一面的名字查；已經有網址的、快取裡沒有的不查
+    # Scryfall 認不得「A // B」全名，雙面牌用第一面的名字查；已經有網址和畫家的、快取裡沒有的不查
     assert asked == [["Shock", "Front"]]
     saved = CardDB(path)
     assert image_url(saved.get("Shock"), "art_crop") == "sa"
     assert image_url(saved.get("Back"), "normal", "back") == "bn" and image_url(saved.get("Front // Back"), "normal") == "fn"
     assert db.refresh_images(["Shock", "Front"]) == 0 and len(asked) == 1  # 補過了就不再查
+
+
+def test_refresh_artists_asks_for_the_same_printing(tmp_path, monkeypatch):
+    """舊快取有卡圖網址、沒有畫家：用網址裡的 ID 查，畫家才會跟已經下載的那張圖一致。"""
+    def url(n, face="front"):
+        return f"https://cards.scryfall.io/normal/{face}/0/0/{n:08d}-0000-4000-8000-000000000000.jpg?1783902927"
+
+    assert printing_id(url(7)) == "00000007-0000-4000-8000-000000000000"
+    assert printing_id("https://cards.scryfall.io/normal/Shock.jpg") is None and printing_id(None) is None
+    shock = {**_card("Shock"), "image_uris": {"normal": url(1)}}
+    dfc = {"name": "Front // Back", "layout": "transform", "card_faces": [
+        {"name": "Front", "image_uris": {"normal": url(2)}}, {"name": "Back", "image_uris": {"normal": url(2, "back")}}]}
+    plain = {**_card("No Credit"), "image_uris": {"normal": url(3)}}
+    path = tmp_path / "cards.json"
+    db = CardDB(path)
+    db.cards = {"shock": shock, "front // back": dfc, "front": dfc, "back": dfc, "no credit": plain}
+    asked = []
+
+    def request(u, body=None):
+        asked.append(body["identifiers"])
+        faces = [{**f, "artist": a} for f, a in zip(dfc["card_faces"], ("Ann", "Bob"))]
+        return {"data": [{**shock, "artist": "Cid"}, {**dfc, "artist": "Ann & Bob", "card_faces": faces}, plain]}
+
+    monkeypatch.setattr(CardDB, "_request", staticmethod(request))
+    assert db.refresh_artists(["Shock", "Front", "Back", "No Credit", "Not Cached"]) == 3
+    assert asked == [[{"id": f"{n:08d}-0000-4000-8000-000000000000"} for n in (1, 2, 3)]]
+    saved = CardDB(path)
+    assert image_artist(saved.get("Shock")) == "Cid"
+    assert image_artist(saved.get("Back"), "front") == "Ann" and image_artist(saved.get("Front"), "back") == "Bob"
+    assert image_artist(saved.get("No Credit")) is None
+    # 補過就不再查，Scryfall 沒寫畫家的也一樣
+    assert saved.refresh_artists(["Shock", "Front", "No Credit"]) == 0 and len(asked) == 1

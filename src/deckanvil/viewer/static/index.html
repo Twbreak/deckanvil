@@ -83,6 +83,7 @@
       <div id="ana-side" class="ana-side analysis-only">
         <div class="ana-side-title">從誰的角度看</div>
         <div id="ana-decks" class="ana-decks" role="radiogroup" aria-label="分析的視角"></div>
+        <div id="ana-credit"></div>
         <button id="ana-refresh" class="small-btn" title="忽略快取，重新解析 log（新增 claude-report.md 不需要重新分析）">重新分析</button>
         <nav id="ana-nav" class="ana-nav" aria-label="分析章節"></nav>
         <p class="muted small">和 <code>deckanvil analyze</code> 相同的統計，結果存在該資料夾的 <code>analysis/</code>。</p>
@@ -228,6 +229,7 @@
           <thead><tr><th>牌組</th><th class="num">幾個人用</th><th></th></tr></thead>
           <tbody id="tn-pool"></tbody>
         </table>
+        <div id="tn-pool-credit"></div>
         <button type="button" id="tn-add" aria-haspopup="dialog">＋ 加入牌組</button>
         <div class="bt-options tn-options">
           <label class="field inline">瑞士輪 <input id="tn-rounds" type="number" min="0" max="15"> 輪</label>
@@ -471,7 +473,7 @@
           <li>資料由這台電腦直接向 Scryfall 下載，存在 <code>data/cache/</code>，DeckAnvil 不經手、不轉發。用到哪張牌才下載（或在「顯示」按「下載牌組卡圖」一次抓好），下載過的不再重抓。</li>
           <li>遵守 Scryfall 的<a href="https://scryfall.com/docs/api/rate-limits" target="_blank" rel="noopener">速率上限</a>：搜尋、查卡名、批次查卡每秒最多 2 次，其他每秒最多 10 次；Scryfall 回「請求太頻繁」（HTTP 429）時會暫停，不會繼續送。卡圖所在的 cards.scryfall.io 不限速。每個請求都帶程式名稱（User-Agent），不帶個人資訊。</li>
           <li>完整卡圖照原樣顯示：不裁掉版權和畫家資訊、不變形、不調色、不加浮水印。</li>
-          <li>牌桌格子只用插畫部分，同一個畫面的滑鼠停留預覽和詳細資料看得到完整卡圖，包括畫家和版權。結果、對打、店家賽的封面和圓餅圖也用插畫，會依版面裁切，目前沒有在同一個畫面列出畫家。插畫的權利屬於 Wizards of the Coast 和各畫家。</li>
+          <li>牌桌格子只用插畫部分，同一個畫面的滑鼠停留預覽和詳細資料看得到完整卡圖，包括畫家和版權。牌組、結果、對打、店家賽的封面和圓餅圖也用插畫，會依版面裁切；畫家和版權列在同一個畫面的文字裡（畫家是 Scryfall 的資料，查不到時會寫「查不到畫家」）。聯名牌還有其他權利人（例如 SQUARE ENIX、Viacom），Scryfall 的資料沒有列，文字標示只寫 Wizards of the Coast，完整的印在完整卡圖下方。插畫的權利屬於 Wizards of the Coast、各畫家和聯名作品的權利人。</li>
           <li>不能把 Scryfall 的資料重新打包或轉發、拿來收費，或用來做別的遊戲。</li>
         </ul>
 
