@@ -30,7 +30,8 @@ from .. import goldfish
 from ..cards import forge_name, load_sim_deck
 from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index, index_cache_path
-from ..scryfall import API, CardDB, CardNotFound, norm
+from ..scryfall import API, HEADERS, CardDB, CardNotFound, image_url, is_dfc, norm
+from ..scryfall import fetch as scryfall_fetch
 from ..printed import PrintedDB
 from ..export import export_markdown
 from ..fileio import write_atomic
@@ -39,7 +40,7 @@ from ..pilot import capacity as pilot_capacity
 from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
 from ..pilot.slots import LlmSlots
-from . import caches, recorder, sysinfo, tourneyapi
+from . import caches, prefetch, recorder, sysinfo, tourneyapi
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, cover_key, describe_cover
 from .deckgroups import DeckGroups, GroupProblem
@@ -58,14 +59,16 @@ MAX_OUTPUT_LINES = 500  # 進度 log 保留的行數；Forge 啟動雜訊由前�
 IMAGE_VERSIONS = {"normal", "art_crop"}  # normal：完整卡圖（含畫家與版權行）；art_crop：牌桌縮圖
 CARD_LANGS = ("zht",)  # 卡片語言：英文以外有官方印刷可以查的語言（Scryfall 語言代碼）
 GLOSSARY_DEFAULT = Path(__file__).parent / "static" / "glossary-zht.txt"  # 預設詞彙表（隨程式更新）
-DFC_LAYOUTS = {"transform", "modal_dfc", "reversible_card", "double_faced_token"}  # 兩面各有一張卡圖
 IMPORT_MAX_BYTES = 1 << 30  # 匯入的 zip 最大 1 GiB
 # 匯入只收這幾種 Content-Type：都不是瀏覽器跨站表單能送的，別的網站不能偷偷把東西塞進 results/
 ZIP_TYPES = {"application/zip", "application/x-zip-compressed", "application/octet-stream"}
 
 
 class CardImages:
-    """Scryfall 卡圖的本機快取：同一張圖只下載一次，下載時排隊並間隔 0.1 秒（Scryfall 的請求頻率規範）。"""
+    """Scryfall 卡圖的本機快取：同一張圖只下載一次，一次下載一張。
+
+    卡片快取有卡圖網址的，直接從 cards.scryfall.io 抓（不限速）；舊快取沒存網址的才問 /cards/named，
+    那個端點每秒只能 2 次，經過 scryfall.GATE 排隊。"""
 
     def __init__(self, cache_dir: Path) -> None:
         self.cache_dir = cache_dir
@@ -76,18 +79,21 @@ class CardImages:
         folder = self.cache_dir / version if lang == "en" else self.cache_dir / lang / version
         return folder / (f"{key}.jpg" if face == "front" else f"{key}-{face}.jpg")
 
-    def get(self, name: str, version: str, face: str = "front") -> Path | None:
-        """英文版卡圖（Scryfall 預設的印刷）。"""
+    @staticmethod
+    def named_url(name: str, version: str, face: str = "front") -> str:
+        """舊快取沒存卡圖網址時，用 /cards/named 拿 Scryfall 預設印刷的英文卡圖。"""
         params = {"format": "image", "version": version, "exact": name}
         if face != "front":
             params["face"] = face
-        return self._fetch(self.path(name, version, face), f"{API}/cards/named?" + urllib.parse.urlencode(params))
+        return f"{API}/cards/named?" + urllib.parse.urlencode(params)
 
-    def get_printed(self, name: str, version: str, face: str, lang: str, url: str) -> Path | None:
-        """其他語言印刷的卡圖：網址來自 PrintedDB（Scryfall 卡圖伺服器）。"""
-        return self._fetch(self.path(name, version, face, lang), url)
+    @staticmethod
+    def missing(target: Path) -> bool:
+        """之前下載時 Scryfall 回 404（沒有這張卡圖）：記下來，不再重試。"""
+        return target.with_suffix(".missing").exists()
 
-    def _fetch(self, target: Path, url: str) -> Path | None:
+    def fetch(self, target: Path, url: str) -> Path | None:
+        """卡圖存在 target：已經有就直接用，沒有就從 url 下載；下載不到回傳 None。"""
         missing = target.with_suffix(".missing")
         if target.exists():
             return target
@@ -96,10 +102,9 @@ class CardImages:
         with self.lock:
             if target.exists():
                 return target
-            req = urllib.request.Request(url, headers={"User-Agent": "deckanvil/0.1", "Accept": "image/*"})
+            req = urllib.request.Request(url, headers={"User-Agent": HEADERS["User-Agent"], "Accept": "image/*"})
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    data = resp.read()
+                data = scryfall_fetch(req)  # api.scryfall.com 的請求會排隊；收到 429 會暫停，不會繼續打下一張
             except urllib.error.HTTPError as e:
                 if e.code == 404:
                     missing.parent.mkdir(parents=True, exist_ok=True)
@@ -107,8 +112,6 @@ class CardImages:
                 return None
             except OSError:
                 return None
-            finally:
-                time.sleep(0.1)
             write_atomic(target, data)  # 同一張圖同時被兩個請求下載時，各寫各的暫存檔
             return target
 
@@ -290,7 +293,7 @@ def card_info(db: CardDB, name: str) -> dict | None:
         "cmc": data.get("cmc", 0),
         "faces": [{"name": f.get("name"), "mana_cost": f.get("mana_cost", ""), "type_line": f.get("type_line", ""),
                    "oracle_text": f.get("oracle_text", "")} for f in faces],
-        "dfc": data.get("layout") in DFC_LAYOUTS and len(faces) >= 2,
+        "dfc": is_dfc(data),
     }
 
 
@@ -542,9 +545,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     images = CardImages(root / "data" / "cache" / "images")
 
-    def printed_image(name: str, version: str, face: str, lang: str) -> tuple[Path | None, bool]:
-        """(這個語言的印刷卡圖, 結果是不是確定的)。沒有這個語言的印刷時卡圖是 None（改用英文版）；
-        連不上 Scryfall、下載失敗這種暫時的問題，第二個值是 False，英文圖不能讓瀏覽器快取太久。"""
+    def printed_source(name: str, version: str, face: str, lang: str) -> tuple[tuple[Path, str] | None, bool]:
+        """這個語言的印刷卡圖（存檔位置, 網址）；沒有這個語言的印刷時是 None，改用英文版。
+        第二個值：結果是不是確定的。連不上 Scryfall、還沒查到時是 False，英文圖不能讓瀏覽器快取太久。"""
         pdb = printed[lang]
         if not pdb.known(name):
             pdb.ensure([name])
@@ -559,8 +562,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         url = (src.get("image") or {}).get(version)
         if not url:
             return None, True
-        path = images.get_printed(name, version, face, lang, url)
-        return path, path is not None
+        return (images.path(name, version, face, lang), url), True
+
+    def english_source(name: str, card: dict, version: str, face: str) -> tuple[Path, str]:
+        """英文版卡圖（存檔位置, 網址）：卡片快取有網址就直接從 cards.scryfall.io 抓，沒有才問 /cards/named。"""
+        return images.path(name, version, face), image_url(card, version, face) or images.named_url(name, version, face)
 
     @app.get("/api/card-image")
     def card_image(name: str, version: str = "normal", face: str = "front", lang: str = "en") -> FileResponse:
@@ -573,12 +579,62 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(404, f"找不到卡牌資料：{name}")
         if face == "back" and not info["dfc"]:
             raise HTTPException(404, f"{name} 不是雙面牌")
-        path, final = printed_image(info["name"], version, face, lang) if lang in printed else (None, True)
-        path = path or images.get(info["name"], version, face)  # 沒有這個語言的印刷就用英文版
+        path, final = None, True
+        if lang in printed:
+            src, final = printed_source(info["name"], version, face, lang)
+            if src:
+                path = images.fetch(*src)
+                final = path is not None
+        # 沒有這個語言的印刷就用英文版
+        path = path or images.fetch(*english_source(info["name"], db.get(name), version, face))
         if path is None:
             raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
         # 繁中圖暫時抓不到而改給英文圖時只快取 5 分鐘，網路恢復後就會換成繁中圖
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": f"max-age={604800 if final else 300}"})
+
+    # ---------------------------------------------------------------- 預先下載牌組卡圖（設定 → 顯示）
+
+    def prefetch_image(name: str, version: str, face: str, lang: str) -> str:
+        """預先下載一張卡圖（跟 /api/card-image 會給的是同一張），回傳 existing／downloaded／missing／failed。"""
+        sources = []
+        if lang in printed:
+            src, _ = printed_source(name, version, face, lang)
+            if src:
+                sources.append(src)
+        sources.append(english_source(name, db.get(name), version, face))
+        for target, url in sources:
+            if target.exists():
+                return "existing"
+            if images.fetch(target, url):
+                return "downloaded"
+        return "missing" if images.missing(sources[-1][0]) else "failed"
+
+    prefetch_jobs: list[prefetch.PrefetchJob] = []  # 最近一次；同時只跑一個
+
+    @app.post("/api/card-images/prefetch")
+    def start_prefetch(lang: str = "en") -> dict:
+        """把 decks/ 裡所有牌的卡圖先下載到本機（背景執行，用 GET 查進度）。"""
+        if lang != "en" and lang not in printed:
+            raise HTTPException(400, f"不支援的卡片語言：{lang}")
+        with lock:
+            if prefetch_jobs and prefetch_jobs[-1].status == "running":
+                raise HTTPException(409, "已經在下載了，等它跑完")
+            job = prefetch.PrefetchJob(lang)
+            prefetch_jobs[:] = [job]
+        names = prefetch.deck_card_names(root / f for f in sorted(deck_files()))
+        threading.Thread(target=prefetch.run, args=(job, names, db, printed.get(lang), prefetch_image),
+                         daemon=True).start()
+        return job.to_json()
+
+    @app.get("/api/card-images/prefetch")
+    def prefetch_status() -> dict:
+        return prefetch_jobs[-1].to_json() if prefetch_jobs else {"status": "idle"}
+
+    @app.post("/api/card-images/prefetch/cancel")
+    def cancel_prefetch() -> dict:
+        if prefetch_jobs and prefetch_jobs[-1].status == "running":
+            prefetch_jobs[-1].cancel.set()
+        return prefetch_status()
 
     # ---------------------------------------------------------------- 機翻詞彙表
 

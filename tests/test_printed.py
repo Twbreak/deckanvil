@@ -2,8 +2,6 @@ import json
 import urllib.error
 import urllib.parse
 
-import pytest
-
 from deckanvil.printed import PrintedDB
 from deckanvil.scryfall import CardDB
 
@@ -17,11 +15,6 @@ DELVER = {"name": "Delver of Secrets // Insectile Aberration", "set": "mid", "re
                "printed_text": "在你的維持開始時…", "image_uris": {"normal": "https://img/d1.jpg", "art_crop": "https://img/d1a.jpg"}},
               {"name": "Insectile Aberration", "printed_name": "昆蟲異形", "printed_type_line": "生物 — 人類／昆蟲",
                "printed_text": "飛行", "image_uris": {"normal": "https://img/d2.jpg", "art_crop": "https://img/d2a.jpg"}}]}
-
-
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch):
-    monkeypatch.setattr("deckanvil.printed.time.sleep", lambda s: None)
 
 
 def _query(url: str) -> str:

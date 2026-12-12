@@ -69,8 +69,12 @@ def project(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def client(project: Path, monkeypatch) -> TestClient:
+    return _client(project, monkeypatch, CARDS)
+
+
+def _client(project: Path, monkeypatch, cards: dict) -> TestClient:
     db = CardDB(project / "cards.json")
-    db.cards = dict(CARDS)
+    db.cards = dict(cards)
 
     def ensure(names):  # 測試不連網：快取裡沒有就當作 Scryfall 找不到
         missing = [n for n in names if n not in db]
@@ -264,6 +268,27 @@ def test_double_faced_card_images(client: TestClient, monkeypatch):
     assert len(calls) == 2 and "face=back" in calls[0] and "face=" not in calls[1]  # 正反面分開快取
     assert client.get("/api/card-image", params={"name": "Lightning Strike", "face": "back"}).status_code == 404
     assert client.get("/api/card-image", params={"name": "Etching of Kumano", "face": "side"}).status_code == 400
+
+
+def test_card_image_uses_url_from_card_cache(project: Path, monkeypatch):
+    """卡片快取有卡圖網址就直接從 cards.scryfall.io 抓（不限速），不用每張圖都問 /cards/named（每秒只能 2 次）。"""
+    import io
+    import urllib.request
+
+    strike = {**CARDS["lightning strike"], "image_uris": {"normal": "https://cards.scryfall.io/normal/ls.jpg",
+                                                          "art_crop": "https://cards.scryfall.io/art_crop/ls.jpg"}}
+    kumano = {**KUMANO, "card_faces": [{**KUMANO["card_faces"][0], "image_uris": {"normal": "https://cards.scryfall.io/normal/k1.jpg"}},
+                                       {**KUMANO["card_faces"][1], "image_uris": {"normal": "https://cards.scryfall.io/normal/k2.jpg"}}]}
+    cards = {**CARDS, "lightning strike": strike, "etching of kumano": kumano}
+    client = _client(project, monkeypatch, cards)
+    calls = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=0: calls.append(req.full_url) or io.BytesIO(b"jpg"))
+    for params in ({"name": "Lightning Strike", "version": "art_crop"}, {"name": "Lightning Strike"},
+                   {"name": "Etching of Kumano"}, {"name": "Etching of Kumano", "face": "back"}, {"name": "Mountain"}):
+        assert client.get("/api/card-image", params=params).status_code == 200
+    assert calls[:4] == ["https://cards.scryfall.io/art_crop/ls.jpg", "https://cards.scryfall.io/normal/ls.jpg",
+                         "https://cards.scryfall.io/normal/k1.jpg", "https://cards.scryfall.io/normal/k2.jpg"]
+    assert "/cards/named?" in calls[4] and "exact=Mountain" in calls[4]  # 舊快取沒存網址：照舊問 Scryfall
 
 
 def test_host_check_blocks_dns_rebinding(project: Path):

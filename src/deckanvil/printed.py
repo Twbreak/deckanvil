@@ -10,17 +10,14 @@ from __future__ import annotations
 import json
 import os
 import threading
-import time
 import urllib.error
 import urllib.parse
 from collections.abc import Iterable
 from pathlib import Path
 
-from .scryfall import API, CardDB, norm
+from .scryfall import API, IMAGE_KEYS, CardDB, norm
 
-BATCH = 15  # 一個搜尋查幾張牌（query 太長 Scryfall 會拒絕）
-SEARCH_GAP = 0.5  # 搜尋 API 的請求間隔（秒）
-IMAGE_KEYS = ("normal", "art_crop")
+BATCH = 15  # 一個搜尋查幾張牌（query 太長 Scryfall 會拒絕）；請求間隔由 scryfall.GATE 控制
 
 
 def _images(obj: dict) -> dict | None:
@@ -108,13 +105,9 @@ class PrintedDB:
                         if key:
                             found[norm(key)] = slim
                 url = data.get("next_page") if data.get("has_more") else None
-                if url:
-                    time.sleep(SEARCH_GAP)
         except urllib.error.HTTPError as e:
             if e.code != 404:  # 404＝這一批都沒有這個語言的印刷
                 raise
-        finally:
-            time.sleep(SEARCH_GAP)
         for n in quoted:
             self.cards[norm(n)] = found.get(norm(n))
         for key, slim in found.items():  # 雙面牌的另一面名字也記起來
