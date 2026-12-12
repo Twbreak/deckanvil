@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from deckanvil import cli
+from deckanvil import cli, schemas
 from deckanvil.pilot import openai_compat, records
-from deckanvil.pilot.backends import ForgeBackend, OpenAICompatBackend
+from deckanvil.pilot.backends import ClaudeBackend, ForgeBackend, OpenAICompatBackend
 from deckanvil.pilot.bridge import PilotBridge
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
 from deckanvil.viewer import recorder
@@ -127,6 +127,37 @@ def test_training_file_rebuilds_the_exact_prompts(tmp_path: Path, fake_server):
     # 系統提示也重組得出來，跟真的送出去的一樣
     assert all(body["messages"][0]["content"] == records.rebuild_system(start) for body in fake_server)
     assert [body["messages"][1]["content"] for body in fake_server] == [k["prompt"] for k in kept]
+    # 訓練檔也存了送出的原文（解析失敗那題也有），並記下 prompt 格式版本
+    assert start["pilot"]["prompt_version"] == schemas.PROMPT
+    assert start["system"] == fake_server[0]["messages"][0]["content"]
+    assert [d["prompt"] for d in ds] == [body["messages"][1]["content"] for body in fake_server]
+
+
+@feature("pilot.keep_prompts")
+def test_prompts_are_stored_only_when_asked(tmp_path: Path, fake_server):
+    """沒開就不存（訓練檔大小不變）；駕駛設定的 keep_prompts 只寫訓練檔，decisions.jsonl 維持摘要。"""
+    for keep in (False, True):
+        out = tmp_path / str(keep)
+        backend = OpenAICompatBackend("m1", keep_prompts=keep)
+        backend.prompts_in_decisions = False  # settings.make_backend 對駕駛設定這樣設
+        play(PilotBridge({0: backend}, out, accept_timeout=5), [[SAMPLE_REQUEST]])
+        [d] = records.iter_decisions(out)
+        assert ("prompt" in d) is keep and ("system" in d["start"]) is keep
+        assert '"prompt"' not in (out / "decisions.jsonl").read_text(encoding="utf-8")
+        [game] = records.training_view(out, 0)
+        assert game["system"] == (fake_server[-1]["messages"][0]["content"] if keep else None)
+        assert game["decisions"][0]["prompt"] == (fake_server[-1]["messages"][1]["content"] if keep else None)
+
+
+@feature("pilot.keep_prompts")
+def test_claude_system_blocks_are_stored_as_one_text():
+    """Claude 的系統提示分兩段送（後一段當快取前綴），存的時候接成一段，跟 rebuild_system 一樣。"""
+    backend = ClaudeBackend.__new__(ClaudeBackend)  # 不建 API client
+    backend.model, backend.effort, backend.instructions, backend.fallbacks = "m", "medium", "優先打臉", True
+    backend.start_game(SAMPLE_HELLO)
+    assert len(backend.system) == 2
+    assert backend.sent_system() == records.rebuild_system({"hello": SAMPLE_HELLO, "pilot": backend.config()})
+    assert ForgeBackend().sent_system() is None
 
 
 @feature("pilot.records")
@@ -282,6 +313,7 @@ def test_cli_pilot_records_replays_and_training_files(tmp_path: Path, monkeypatc
     # A3：哪一版 DeckAnvil、哪一版 Forge、駕駛的設定（停點、後端）都記在整批的 run.json
     assert meta["environment"]["deckanvil"]["version"] and meta["environment"]["forge"]["version"] == "2.0.16"
     assert meta["pilot_config"]["0"]["backend"] == "forge" and "own:MAIN1" in meta["pilot_config"]["0"]["stops"]
+    assert meta["pilot_config"]["0"]["prompt_version"] == schemas.PROMPT
     assert meta["decisions"] == "decisions.jsonl" and meta["finished"] is True
     assert meta["pilots"] == {"0": "forge", "1": "Forge AI"} and isinstance(meta["seed"], int)
     assert meta["pilot_stats"]["0"]["delegated"] == 2 and [g["index"] for g in meta["games"]] == [0, 1]
@@ -292,7 +324,7 @@ def test_cli_pilot_records_replays_and_training_files(tmp_path: Path, monkeypatc
     assert [(d["game"], d["id"]) for d in ds] == [(0, 1), (1, 2)]
     kept = [json.loads(x) for x in (run_dir / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
     assert all(k["schema"] == "deckanvil-decisions/1" for k in kept)
-    assert [records.rebuild_prompt(d) for d in ds] == [k["prompt"] for k in kept]
+    assert [records.rebuild_prompt(d) for d in ds] == [k["prompt"] for k in kept] == [d["prompt"] for d in ds]
 
     runs = {r["id"]: r for r in list_runs(tmp_path / "results")}
     assert run_dir.name in runs

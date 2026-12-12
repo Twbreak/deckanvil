@@ -9,6 +9,15 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 - `tests/test_schemas.py` 檢查 `schemas.py` 的每個版本在這裡都有紀錄，輸出檔也真的帶著 `schema`。
 - 加上 `schema` 欄位以前寫的檔案（2026-12-11 以前）沒有這個欄位，內容跟各格式的第 1 版相同。
 
+### prompt 格式版本（`deckanvil-prompt`）
+
+`deckanvil-prompt` 不是檔案格式，是 `src/deckanvil/pilot/prompt.py` 送給模型的東西：系統提示、牌組段落、每種決策的 prompt、答案的 JSON schema。規則比較嚴：**改一個字就要升版**，因為舊紀錄是用 `prompt.py` 重組的。
+
+- 版本記在 `prompt_version`：訓練檔的 `start.pilot`、`run.json` 的 `pilot_config`、`rollout.json`、`eval.json` 的 `pilot.config`。沒有這個欄位的是 2026-12-12 以前的紀錄，等於第 1 版。
+- `pilot.records` 的 `rebuild_prompt`、`rebuild_system` 發現紀錄的版本跟現在不同時，發出 `PromptVersionWarning`。
+- 升版的步驟：`schemas.PROMPT` 加一，下面的變更紀錄加一列，再執行 `uv run python tests/test_prompt_version.py`，寫出新版的標準輸出 `tests/golden/prompt-N.txt`。舊版的標準輸出不要改。
+- 忘了升版時 `tests/test_prompt_version.py` 會失敗：它拿固定的範例組出 prompt，跟標準輸出逐字比對，也檢查範例有用到 `prompt.py` 的每一段文字。
+
 ## 格式一覽
 
 | 格式 | 檔案 | 誰寫的 | 說明 |
@@ -23,6 +32,7 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-eval` | `eval.json` | `evaluate.py` | 評測指令：一個駕駛跑完一份評測組的勝率、合法率、重問率、退回 Forge AI 的比例、秒數、費用，以及每一局的結果。見 [eval.md](eval.md) |
 | `deckanvil-bench` | 評測組（使用者寫的） | — | 評測指令的輸入：受測牌組、對手牌組、局數、種子。見 [eval.md](eval.md) |
 | `deckanvil-compare` | `deckanvil compare --json` 指定的檔案 | `compare.py` | 兩次評測逐局配對比較：得分差和信賴區間、配對檢定、每組配對和每個座位的統計。見 [eval.md](eval.md) |
+| `deckanvil-prompt` | 不是檔案，記在 `prompt_version` 欄位 | `pilot/prompt.py` | 送給模型的文字和答案格式是哪一版，見上面的「prompt 格式版本」 |
 | `deckanvil-tournament` | `tournament.json` | `viewer/tourneyrun.py` | 店家賽：設定、參賽者、每一屆的配對和名次、很多屆的彙整、執行環境（`environment`） |
 
 不算輸出格式、沒有 `schema` 的：`analysis/` 底下的分析快取（`analysis.json`、`games.jsonl`、`games.json`、`games.log`，隨時可以從回放或 log 重新產生）、`recorder.log`、`summary.csv`，以及 `data/` 裡的設定和快取。
@@ -41,13 +51,14 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | 版本 | 日期 | 變更 |
 |---|---|---|
 | `deckanvil-replay/1` | 2026-12 | 第一版（專案改名前寫的是 `mtgsim-replay/1`，內容相同） |
-| `deckanvil-pilot/1` | 2026-12-11 | 第一版 |
+| `deckanvil-pilot/1` | 2026-12-11 | 第一版。2026-12-12：`start.pilot` 多 `prompt_version`；打開「存送出的 prompt」時，`start` 多 `system`、決策多 `prompt`（新增欄位，不升版） |
 | `deckanvil-decisions/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `decisions.jsonl` 相同 |
-| `deckanvil-run/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `run.json` 相同。同一天新增 `environment`、`pilot_config`（新增欄位，不升版）。2026-12-12：店家賽每一場的 `run.json` 也會有 LLM 駕駛（`pilots`、`pilot_config`、`decisions`、`pilot_stats`），`tournament` 多 `llm`（雙方的駕駛，Forge 人格是 null）（新增欄位，不升版） |
+| `deckanvil-run/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `run.json` 相同。同一天新增 `environment`、`pilot_config`（新增欄位，不升版）。2026-12-12：店家賽每一場的 `run.json` 也會有 LLM 駕駛（`pilots`、`pilot_config`、`decisions`、`pilot_stats`），`tournament` 多 `llm`（雙方的駕駛，Forge 人格是 null）；`pilot_config` 多 `prompt_version`（新增欄位，不升版） |
 | `deckanvil-summary/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `summary.json` 相同。同一天新增 `environment`（只有 `forge-sim` 寫） |
 | `deckanvil-tournament/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `tournament.json` 相同（`version: 1` 保留）。同一天新增 `environment`；同一天改成分區排程：進行中的屆，`swiss`、`playoff` 的同一輪可能只排了一部分（欄位不變，不升版）。2026-12-12：LLM 駕駛參賽，`entrants` 和 `config.lineup` 多 `pilot`（id、名稱、後端、模型；Forge 人格的參賽者沒有這個欄位）（新增欄位，不升版） |
-| `deckanvil-rollout/1` | 2026-12-11 | 第一版 |
-| `deckanvil-job/1` | 2026-12-11 | 第一版 |
+| `deckanvil-rollout/1` | 2026-12-11 | 第一版。2026-12-12：多 `prompt_version`（新增欄位，不升版） |
+| `deckanvil-job/1` | 2026-12-11 | 第一版。2026-12-12：`policies` 的設定多選填的 `keep_prompts`（新增欄位，不升版） |
 | `deckanvil-bench/1` | 2026-12-11 | 第一版 |
-| `deckanvil-eval/1` | 2026-12-11 | 第一版 |
+| `deckanvil-eval/1` | 2026-12-11 | 第一版。2026-12-12：`pilot.config` 多 `prompt_version`（新增欄位，不升版） |
 | `deckanvil-compare/1` | 2026-12-11 | 第一版 |
+| `deckanvil-prompt/1` | 2026-12-12 | 第一版。文字跟 2026-12-11 開始存訓練檔時一樣，所以沒有 `prompt_version` 的舊紀錄也是這一版 |

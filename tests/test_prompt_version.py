@@ -1,0 +1,199 @@
+"""prompt 格式版本（B6）：改了 prompt 文字卻沒升版，這裡會失敗。
+
+拿固定的範例開局和請求組出系統提示和 prompt，加上答案格式，跟 tests/golden/prompt-N.txt（N 是版本）逐字比對。
+改 prompt.py 的文字時：
+
+1. schemas.PROMPT 的版本號加一，docs/formats.md 的變更紀錄加一列（test_schemas.py 會檢查）；
+2. 執行 ``uv run python tests/test_prompt_version.py``，寫出新版的標準輸出。
+
+舊版的標準輸出留著，不要改：它就是那一版模型看到的文字。加了新的文字（例如新的決策種類）時，這裡的範例也要
+加一題，test_samples_cover_every_text 會檢查。
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+import json
+import warnings
+from pathlib import Path
+
+import pytest
+
+from deckanvil import schemas
+from deckanvil.pilot import prompt, records
+from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
+from featuremark import feature
+
+GOLDEN = Path(__file__).parent / "golden"
+
+
+def golden_path(version: str = prompt.VERSION) -> Path:
+    return GOLDEN / f"prompt-{version.rsplit('/', 1)[1]}.txt"
+
+
+# ------------------------------------------------------------------ 範例：要用到 prompt.py 的每一段文字
+
+
+def _hellos() -> list[tuple[str, dict]]:
+    both_llm = copy.deepcopy(SAMPLE_HELLO)
+    both_llm["seat"] = 1
+    both_llm["players"][1].update(name="Pilot(2)-Azorius Control", pilot="agent")
+    # 沒寫座位（找 agent 那一方）；基本地排最後，不照名稱；缺欄位的牌
+    no_seat = copy.deepcopy(SAMPLE_HELLO)
+    del no_seat["seat"]
+    no_seat["players"].reverse()
+    no_seat["deck"] += [{"name": "Zurgo Bellstriker", "count": 2, "cost": "{R}", "type": "Legendary Creature", "text": "Dash"},
+                        {"name": "Unknown Card", "count": 1}]
+    return [("對手是 Forge AI", SAMPLE_HELLO), ("雙方都是 LLM，坐座位 1", both_llm), ("沒寫座位", no_seat)]
+
+
+def _busy_state() -> dict:
+    """什麼都有的盤面：毒性、法術力池、放逐區、公開的手牌、堆疊、戰鬥，以及牌的每一種狀態。"""
+    return {
+        "turn": 9, "active": "opponent", "phase": "COMBAT_DECLARE_BLOCKERS",
+        "you": {"ref": "p0", "life": 5, "poison": 3, "library": 30, "lands_played_this_turn": 0, "mana_pool": "{R}{R}",
+                "hand": [], "graveyard": [{"id": 21, "name": "Shock"}], "exile": [{"id": 22, "name": "Opt"}]},
+        "opponent": {"ref": "p1", "life": 8, "poison": 2, "hand_count": 2, "library": 31,
+                     "revealed_hand": [{"id": 61, "name": "Counterspell"}],
+                     "graveyard": [{"id": 62, "name": "Memory Deluge"}], "exile": [{"id": 63, "name": "Plains"}]},
+        "battlefield": {
+            "you": [{"id": 11, "name": "Goblin", "power": 1, "toughness": 1, "token": True, "sick": True, "tapped": True},
+                    {"id": 12, "name": "Monastery Swiftspear", "power": 3, "toughness": 4, "damage": 2,
+                     "counters": {"P1P1": 2, "SHIELD": 1}},
+                    {"id": 13, "name": "Chandra", "loyalty": 4, "owner": "opponent"}],
+            "opponent": [{"id": 41, "face_down": True, "power": 2, "toughness": 2},
+                         {"id": 42, "name": "Den Protector", "face_down": True, "owner": "you"},
+                         {"id": 43, "name": "Pacifism", "attached_to": 12}],
+        },
+        "stack": [{"source": 31, "name": "Lightning Strike", "controller": "you", "text": "3 damage"},
+                  {"source": 44, "name": None, "controller": "opponent", "text": "觸發"}],
+        "combat": [{"attacker": 41, "defender": "p0", "blockers": [11, 12]}, {"attacker": 42, "defender": "p0"}],
+    }
+
+
+def _requests() -> list[tuple[str, dict, str]]:
+    """（標題, 請求, 筆記）"""
+    opening = {"you": {"ref": "p0", "life": 20, "library": 53}}
+    hand = [{"id": 31, "name": "Lightning Strike"}, {"id": 32, "name": "Monastery Swiftspear", "pt": "1/2"}]
+    creatures = [{"id": 11, "name": "Goblin", "pt": "1/1"}, {"id": 12, "name": "Monastery Swiftspear", "pt": "3/4"}]
+    actions = [
+        {"id": "a1", "kind": "land", "card": 33, "name": "Mountain", "from": "Hand", "text": "Mountain"},
+        {"id": "a2", "kind": "spell", "card": 34, "name": "Fireblast", "cost": "{4}{R}{R}", "from": "Graveyard",
+         "text": "X damage", "forge_decides_details": True},
+        {"id": "a3", "kind": "ability", "card": 13, "name": "Chandra", "cost": "{0}", "from": "Battlefield",
+         "text": "Deal damage",
+         "targets": [{"slot": 0, "min": 1, "max": 1, "for": "CARDNAME 的第一個目標",
+                      "candidates": [{"ref": "p1", "text": "對手"}, {"ref": 41, "text": "面朝下的牌"}]},
+                     {"slot": 1, "min": 0, "max": 2, "for": "", "candidates": [{"ref": 42, "text": "Den Protector"}]}]},
+        {"id": "pass", "text": "讓過"},
+    ]
+    retry = dict(SAMPLE_REQUEST, attempt=2, error="這個動作現在不能用", previous={"action": "a9", "targets": []})
+    out = [
+        ("主要階段", SAMPLE_REQUEST, ""),
+        ("重問", retry, "對手只剩 3 點"),
+        ("複雜的盤面", {"kind": "priority", "state": _busy_state(), "actions": actions, "recent": [],
+                        "card_texts": {"Opt": {"cost": "{U}", "type": "Instant", "text": "Scry 1.\nDraw a card."},
+                                       "Den Protector": {"type": "Creature", "pt": "2/1", "text": "Megamorph"},
+                                       "Unknown Card": {},
+                                       "Lightning Strike": {"text": "自己牌組裡的牌，不重複列"}}}, "留著燒傷"),
+        ("調度，先手", {"kind": "mulligan", "state": opening, "hand": hand, "on_play": True}, ""),
+        ("調度，後手、重洗過", {"kind": "mulligan", "state": opening, "hand": hand, "cards_to_bottom_if_keep": 1}, ""),
+        ("放到牌庫底", {"kind": "tuck", "state": opening, "hand": hand, "count": 1}, ""),
+        ("攻擊", {"kind": "attack", "state": _busy_state(), "defenders": [{"ref": "p1", "text": "對手"},
+                                                                                 {"ref": "45", "text": "Jace"}],
+                  "attackers": [dict(c, can_attack=["p1", "45"]) for c in creatures]}, ""),
+        ("阻擋", {"kind": "block", "state": _busy_state(), "attackers": [dict(c, attacking="p0") for c in creatures],
+                  "blockers": [{"id": 14, "name": "Wall", "pt": "0/4", "can_block": [11, 12]}]}, ""),
+    ]
+    for phase in [*prompt.PHASES, "UNKNOWN"]:
+        state = {"turn": 2, "active": "you", "phase": phase, "you": {"ref": "p0", "life": 20, "library": 50}}
+        out.append((f"階段 {phase}", {"kind": "priority", "state": state, "actions": [{"id": "pass", "text": "讓過"}]}, ""))
+    return out
+
+
+def render_samples() -> str:
+    """prompt.py 會送給模型的東西：系統提示、牌組段落、每種請求、答案格式（JSON schema 會限制模型的輸出）。"""
+    parts = [("系統提示", prompt.system_prompt()), ("系統提示，有附加指示", prompt.system_prompt("優先打臉"))]
+    parts += [(f"牌組段落：{title}", prompt.deck_block(hello)) for title, hello in _hellos()]
+    known = {c["name"] for c in SAMPLE_HELLO["deck"]}
+    parts += [(f"請求：{title}", prompt.render_request(req, notes, known)) for title, req, notes in _requests()]
+    parts.append(("答案格式", json.dumps(prompt.ANSWER_SCHEMA, ensure_ascii=False, indent=2)))
+    return "".join(f"======== {title}\n{text}\n\n" for title, text in parts)
+
+
+# ------------------------------------------------------------------ 測試
+
+
+@feature("pilot.prompt_version")
+def test_prompt_text_matches_its_version():
+    path = golden_path()
+    assert path.exists(), f"{prompt.VERSION} 還沒有標準輸出：執行 uv run python tests/test_prompt_version.py"
+    assert render_samples() == path.read_text(encoding="utf-8"), (
+        f"prompt.py 組出的文字跟 {prompt.VERSION} 不一樣。模型看到的東西變了就要升版：schemas.PROMPT 加一、"
+        f"docs/formats.md 加一列，再執行 uv run python tests/test_prompt_version.py 寫出新版的標準輸出；"
+        f"不要改 {path.name}")
+
+
+def test_every_version_keeps_its_golden_output():
+    current = int(schemas.PROMPT.rsplit("/", 1)[1])
+    assert sorted(p.name for p in GOLDEN.glob("prompt-*.txt")) == sorted(f"prompt-{n}.txt" for n in range(1, current + 1))
+
+
+def _texts() -> list[str]:
+    """prompt.py 裡會送給模型的文字：有中文或全形符號的字串。略過說明文字，和只寫進錯誤紀錄的 answer_problem。"""
+    tree = ast.parse(Path(prompt.__file__).read_text(encoding="utf-8"))
+    skip = {id(x) for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "answer_problem"
+            for x in ast.walk(f)}
+    skip |= {id(x.value) for x in ast.walk(tree) if isinstance(x, ast.Expr)}
+    return [x.value for x in ast.walk(tree) if isinstance(x, ast.Constant) and isinstance(x.value, str)
+            and not x.value.isascii() and id(x) not in skip]
+
+
+def test_samples_cover_every_text():
+    """範例沒用到的文字，改了也不會被發現，所以每一段都要出現在範例輸出裡。"""
+    texts, out = _texts(), render_samples()
+    assert len(texts) > 80
+    missing = [t for t in texts if t not in out]
+    assert not missing, f"tests/test_prompt_version.py 的範例沒有用到這些文字，請加一題：{missing}"
+
+
+def _record(version: str | None) -> tuple[dict, dict]:
+    pilot = {"backend": "openai", "instructions": ""}
+    if version:
+        pilot["prompt_version"] = version
+    start = {"seat": 0, "hello": SAMPLE_HELLO, "pilot": pilot}
+    return start, {"obs": SAMPLE_REQUEST, "memory": {"notes": ""}, "start": start}
+
+
+@feature("pilot.prompt_version")
+def test_rebuild_warns_when_the_prompt_changed(monkeypatch):
+    start, decision = _record("deckanvil-prompt/1")
+    monkeypatch.setattr(prompt, "VERSION", "deckanvil-prompt/2")
+    with pytest.warns(records.PromptVersionWarning, match=r"deckanvil-prompt/1.*deckanvil-prompt/2") as caught:
+        records.rebuild_prompt(decision)
+    assert caught[0].filename == __file__  # 指到呼叫的地方：同一個地方重組幾千題也只印一次
+    with pytest.warns(records.PromptVersionWarning):
+        records.rebuild_system(start)
+
+
+@feature("pilot.prompt_version")
+@pytest.mark.parametrize("version", ["deckanvil-prompt/1", None], ids=["recorded", "before-versions"])
+def test_first_version_covers_records_without_a_version(version, monkeypatch):
+    """2026-12-12 以前的紀錄沒有版本，當時的文字就是第 1 版。"""
+    start, decision = _record(version)
+    assert records.prompt_version(start) == "deckanvil-prompt/1"
+    monkeypatch.setattr(prompt, "VERSION", "deckanvil-prompt/1")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        records.rebuild_prompt(decision)
+        records.rebuild_system(start)
+
+
+if __name__ == "__main__":
+    target = golden_path()
+    if target.exists():
+        raise SystemExit(f"{target.name} 已經有了，不覆蓋。prompt 改了請先升 schemas.PROMPT 的版本")
+    GOLDEN.mkdir(exist_ok=True)
+    target.write_text(render_samples(), encoding="utf-8", newline="\n")
+    print(f"寫好 {target}")

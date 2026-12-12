@@ -38,7 +38,7 @@ from pathlib import Path
 from . import schemas
 from .fileio import write_atomic
 from .forge import ForgeEnv
-from .pilot import settings
+from .pilot import prompt, settings
 from .rollout import JobError, Job, _profile, _rel, _safe_name, parse_job, pilot_name, read_json, run_rollout
 from .scryfall import CardDB
 from .stats import wilson
@@ -300,6 +300,8 @@ def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path(".")) 
                             "seconds": round(sum(r.get("seconds") or 0 for r in dl), 1),
                             "cost": round(sum(r.get("cost") or 0 for r in dl), 4)})
             games.append(row)
+    if config is not None:  # 打這些局時的 prompt 版本，不是現在的：prompt.py 升版後重算 eval.json 也不會變
+        config = dict(config, prompt_version=prompt.recorded_version(state))
     for d in bench.decks:
         for o in bench.opponents:
             gs = [x for x in games if x["deck"] == d and x["opponent"] == o]

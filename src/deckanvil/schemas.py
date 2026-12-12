@@ -15,5 +15,6 @@ JOB = "deckanvil-job/1"                # 批次指令的任務檔（輸入，不
 BENCH = "deckanvil-bench/1"            # 評測組（輸入）：固定的牌組、對手、局數、種子
 EVAL = "deckanvil-eval/1"              # eval.json：一個駕駛跑完一份評測組的指標
 COMPARE = "deckanvil-compare/1"        # deckanvil compare --json：兩次評測逐局配對比較
+PROMPT = "deckanvil-prompt/1"          # 不是檔案：pilot/prompt.py 組出的文字和答案格式，改一個字就要升版
 
-ALL = (REPLAY, PILOT, DECISIONS, RUN, SUMMARY, TOURNAMENT, ROLLOUT, JOB, BENCH, EVAL, COMPARE)
+ALL = (REPLAY, PILOT, DECISIONS, RUN, SUMMARY, TOURNAMENT, ROLLOUT, JOB, BENCH, EVAL, COMPARE, PROMPT)

@@ -286,9 +286,12 @@ class PilotBridge:
                     if seat == min(self.backends):
                         self._stats = {s: SeatStats() for s in self.backends}
                         self._in_game = True
-                    self.backends[seat].start_game(msg)
-                    self._train_line(self._game, {"type": "start", "game": self._game, "seat": seat, "hello": msg,
-                                                  "pilot": self.backends[seat].config()})
+                    backend = self.backends[seat]
+                    backend.start_game(msg)
+                    start = {"type": "start", "game": self._game, "seat": seat, "hello": msg, "pilot": backend.config()}
+                    if backend.keep_prompts and (system := backend.sent_system()):
+                        start["system"] = system
+                    self._train_line(self._game, start)
                 elif t == "decide":
                     try:
                         ans = self._decide(msg)
@@ -334,12 +337,14 @@ class PilotBridge:
             "cost": round(d.cost, 6), "seconds": round(d.seconds, 2), "error": d.error,
             "rejected": req.get("error"),
         }
-        if d.prompt:
+        if d.prompt and backend.prompts_in_decisions:
             rec["prompt"] = d.prompt
         self._pending[req["id"]] = (rec, ev)
         line = {"type": "decision", "game": self._game, "seat": seat, "id": req["id"], "attempt": req.get("attempt", 1),
                 "obs": req, "memory": memory, "response": d.response, "answer": d.answer, "error": d.error,
                 "status": None}
+        if d.prompt:
+            line["prompt"] = d.prompt
         self._train_line(self._game, line)
         self._train_open[req["id"]] = line
         if self.on_decision:

@@ -1,0 +1,767 @@
+======== 系統提示
+你是一位很強的萬智牌（Magic: The Gathering）玩家，正在 Forge 規則引擎裡駕駛一副牌，對手由 Forge 內建 AI 操作。
+規則、合法性、法術力支付、結算都由引擎處理；你只負責做選擇。
+
+每次決策你會看到：
+- 目前盤面（只有你看得到的資訊：對手手牌只有張數）
+- 上次決策之後發生的事
+- 你上次留給自己的筆記
+- 這次可以做的合法動作清單
+
+規則：
+- 只能從清單裡選。卡牌用方括號裡的數字 id 指定，玩家用 p0、p1 指定。
+- 一次只做一個動作。做完之後如果你還有優先權，會再問你一次，所以想連續打好幾張牌就一張一張選。
+- 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
+- 標示「Forge 決定細節」的動作，X 值、模式或目標由引擎替你選，你只決定要不要打。
+- 法術力由引擎自動支付，你不用指定橫置哪些地；但要自己判斷打完這張之後還剩多少法術力。
+- 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
+- 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
+
+打牌原則：
+- 先想清楚雙方的時鐘：誰在追誰、還剩幾回合。
+- 法術力效率：盡量用完每回合的法術力，但也要考慮保留瞬間或反制的價值。
+- 想想對手手牌可能有什麼（例如對手留著未橫置的地不動作，可能有瞬間或反制）。
+- 攻擊前算清楚對手可能的阻擋和交換；阻擋時算清楚自己會不會被打死。
+
+回答格式（JSON，所有欄位都要有；用不到的欄位給空值：字串給 ""、陣列給 []、布林給 false）：
+- reason：用繁體中文一兩句說明為什麼這樣選。
+- notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
+- action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
+- targets：選的動作沒有目標組就給 []；有目標組時，每組一個陣列，依 slot 順序，元素是候選清單裡的 ref（字串），例如 [["p1"]] 或 [["45"]]。
+- keep：mulligan 決策，true 代表留下這手牌。
+- cards：tuck 決策，要放到牌庫底的卡牌 id。
+- attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
+- blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
+
+
+======== 系統提示，有附加指示
+你是一位很強的萬智牌（Magic: The Gathering）玩家，正在 Forge 規則引擎裡駕駛一副牌，對手由 Forge 內建 AI 操作。
+規則、合法性、法術力支付、結算都由引擎處理；你只負責做選擇。
+
+每次決策你會看到：
+- 目前盤面（只有你看得到的資訊：對手手牌只有張數）
+- 上次決策之後發生的事
+- 你上次留給自己的筆記
+- 這次可以做的合法動作清單
+
+規則：
+- 只能從清單裡選。卡牌用方括號裡的數字 id 指定，玩家用 p0、p1 指定。
+- 一次只做一個動作。做完之後如果你還有優先權，會再問你一次，所以想連續打好幾張牌就一張一張選。
+- 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
+- 標示「Forge 決定細節」的動作，X 值、模式或目標由引擎替你選，你只決定要不要打。
+- 法術力由引擎自動支付，你不用指定橫置哪些地；但要自己判斷打完這張之後還剩多少法術力。
+- 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
+- 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
+
+打牌原則：
+- 先想清楚雙方的時鐘：誰在追誰、還剩幾回合。
+- 法術力效率：盡量用完每回合的法術力，但也要考慮保留瞬間或反制的價值。
+- 想想對手手牌可能有什麼（例如對手留著未橫置的地不動作，可能有瞬間或反制）。
+- 攻擊前算清楚對手可能的阻擋和交換；阻擋時算清楚自己會不會被打死。
+
+回答格式（JSON，所有欄位都要有；用不到的欄位給空值：字串給 ""、陣列給 []、布林給 false）：
+- reason：用繁體中文一兩句說明為什麼這樣選。
+- notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
+- action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
+- targets：選的動作沒有目標組就給 []；有目標組時，每組一個陣列，依 slot 順序，元素是候選清單裡的 ref（字串），例如 [["p1"]] 或 [["45"]]。
+- keep：mulligan 決策，true 代表留下這手牌。
+- cards：tuck 決策，要放到牌庫底的卡牌 id。
+- attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
+- blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
+
+
+使用者給你的附加打牌指示（跟上面的回答格式衝突時，以回答格式為準）：
+優先打臉
+
+======== 牌組段落：對手是 Forge AI
+你是 p0（Pilot(1)-Mono Red），牌組：Mono Red Aggro。
+對手是 p1（Ai(2)-Azorius Control，由Forge 內建 AI操作），牌組名稱：Azorius Control（內容未知）。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 牌組段落：雙方都是 LLM，坐座位 1
+你是 p1（Pilot(2)-Azorius Control），牌組：Azorius Control。
+對手是 p0（Pilot(1)-Mono Red，由另一個 AI agent操作），牌組名稱：Mono Red Aggro（內容未知）。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 牌組段落：沒寫座位
+你是 p0（Pilot(1)-Mono Red），牌組：Mono Red Aggro。
+對手是 p1（Ai(2)-Azorius Control，由Forge 內建 AI操作），牌組名稱：Azorius Control（內容未知）。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 1 Unknown Card  —  — 
+- 2 Zurgo Bellstriker {R} — Legendary Creature — Dash
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 請求：主要階段
+# 決策：你有優先權：選一個動作，或讓過
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你的筆記
+（沒有）
+
+## 上次決策之後發生的事
+- 對手施放了 Memory Deluge，抽了牌。
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- a1：施放 [31] Lightning Strike，費用 {1}{R} — Lightning Strike deals 3 damage to any target.
+    目標組 0（選 1 個）：p0 = 你自己；p1 = 對手 Ai(2)-Azorius Control
+- a2：施放 [32] Monastery Swiftspear，費用 {R} — Haste / Prowess
+- pass：讓過（進入下一個步驟）
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：重問
+# 決策：你有優先權：選一個動作，或讓過
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你上一次的回答被引擎拒絕
+原因：這個動作現在不能用
+上一次的回答：{"action": "a9", "targets": []}
+請改正後重新回答。
+
+## 你的筆記
+對手只剩 3 點
+
+## 上次決策之後發生的事
+- 對手施放了 Memory Deluge，抽了牌。
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- a1：施放 [31] Lightning Strike，費用 {1}{R} — Lightning Strike deals 3 damage to any target.
+    目標組 0（選 1 個）：p0 = 你自己；p1 = 對手 Ai(2)-Azorius Control
+- a2：施放 [32] Monastery Swiftspear，費用 {R} — Haste / Prowess
+- pass：讓過（進入下一個步驟）
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：複雜的盤面
+# 決策：你有優先權：選一個動作，或讓過
+第 9 回合（對手的回合），宣告阻擋者步驟
+
+## 你的筆記
+留著燒傷
+
+## 盤面
+你（p0）：生命 5，毒性 3，牌庫 30 張，本回合已上地 0 次，法術力池 {R}{R}
+你的手牌：無
+你的戰場：
+  - [11] Goblin 1/1（橫置，召喚失調，衍生物）
+  - [12] Monastery Swiftspear 3/4（已受 2 點傷害，指示物 P1P1×2、SHIELD×1）
+  - [13] Chandra（忠誠 4，擁有者是對手）
+你的墳墓場：
+  - [21] Shock
+你的放逐區：
+  - [22] Opt
+
+對手（p1）：生命 8，毒性 2，手牌 2 張，牌庫 31 張
+對手已公開的手牌：
+  - [61] Counterspell
+對手的戰場：
+  - [41] （面朝下的牌） 2/2
+  - [42] Den Protector（面朝下）（擁有者是你）
+  - [43] Pacifism（貼附於 [12]）
+對手的墳墓場：
+  - [62] Memory Deluge
+對手的放逐區：
+  - [63] Plains
+
+堆疊（第一個最先結算）：
+  - [31] Lightning Strike（你）：3 damage
+  - [44] ?（對手）：觸發
+戰鬥：
+  - [41] 攻擊 p0，阻擋者：[11]、[12]
+  - [42] 攻擊 p0，阻擋者：沒有被阻擋
+
+其他牌的規則敘述（不在你牌組裡的牌）：
+- Opt {U} — Instant — Scry 1. / Draw a card.
+- Den Protector  — Creature 2/1 — Megamorph
+- Unknown Card  —  — 
+
+## 這次的選項
+- a1：上地 [33] Mountain — Mountain
+- a2：施放 [34] Fireblast，費用 {4}{R}{R}（從 Graveyard） — X damage（Forge 決定細節）
+- a3：起動 [13] Chandra，費用 {0} — Deal damage
+    目標組 0（選 1 個，Chandra 的第一個目標）：p1 = 對手；41 = 面朝下的牌
+    目標組 1（選 0～2 個）：42 = Den Protector
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：調度，先手
+# 決策：調度：要不要留這手牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+你是先手。手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+回答 keep：true（留下）或 false（重洗）。
+
+這次要填的欄位：reason、notes、keep。
+
+======== 請求：調度，後手、重洗過
+# 決策：調度：要不要留這手牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+你是後手。手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+如果留下，之後要選 1 張放到牌庫底。
+回答 keep：true（留下）或 false（重洗）。
+
+這次要填的欄位：reason、notes、keep。
+
+======== 請求：放到牌庫底
+# 決策：調度：選要放到牌庫底的牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+從手牌選剛好 1 張放到牌庫底：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards。
+
+======== 請求：攻擊
+# 決策：宣告攻擊
+第 9 回合（對手的回合），宣告阻擋者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 5，毒性 3，牌庫 30 張，本回合已上地 0 次，法術力池 {R}{R}
+你的手牌：無
+你的戰場：
+  - [11] Goblin 1/1（橫置，召喚失調，衍生物）
+  - [12] Monastery Swiftspear 3/4（已受 2 點傷害，指示物 P1P1×2、SHIELD×1）
+  - [13] Chandra（忠誠 4，擁有者是對手）
+你的墳墓場：
+  - [21] Shock
+你的放逐區：
+  - [22] Opt
+
+對手（p1）：生命 8，毒性 2，手牌 2 張，牌庫 31 張
+對手已公開的手牌：
+  - [61] Counterspell
+對手的戰場：
+  - [41] （面朝下的牌） 2/2
+  - [42] Den Protector（面朝下）（擁有者是你）
+  - [43] Pacifism（貼附於 [12]）
+對手的墳墓場：
+  - [62] Memory Deluge
+對手的放逐區：
+  - [63] Plains
+
+堆疊（第一個最先結算）：
+  - [31] Lightning Strike（你）：3 damage
+  - [44] ?（對手）：觸發
+戰鬥：
+  - [41] 攻擊 p0，阻擋者：[11]、[12]
+  - [42] 攻擊 p0，阻擋者：沒有被阻擋
+
+## 這次的選項
+可以攻擊的生物（can_attack 是可攻擊的對象）：
+  - [11] Goblin 1/1，可攻擊：p1, 45
+  - [12] Monastery Swiftspear 3/4，可攻擊：p1, 45
+可攻擊的對象：p1 = 對手；45 = Jace
+
+這次要填的欄位：reason、notes、attacks。
+
+======== 請求：阻擋
+# 決策：宣告阻擋
+第 9 回合（對手的回合），宣告阻擋者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 5，毒性 3，牌庫 30 張，本回合已上地 0 次，法術力池 {R}{R}
+你的手牌：無
+你的戰場：
+  - [11] Goblin 1/1（橫置，召喚失調，衍生物）
+  - [12] Monastery Swiftspear 3/4（已受 2 點傷害，指示物 P1P1×2、SHIELD×1）
+  - [13] Chandra（忠誠 4，擁有者是對手）
+你的墳墓場：
+  - [21] Shock
+你的放逐區：
+  - [22] Opt
+
+對手（p1）：生命 8，毒性 2，手牌 2 張，牌庫 31 張
+對手已公開的手牌：
+  - [61] Counterspell
+對手的戰場：
+  - [41] （面朝下的牌） 2/2
+  - [42] Den Protector（面朝下）（擁有者是你）
+  - [43] Pacifism（貼附於 [12]）
+對手的墳墓場：
+  - [62] Memory Deluge
+對手的放逐區：
+  - [63] Plains
+
+堆疊（第一個最先結算）：
+  - [31] Lightning Strike（你）：3 damage
+  - [44] ?（對手）：觸發
+戰鬥：
+  - [41] 攻擊 p0，阻擋者：[11]、[12]
+  - [42] 攻擊 p0，阻擋者：沒有被阻擋
+
+## 這次的選項
+攻擊中的生物：
+  - [11] Goblin 1/1，攻擊 p0
+  - [12] Monastery Swiftspear 3/4，攻擊 p0
+可以阻擋的生物（can_block 是可以擋的攻擊者）：
+  - [14] Wall 0/4，可擋：[11], [12]
+
+這次要填的欄位：reason、notes、blocks。
+
+======== 請求：階段 UNTAP
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），重置步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 UPKEEP
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），維持步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 DRAW
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），抓牌步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 MAIN1
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥前主要階段
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 COMBAT_BEGIN
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥開始步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 COMBAT_DECLARE_ATTACKERS
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），宣告攻擊者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 COMBAT_DECLARE_BLOCKERS
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），宣告阻擋者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 COMBAT_FIRST_STRIKE_DAMAGE
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），先攻傷害步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 COMBAT_DAMAGE
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥傷害步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 COMBAT_END
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥結束步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 MAIN2
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥後主要階段
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 END_OF_TURN
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），結束步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 CLEANUP
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），清除步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 請求：階段 UNKNOWN
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），UNKNOWN
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、targets。
+
+======== 答案格式
+{
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string"
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "keep": {
+      "type": "boolean"
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "attacks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "attacker": {
+            "type": "integer"
+          },
+          "defender": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attacker",
+          "defender"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "blocker": {
+            "type": "integer"
+          },
+          "attacker": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blocker",
+          "attacker"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "reason",
+    "notes",
+    "action",
+    "targets",
+    "keep",
+    "cards",
+    "attacks",
+    "blocks"
+  ],
+  "additionalProperties": false
+}
+

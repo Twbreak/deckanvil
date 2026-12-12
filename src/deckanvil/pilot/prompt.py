@@ -5,6 +5,15 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .. import schemas
+
+# prompt 格式版本，記在每一局的駕駛設定裡（Backend.config）。這個檔案組出的文字或 ANSWER_SCHEMA 只要改了，
+# 就要升版（schemas.PROMPT），不然舊紀錄重組出來的不是模型當時看到的文字，也沒人會發現。
+# tests/test_prompt_version.py 拿每一版的範例輸出（tests/golden/prompt-N.txt）比對，忘了升版會失敗。
+VERSION = schemas.PROMPT
+# 2026-12-12 以前的紀錄沒有版本欄位；從開始存訓練檔到加上版本，prompt 沒有改過，所以都是第 1 版
+FIRST_VERSION = "deckanvil-prompt/1"
+
 PHASES = {
     "UNTAP": "重置步驟",
     "UPKEEP": "維持步驟",
@@ -105,6 +114,11 @@ ANSWER_FIELDS = {
     "attack": ("attacks",),
     "block": ("blocks",),
 }
+
+
+def recorded_version(data: dict | None) -> str:
+    """紀錄（駕駛設定、rollout.json）裡的 prompt 格式版本；沒有這個欄位的舊紀錄是第 1 版。"""
+    return (data or {}).get("prompt_version") or FIRST_VERSION
 
 
 def _is_int(x: Any) -> bool:
