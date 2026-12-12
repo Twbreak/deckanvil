@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from deckanvil import cli, evaluate, rollout
+from deckanvil import cli, evaluate, rollout, schemas
 from deckanvil.evaluate import decision_metrics, load_bench, load_pilot, out_dir, run_eval
+from deckanvil.pilot import prompt
 from deckanvil.pilot.backends import Backend, Decision
 from deckanvil.rollout import JobError
 from deckanvil.scryfall import CardDB
@@ -164,6 +165,16 @@ def test_resume_after_crash_and_refuse_changed_pilot(proj, student):
         go(root, env, bench, policy)
     other = go(root, env, bench, policy, name="student-full")
     assert other["status"] == "done" and other["pilot"]["config"]["stops"] == "full"
+
+
+@feature("pilot.prompt_version")
+def test_eval_keeps_the_prompt_version_the_games_used(proj, student, monkeypatch):
+    """eval.json 記的是打那些局時的 prompt 版本；prompt.py 升版後重算也不會變。"""
+    root, env = proj
+    bench, policy = write_bench(root, decks=["decks/red.txt"], games=1), str(write_policy(root))
+    assert go(root, env, bench, policy)["pilot"]["config"]["prompt_version"] == schemas.PROMPT
+    monkeypatch.setattr(prompt, "VERSION", "deckanvil-prompt/99")
+    assert go(root, env, bench, policy)["pilot"]["config"]["prompt_version"] == schemas.PROMPT
 
 
 @feature("cli.eval")

@@ -28,10 +28,21 @@ def test_profiles_default_and_roundtrip(tmp_path):
     ({"backend": "ollama", "name": "x", "model": "m", "effort": "huge"}, "思考強度"),
     ({"backend": "ollama", "name": "x", "model": "m", "ollama_host": "ftp://a"}, "http"),
     ({"backend": "ollama", "name": "x", "model": "m", "stops": "sometimes"}, "停點"),
+    ({"backend": "ollama", "name": "x", "model": "m", "keep_prompts": "yes"}, "keep_prompts"),
 ])
 def test_normalize_rejects(bad, msg):
     with pytest.raises(settings.SettingsError, match=msg):
         settings.normalize(bad)
+
+
+def test_keep_prompts_is_left_out_unless_on(tmp_path):
+    """沒開就不出現在設定裡：批次指令續跑時逐字比對駕駛設定，多一個欄位會讓以前的結果不能接著跑。"""
+    base = {"id": "a", "backend": "ollama", "name": "x", "model": "m"}
+    assert "keep_prompts" not in settings.normalize(base)
+    assert settings.normalize({**base, "keep_prompts": False}) == settings.normalize(base)
+    # 開著的設定從網頁存檔再讀回來還在
+    saved = settings.save_profiles(tmp_path, [{**base, "keep_prompts": True}])
+    assert saved[0]["keep_prompts"] is True and settings.load_profiles(tmp_path) == saved
 
 
 def test_stop_levels():

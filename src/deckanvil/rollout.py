@@ -21,7 +21,8 @@
 駕駛：
 - forge：Forge AI。
 - policy:<名稱>：任務檔 policies 裡的設定，欄位跟網頁「設定」分頁的 LLM 設定一樣（backend、model、effort、
-  base_url、ollama_host、num_ctx、timeout、instructions、stops）。backend 也可以是 forge：走 LLM 駕駛的流程，
+  base_url、ollama_host、num_ctx、timeout、instructions、stops），另外可以加 keep_prompts（把送出的 prompt
+  原文存進訓練檔）。backend 也可以是 forge：走 LLM 駕駛的流程，
   但每題都交給 Forge AI，不花錢，測流程用；或是 pass：什麼都不做（一律讓過、不攻擊、不阻擋），
   評測時當「一定比較弱」的對照組。type 是 http 的外部策略伺服器是 A1，還沒做。
 - profile:<id>：網頁「設定」分頁存的 LLM 設定（data/pilot-settings.json）。
@@ -32,7 +33,7 @@
     matches/m01-swap/   同一組配對換邊
 每一組的結果 id 是「rollout-…~m01」，網頁的結果列表會列出來、可以回放（見 viewer.runs）。
 
-再跑同一個任務檔會接著跑：已經打完的局跳過，沒打完的局重打。種子、配對、駕駛設定、牌表內容改過就拒絕，
+再跑同一個任務檔會接著跑：已經打完的局跳過，沒打完的局重打。種子、配對、駕駛設定、牌表內容、prompt 版本改過就拒絕，
 避免一批結果混了兩種設定；局數、平行數量、逾時可以改（局數加大就是多打幾局）。
 """
 
@@ -53,7 +54,7 @@ from . import schemas
 from .environment import environment
 from .fileio import write_atomic
 from .forge import ForgeEnv, _install_deck, forge_card_index, prepare_card_loading
-from .pilot import settings
+from .pilot import prompt, settings
 from .pilot.backends import Backend, ForgeBackend, PassBackend
 from .scryfall import CardDB
 from .viewer import recorder
@@ -130,7 +131,10 @@ def _profile(spec: str, policies: dict, stops: str | None, root: Path) -> dict |
             level = stops or raw.get("stops") or settings.DEFAULT_STOPS
             if level not in settings.STOP_LEVEL_IDS:
                 raise JobError(f"駕駛 {spec}：停點等級 {level} 不正確（可用 {'、'.join(settings.STOP_LEVEL_IDS)}）")
-            return {"id": name, "name": name, "backend": raw["backend"], "stops": level}
+            if not isinstance(raw.get("keep_prompts", False), bool):
+                raise JobError(f"駕駛 {spec}：keep_prompts 要是 true 或 false")
+            keep = {"keep_prompts": True} if raw["backend"] == "forge" and raw.get("keep_prompts") else {}
+            return {"id": name, "name": name, "backend": raw["backend"], "stops": level, **keep}
         try:
             profile = settings.normalize({"id": name, "name": name, **raw})
         except settings.SettingsError as e:
@@ -147,7 +151,9 @@ def _profile(spec: str, policies: dict, stops: str | None, root: Path) -> dict |
 
 def make_backend(profile: dict) -> Backend:
     if profile["backend"] in ("forge", "pass"):
-        b: Backend = ForgeBackend() if profile["backend"] == "forge" else PassBackend()
+        b: Backend = (ForgeBackend(keep_prompts=bool(profile.get("keep_prompts")))
+                      if profile["backend"] == "forge" else PassBackend())
+        b.prompts_in_decisions = False
         b.stops = settings.stop_points(profile["stops"])
         return b
     return settings.make_backend(profile)
@@ -276,6 +282,23 @@ def check_resume(prev: dict, job: Job, root: Path) -> int:
     return int(seed)
 
 
+def batch_prompt_version(prev: dict | None, job: Job) -> str:
+    """這一批的 prompt 格式版本，記在 rollout.json。上次打到一半、之後 prompt.py 升了版，就不能接著跑：
+    一批結果會混了兩種 prompt。全部打完的可以再跑（評測只重算 eval.json），版本維持當時的。"""
+    old = prompt.recorded_version(prev) if prev else prompt.VERSION
+    if old == prompt.VERSION:
+        return old
+    # 不組 prompt 的駕駛（forge、pass）跟 prompt 版本無關
+    done = [len([x for x in finished_games(job.out / g.folder) if x.index < job.games]) for g in job.groups
+            if any(p["backend"] not in ("forge", "pass") or p.get("keep_prompts") for p in g.profiles.values())]
+    if not any(done):
+        return prompt.VERSION
+    if min(done) >= job.games:
+        return old
+    raise JobError(f"{job.out} 上次用的 prompt 版本是 {old}，現在的是 {prompt.VERSION}，不能接著跑："
+                   f"一批結果會混了兩種 prompt。{job.resume_hint}")
+
+
 @dataclass
 class GroupState:
     group: Group
@@ -306,6 +329,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
     elif out.exists() and any(out.iterdir()):
         raise JobError(f"{out} 已經有別的東西，請換一個 out")
     seed = check_resume(prev, job, root) if prev else (job.seed if job.seed is not None else new_seed())
+    prompt_version = batch_prompt_version(prev, job)
     cancel = cancel or threading.Event()
     created = (prev or {}).get("created") or dt.datetime.now().isoformat(timespec="seconds")
     env_info = environment(env)
@@ -326,6 +350,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
         data = {"schema": schemas.ROLLOUT, "created": created,
                 "updated": dt.datetime.now().isoformat(timespec="seconds"), "status": status,
                 "job_file": str(job.path), "job": job.raw, "seed": seed, "environment": env_info,
+                "prompt_version": prompt_version,
                 "games_total": job.games * len(job.groups),
                 "games_done": sum(min(len(states[g.id].games), job.games) for g in job.groups), "groups": groups}
         write_atomic(state_path, json.dumps(data, ensure_ascii=False, indent=2))

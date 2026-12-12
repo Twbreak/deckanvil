@@ -415,7 +415,7 @@ uv run deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.
 
 Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。CLI 跟網頁對打走同一個錄製器（第一次執行會用 `javac` 編譯），結果寫到 `results/pilot-*/`，格式跟網頁對打一樣，`deckanvil viewer` 的結果列表看得到、可以回放：`games/`（每局的回放，和訓練檔 `game-XXX.pilot.jsonl.gz`）、`decisions.jsonl`（每次決策的選擇與理由）、`run.json`（亂數種子、駕駛和設定、決策統計、DeckAnvil 和 Forge 的版本）、`summary.json`、`recorder.log`。每局用各自的亂數種子，`--seed` 可以用同樣的亂數重跑。
 
-**訓練檔**：每局的 `game-XXX.pilot.jsonl.gz` 存 Java 送來的決策請求原文、決策前的筆記和模型的原始回應（含思考內容），只靠它就能重組當時送給模型的 prompt（`deckanvil.pilot.records.rebuild_prompt`），給訓練模型用。訓練請用 `training_view(結果資料夾, 座位)`，只有那個座位看得到的東西；回放有雙方手牌，是全知的。格式見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 10.1 節；所有輸出檔的格式名稱和版本紀錄見 [docs/formats.md](docs/formats.md)。
+**訓練檔**：每局的 `game-XXX.pilot.jsonl.gz` 存 Java 送來的決策請求原文、決策前的筆記和模型的原始回應（含思考內容），只靠它就能重組當時送給模型的 prompt（`deckanvil.pilot.records.rebuild_prompt`），給訓練模型用。訓練請用 `training_view(結果資料夾, 座位)`，只有那個座位看得到的東西；回放有雙方手牌，是全知的。`prompt.py` 改版以後，重組舊紀錄會警告；要留原文就用 `--keep-prompts`（或任務檔的 `keep_prompts`）。格式見 [docs/agent-pilot.md](docs/agent-pilot.md) 第 10.1 節；所有輸出檔的格式名稱和版本紀錄見 [docs/formats.md](docs/formats.md)。
 
 ## 批次對局（rollout）
 

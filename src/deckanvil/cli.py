@@ -637,7 +637,8 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--xmx", default="3g", help="Java 記憶體上限（預設 3g）")
     pl.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     pl.add_argument("--keep-prompts", action="store_true",
-                    help="把每次送給模型的完整 prompt 寫進 decisions.jsonl（訓練檔不受影響，一律存請求原文和筆記）")
+                    help="把每次送給模型的完整 prompt 寫進 decisions.jsonl 和訓練檔（訓練檔另外存系統提示；"
+                         "請求原文和筆記不管有沒有加都會存）")
     forge_args(pl)
     pl.set_defaults(func=cmd_pilot)
     ro = sub.add_parser("rollout", help="照任務檔跑一批對局（好幾組配對、雙方各坐一次、平行好幾個 Forge），"

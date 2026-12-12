@@ -38,7 +38,7 @@ uv run deckanvil eval benches/example.json --pilot profile:claude-sonnet --name 
 |---|---|
 | `forge` | Forge AI 本身。E3 的基準之一。 |
 | `profile:<id>` | 網頁「設定」分頁存的 LLM 設定（`data/pilot-settings.json`）。 |
-| 駕駛設定 JSON 檔 | 欄位跟網頁的 LLM 設定一樣，跟任務檔 `policies` 裡的一樣：`backend`、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`。例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`。`backend` 寫 `forge` 時走 LLM 駕駛的流程，但每題都交給 Forge AI，測流程用；寫 `pass` 是什麼都不做的駕駛（一律讓過、不攻擊、不阻擋），當「一定比較弱」的對照組。駕駛設定檔可以放在 `benches/pilots/`，不會進 repo。 |
+| 駕駛設定 JSON 檔 | 欄位跟網頁的 LLM 設定一樣，跟任務檔 `policies` 裡的一樣：`backend`、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`，以及選填的 `keep_prompts`（見 [rollout.md](rollout.md)）。例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`。`backend` 寫 `forge` 時走 LLM 駕駛的流程，但每題都交給 Forge AI，測流程用；寫 `pass` 是什麼都不做的駕駛（一律讓過、不攻擊、不阻擋），當「一定比較弱」的對照組。駕駛設定檔可以放在 `benches/pilots/`，不會進 repo。 |
 
 `--name` 幫這次評測取名字，沒給時 Forge AI 是 `forge`，LLM 是模型名稱。
 
@@ -54,7 +54,7 @@ eval.json           指標（deckanvil-eval/1）
 ```
 
 - 同一份評測組、同一個駕駛名就是同一個資料夾。中斷後（Ctrl+C、當機）再執行同樣的指令會接著跑，跑完再執行只重算 `eval.json`。這也是 E3 的「固定位置」：基準跑一次就留在那裡，之後每個新模型都跟它比。
-- 同一個模型換設定（停點、提示詞、思考強度）比較時，要用 `--name` 取不同的名字。設定改了卻用同一個名字，會拒絕執行並說明，避免一份結果混了兩種設定。
+- 同一個模型換設定（停點、提示詞、思考強度）比較時，要用 `--name` 取不同的名字。設定改了卻用同一個名字，會拒絕執行並說明，避免一份結果混了兩種設定。打到一半時 prompt 格式升了版也一樣。
 - 網頁的結果列表看得到每一組（「批次」標籤），可以回放。
 - 中途中斷時，`eval.json` 也會先算好已經打完的局，`status` 是 `cancelled` 或 `incomplete`。
 
@@ -66,7 +66,7 @@ eval.json           指標（deckanvil-eval/1）
   "status": "done",                    // done／incomplete（有局沒打完）／cancelled（中斷）
   "bench": {"name", "file", "description", "seed", "games", "swap_seats", "stops",
             "decks": [{"path", "name", "sha1"}], "opponents": [{"path", "name", "sha1"}]},
-  "pilot": {"name", "spec", "label", "config"},   // config 是實際用的駕駛設定；Forge AI 是 null
+  "pilot": {"name", "spec", "label", "config"},   // config 是實際用的駕駛設定，加上 prompt_version（打這些局時的 prompt 格式版本）；Forge AI 是 null
   "environment": {...},                // 執行環境（見 formats.md）
   "games_total": 80, "games_done": 80,
   "result": {"games", "wins", "losses", "draws", "win_rate", "ci95": [下限, 上限], "turns_mean"},

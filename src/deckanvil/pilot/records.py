@@ -7,13 +7,18 @@ Java 送來的請求原文和當時的記憶，訓練專案換 prompt 格式時�
 
 - 第一行 ``{"type": "header", "schema": "deckanvil-pilot/1", "game": 局號}``
 - 每個 LLM 座位一行 ``{"type": "start", "game", "seat", "hello": Java 送來的 hello 原文,
-  "pilot": 駕駛設定（後端、模型、effort、額外指示、停點…）}``
+  "pilot": 駕駛設定（後端、模型、effort、額外指示、停點、prompt 格式版本…）}``
 - 每個決策一行 ``{"type": "decision", "game", "seat", "id", "attempt", "obs": Java 送來的請求原文,
   "memory": {"notes": 決策前的筆記}, "response": 模型的原始回應, "answer": 送回 Java 的答案,
   "error": 後端錯誤, "status": 引擎的結果（ok／retry／fallback／delegated）, "engine_error"}``
+- 打開「存送出的 prompt」時（駕駛設定的 keep_prompts、CLI 的 --keep-prompts），start 多一個 ``"system"``
+  （系統提示全文），decision 多一個 ``"prompt"``（那一題送給模型的訊息全文）
 
 ``obs`` 只有那個座位看得到的東西（Java 組盤面時已經過濾隱藏資訊）。``id`` 跟 decisions.jsonl 的 ``id``
 一樣，可以對起來。一局打完才一次寫出，所以檔案只會是整局，或者沒有。
+
+prompt 格式版本：``rebuild_prompt``、``rebuild_system`` 用的是現在的 prompt.py。紀錄的版本不同時會發出
+``PromptVersionWarning``，重組出來的不是模型當時看到的文字；要原文就用存下來的 ``system``、``prompt``。
 
 資訊邊界：訓練用 ``training_view``（只有那個座位看得到的東西）；回放（games/game-XXX.json.gz）有雙方手牌，
 是全知資訊，只給教練復盤用。``find_leaks`` 拿回放對照每個 ``obs``，檢查對手沒公開的手牌有沒有漏進去。
@@ -23,11 +28,13 @@ from __future__ import annotations
 
 import gzip
 import json
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
 from .. import schemas
 from ..fileio import write_atomic
+from . import prompt
 from .prompt import deck_block, render_request, system_prompt
 
 SCHEMA = schemas.PILOT
@@ -72,9 +79,29 @@ def known_cards(start: dict) -> set[str]:
     return {c["name"] for c in start["hello"].get("deck", [])}
 
 
+class PromptVersionWarning(UserWarning):
+    """紀錄的 prompt 格式版本跟現在的 prompt.py 不同。要當成錯誤處理時：
+    ``warnings.simplefilter("error", PromptVersionWarning)``。"""
+
+
+def prompt_version(start: dict) -> str:
+    """這一局的 prompt 是哪一版 prompt.py 組的。"""
+    return prompt.recorded_version(start.get("pilot"))
+
+
+def _check_version(start: dict) -> None:
+    old = prompt_version(start)
+    if old != prompt.VERSION:
+        warnings.warn(f"紀錄的 prompt 格式是 {old}，現在的 prompt.py 是 {prompt.VERSION}：重組出來的文字不是模型當時看到的。"
+                      "要原文請用紀錄裡存的 system、prompt（有開 keep_prompts 才有），或切回當時的 DeckAnvil",
+                      PromptVersionWarning, stacklevel=3)
+
+
 def rebuild_prompt(decision: dict, start: dict | None = None) -> str:
-    """只用紀錄，照 prompt.py 重組當時送給模型的那一則訊息（跟 --keep-prompts 存的一樣）。"""
+    """只用紀錄，照 prompt.py 重組當時送給模型的那一則訊息（跟 --keep-prompts 存的一樣）。
+    紀錄的 prompt 格式版本跟現在不同時發出 PromptVersionWarning。"""
     start = start or decision["start"]
+    _check_version(start)
     return render_request(decision["obs"], (decision.get("memory") or {}).get("notes") or "", known_cards(start))
 
 
@@ -88,13 +115,14 @@ def _game_results(run_dir: Path) -> dict[int, dict]:
 
 
 # 訓練用的決策欄位：都是那個座位當時看得到、或是它自己產生的東西
-VIEW_FIELDS = ("id", "attempt", "obs", "memory", "response", "answer", "error", "status", "engine_error")
+VIEW_FIELDS = ("id", "attempt", "obs", "memory", "prompt", "response", "answer", "error", "status", "engine_error")
 
 
 def training_view(run_dir: Path, seat: int) -> Iterator[dict]:
     """一個座位在每一局看得到的東西，給訓練用；不讀回放，所以不會混進雙方手牌、牌庫順序這些全知資訊。
 
     每局一筆：{"game", "seat", "hello"（開局訊息：雙方玩家、自己的牌表）, "pilot"（駕駛設定）,
+    "system"（送出的系統提示全文，沒開 keep_prompts 時是 None；決策裡的 prompt 也一樣）,
     "decisions"（每個決策的 VIEW_FIELDS）, "result"（{"outcome": win／loss／draw, "turns"}，沒有 run.json 時是 None）}。
     這個座位不是 LLM 駕駛的局會略過。"""
     results = _game_results(run_dir)
@@ -110,6 +138,7 @@ def training_view(run_dir: Path, seat: int) -> Iterator[dict]:
             result = {"outcome": "draw" if winner is None else "win" if winner == seat else "loss", "turns": r.get("turns")}
         yield {
             "game": game["game"], "seat": seat, "hello": start["hello"], "pilot": start["pilot"],
+            "system": start.get("system"),
             "decisions": [{k: d.get(k) for k in VIEW_FIELDS} for d in game["decisions"] if d["seat"] == seat],
             "result": result,
         }
@@ -231,5 +260,7 @@ def find_leaks(run_dir: Path) -> list[dict]:
 
 
 def rebuild_system(start: dict) -> str:
-    """重組系統提示：固定的說明、額外指示、雙方牌表。Claude 後端是同樣的兩段分開送（後一段當快取前綴）。"""
+    """重組系統提示：固定的說明、額外指示、雙方牌表。Claude 後端是同樣的兩段分開送（後一段當快取前綴）。
+    紀錄的 prompt 格式版本跟現在不同時發出 PromptVersionWarning。"""
+    _check_version(start)
     return system_prompt(start["pilot"].get("instructions") or "") + "\n\n" + deck_block(start["hello"])

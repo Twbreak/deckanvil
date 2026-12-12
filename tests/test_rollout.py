@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import threading
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from deckanvil import cli, rollout
+from deckanvil import cli, rollout, schemas
 from deckanvil.forge import ForgeEnv
+from deckanvil.pilot import openai_compat, prompt, records
 from deckanvil.rollout import JobError, load_job, run_rollout
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer import recorder
@@ -178,6 +180,66 @@ def test_resume_refuses_changed_settings_but_allows_more_games(proj):
     assert sorted(c[c.index("--only") + 1] for c in FakeRecorder.started) == ["2,3", "2,3"]
 
 
+@feature("pilot.keep_prompts")
+def test_keep_prompts_stores_what_the_server_received(proj, monkeypatch):
+    """B6 完成條件：打開 keep_prompts 的批次，每個決策存的 prompt 跟伺服器收到的逐字相同，重問也是。"""
+    root, env = proj
+    sent = []
+
+    def chat(url, body, timeout):
+        sent.append(tuple(m["content"] for m in body["messages"]))
+        return {"choices": [{"message": {"content": json.dumps({"action": "pass", "notes": f"第 {len(sent)} 則"})}}]}, False
+
+    monkeypatch.setattr(openai_compat, "list_models", lambda url: {"ok": True, "models": [{"id": "m1"}]})
+    monkeypatch.setattr(openai_compat, "chat", chat)
+    FakeRecorder.statuses = lambda g, seat: ["retry", "ok"] if g % 2 else ["ok"]
+    state = go(root, env, write_job(root, games=4, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"],
+                                                              "pilots": ["policy:student", "forge"]}],
+                                    policies={"student": {"backend": "openai", "model": "m1", "keep_prompts": True}}))
+    assert state["status"] == "done" and state["prompt_version"] == schemas.PROMPT
+    stored = []
+    for gid in ("m01", "m01-swap"):
+        out = root / "results" / "rollout-job" / "matches" / gid
+        for d in records.iter_decisions(out):
+            stored.append((d["start"]["system"], d["prompt"]))
+            assert d["prompt"] == records.rebuild_prompt(d)
+            assert d["start"]["pilot"]["prompt_version"] == schemas.PROMPT
+        assert '"prompt"' not in (out / "decisions.jsonl").read_text(encoding="utf-8")
+    assert len(sent) == 12 and Counter(stored) == Counter(sent)
+
+
+@feature("pilot.prompt_version")
+def test_resume_refuses_another_prompt_version(proj, monkeypatch):
+    """打到一半時 prompt.py 升了版：不能接著跑（一批會混了兩種 prompt）。打完的可以再跑，版本維持當時的。"""
+    root, env = proj
+    llm = dict(games=4, swap_seats=False, policies={"p": {"backend": "forge", "keep_prompts": True}},
+               pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:p", "forge"]}])
+    plain = dict(llm, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"]}])
+    FakeRecorder.stop_after = 2
+    assert go(root, env, write_job(root, "llm", **llm))["games_done"] == 2
+    FakeRecorder.reset()
+    FakeRecorder.stop_after = 2
+    assert go(root, env, write_job(root, "plain", **plain))["games_done"] == 2
+    FakeRecorder.reset()
+    assert go(root, env, write_job(root, "done", **llm))["status"] == "done"
+    old = schemas.PROMPT
+    # 加上版本以前的 rollout.json 沒有這個欄位，等於第 1 版
+    path = root / "results" / "rollout-done" / "rollout.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    del state["prompt_version"]
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    monkeypatch.setattr(prompt, "VERSION", "deckanvil-prompt/99")
+    before = sorted((root / "results" / "rollout-llm" / "matches" / "m01" / "games").iterdir())
+    with pytest.raises(JobError, match="prompt 版本是 " + old + ".*deckanvil-prompt/99"):
+        go(root, env, root / "llm.json")
+    assert sorted((root / "results" / "rollout-llm" / "matches" / "m01" / "games").iterdir()) == before  # 什麼都沒動
+    assert go(root, env, root / "done.json")["prompt_version"] == "deckanvil-prompt/1"
+    with pytest.raises(JobError, match="prompt 版本"):  # 再多打幾局就會混到
+        go(root, env, write_job(root, "done", **dict(llm, games=5)))
+    assert go(root, env, root / "plain.json")["status"] == "done"  # 雙方 Forge AI 不受影響
+
+
 @feature("cli.rollout")
 @pytest.mark.parametrize("change, message", [
     ({"schema": "deckanvil-job/2"}, "schema 要是 deckanvil-job/1"),
@@ -192,6 +254,8 @@ def test_resume_refuses_changed_settings_but_allows_more_games(proj):
       "policies": {"x": {"type": "http", "url": "http://127.0.0.1:9000"}}}, "A1"),
     ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}],
       "policies": {"x": {"backend": "openai"}}}, "沒有選模型"),
+    ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}],
+      "policies": {"x": {"backend": "forge", "keep_prompts": 1}}}, "keep_prompts 要是 true 或 false"),
     ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["profile:nope", "forge"]}]}, "找不到 LLM 設定"),
     ({"color": "red"}, "不認得的欄位：color"),
 ])

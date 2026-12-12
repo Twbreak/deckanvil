@@ -233,16 +233,18 @@
 #### B6 prompt 格式版本（P0，2026-12-12 回饋第 2 項）
 
 - **要做**：
-  - `prompt.py` 加一個 prompt 格式版本常數（例如 `deckanvil-prompt/1`），寫進訓練檔的 `start`、`run.json` 的 `pilot_config`、`eval.json` 的 `pilot.config`。
+  - 加一個 prompt 格式版本常數（`deckanvil-prompt/1`），寫進訓練檔的 `start`、`run.json` 的 `pilot_config`、`eval.json` 的 `pilot.config`。
   - `rebuild_prompt`、`rebuild_system` 發現紀錄的版本跟現在的 `prompt.py` 不同時，要發出警告。
   - 用測試鎖住 prompt：拿固定的範例開局和請求組出系統提示和 prompt，跟測試裡存的結果比對。改了 prompt 文字卻沒升版本，測試就失敗。做法跟 B4 的 `schema` 一樣，變更紀錄也寫在 [formats.md](formats.md)。
 - **選填：存送出的 prompt**（批次版的 `--keep-prompts`）：
   - 駕駛設定可以打開這個選項。打開後，`start` 存系統提示，每個決策行存送出的 prompt。
   - 要用模型當時看到的原文時（DPO、RL），就不必切回舊版本的 DeckAnvil 重組。
-  - 現在 bridge 已經能把 prompt 存進 `decisions.jsonl`，只要讓駕駛設定開得起來，再改存到訓練檔。
-- **現況**：
-  - 重組用的是當下的 `prompt.py`。`prompt.py` 改了以後，舊紀錄重組出來的是新格式，不是模型當時看到的文字，而且不會有任何提示。
-  - 目前只能從 `run.json` 的 git commit 推回當時的版本。
+- **現況**（2026-12-12）：完成。版本規則和升版步驟見 [formats.md](formats.md) 的「prompt 格式版本」。
+  - 版本常數是 `schemas.PROMPT`，記在 `prompt_version` 欄位，`rollout.json` 也有。以前的紀錄沒有這個欄位，等於第 1 版：從開始存訓練檔到加上版本，prompt 沒有改過。
+  - 版本不同時，`rebuild_prompt`、`rebuild_system` 發出 `PromptVersionWarning`。訓練程式可以用 `warnings.simplefilter("error", PromptVersionWarning)` 把它變成錯誤。
+  - 批次和評測打到一半時 prompt 升了版，會拒絕接著跑，避免一批結果混了兩種 prompt。已經全部打完的不受影響，`eval.json` 記的是當時的版本。
+  - 存送出的 prompt：任務檔的 `policies`、評測的駕駛設定檔加 `"keep_prompts": true`，原文存在訓練檔的 `start.system` 和每個決策的 `prompt`，`training_view` 也拿得到。CLI 的 `--keep-prompts` 除了原本的 `decisions.jsonl`，也會寫進訓練檔。
+  - 鎖住 prompt 的測試是 `tests/test_prompt_version.py`，每一版的標準輸出在 `tests/golden/`。答案的 JSON schema 也算在裡面，因為它會限制模型的輸出。
 - **為什麼排在 A7 前面**：A7 會改 prompt 文字。有了版本號，這次修改和之後的每一次修改才追溯得到。
 - **完成條件**：
   - 改了 prompt 文字卻沒升版本，測試失敗。
@@ -373,7 +375,7 @@ M1 的開發順序：
 | 5 | A2 批次指令 | 完成，已驗收 | E1 的評測組要靠它跑 |
 | 6 | E1 評測組 | 完成，已驗收 | E2、E3 都要用到它 |
 | 7 | E2 配對比較、E3 基準駕駛 | E2 完成，已驗收；E3 工具完成，正式基準見第 12 項 | 兩項都需要 E1 的結果 |
-| 8 | B6 prompt 格式版本 | | 訓練專案馬上要開始錄資料，之後每次改 prompt 都要追溯得到；A7 會改 prompt，所以 B6 要先做 |
+| 8 | B6 prompt 格式版本 | 完成 | 訓練專案馬上要開始錄資料，之後每次改 prompt 都要追溯得到；A7 會改 prompt，所以 B6 要先做 |
 | 9 | A3 待補：取樣參數、思考開關、伺服器的模型資訊；連同 E1 記平行數、E2 標出差異 | | 開始錄訓練資料之前就要有，不然錄下的資料看不出當時的設定 |
 | 10 | A7 對手資訊開關（含修正系統提示寫死的對手身分） | | 會改 prompt，排在 B6 之後；正式基準要等它 |
 | 11 | 小項：A2 的 `games_done`、`pilot --out`、短局改印秒數 | | 都不影響資料，一次做完 |

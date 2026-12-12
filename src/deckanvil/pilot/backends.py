@@ -8,7 +8,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .prompt import ANSWER_FIELDS, ANSWER_SCHEMA, answer_problem, deck_block, render_request, system_prompt
+from .prompt import (ANSWER_FIELDS, ANSWER_SCHEMA, VERSION, answer_problem, deck_block, render_request,
+                     system_prompt)
 
 # 每百萬 token 的價格（美元）：輸入、輸出、快取讀取。快取寫入（5 分鐘）是輸入的 1.25 倍。
 PRICES: dict[str, tuple[float, float, float]] = {
@@ -61,6 +62,11 @@ class Backend:
     model: str | None = None
     # 停點：什麼時候拿到優先權要問這個後端（見 settings.STOP_LEVELS）；None 用 Java 端的預設（精簡）
     stops: list[str] | None = None
+    # 存送出的 prompt：系統提示和每個決策的 prompt 原文寫進訓練檔。prompts_in_decisions 是 True 時 decisions.jsonl
+    # 也存一份（CLI 的 --keep-prompts，方便直接打開看）；駕駛設定的 keep_prompts 只寫訓練檔，decisions.jsonl
+    # 沒有壓縮，網頁和評測又會整份讀進來，大量對局時會太大
+    keep_prompts = False
+    prompts_in_decisions = True
 
     def start_game(self, hello: dict) -> None:
         pass
@@ -75,9 +81,19 @@ class Backend:
         return {"notes": getattr(self, "notes", "") or ""}
 
     def config(self) -> dict[str, Any]:
-        """這個駕駛的設定，寫進訓練檔的開局資料。額外指示會放進系統提示，重組系統提示要用。"""
+        """這個駕駛的設定，寫進訓練檔的開局資料。額外指示會放進系統提示，重組系統提示要用；
+        prompt_version 是組 prompt 的 prompt.py 版本，重組時靠它發現 prompt 改過。"""
         return {"backend": self.name, "model": self.model, "effort": getattr(self, "effort", None),
-                "instructions": getattr(self, "instructions", "") or "", "stops": self.stops}
+                "instructions": getattr(self, "instructions", "") or "", "stops": self.stops,
+                "prompt_version": VERSION}
+
+    def sent_system(self) -> str | None:
+        """這一局送給模型的系統提示全文；不呼叫模型的後端是 None。Claude 分兩段送，這裡接成一段，
+        跟 records.rebuild_system 一樣。"""
+        system = getattr(self, "system", None)
+        if isinstance(system, list):
+            system = "\n\n".join(b["text"] for b in system)
+        return system or None
 
     def end_game(self, over: dict) -> None:
         pass
