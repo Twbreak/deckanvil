@@ -129,7 +129,7 @@ uv run deckanvil compare results/eval-trained-student results/eval-trained-base 
 - 兩邊有 LLM 決策時，順便列出合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。平行數不同、中途改過、或有一邊沒有記錄（舊的結果）時，提示秒數不能直接比。
 - 兩邊都是 LLM 駕駛時，列出設定差在哪裡，例如 `chat_template_kwargs：A {"enable_thinking": true}；B {"enable_thinking": false}`。只看會影響怎麼打的欄位；後端不同時，各自才有的欄位不列。也會比伺服器回報的模型資訊，所以同一個名稱換了模型檔看得出來。有一邊沒有記錄時不列。
 
-Forge AI 是確定性的：同一個種子的同一局，跑幾次都一模一樣，所以 Forge AI 跟自己比，得分差一定是 0。LLM 駕駛有隨機性，同一個模型跑兩次也會有一些局結果不同，這就是信賴區間和檢定要處理的雜訊。
+Forge AI 是確定性的：同一個種子的同一局，跑幾次都一模一樣，所以 Forge AI 跟自己比，得分差一定是 0。2026-12-12 之前錄的結果有少數例外（Forge 的 AI 有兩個問題，錄製器已經避開，見 [training-interface.md](training-interface.md) A3）。LLM 駕駛有隨機性，同一個模型跑兩次也會有一些局結果不同，這就是信賴區間和檢定要處理的雜訊。
 
 `--json` 另存的比較結果（`deckanvil-compare/1`）：
 
@@ -166,7 +166,7 @@ uv run deckanvil eval benches/trained.json --pilot profile:claude-sonnet --name 
 
 | 基準 | 駕駛 | 說明 |
 |---|---|---|
-| `forge` | Forge AI | 不花錢、幾分鐘跑完；確定性的，跑一次就好 |
+| `forge` | Forge AI | 不花錢、幾分鐘跑完；確定性的，跑一次就好。受測牌組和對手是同一組牌互打時，總勝率一定是 50% 左右，要看的是每副牌各自的勝率 |
 | `base` | 還沒微調的基底模型 | 經 OpenAI 相容後端接 vLLM（例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`）。模型要用自己的 prompt 格式時，改接外部策略伺服器（見 [policy-server.md](policy-server.md)） |
 | `claude` | Claude 駕駛 | 網頁「設定」存的 Claude 設定。要花 API 費用：Sonnet 5.5 medium 每局約 $0.88（估計方式見 [agent-pilot.md](agent-pilot.md) 第 9 節），80 局約 $70 |
 

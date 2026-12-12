@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import queue
 import shutil
 import time
 from pathlib import Path
@@ -14,6 +15,7 @@ from deckanvil.scryfall import CardDB
 from deckanvil.viewer import recorder, sysinfo
 from deckanvil.viewer.recorder import record_games, recorder_command, split_games
 from deckanvil.viewer.runs import read_run
+from deckanvil.viewer.tourneyrun import ForgePool
 
 from test_viewer_server import _replay, client, project  # noqa: F401 — pytest fixture
 
@@ -80,6 +82,18 @@ def test_recorder_command_passes_game_range(tmp_path: Path):
     cmd = recorder_command(env, tmp_path / "c", ("a.dck", "b.dck"), tmp_path / "out", 334, 7, 60, first=2, step=3)
     assert cmd[cmd.index("--first") + 1] == "2" and cmd[cmd.index("--step") + 1] == "3"
     assert cmd[cmd.index("--games") + 1] == "334" and cmd[-1].endswith("b.dck")
+
+
+def test_every_recorder_process_checks_attackers_in_order(tmp_path: Path):
+    """Forge AI 用「處理器數量」條執行緒決定攻擊順序；一般對局和店家賽都要固定成一條，同一個種子才會打得一樣。"""
+    forge = tmp_path / "forge"
+    forge.mkdir()
+    (forge / "forge-gui-desktop-2.0.16-jar-with-dependencies.jar").write_bytes(b"")
+    env = ForgeEnv(forge, tmp_path / "user")
+    battle = recorder_command(env, tmp_path / "c", ("a.dck", "b.dck"), tmp_path / "out", 3, 7, 60)
+    serve = ForgePool(env, tmp_path / "c", 0, queue.Queue(), 60).command()
+    for cmd in (battle, serve):
+        assert cmd.index("-XX:ActiveProcessorCount=1") < cmd.index("ReplayRecorder")  # 放在類別名稱後面就變成程式的參數
 
 
 class FakeForge:
