@@ -28,6 +28,11 @@ def _summary_line(ev: DecisionEvent, multi: bool) -> str:
     return f"  {head} → {ev.choice}{extra}{reason}{err}"
 
 
+def duration(ms: int) -> str:
+    """一局花的時間；不到 1 分鐘時印秒數，不然會變成「0.0 分鐘」。"""
+    return f"{ms / 1000:.1f} 秒" if ms < 60_000 else f"{ms / 60_000:.1f} 分鐘"
+
+
 def pilot_label(b: Backend | None) -> str:
     if b is None:
         return "Forge AI"
@@ -63,7 +68,7 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend | dict
         for s, st in r.seats.items():
             parts.append(f"{'座位 ' + str(s) + ' ' if multi else ''}LLM 決策 {st['decisions']} 次，"
                          f"重問 {st['retries']}，退回 Forge AI {st['fallbacks'] + st['delegated']}，費用 ${st['cost']:.3f}")
-        print(f"第 {r.game + 1} 局結束：{who}，{r.turns} 回合，{r.ms / 60000:.1f} 分鐘，" + "；".join(parts)
+        print(f"第 {r.game + 1} 局結束：{who}，{r.turns} 回合，{duration(r.ms)}，" + "；".join(parts)
               + (f"，錯誤：{r.error}" if r.error else ""), flush=True)
 
     if verbose:

@@ -18,6 +18,7 @@ import pytest
 
 from deckanvil import cli, schemas
 from deckanvil.pilot import openai_compat, records, settings
+from deckanvil.pilot.runner import duration
 from deckanvil.pilot.backends import ClaudeBackend, ForgeBackend, OpenAICompatBackend
 from deckanvil.pilot.bridge import PilotBridge
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
@@ -299,9 +300,9 @@ class PilotForge:
         pass
 
 
-@feature("pilot.records")
-def test_cli_pilot_records_replays_and_training_files(tmp_path: Path, monkeypatch, capsys):
-    """deckanvil pilot 跟網頁對打一樣經過錄製器：每局有回放、訓練檔，結果出現在網頁的結果列表。"""
+@pytest.fixture
+def pilot_proj(tmp_path: Path, monkeypatch) -> Path:
+    """可以在裡面執行 deckanvil pilot 的假專案（目前的資料夾），Forge 用 PilotForge 代替。"""
     monkeypatch.chdir(tmp_path)
     forge = tmp_path / "forge"
     forge.mkdir()
@@ -318,7 +319,13 @@ def test_cli_pilot_records_replays_and_training_files(tmp_path: Path, monkeypatc
     monkeypatch.setattr(recorder, "prepare_card_loading", lambda env, files: True)
     monkeypatch.setattr(recorder.subprocess, "Popen", PilotForge)
     PilotForge.started = []
+    return tmp_path
 
+
+@feature("pilot.records")
+def test_cli_pilot_records_replays_and_training_files(pilot_proj: Path, capsys):
+    """deckanvil pilot 跟網頁對打一樣經過錄製器：每局有回放、訓練檔，結果出現在網頁的結果列表。"""
+    tmp_path = pilot_proj
     assert cli.main(["pilot", "decks/red.txt", "decks/blue.txt", "--pilot", "forge", "-n", "2", "--keep-prompts",
                      "--timeout", "900"]) == 0
     out = capsys.readouterr().out
@@ -358,6 +365,36 @@ def test_cli_pilot_records_replays_and_training_files(tmp_path: Path, monkeypatc
 
     runs = {r["id"]: r for r in list_runs(tmp_path / "results")}
     assert run_dir.name in runs
+
+
+@feature("cli.pilot_output")
+def test_cli_pilot_out_folder(pilot_proj: Path, monkeypatch, capsys):
+    """--out 指定結果資料夾；裡面已經有東西時拒絕，不然兩次的決策紀錄和回放會混在一起。"""
+    args = ["pilot", "decks/red.txt", "decks/blue.txt", "--pilot", "forge", "--out", "results/my-run"]
+    (pilot_proj / "results" / "my-run").mkdir(parents=True)  # 空的可以用
+    assert cli.main(args) == 0
+    assert "my-run" in capsys.readouterr().out
+    run_dir = pilot_proj / "results" / "my-run"
+    assert [p.name for p in (pilot_proj / "results").iterdir()] == ["my-run"]
+    assert (run_dir / "games" / "game-000.pilot.jsonl.gz").is_file()
+    assert [r["id"] for r in list_runs(pilot_proj / "results")] == ["my-run"]
+
+    before = {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
+    PilotForge.started = []
+    monkeypatch.setattr("deckanvil.pilot.backends.make_backend", lambda *a, **kw: pytest.fail("不該先載入模型"))
+    assert cli.main(args) == 1
+    assert "已經有別的東西" in capsys.readouterr().err and PilotForge.started == []
+    assert cli.main([*args[:-1], "decks/red.txt"]) == 1  # 是檔案，不是資料夾
+    assert "已經有別的東西" in capsys.readouterr().err
+    assert before == {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
+
+
+@feature("cli.pilot_output")
+def test_cli_pilot_prints_seconds_for_short_games(pilot_proj: Path, capsys):
+    assert cli.main(["pilot", "decks/red.txt", "decks/blue.txt", "--pilot", "forge"]) == 0
+    out = capsys.readouterr().out
+    assert "第 1 局結束：Red（forge）獲勝，7 回合，1.0 秒，" in out and "分鐘" not in out
+    assert duration(59_900) == "59.9 秒" and duration(60_000) == "1.0 分鐘" and duration(930_000) == "15.5 分鐘"
 
 
 # ------------------------------------------------------------------ B3：資訊邊界

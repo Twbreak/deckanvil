@@ -201,6 +201,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                  cancel: threading.Event | None = None, parallel: int = 1, first_game: int = 0,
                  only: list[int] | None = None, previous: list[RecordedGame] | None = None,
                  agent_factory: Callable[[], dict] | None = None,
+                 on_saved: Callable[[list[RecordedGame]], None] | None = None,
                  forge_decks: tuple[tuple[str, str], tuple[str, str]] | None = None) -> RecordRun:
     """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。
 
@@ -219,6 +220,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     previous：之前已經打完、留在 out_dir 的局（續跑），會跟這次的局一起寫進 run.json 和 summary。
     agent_factory：每次呼叫回傳一組新的 {座位: Backend}。有給時 LLM 駕駛也能平行：每個 Forge 行程
     各自一個 bridge 和一組駕駛（筆記是每局各自的，駕駛不能兩局共用）。
+    on_saved：每次寫完 run.json 就呼叫，收到裡面已經打完的局。on_game 比較早：那一局這時還沒寫進 run.json，
+    程式被強制關掉的話，續跑會重打。
     forge_decks：雙方牌組已經裝進 forge-user（(名稱, .dck 檔名)），卡片載入方式也由呼叫端設好了
     （prepare_card_loading）；好幾組同時錄的時候，每組各自安裝會互相蓋掉。
     """
@@ -323,6 +326,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
             "cancelled": cancelled.is_set(),
             "games": [g.__dict__ for g in done],
         }, ensure_ascii=False, indent=2))
+        if on_saved:
+            on_saved(done)
 
     def pilot_stats() -> dict:
         if len(bridges) == 1 and not previous:

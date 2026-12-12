@@ -322,7 +322,7 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 
 ## 10. Log 與輸出
 
-CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對打寫 `results/replay-…`，內容格式相同，網頁的結果列表都看得到：
+CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`（可以用 `--out` 指定，要是空的或還不存在），網頁對打寫 `results/replay-…`，內容格式相同，網頁的結果列表都看得到：
 
 - `games/game-XXX.json.gz`：完整回放（`docs/replay-schema.md`）。錄製器逐局設亂數種子，種子記在 `run.json`。
 - `games/game-XXX.pilot.jsonl.gz`：訓練檔（`deckanvil-pilot/1`，見下面），一局打完才寫出。

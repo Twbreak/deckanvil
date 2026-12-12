@@ -568,6 +568,9 @@ def cmd_pilot(args: argparse.Namespace) -> int:
     _ = env.jar
     if not (env.forge_dir / "forge.profile.properties").exists():
         raise FileNotFoundError(f"{env.forge_dir} 沒有 forge.profile.properties，請先執行 deckanvil forge-setup")
+    # 在建駕駛之前檢查：本機模型光載入就要等一陣子
+    if args.out and args.out.exists() and (not args.out.is_dir() or any(args.out.iterdir())):
+        raise ValueError(f"{args.out} 已經有別的東西，兩次的對局會混在一起，請換一個 --out")
     try:
         backend = make_backend(args.pilot, args.model, args.effort, keep_prompts=args.keep_prompts,
                                ollama_host=args.ollama_host, base_url=args.base_url)
@@ -576,7 +579,7 @@ def cmd_pilot(args: argparse.Namespace) -> int:
         return 1
     backend.stops = stop_points(args.stops)
     run_pilot(env, args.deck, args.opponent, backend, games=args.games, seed=args.seed,
-              seat=args.seat, timeout=args.timeout, javac=args.javac)
+              seat=args.seat, timeout=args.timeout, out_dir=args.out, javac=args.javac)
     return 0
 
 
@@ -683,6 +686,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "full 完整（每次都問）；說明見 docs/agent-pilot.md 第 4 節")
     pl.add_argument("-n", "--games", type=int, default=1, help="局數（預設 1）")
     pl.add_argument("--seed", type=int, help="亂數種子")
+    pl.add_argument("--out", type=Path, help="結果資料夾，要是空的或還不存在（預設 results/pilot-<日期時間>）；"
+                                             "直接放在 results/ 底下，網頁的結果列表才看得到")
     pl.add_argument("--seat", type=int, choices=[0, 1], default=0, help="LLM 駕駛的座位（預設 0）")
     pl.add_argument("--timeout", type=int, default=7200, help="每局上限秒數（預設 7200）")
     pl.add_argument("--xmx", default="3g", help="Java 記憶體上限（預設 3g）")

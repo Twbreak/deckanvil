@@ -87,3 +87,5 @@ results/rollout-<任務檔名>/
 - `games`、`parallel`、`timeout` 可以改。`games` 加大就是每組再多打幾局。`rollout.json` 的 `parallel_used` 記下打這些局時用過的每一個平行數。
 
 `rollout.json` 的 `status`：`running`（還在跑，或程式被直接關掉）、`done`、`incomplete`、`cancelled`（按了 Ctrl+C）。
+
+`games_done` 和每一組的 `done`、`wins`、`draws` 以各組 `run.json` 已經記下的局為準，`run.json` 每寫一次就跟著更新。`status` 是 `running` 時只是進度參考：`run.json` 每組最多每 2 秒寫一次，所以可能比實際打完的少幾局。程式被強制關掉時，還沒記下的那幾局續跑會重打。

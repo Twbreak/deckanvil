@@ -40,7 +40,6 @@ def proj(tmp_path: Path, monkeypatch) -> tuple[Path, ForgeEnv]:
     monkeypatch.setattr(rollout, "_install_deck", lambda p, env, fmt, db, used, index: (p.stem.title(), f"{p.stem}.dck"))
     monkeypatch.setattr(rollout, "prepare_card_loading", lambda env, files, log=print: False)
     monkeypatch.setattr(recorder.subprocess, "Popen", FakeRecorder)
-    monkeypatch.setattr(rollout, "SAVE_SECONDS", 0)
     FakeRecorder.reset()
     return root, ForgeEnv(forge, tmp_path / "user")
 
@@ -121,6 +120,55 @@ def test_cancel_keeps_finished_games(proj):
     assert second["status"] == "done"
     out = root / "results" / "rollout-job"
     assert group_games(out, "m01") == list(range(12)) and group_games(out, "m01-swap") == list(range(12))
+
+
+@feature("cli.rollout")
+def test_progress_matches_run_json_at_any_moment(proj, monkeypatch):
+    """程式隨時可能被強制關掉，所以 rollout.json 的局數要跟各組 run.json 裡的一樣，不能自己數：續跑是看 run.json。"""
+    root, env = proj
+    out = root / "results" / "rollout-job"
+    monkeypatch.setattr(recorder, "CHECKPOINT_SECONDS", 0.1)  # 每打兩三局才寫一次 run.json
+    FakeRecorder.delay = 0.04
+    seen = []  # 每打完一局當下：印出來的局數、rollout.json 的、run.json 合計的
+
+    def log(line: str) -> None:
+        if "局：" in line:
+            state = json.loads((out / "rollout.json").read_text(encoding="utf-8"))
+            saved = sum(len(group_games(out, g["id"])) for g in state["groups"] if (out / g["dir"] / "run.json").exists())
+            assert state["games_done"] == sum(g["done"] for g in state["groups"])
+            assert all(sum(g["wins"]) + g["draws"] == g["done"] for g in state["groups"])
+            seen.append((int(line.split()[-1].split("／")[0]), state["games_done"], saved))
+
+    done = go(root, env, write_job(root, games=10, parallel=1, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"]}]),
+              log=log)
+    assert [played for played, _, _ in seen] == list(range(1, 21))
+    assert all(state == saved < played for played, state, saved in seen)
+    assert any(played - state > 1 for played, state, _ in seen)  # run.json 真的有落後幾局的時候
+    assert done["status"] == "done" and done["games_done"] == 20
+
+
+@feature("cli.rollout")
+def test_automatic_retry_does_not_duplicate_decisions(proj):
+    """打到一半當機、同一次執行裡自動再試成功：那一局先前寫的決策要清掉，統計才不會多算。"""
+    root, env = proj
+    job = write_job(root, games=6, parallel=1, swap_seats=False,
+                    pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:student", "forge"]}],
+                    policies={"student": {"backend": "forge"}})
+    FakeRecorder.stop_after = 3  # 第 4 局打到一半當機
+    played = []
+
+    def log(line: str) -> None:
+        if "再試一次" in line:
+            FakeRecorder.stop_after = None
+        if "局：" in line:
+            played.append(line.split()[-1])
+
+    assert go(root, env, job, log=log)["status"] == "done"
+    assert len(FakeRecorder.started) == 2 and played == [f"{i}／6" for i in range(1, 7)]
+    d = root / "results" / "rollout-job" / "matches" / "m01"
+    lines = [json.loads(x) for x in (d / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [x["game"] for x in lines] == list(range(6))
+    assert json.loads((d / "run.json").read_text(encoding="utf-8"))["pilot_stats"]["0"]["delegated"] == 6
 
 
 @feature("cli.rollout")
