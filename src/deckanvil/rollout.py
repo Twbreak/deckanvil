@@ -45,7 +45,6 @@ import hashlib
 import json
 import re
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,7 +61,6 @@ from .viewer.recorder import RecordedGame, finished_games, new_seed, prune_unfin
 
 LLM_TIMEOUT = 7200  # 有 LLM 駕駛的組，每局上限秒數（跟 deckanvil pilot 一樣）
 FORGE_TIMEOUT = 120  # 雙方 Forge AI
-SAVE_SECONDS = 2.0  # rollout.json 最多每幾秒更新一次
 _JOB_KEYS = {"schema", "seed", "games", "swap_seats", "parallel", "stops", "timeout", "record", "out", "pairings",
              "policies"}
 
@@ -312,7 +310,7 @@ def parallel_used(state: dict) -> list[int]:
 @dataclass
 class GroupState:
     group: Group
-    games: list[RecordedGame] = field(default_factory=list)
+    games: list[RecordedGame] = field(default_factory=list)  # 已經寫進這一組 run.json 的局，續跑時跳過的就是這些
     error: str | None = None
     warning: str | None = None
     names: tuple[str, str] = ("", "")
@@ -345,7 +343,6 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
     env_info = environment(env)
     states = {g.id: GroupState(g) for g in job.groups}
     lock = threading.Lock()
-    last_save = 0.0
 
     def timeout_for(g: Group) -> int:
         return job.timeout or (LLM_TIMEOUT if g.profiles else FORGE_TIMEOUT)
@@ -414,19 +411,24 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
     grand_total = job.games * len(job.groups)
 
     def on_game(g: Group, rg: RecordedGame) -> None:
-        nonlocal done_count, last_save
+        nonlocal done_count
         with lock:
-            states[g.id].games.append(rg)
             done_count += 1
             names = states[g.id].names
             who = "平手" if rg.winner is None else f"{names[rg.winner]} 勝"
             log(f"[{g.id}] 第 {rg.index + 1} 局：{who}（{rg.turns} 回合）  {done_count}／{grand_total}")
-            new_parallel = job.parallel not in parallels
-            if new_parallel:
+
+    def on_saved(g: Group, games: list[RecordedGame]) -> None:
+        """這一組的 run.json 剛寫好（錄製器每組最多每 2 秒寫一次）。rollout.json 跟著它更新，不自己數：
+        程式被強制關掉時，兩邊的局數才對得起來。"""
+        with lock:
+            if len(games) > len(states[g.id].games) and job.parallel not in parallels:
                 parallels.append(job.parallel)
-            if new_parallel or time.monotonic() - last_save >= SAVE_SECONDS:
-                last_save = time.monotonic()
+            states[g.id].games = games
+            try:
                 save("running")
+            except OSError:
+                pass  # 進度寫不進去不影響對局，下次會再寫
 
     def run_group(g: Group, games: list[int], procs: int) -> None:
         st = states[g.id]
@@ -436,6 +438,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
             run = recorder.record_games(
                 env, g.decks[0], g.decks[1], games=len(games), db=db, out_dir=out / g.folder, seed=seed,
                 timeout=timeout_for(g), cache_dir=cache_dir, on_game=lambda rg: on_game(g, rg),
+                on_saved=lambda saved: on_saved(g, saved),
                 pilots={s: pilot_name(g.profiles.get(s)) for s in range(2)}, javac=javac, cancel=cancel,
                 parallel=procs, only=games, previous=previous, agent_factory=factory,
                 forge_decks=(installed[g.decks[0].resolve()], installed[g.decks[1].resolve()]))
@@ -445,7 +448,6 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
                 log(f"[{g.id}] 失敗：{st.error}")
             return
         with lock:
-            st.games = list(run.games)  # record_games 的結果（含之前打完的），以它為準
             st.warning = run.warning
             st.error = None
             if run.warning:
@@ -479,8 +481,12 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
             # 單局出錯（Forge 異常結束、LLM 連線中斷）時，那個行程後面的局也沒打到；沒打到的再跑一次
             n = sum(len(v) for v in left.values())
             log(f"還有 {n} 局沒打完，再試一次")
+            done_count = grand_total - n
             for gid in left:
-                states[gid].error = None
+                st = states[gid]
+                st.error = None
+                # 打到一半的局已經寫了一些決策，重打前要清掉，不然 decisions.jsonl 會有兩份
+                prune_unfinished(out / st.group.folder, {x.index for x in st.games})
             run_pass(left)
     except BaseException:
         cancel.set()
