@@ -134,7 +134,7 @@ def load_pilot(spec: str, root: Path = Path("."), name: str | None = None) -> Pi
     raw.pop("id", None)
     raw.pop("name", None)
     # policy 的名稱用評測的名字：網頁的結果列表、run.json 的駕駛名稱會顯示它
-    name = name or str(raw.get("model") or "").strip() or f"{raw.get('backend')}-backend"
+    name = name or str(raw.get("model") or "").strip() or f"{raw.get('backend') or raw.get('type')}-backend"
     profile = _profile(f"policy:{name}", {name: raw}, None, root)
     return Pilot(spec, name, f"policy:{name}", {name: raw}, profile)
 
@@ -314,7 +314,8 @@ def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path(".")) 
                 if info and info not in server_models:
                     server_models.append(info)
             games.append(row)
-    if config is not None:  # 打這些局時的 prompt 版本，不是現在的：prompt.py 升版後重算 eval.json 也不會變
+    # 打這些局時的 prompt 版本，不是現在的：prompt.py 升版後重算 eval.json 也不會變。外部策略不用 prompt.py
+    if config is not None and config.get("backend") != "http":
         config = dict(config, prompt_version=prompt.recorded_version(state))
     for d in bench.decks:
         for o in bench.opponents:

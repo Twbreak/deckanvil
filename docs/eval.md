@@ -38,9 +38,10 @@ uv run deckanvil eval benches/example.json --pilot profile:claude-sonnet --name 
 |---|---|
 | `forge` | Forge AI 本身。E3 的基準之一。 |
 | `profile:<id>` | 網頁「設定」分頁存的 LLM 設定（`data/pilot-settings.json`）。 |
+| 外部策略伺服器 JSON 檔 | `{"type": "http", "url": "http://127.0.0.1:9000", "model": "student-v3"}`：每個決策都送到你的伺服器，用它自己的 prompt。建議填 `model`，伺服器上的模型不一樣就不開打。見 [policy-server.md](policy-server.md) |
 | 駕駛設定 JSON 檔 | 欄位跟網頁的 LLM 設定一樣，跟任務檔 `policies` 裡的一樣：`backend`、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`，以及選填的 `keep_prompts`、`hide_opponent`（見 [rollout.md](rollout.md)）和 `openai` 後端的取樣參數 `temperature`、`top_p`、`max_tokens`、`seed`、`chat_template_kwargs`（見 [agent-pilot.md](agent-pilot.md) 7.3 節）。例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`。`backend` 寫 `forge` 時走 LLM 駕駛的流程，但每題都交給 Forge AI，測流程用；寫 `pass` 是什麼都不做的駕駛（一律讓過、不攻擊、不阻擋），當「一定比較弱」的對照組。駕駛設定檔可以放在 `benches/pilots/`，不會進 repo。 |
 
-`--name` 幫這次評測取名字，沒給時 Forge AI 是 `forge`，LLM 是模型名稱。
+`--name` 幫這次評測取名字，沒給時 Forge AI 是 `forge`，LLM 是模型名稱，沒寫 `model` 的外部策略伺服器是 `http-backend`。
 
 ## 結果
 
@@ -102,7 +103,7 @@ LLM 駕駛的每個決策請求叫一個「決策點」。Forge 判定答案不�
 | `fallbacks` | 退回的原因：`illegal`（重問後還是不合法）、`gave_up`（模型或連線放棄） |
 | `seconds` | 每個決策點的秒數（重問的幾次加起來）：`total`、`mean`、`median`、`p90`。包含在伺服器排隊的時間，所以 `parallel` 不同的兩次評測不能直接比秒數 |
 | `cost` | 費用（美元）：`total`、`per_game`、`per_decision`；本機模型是 0 |
-| `tokens` | 各後端回報的 token 數加總（欄位名稱照後端，例如 `input_tokens`、`output_tokens`） |
+| `tokens` | 各後端回報的 token 數加總（欄位名稱照後端，例如 `input_tokens`、`output_tokens`；外部策略伺服器還可以有 `tokens`） |
 | `by_kind` | 依決策種類（`priority`、`attack`、`block`…）分開的 `points`、`retry_rate`、`fallback_rate` |
 
 只算打完的局：當機或中斷那一局的決策不算。
@@ -166,7 +167,7 @@ uv run deckanvil eval benches/trained.json --pilot profile:claude-sonnet --name 
 | 基準 | 駕駛 | 說明 |
 |---|---|---|
 | `forge` | Forge AI | 不花錢、幾分鐘跑完；確定性的，跑一次就好 |
-| `base` | 還沒微調的基底模型 | 經 OpenAI 相容後端接 vLLM（例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`）；A1 的策略介面做好後也可以接 |
+| `base` | 還沒微調的基底模型 | 經 OpenAI 相容後端接 vLLM（例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`）。模型要用自己的 prompt 格式時，改接外部策略伺服器（見 [policy-server.md](policy-server.md)） |
 | `claude` | Claude 駕駛 | 網頁「設定」存的 Claude 設定。要花 API 費用：Sonnet 5.5 medium 每局約 $0.88（估計方式見 [agent-pilot.md](agent-pilot.md) 第 9 節），80 局約 $70 |
 
 - 基準要在評測組定下來之後各跑一次；評測組改了（牌組、局數以外的設定），基準也要重跑。

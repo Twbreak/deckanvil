@@ -314,7 +314,7 @@ def test_resume_refuses_another_prompt_version(proj, monkeypatch):
     ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["claude", "forge"]}]}, "不認得的駕駛"),
     ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}]}, "policies 裡沒有"),
     ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}],
-      "policies": {"x": {"type": "http", "url": "http://127.0.0.1:9000"}}}, "A1"),
+      "policies": {"x": {"type": "http"}}}, "沒有寫策略伺服器的位址"),
     ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}],
       "policies": {"x": {"backend": "openai"}}}, "沒有選模型"),
     ({"pairings": [{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["policy:x", "forge"]}],

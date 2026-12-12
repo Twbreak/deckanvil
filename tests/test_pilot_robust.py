@@ -53,6 +53,7 @@ def test_mulligan_keep_must_be_true():
     ("priority", {"action": 1, "targets": []}, False),
     ("priority", {"action": "a1", "targets": [[{"x": 1}]]}, False),
     ("attack", {"attacks": [{"attacker": 12, "defender": "p1"}]}, True),
+    ("attack", {"attacks": [{"attacker": 12, "defender": 45}]}, True),  # 鵬洛客，照抄 can_attack 的整數 id
     ("attack", {"attacks": [{"attacker": 12}]}, True),
     ("attack", {"attacks": [{"attacker": "Bear", "defender": "p1"}]}, False),
     ("attack", {"attacks": {"attacker": 12}}, False),

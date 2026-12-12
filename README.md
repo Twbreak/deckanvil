@@ -425,7 +425,9 @@ Forge 路徑參數跟 `forge-sim` 一樣（`--forge-dir`、`--user-dir`）。CLI
 uv run deckanvil rollout jobs/student-vs-forge.json
 ```
 
-任務檔是 JSON（`deckanvil-job/1`），寫配對、每組局數、平行數量、駕駛（`forge`、任務檔裡的 LLM 設定、或網頁存的 LLM 設定）。結果在 `results/rollout-<任務檔名>/`：每一組一個資料夾，格式跟對打頁錄的回放一樣，網頁的結果列表看得到、可以回放。任務檔格式、續跑規則見 [docs/rollout.md](docs/rollout.md)。
+任務檔是 JSON（`deckanvil-job/1`），寫配對、每組局數、平行數量、駕駛（`forge`、任務檔裡的 LLM 設定、網頁存的 LLM 設定，或你自己的 HTTP 策略伺服器）。結果在 `results/rollout-<任務檔名>/`：每一組一個資料夾，格式跟對打頁錄的回放一樣，網頁的結果列表看得到、可以回放。任務檔格式、續跑規則見 [docs/rollout.md](docs/rollout.md)。
+
+**接自己的模型**：任務檔和評測的駕駛可以是 `{"type": "http", "url": "http://127.0.0.1:9000"}`，每個決策都送到這個伺服器，由它決定給模型看什麼、怎麼回答，不用 DeckAnvil 的 prompt。格式見 [docs/policy-server.md](docs/policy-server.md)，範例 `examples/policy_server.py` 永遠選第一個合法動作。
 
 ## 評測駕駛（eval）
 
@@ -500,5 +502,7 @@ docs/replay-schema.md  回放 JSON 格式
 docs/formats.md  所有輸出檔的格式與版本紀錄
 docs/rollout.md  批次指令的任務檔與續跑規則
 docs/eval.md     評測和配對比較：評測組格式、受測駕駛、指標和檢定的定義、基準駕駛
+docs/policy-server.md  外部策略伺服器（HTTP）的請求和回應格式
+examples/       外部策略伺服器的範例
 .claude/skills/ Claude Code skill（deck-analysis：寫分析報告）
 ```

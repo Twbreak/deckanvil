@@ -152,7 +152,8 @@ def answer_problem(kind: str, data: dict) -> str | None:
         attacks = data.get("attacks")
         if not isinstance(attacks, list) or not all(
                 isinstance(a, dict) and _is_int(a.get("attacker"))
-                and isinstance(a.get("defender", ""), str) for a in attacks):
+                # 攻擊鵬洛客時 can_attack 給的是整數 id，Java 端整數和字串都收
+                and (isinstance(a.get("defender", ""), str) or _is_int(a["defender"])) for a in attacks):
             return "attacks 要是陣列，每項像 {\"attacker\": 12, \"defender\": \"p1\"}"
     elif kind == "block":
         blocks = data.get("blocks")

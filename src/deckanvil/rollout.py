@@ -24,7 +24,8 @@
   base_url、ollama_host、num_ctx、timeout、instructions、stops），另外可以加 keep_prompts（把送出的 prompt
   原文存進訓練檔）、hide_opponent（讓模型看不到對手的牌組名稱、身分、玩家名稱）；openai 後端還可以加取樣參數（settings.SAMPLING）。backend 也可以是 forge：走 LLM 駕駛的流程，
   但每題都交給 Forge AI，不花錢，測流程用；或是 pass：什麼都不做（一律讓過、不攻擊、不阻擋），
-  評測時當「一定比較弱」的對照組。type 是 http 的外部策略伺服器是 A1，還沒做。
+  評測時當「一定比較弱」的對照組。{"type": "http", "url": …} 是外部策略伺服器（pilot/http_policy.py，docs/policy-server.md）：
+  每個決策都轉給它回答，另外可以寫 timeout、stops、model。
 - profile:<id>：網頁「設定」分頁存的 LLM 設定（data/pilot-settings.json）。
 
 輸出（results/rollout-<任務檔名>/）：
@@ -53,7 +54,7 @@ from . import schemas
 from .environment import environment
 from .fileio import write_atomic
 from .forge import ForgeEnv, _install_deck, forge_card_index, prepare_card_loading
-from .pilot import prompt, settings
+from .pilot import http_policy, prompt, settings
 from .pilot.backends import Backend, ForgeBackend, PassBackend
 from .scryfall import CardDB
 from .viewer import recorder
@@ -123,8 +124,11 @@ def _profile(spec: str, policies: dict, stops: str | None, root: Path) -> dict |
         raw = policies.get(name)
         if not isinstance(raw, dict):
             raise JobError(f"駕駛 {spec}：任務檔的 policies 裡沒有「{name}」")
-        if raw.get("type") == "http":
-            raise JobError(f"駕駛 {spec}：外部策略伺服器（HTTP，需求 A1）還沒做，目前請用 openai／ollama／claude 設定")
+        if http_policy.is_http(raw):
+            try:
+                return http_policy.normalize(raw, name, stops)
+            except settings.SettingsError as e:
+                raise JobError(f"駕駛 {spec}：{e}") from None
         if raw.get("backend") in ("forge", "pass"):  # 不呼叫 LLM 的兩種，只在任務檔用，網頁設定沒有
             level = stops or raw.get("stops") or settings.DEFAULT_STOPS
             if level not in settings.STOP_LEVEL_IDS:
@@ -157,6 +161,10 @@ def make_backend(profile: dict) -> Backend:
         b.hide_opponent = bool(profile.get("hide_opponent"))
         b.stops = settings.stop_points(profile["stops"])
         return b
+    if profile["backend"] == "http":
+        b = http_policy.HttpPolicyBackend(profile["url"], float(profile["timeout"]), profile.get("model"))
+        b.stops = settings.stop_points(profile["stops"])
+        return b
     return settings.make_backend(profile)
 
 
@@ -168,6 +176,9 @@ def pilot_name(profile: dict | None) -> str:
         return f"{profile['name']}（全部交給 Forge AI）"
     if profile["backend"] == "pass":
         return f"{profile['name']}（什麼都不做）"
+    if profile["backend"] == "http":
+        model = profile.get("model")
+        return f"{profile['name']}（外部策略{'：' + model if model else ''}）"
     return f"{profile['name']}：{profile['model']}"
 
 
@@ -289,9 +300,9 @@ def batch_prompt_version(prev: dict | None, job: Job) -> str:
     old = prompt.recorded_version(prev) if prev else prompt.VERSION
     if old == prompt.VERSION:
         return old
-    # 不組 prompt 的駕駛（forge、pass）跟 prompt 版本無關
+    # 不用 prompt.py 的駕駛（forge、pass、外部策略）跟 prompt 版本無關
     done = [len([x for x in finished_games(job.out / g.folder) if x.index < job.games]) for g in job.groups
-            if any(p["backend"] not in ("forge", "pass") or p.get("keep_prompts") for p in g.profiles.values())]
+            if any(p["backend"] not in ("forge", "pass", "http") or p.get("keep_prompts") for p in g.profiles.values())]
     if not any(done):
         return prompt.VERSION
     if min(done) >= job.games:
