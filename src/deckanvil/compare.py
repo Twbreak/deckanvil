@@ -35,7 +35,9 @@ _T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2
 # keep_prompts 只影響存檔，不影響怎麼打，不列
 _FIELDS = ("backend", "model", "effort", "stops", "instructions", "hide_opponent", "timeout", "prompt_version")
 _BACKEND_FIELDS = {"openai": ("base_url", *SAMPLING), "ollama": ("ollama_host", "num_ctx"),
-                   "forge": (), "pass": (), "claude": ()}
+                   "forge": (), "pass": (), "claude": (), "http": ("url",)}
+# 外部策略伺服器沒有這些欄位（由伺服器自己決定），有一邊是它時不列
+_PROMPT_FIELDS = ("effort", "instructions", "hide_opponent", "prompt_version")
 
 
 class CompareError(ValueError):
@@ -113,7 +115,8 @@ def settings_diff(a: dict, b: dict) -> list[dict] | None:
     # 舊的 eval.json 沒有 prompt_version，等於第 1 版
     ca, cb = (dict(c, prompt_version=prompt.recorded_version(c)) for c in (ca, cb))
     own = [_BACKEND_FIELDS.get(c.get("backend"), ()) for c in (ca, cb)]
-    fields = [*_FIELDS, *(f for f in own[0] if f in own[1])]
+    external = any(c.get("backend") == "http" for c in (ca, cb))
+    fields = [*(f for f in _FIELDS if not (external and f in _PROMPT_FIELDS)), *(f for f in own[0] if f in own[1])]
     out = [{"field": f, "a": ca.get(f), "b": cb.get(f)} for f in fields if ca.get(f) != cb.get(f)]
     # 伺服器回報的模型資訊：同一個名稱可能是不同的模型檔。有一邊沒記（舊的結果、LM Studio）就看不出來，不列
     ma, mb = pa.get("server_models") or [], pb.get("server_models") or []

@@ -246,6 +246,10 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 - 不送 API key：本機伺服器預設不需要。如果從網頁設定「讀哪個環境變數當金鑰」，別的網站可以透過 viewer 把金鑰送到任意網址，所以先不做。
 - 拿 Ollama 下載的模型檔（`T:\Ollama\model\blobs\…`）給 llama-server 用時要注意：Ollama 的 GGUF 裡 chat template 可能只寫一個名稱（例如 `mistral-v7-tekken`），llama-server 預設開 Jinja，會把這串文字原樣當成 prompt（`prompt_tokens` 只有 8）。要加 `--no-jinja --chat-template <名稱>`。從 Hugging Face 或 LM Studio 下載的 GGUF 沒有這個問題。
 
+### 7.4 `http`：外部策略伺服器
+
+不用這裡的 prompt：每個決策都轉給訓練專案自己的 HTTP 伺服器（`pilot/http_policy.py`），由它決定給模型看什麼、怎麼解析。用在任務檔的 `policies` 和評測的駕駛設定檔，格式和範例見 [policy-server.md](policy-server.md)。
+
 ## 8. 無效回應怎麼處理
 
 分三層，任何一層失敗都不會讓對局卡住或打出不合法的牌：
@@ -340,7 +344,7 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`（可以用 
 |---|---|
 | `header` | `schema`（`deckanvil-pilot/1`）、`game` |
 | `start` | 每個 LLM 座位一行：`seat`、`hello`（Java 送來的開局訊息原文：雙方玩家、自己的牌表）、`pilot`（`backend`、`model`、`effort`、`instructions`、`stops`、`prompt_version`，有開的 `hide_opponent`，加上各後端自己的設定，例如 `base_url`、有填的取樣參數、`server_model`）；存送出的 prompt 時多 `system`（系統提示全文） |
-| `decision` | `seat`、`id`、`attempt`、`obs`（Java 送來的決策請求原文，只有那個座位看得到的資訊）、`memory`（決策**前**的記憶：`{"notes": …}`）、`response`（模型原始回應：`content`，加上 `thinking`／`reasoning` 等思考內容和停止原因；沒呼叫模型時是 `null`）、`answer`（送回 Java 的答案）、`error`（後端錯誤）、`status`（引擎的結果：`ok`／`retry`／`fallback`／`delegated`）、`engine_error`；存送出的 prompt 時多 `prompt`（那一題送給模型的訊息全文） |
+| `decision` | `seat`、`id`、`attempt`、`obs`（Java 送來的決策請求原文，只有那個座位看得到的資訊）、`memory`（決策**前**的記憶：`notes` 是之前留下的筆記，`known_cards` 是對手這一局到這一題為止秀過的牌，`prompt.py` 沒有用到）、`response`（模型原始回應：`content`，加上 `thinking`／`reasoning` 等思考內容和停止原因；沒呼叫模型時是 `null`）、`answer`（送回 Java 的答案）、`error`（後端錯誤）、`status`（引擎的結果：`ok`／`retry`／`fallback`／`delegated`）、`engine_error`；存送出的 prompt 時多 `prompt`（那一題送給模型的訊息全文）；外部策略伺服器第一次連線或格式出錯、再問一次時多 `reasked`（第一次失敗的原因） |
 
 - `id` 跟 `decisions.jsonl` 的 `id` 一樣，可以對起來；重問的決策 `attempt` 會加 1，`obs` 裡有 `error`／`previous`。
 - 讀取：`deckanvil.pilot.records` 的 `read_game`、`iter_decisions`。重組：`rebuild_prompt(decision, start)` 是送給模型的那一則訊息，`rebuild_system(start)` 是系統提示，都照 `prompt.py`，版本相同時跟當時送出的逐字相同（`tests/test_pilot_records.py` 驗證）。

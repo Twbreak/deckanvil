@@ -56,7 +56,9 @@ Forge 路徑參數跟其他指令一樣（`--forge-dir`、`--user-dir`），另�
 | `policy:<名稱>` | 任務檔 `policies` 裡的設定。欄位跟網頁「設定 → LLM 駕駛」的一樣：`backend`（`openai`、`ollama`、`claude`）、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`。另外可以加 `keep_prompts`、`hide_opponent`（見下面）；`openai` 還可以加取樣參數 `temperature`、`top_p`、`max_tokens`、`seed`、`chat_template_kwargs`（見 [agent-pilot.md](agent-pilot.md) 7.3 節） |
 | `profile:<id>` | 網頁「設定 → LLM 駕駛」存的設定（`data/pilot-settings.json` 裡的 id） |
 
-`policies` 的 `backend` 也可以是 `forge`：走 LLM 駕駛的流程（bridge、訓練檔、決策紀錄），但每一題都交給 Forge AI，不花錢，用來測整條流程。也可以是 `pass`：什麼都不做（拿到優先權一律讓過、不下地、不施放、不攻擊、不阻擋、留起手牌，選牌放到牌庫底時交給 Forge AI），明顯比任何正常駕駛弱，評測時當「一定比較弱」的對照組。這兩種只能在任務檔和駕駛設定檔用，網頁設定沒有。外部策略伺服器（`"type": "http"`）是需求 A1，還沒做。
+`policies` 的 `backend` 也可以是 `forge`：走 LLM 駕駛的流程（bridge、訓練檔、決策紀錄），但每一題都交給 Forge AI，不花錢，用來測整條流程。也可以是 `pass`：什麼都不做（拿到優先權一律讓過、不下地、不施放、不攻擊、不阻擋、留起手牌，選牌放到牌庫底時交給 Forge AI），明顯比任何正常駕駛弱，評測時當「一定比較弱」的對照組。這兩種只能在任務檔和駕駛設定檔用，網頁設定沒有。
+
+`{"type": "http", "url": "http://127.0.0.1:9000"}` 是外部策略伺服器：每個決策都送到你的伺服器回答，不用 DeckAnvil 的 prompt。另外可以寫 `timeout`、`stops`、`model`，其他欄位會被拒絕。請求格式和範例伺服器見 [policy-server.md](policy-server.md)。雙方可以是兩個不同的伺服器。
 
 `"keep_prompts": true`：把送給模型的系統提示和每個決策的 prompt 原文存進訓練檔（`start.system`、`decision.prompt`），不寫進 `decisions.jsonl`。平常不用開，用 `rebuild_prompt` 就能重組；要在 `prompt.py` 改版以後還拿得到原文（例如 DPO、RL）時才開。格式見 [agent-pilot.md](agent-pilot.md) 10.1 節。
 
@@ -83,7 +85,7 @@ results/rollout-<任務檔名>/
 - 按 Ctrl+C 或程式被關掉，打完的局都留著。再執行同一個任務檔，已經打完的局跳過，沒打完的局重打。沒打完的局留下的決策紀錄、回放和訓練檔會先清掉，不會重複。
 - 某個 Forge 異常結束、或 LLM 連線中斷時，那個 Forge 後面的局也沒打到。整批跑完後，沒打到的局會自動再試一次。還是沒打完的話狀態是 `incomplete`，指令回傳 1，再執行一次會補打。
 - 續跑時以下設定要跟上次一樣，不一樣就拒絕並說明哪裡不同：種子、配對、換邊設定、牌表內容、每個座位的駕駛和駕駛設定。這樣一批結果不會混了兩種設定。要用新的設定，請改 `out` 或刪掉舊的資料夾。
-- 有 LLM 駕駛時，prompt 格式版本（`rollout.json` 的 `prompt_version`，見 [formats.md](formats.md)）也要一樣：打到一半時 DeckAnvil 改了 prompt，就不能接著跑。已經全部打完的不受影響。
+- 有 LLM 駕駛時，prompt 格式版本（`rollout.json` 的 `prompt_version`，見 [formats.md](formats.md)）也要一樣：打到一半時 DeckAnvil 改了 prompt，就不能接著跑。已經全部打完的、用外部策略伺服器的不受影響。
 - `games`、`parallel`、`timeout` 可以改。`games` 加大就是每組再多打幾局。`rollout.json` 的 `parallel_used` 記下打這些局時用過的每一個平行數。
 
 `rollout.json` 的 `status`：`running`（還在跑，或程式被直接關掉）、`done`、`incomplete`、`cancelled`（按了 Ctrl+C）。

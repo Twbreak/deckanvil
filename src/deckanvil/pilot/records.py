@@ -9,7 +9,7 @@ Java 送來的請求原文和當時的記憶，訓練專案換 prompt 格式時�
 - 每個 LLM 座位一行 ``{"type": "start", "game", "seat", "hello": Java 送來的 hello 原文,
   "pilot": 駕駛設定（後端、模型、effort、額外指示、停點、prompt 格式版本…）}``
 - 每個決策一行 ``{"type": "decision", "game", "seat", "id", "attempt", "obs": Java 送來的請求原文,
-  "memory": {"notes": 決策前的筆記}, "response": 模型的原始回應, "answer": 送回 Java 的答案,
+  "memory": {"notes": 決策前的筆記, "known_cards": 對手到這一題為止秀過的牌}, "response": 模型的原始回應, "answer": 送回 Java 的答案,
   "error": 後端錯誤, "status": 引擎的結果（ok／retry／fallback／delegated）, "engine_error"}``
 - 打開「存送出的 prompt」時（駕駛設定的 keep_prompts、CLI 的 --keep-prompts），start 多一個 ``"system"``
   （系統提示全文），decision 多一個 ``"prompt"``（那一題送給模型的訊息全文）
@@ -83,6 +83,24 @@ def iter_decisions(run_dir: Path) -> Iterator[dict]:
             yield dict(d, start=game["starts"].get(d["seat"]))
 
 
+def opponent_cards(obs: dict) -> list[str]:
+    """這一題的盤面上看得到的對手的牌（名稱，不重複）：戰場、墳墓場、放逐區、秀出來的手牌、堆疊。衍生物不算。
+
+    bridge 把一局裡每一題的結果累積起來，存進 memory.known_cards；沒有這個欄位的舊紀錄，依序對每個 obs 呼叫就能補算。
+    只看盤面：兩題之間出現又回到手牌或牌庫的牌不會算到；複製別人的牌顯示的是它現在的名稱。"""
+    state = obs.get("state") or {}
+    opp, field = state.get("opponent") or {}, state.get("battlefield") or {}
+    mine, theirs = field.get("you") or [], field.get("opponent") or []
+    # 戰場按操控者分，owner 只有跟操控者不同時才有
+    cards = [c for c in theirs if c.get("owner") != "you"] + [c for c in mine if c.get("owner") == "opponent"]
+    for zone in ("graveyard", "exile", "revealed_hand"):
+        cards += opp.get(zone) or []
+    not_theirs = {c.get("id") for c in mine + theirs} - {c.get("id") for c in cards if not c.get("token")}
+    # 堆疊上的異能來源可能是衍生物，或對手操控的我方的牌
+    cards += [x for x in state.get("stack") or [] if x.get("controller") == "opponent" and x.get("source") not in not_theirs]
+    return list(dict.fromkeys(c["name"] for c in cards if c.get("name") and not c.get("token")))
+
+
 def known_cards(start: dict) -> set[str]:
     """這個座位自己牌組裡的牌（prompt 不重複列出這些牌的規則敘述）。"""
     return {c["name"] for c in start["hello"].get("deck", [])}
@@ -93,9 +111,14 @@ class PromptVersionWarning(UserWarning):
     ``warnings.simplefilter("error", PromptVersionWarning)``。"""
 
 
-def prompt_version(start: dict) -> str:
-    """這一局的 prompt 是哪一版 prompt.py 組的。"""
-    return prompt.recorded_version(start.get("pilot"))
+def is_external(start: dict) -> bool:
+    """這一局的駕駛是不是外部策略伺服器（模型看到什麼由伺服器決定，沒有用 prompt.py）。"""
+    return (start.get("pilot") or {}).get("backend") == "http"
+
+
+def prompt_version(start: dict) -> str | None:
+    """這一局的 prompt 是哪一版 prompt.py 組的；外部策略是 None。"""
+    return None if is_external(start) else prompt.recorded_version(start.get("pilot"))
 
 
 def _hides_opponent(start: dict) -> bool:
@@ -104,6 +127,9 @@ def _hides_opponent(start: dict) -> bool:
 
 
 def _check_version(start: dict) -> None:
+    if is_external(start):
+        raise ValueError("這一局的駕駛是外部策略伺服器，prompt 不是 prompt.py 組的，沒辦法重組；"
+                         "伺服器當時收到的東西是紀錄裡的 hello、obs、memory")
     old = prompt_version(start)
     if old != prompt.VERSION:
         warnings.warn(f"紀錄的 prompt 格式是 {old}，現在的 prompt.py 是 {prompt.VERSION}：重組出來的文字不是模型當時看到的。"
@@ -130,7 +156,8 @@ def _game_results(run_dir: Path) -> dict[int, dict]:
 
 
 # 訓練用的決策欄位：都是那個座位當時看得到、或是它自己產生的東西
-VIEW_FIELDS = ("id", "attempt", "obs", "memory", "prompt", "response", "answer", "error", "status", "engine_error")
+VIEW_FIELDS = ("id", "attempt", "obs", "memory", "prompt", "response", "answer", "error", "reasked", "status",
+               "engine_error")
 
 
 def training_view(run_dir: Path, seat: int) -> Iterator[dict]:

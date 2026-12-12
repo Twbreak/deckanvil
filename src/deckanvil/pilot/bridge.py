@@ -191,6 +191,14 @@ def _options(req: dict) -> list:
     return []
 
 
+def run_id(out_dir: Path) -> str:
+    """結果 id，跟網頁結果列表一樣：批次的一組是「<批次資料夾>~<組>」，其他就是資料夾名稱（見 viewer.runs）。"""
+    out_dir = out_dir.resolve()
+    if out_dir.parent.name == "matches":
+        return f"{out_dir.parent.parent.name}~{out_dir.name}"
+    return out_dir.name
+
+
 def stop_args(backends: dict[int, Backend]) -> list[str]:
     """Java 端的 --stops 參數：每個有設定停點的座位一個「座位=停點,停點」。"""
     args = []
@@ -224,6 +232,9 @@ class PilotBridge:
         self._train: dict[int, list[dict]] = {}  # 局號 → 這一局訓練檔的每一行（打完才寫出去）
         self._train_open: dict[int, dict] = {}  # 決策 id → 訓練檔裡那一行（等 outcome 回來補上結果）
         self._stats: dict[int, SeatStats] = {s: SeatStats() for s in backends}
+        self._seen: dict[int, dict[str, None]] = {s: {} for s in backends}  # 座位 → 這一局對手秀過的牌（照先後）
+        for b in backends.values():
+            b.run = run_id(out_dir)
         self._game = 0
         self._in_game = False
         self._srv = socket.create_server(("127.0.0.1", 0))
@@ -287,6 +298,7 @@ class PilotBridge:
                         self._stats = {s: SeatStats() for s in self.backends}
                         self._in_game = True
                     backend = self.backends[seat]
+                    self._seen[seat] = {}
                     backend.start_game(msg)
                     start = {"type": "start", "game": self._game, "seat": seat, "hello": msg, "pilot": backend.config()}
                     if backend.keep_prompts and (system := backend.sent_system()):
@@ -312,6 +324,8 @@ class PilotBridge:
         backend = self.backends.get(seat)
         if backend is None:
             return {"type": "answer", "id": req["id"], "delegate": True}
+        self._seen[seat].update(dict.fromkeys(records.opponent_cards(req)))
+        backend.opponent_cards = list(self._seen[seat])
         memory = backend.memory()  # 決策前的記憶：decide 會更新筆記
         t0 = time.perf_counter()
         try:
@@ -333,18 +347,22 @@ class PilotBridge:
             "kind": req["kind"], "turn": state.get("turn"), "phase": state.get("phase"),
             "active": state.get("active"), "log_index": req.get("log_index"),
             "options": _options(req), "answer": d.answer, "choice": ev.choice, "reason": d.reason,
-            "notes": d.notes, "backend": backend.name, "model": backend.model, "usage": d.usage,
+            "notes": d.notes, "backend": backend.name, "model": d.model or backend.model, "usage": d.usage,
             "cost": round(d.cost, 6), "seconds": round(d.seconds, 2), "error": d.error,
             "rejected": req.get("error"),
         }
         if d.prompt and backend.prompts_in_decisions:
             rec["prompt"] = d.prompt
+        if d.reasked:
+            rec["reasked"] = d.reasked
         self._pending[req["id"]] = (rec, ev)
         line = {"type": "decision", "game": self._game, "seat": seat, "id": req["id"], "attempt": req.get("attempt", 1),
                 "obs": req, "memory": memory, "response": d.response, "answer": d.answer, "error": d.error,
                 "status": None}
         if d.prompt:
             line["prompt"] = d.prompt
+        if d.reasked:
+            line["reasked"] = d.reasked
         self._train_line(self._game, line)
         self._train_open[req["id"]] = line
         if self.on_decision:

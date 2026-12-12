@@ -1,5 +1,5 @@
 """決策後端：forge（全部交給 Forge AI，測流程用）、claude（Claude API）、ollama（本機模型）、
-openai（OpenAI 相容伺服器：LM Studio、llama-server…）。"""
+openai（OpenAI 相容伺服器：LM Studio、llama-server…）。外部策略伺服器在 http_policy.py。"""
 
 from __future__ import annotations
 
@@ -31,6 +31,8 @@ class Decision:
     prompt: str | None = None
     # 模型的原始回應（解析前的完整輸出、思考內容、停止原因），寫進訓練檔；沒呼叫模型時是 None
     response: dict[str, Any] | None = None
+    model: str | None = None    # 這一題實際回答的模型（外部策略自己說的）；None 就是後端的 model
+    reasked: str | None = None  # 第一次因為連線或格式問題失敗、又問了一次時，第一次失敗的原因
 
 
 def _response(**fields: Any) -> dict[str, Any]:
@@ -72,6 +74,8 @@ class Backend:
     known: set[str] = set()  # 自己牌組裡的牌
     notes: str | None = ""
     hidden_name: str | None = None  # 這一局要藏起來的對手名稱
+    run: str | None = None  # 這批對局的結果 id（跟網頁結果列表一樣），由 bridge 設定
+    opponent_cards: list[str] = []  # 對手到這一題為止秀過的牌，由 bridge 在每個決策之前更新
 
     def start_game(self, hello: dict) -> None:
         pass
@@ -89,10 +93,10 @@ class Backend:
         raise NotImplementedError
 
     def memory(self) -> dict[str, Any]:
-        """決策前的記憶：組這次 prompt 用到、而且會隨對局改變的東西（目前只有筆記）。
+        """這一題的記憶，會隨對局改變：之前留下的筆記、對手到這一題為止秀過的牌（prompt.py 只用筆記）。
 
         訓練檔每個決策存一份，之後只靠紀錄就能重組當時的 prompt（見 records.rebuild_prompt）。"""
-        return {"notes": self.notes or ""}
+        return {"notes": self.notes or "", "known_cards": list(self.opponent_cards)}
 
     def config(self) -> dict[str, Any]:
         """這個駕駛的設定，寫進訓練檔的開局資料。額外指示會放進系統提示，重組系統提示要用；
