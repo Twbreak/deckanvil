@@ -38,7 +38,7 @@ uv run deckanvil eval benches/example.json --pilot profile:claude-sonnet --name 
 |---|---|
 | `forge` | Forge AI 本身。E3 的基準之一。 |
 | `profile:<id>` | 網頁「設定」分頁存的 LLM 設定（`data/pilot-settings.json`）。 |
-| 駕駛設定 JSON 檔 | 欄位跟網頁的 LLM 設定一樣，跟任務檔 `policies` 裡的一樣：`backend`、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`，以及選填的 `keep_prompts`（見 [rollout.md](rollout.md)）。例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`。`backend` 寫 `forge` 時走 LLM 駕駛的流程，但每題都交給 Forge AI，測流程用；寫 `pass` 是什麼都不做的駕駛（一律讓過、不攻擊、不阻擋），當「一定比較弱」的對照組。駕駛設定檔可以放在 `benches/pilots/`，不會進 repo。 |
+| 駕駛設定 JSON 檔 | 欄位跟網頁的 LLM 設定一樣，跟任務檔 `policies` 裡的一樣：`backend`、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`，以及選填的 `keep_prompts`（見 [rollout.md](rollout.md)）和 `openai` 後端的取樣參數 `temperature`、`top_p`、`max_tokens`、`seed`、`chat_template_kwargs`（見 [agent-pilot.md](agent-pilot.md) 7.3 節）。例如 `{"backend": "openai", "base_url": "http://127.0.0.1:8000/v1", "model": "gemma-4-12b"}`。`backend` 寫 `forge` 時走 LLM 駕駛的流程，但每題都交給 Forge AI，測流程用；寫 `pass` 是什麼都不做的駕駛（一律讓過、不攻擊、不阻擋），當「一定比較弱」的對照組。駕駛設定檔可以放在 `benches/pilots/`，不會進 repo。 |
 
 `--name` 幫這次評測取名字，沒給時 Forge AI 是 `forge`，LLM 是模型名稱。
 
@@ -54,7 +54,7 @@ eval.json           指標（deckanvil-eval/1）
 ```
 
 - 同一份評測組、同一個駕駛名就是同一個資料夾。中斷後（Ctrl+C、當機）再執行同樣的指令會接著跑，跑完再執行只重算 `eval.json`。這也是 E3 的「固定位置」：基準跑一次就留在那裡，之後每個新模型都跟它比。
-- 同一個模型換設定（停點、提示詞、思考強度）比較時，要用 `--name` 取不同的名字。設定改了卻用同一個名字，會拒絕執行並說明，避免一份結果混了兩種設定。打到一半時 prompt 格式升了版也一樣。
+- 同一個模型換設定（停點、提示詞、思考強度、取樣參數）比較時，要用 `--name` 取不同的名字。例如開、關思考各寫一份駕駛設定檔，分別用 `--name gemma-think`、`--name gemma-nothink`。設定改了卻用同一個名字，會拒絕執行並說明，避免一份結果混了兩種設定。打到一半時 prompt 格式升了版也一樣。
 - 網頁的結果列表看得到每一組（「批次」標籤），可以回放。
 - 中途中斷時，`eval.json` 也會先算好已經打完的局，`status` 是 `cancelled` 或 `incomplete`。
 
@@ -67,7 +67,9 @@ eval.json           指標（deckanvil-eval/1）
   "bench": {"name", "file", "description", "seed", "games", "swap_seats", "stops",
             "decks": [{"path", "name", "sha1"}], "opponents": [{"path", "name", "sha1"}]},
   "pilot": {"name", "spec", "label", "config"},   // config 是實際用的駕駛設定，加上 prompt_version（打這些局時的 prompt 格式版本）；Forge AI 是 null
+                                       // 還有 server_models：打這些局時伺服器回報的模型資訊，通常只有一個；沒有記錄時是 []
   "environment": {...},                // 執行環境（見 formats.md）
+  "parallel": [4],                     // 打這些局時用過的平行數；中途改過會有好幾個
   "games_total": 80, "games_done": 80,
   "result": {"games", "wins", "losses", "draws", "win_rate", "ci95": [下限, 上限], "turns_mean"},
   "by_seat": {"0": {...}, "1": {...}}, // 受測方坐座位 0／1 時，欄位跟 result 一樣
@@ -98,7 +100,7 @@ LLM 駕駛的每個決策請求叫一個「決策點」。Forge 判定答案不�
 | `retry_rate` | 重問率：至少被重問一次的決策點 ÷ `points` |
 | `fallback_rate` | 退回 Forge AI 的比例：最後交給 Forge AI 的決策點 ÷ `points` |
 | `fallbacks` | 退回的原因：`illegal`（重問後還是不合法）、`gave_up`（模型或連線放棄） |
-| `seconds` | 每個決策點的秒數（重問的幾次加起來）：`total`、`mean`、`median`、`p90` |
+| `seconds` | 每個決策點的秒數（重問的幾次加起來）：`total`、`mean`、`median`、`p90`。包含在伺服器排隊的時間，所以 `parallel` 不同的兩次評測不能直接比秒數 |
 | `cost` | 費用（美元）：`total`、`per_game`、`per_decision`；本機模型是 0 |
 | `tokens` | 各後端回報的 token 數加總（欄位名稱照後端，例如 `input_tokens`、`output_tokens`） |
 | `by_kind` | 依決策種類（`priority`、`attack`、`block`…）分開的 `points`、`retry_rate`、`fallback_rate` |
@@ -123,7 +125,8 @@ uv run deckanvil compare results/eval-trained-student results/eval-trained-base 
 - **配對檢定**：只看兩邊結果不一樣的局，數 A 比較好、B 比較好各幾局，用二項分布算雙尾 p 值（McNemar 精確檢定，也叫符號檢定）。**p < 0.05 才判定有差異**，否則印「看不出差異」：可能真的差不多，也可能局數不夠，要加局數再比。
 - 每組配對、每個座位也各算一份。
 - 種子不同就拒絕。牌表內容（雜湊）不同、或只有一邊有的局不配對，列在「沒配到」。還沒打完的評測也可以比，只比已經打完的局，並提醒。
-- 兩邊有 LLM 決策時，順便列出合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。
+- 兩邊有 LLM 決策時，順便列出合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。平行數不同、中途改過、或有一邊沒有記錄（舊的結果）時，提示秒數不能直接比。
+- 兩邊都是 LLM 駕駛時，列出設定差在哪裡，例如 `chat_template_kwargs：A {"enable_thinking": true}；B {"enable_thinking": false}`。只看會影響怎麼打的欄位；後端不同時，各自才有的欄位不列。也會比伺服器回報的模型資訊，所以同一個名稱換了模型檔看得出來。有一邊沒有記錄時不列。
 
 Forge AI 是確定性的：同一個種子的同一局，跑幾次都一模一樣，所以 Forge AI 跟自己比，得分差一定是 0。LLM 駕駛有隨機性，同一個模型跑兩次也會有一些局結果不同，這就是信賴區間和檢定要處理的雜訊。
 
@@ -135,8 +138,9 @@ Forge AI 是確定性的：同一個種子的同一局，跑幾次都一模一�
   "subject": "results/eval-trained-student",
   "comparisons": [{                     // 每個基準一份
     "bench": {"name", "seed", "b_name"},
-    "a": {"path", "name", "label", "status", "games_done", "decisions"},   // decisions：合法率等，Forge AI 是 null
+    "a": {"path", "name", "label", "status", "games_done", "parallel", "decisions"},   // decisions：合法率等，Forge AI 是 null
     "b": {...},
+    "settings_diff": [{"field", "a", "b"}],   // 駕駛設定差在哪裡，沒填的是 null；一樣是 []，有一邊是 Forge AI 是 null
     "unpaired": {"a_only", "b_only", "decks_changed"},
     "paired": 80,
     "result": {"a": {...}, "b": {...}}, // 配對到的局的勝負，欄位跟 eval.json 的 result 一樣

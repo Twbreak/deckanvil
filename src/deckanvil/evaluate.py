@@ -38,8 +38,9 @@ from pathlib import Path
 from . import schemas
 from .fileio import write_atomic
 from .forge import ForgeEnv
-from .pilot import prompt, settings
-from .rollout import JobError, Job, _profile, _rel, _safe_name, parse_job, pilot_name, read_json, run_rollout
+from .pilot import prompt, records, settings
+from .rollout import (JobError, Job, _profile, _rel, _safe_name, parallel_used, parse_job, pilot_name, read_json,
+                      run_rollout)
 from .scryfall import CardDB
 from .stats import wilson
 from .viewer import recorder
@@ -265,6 +266,15 @@ def _sha1(path: Path) -> str:
     return hashlib.sha1(path.read_bytes()).hexdigest()
 
 
+def _server_model(run_dir: Path, game: int, seat: int) -> dict | None:
+    """打這一局時，伺服器回報的模型資訊（訓練檔的開局資料）。沒有記、或讀不到就是 None。"""
+    try:
+        start = records.read_start(records.record_path(run_dir, game), seat)
+    except (OSError, EOFError, ValueError):
+        return None
+    return ((start or {}).get("pilot") or {}).get("server_model")
+
+
 def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path(".")) -> dict:
     """rollout.json 的內容 + 每一組的 run.json、decisions.jsonl → eval.json 的內容。"""
     out = out_dir(bench, pilot, root)
@@ -272,6 +282,7 @@ def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path(".")) 
     lines: list[dict] = []
     pairings = []
     names: dict[str, str] = {}
+    server_models: list[dict] = []  # 通常只有一個；中途換過模型檔、改過 context 長度才會有好幾個
     config = None  # 受測駕駛實際用的設定（評測組的 stops 會蓋過駕駛自己的），從 rollout.json 拿
     for g in state["groups"]:
         seat = 1 if g["swapped"] else 0
@@ -299,6 +310,9 @@ def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path(".")) 
                             "fallbacks": sum(_final(v) in ("fallback", "delegated") for v in pts.values()),
                             "seconds": round(sum(r.get("seconds") or 0 for r in dl), 1),
                             "cost": round(sum(r.get("cost") or 0 for r in dl), 4)})
+                info = _server_model(gdir, i, seat)
+                if info and info not in server_models:
+                    server_models.append(info)
             games.append(row)
     if config is not None:  # 打這些局時的 prompt 版本，不是現在的：prompt.py 升版後重算 eval.json 也不會變
         config = dict(config, prompt_version=prompt.recorded_version(state))
@@ -317,8 +331,10 @@ def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path(".")) 
                   "seed": bench.seed, "games": bench.games, "swap_seats": bench.swap_seats, "stops": bench.stops,
                   "decks": [{"path": d, "name": names.get(d), "sha1": _sha1(root / d)} for d in bench.decks],
                   "opponents": [{"path": o, "name": names.get(o), "sha1": _sha1(root / o)} for o in bench.opponents]},
-        "pilot": {"name": pilot.name, "spec": pilot.spec, "label": pilot_name(config), "config": config},
+        "pilot": {"name": pilot.name, "spec": pilot.spec, "label": pilot_name(config), "config": config,
+                  "server_models": server_models},
         "environment": state.get("environment"),
+        "parallel": parallel_used(state),
         "games_total": state.get("games_total"), "games_done": len(games),
         "result": _result(games),
         "by_seat": {str(s): _result([x for x in games if x["seat"] == s])

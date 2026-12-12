@@ -172,6 +172,24 @@ def test_openai_compatible_pilot(page: Page, site: Site):
     assert saved["name"] == "local-model（OpenAI 相容）"
 
 
+@feature("settings.pilot", "pilot.sampling")
+def test_saving_keeps_hand_written_sampling(page: Page, site: Site):
+    """表單沒有取樣參數的欄位；手動寫進設定檔的，從網頁改別的欄位再儲存時要留著。"""
+    path = site.root / "data" / "pilot-settings.json"
+    extra = {"temperature": 0, "chat_template_kwargs": {"enable_thinking": False}, "keep_prompts": True}
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "profiles": [
+        {"id": "vllm", "name": "vLLM", "backend": "openai", "model": "local-model",
+         "base_url": "http://127.0.0.1:8000/v1", **extra}]}), encoding="utf-8")
+    open_sub(page, "pilot")
+    page.locator("#pilot-list li").click()
+    page.fill("#pf-name", "改過名字")
+    page.locator("#pilot-form").get_by_role("button", name="儲存").click()
+    expect(page.locator("#pf-msg")).to_contain_text("已儲存")
+    [saved] = json.loads(path.read_text(encoding="utf-8"))["profiles"]
+    assert saved["name"] == "改過名字" and {k: saved.get(k) for k in extra} == extra
+
+
 @feature("settings.sysinfo")
 def test_detect_hardware_sets_parallel(page: Page):
     open_sub(page, "battle")

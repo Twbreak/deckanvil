@@ -157,13 +157,8 @@ def read_server(profile: dict, timeout: float = 3) -> ServerInfo:
         except (OSError, ValueError, TypeError, AttributeError):
             pass
         return info
-    try:
-        props = _get_json(_root(base) + "/props", timeout)
-        if isinstance(props, dict) and props.get("total_slots"):
-            return ServerInfo("llama-server", slots=int(props["total_slots"]))
-    except (OSError, ValueError, TypeError):
-        pass
-    return ServerInfo("unknown")
+    slots = openai_compat.total_slots(base, timeout)
+    return ServerInfo("llama-server", slots=slots) if slots else ServerInfo("unknown")
 
 
 def sample_messages(profile: dict) -> tuple[str, str]:

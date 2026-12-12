@@ -368,7 +368,8 @@ class OpenAICompatBackend(Backend):
     name = "openai"
 
     def __init__(self, model: str, effort: str = "medium", instructions: str = "",
-                 base_url: str = "http://127.0.0.1:1234/v1", timeout: float = 300.0, keep_prompts: bool = False):
+                 base_url: str = "http://127.0.0.1:1234/v1", timeout: float = 300.0, keep_prompts: bool = False,
+                 sampling: dict[str, Any] | None = None):
         from . import openai_compat as oc
 
         self.oc = oc
@@ -383,6 +384,8 @@ class OpenAICompatBackend(Backend):
         self.keep_prompts = keep_prompts
         # 伺服器拒絕 reasoning_effort（模型不會思考）後就不再送
         self.reasoning: str | None = oc.reasoning_effort(effort)
+        # 取樣參數和 chat_template_kwargs（見 settings.SAMPLING）：原樣放進每個請求；沒設定的不送，用伺服器的預設
+        self.sampling = dict(sampling or {})
         self.system = ""
         self.known: set[str] = set()
         self.notes = ""
@@ -392,9 +395,16 @@ class OpenAICompatBackend(Backend):
         ids = [m["id"] for m in info["models"]]
         if ids and model not in ids:
             raise RuntimeError(f"{self.base_url} 沒有模型 {model}，目前有：{'、'.join(ids)}")
+        # 伺服器說的模型資訊：同一個名稱可能換過模型檔或 context 長度，記下來才看得出來
+        self.server_model = {k: v for m in info["models"] if m["id"] == model for k, v in m.items() if k != "id"}
+        if self.server_model.get("owned_by") == "llamacpp" and (slots := oc.total_slots(self.base_url)):
+            self.server_model["slots"] = slots
 
     def config(self) -> dict[str, Any]:
-        return dict(super().config(), base_url=self.base_url, reasoning_effort=self.reasoning)
+        out = dict(super().config(), base_url=self.base_url, reasoning_effort=self.reasoning, **self.sampling)
+        if self.server_model:
+            out["server_model"] = self.server_model
+        return out
 
     def start_game(self, hello: dict) -> None:
         self.notes = ""
@@ -408,6 +418,7 @@ class OpenAICompatBackend(Backend):
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
             "response_format": self.oc.response_format(ANSWER_SCHEMA),
+            **self.sampling,
         }
         if self.reasoning:
             body["reasoning_effort"] = self.reasoning
@@ -432,7 +443,9 @@ class OpenAICompatBackend(Backend):
         answer, data, problem = parse_answer(raw, req["kind"])
         if answer is None:
             if choice.get("finish_reason") == "length":
-                problem = f"輸出被截斷（伺服器的 context 長度不夠），{problem}"
+                limit = self.sampling.get("max_tokens")
+                why = f"max_tokens {limit} 或伺服器的 context 長度不夠" if limit else "伺服器的 context 長度不夠"
+                problem = f"輸出被截斷（{why}），{problem}"
             return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, seconds=secs,
                             prompt=prompt, response=response)
         if data.get("notes"):

@@ -10,6 +10,7 @@ from deckanvil.pilot.backends import Backend, Decision
 from deckanvil.pilot.bridge import PilotBridge, describe_choice
 from deckanvil.pilot.prompt import deck_block, system_prompt
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
+from featuremark import feature
 
 
 def test_profiles_default_and_roundtrip(tmp_path):
@@ -33,6 +34,34 @@ def test_profiles_default_and_roundtrip(tmp_path):
 def test_normalize_rejects(bad, msg):
     with pytest.raises(settings.SettingsError, match=msg):
         settings.normalize(bad)
+
+
+@feature("pilot.sampling")
+@pytest.mark.parametrize("bad, msg", [
+    ({"temperature": -1}, "temperature 要是 0 以上"), ({"temperature": True}, "temperature"),
+    ({"temperature": "0.7"}, "temperature"), ({"temperature": float("nan")}, "temperature"),
+    ({"top_p": 0}, "top_p"), ({"top_p": 1.5}, "top_p"), ({"max_tokens": 0}, "max_tokens"),
+    ({"max_tokens": 10.5}, "max_tokens"), ({"seed": "1"}, "seed"),
+    ({"chat_template_kwargs": "enable_thinking=false"}, "chat_template_kwargs 要是 JSON 物件"),
+    ({"backend": "ollama", "temperature": 0}, "temperature 只有 openai 後端"),
+    ({"backend": "claude", "chat_template_kwargs": {"a": 1}}, "只有 openai 後端"),
+])
+def test_sampling_is_checked(bad, msg):
+    with pytest.raises(settings.SettingsError, match=msg):
+        settings.normalize({"backend": "openai", "name": "x", "model": "m", **bad})
+
+
+@feature("pilot.sampling")
+def test_sampling_is_left_out_unless_set():
+    """沒填的欄位不出現：批次指令續跑時逐字比對駕駛設定，以前的結果才能接著跑。"""
+    base = {"id": "a", "backend": "openai", "name": "x", "model": "m"}
+    empty = dict.fromkeys(settings.SAMPLING)
+    assert settings.normalize({**base, **empty, "chat_template_kwargs": {}}) == settings.normalize(base)
+    assert not set(settings.SAMPLING) & set(settings.normalize(base))
+    zero = settings.normalize({**base, "temperature": 0, "seed": 0})
+    assert zero["temperature"] == 0 and zero["seed"] == 0
+    # 別的後端帶著空的欄位也沒關係
+    assert "seed" not in settings.normalize({**base, "backend": "ollama", "seed": None})
 
 
 def test_keep_prompts_is_left_out_unless_on(tmp_path):

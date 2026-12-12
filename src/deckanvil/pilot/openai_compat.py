@@ -22,6 +22,11 @@ OLLAMA_HINT = ("這個位址是 Ollama，請改用「本機模型（Ollama）」
                "（預設只有 4096 token），一次決策的 prompt 會被默默截斷。")
 
 
+# /models 裡每個模型留下來記進紀錄的欄位。vLLM：root（實際載入的模型路徑）、parent（LoRA 的基底模型）、max_model_len；
+# llama-server：meta（參數量、量化後的大小…）。created、permission 每次問都不一樣，不能留：評測比較會以為換了模型
+MODEL_INFO = ("root", "parent", "max_model_len", "owned_by", "meta")
+
+
 class CompatError(RuntimeError):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
@@ -73,7 +78,8 @@ def detect_ollama(base_url: str, timeout: float = 3) -> str | None:
 
 
 def list_models(base_url: str) -> dict:
-    """伺服器上的模型（GET /models）。連不到、或是 Ollama 時 ok 是 False、error 寫原因，不丟例外。"""
+    """伺服器上的模型（GET /models）：id，加上伺服器有給的 MODEL_INFO。連不到、或是 Ollama 時 ok 是 False、
+    error 寫原因，不丟例外。"""
     try:
         base_url = check_base_url(base_url)
     except ValueError as e:
@@ -83,11 +89,21 @@ def list_models(base_url: str) -> dict:
             data = json.loads(r.read().decode("utf-8"))
     except (CompatError, OSError, ValueError) as e:
         return {"ok": False, "error": f"{e}（伺服器有打開嗎？位址要包含 /v1）", "models": []}
-    models = sorted({str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")})
-    out: dict[str, Any] = {"ok": True, "models": [{"id": m} for m in models]}
+    models = {str(m["id"]): {k: m[k] for k in MODEL_INFO if m.get(k) is not None}
+              for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")}
+    out: dict[str, Any] = {"ok": True, "models": [{"id": i, **info} for i, info in sorted(models.items())]}
     if detect_ollama(base_url):
         out.update(ok=False, error=OLLAMA_HINT, ollama=True)
     return out
+
+
+def total_slots(base_url: str, timeout: float = 3) -> int | None:
+    """llama-server 同時處理幾個請求（GET /props 的 total_slots）；其他伺服器沒有這個端點，回傳 None。"""
+    try:
+        with urllib.request.urlopen(_root(base_url) + "/props", timeout=timeout) as r:
+            return int(json.loads(r.read().decode("utf-8"))["total_slots"]) or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def response_format(schema: dict) -> dict:

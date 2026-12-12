@@ -13,7 +13,8 @@ import pytest
 
 from deckanvil import cli, evaluate, rollout, schemas
 from deckanvil.evaluate import decision_metrics, load_bench, load_pilot, out_dir, run_eval
-from deckanvil.pilot import prompt
+from deckanvil.compare import compare_all
+from deckanvil.pilot import openai_compat, prompt
 from deckanvil.pilot.backends import Backend, Decision
 from deckanvil.rollout import JobError
 from deckanvil.scryfall import CardDB
@@ -165,6 +166,63 @@ def test_resume_after_crash_and_refuse_changed_pilot(proj, student):
         go(root, env, bench, policy)
     other = go(root, env, bench, policy, name="student-full")
     assert other["status"] == "done" and other["pilot"]["config"]["stops"] == "full"
+
+
+@feature("cli.eval", "cli.compare", "pilot.sampling")
+def test_same_model_with_and_without_thinking(proj, monkeypatch, capsys):
+    """A3 待補的完成條件：同一個模型開、關思考各跑一次評測組，兩份 eval.json 的駕駛設定不一樣，compare 標出差在哪裡。"""
+    root, env = proj
+    monkeypatch.chdir(root)
+    seen = []
+
+    def chat(url, body, timeout):
+        seen.append(body)
+        return {"choices": [{"message": {"content": json.dumps({"action": "pass"})}}]}, False
+
+    monkeypatch.setattr(openai_compat, "chat", chat)
+    server = {"root": "/models/a", "max_model_len": 16384}
+    monkeypatch.setattr(openai_compat, "list_models", lambda url: {"ok": True, "models": [{"id": "student-7b", **server}]})
+    bench = write_bench(root, decks=["decks/red.txt"], games=2)
+    for name, on, parallel in (("think", True, 4), ("nothink", False, 2)):
+        policy = write_policy(root, chat_template_kwargs={"enable_thinking": on})
+        seen.clear()
+        data = go(root, env, bench, str(policy), name=name, parallel=parallel)
+        assert data["pilot"]["config"]["chat_template_kwargs"] == {"enable_thinking": on}
+        assert data["pilot"]["server_models"] == [server] and data["parallel"] == [parallel]
+        assert seen and all(b["chat_template_kwargs"] == {"enable_thinking": on} for b in seen)
+        server = {"root": "/models/b", "max_model_len": 16384}  # 同一個名稱，換了模型檔
+    data = compare_all(root / "results" / "eval-bench-think", [root / "results" / "eval-bench-nothink"])
+    assert data["comparisons"][0]["settings_diff"] == [
+        {"field": "chat_template_kwargs", "a": {"enable_thinking": True}, "b": {"enable_thinking": False}},
+        {"field": "server_model.root", "a": "/models/a", "b": "/models/b"}]
+    assert cli.main(["compare", "results/eval-bench-think", "results/eval-bench-nothink"]) == 0
+    text = capsys.readouterr().out
+    assert 'chat_template_kwargs：A {"enable_thinking": true}；B {"enable_thinking": false}' in text
+    assert "平行數不同（A 平行 4 局、B 平行 2 局）" in text and "不能直接比" in text
+
+    # 打完後再執行一次（-p 用預設的 1）只重算，平行數還是打那些局時的
+    assert go(root, env, bench, str(policy), name="nothink", parallel=1)["parallel"] == [2]
+
+
+@feature("pilot.sampling")
+def test_eval_notices_the_server_model_changed_halfway(proj, monkeypatch, capsys):
+    root, env = proj
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(openai_compat, "chat", lambda *a: (
+        {"choices": [{"message": {"content": json.dumps({"action": "pass"})}}]}, False))
+    info = {"id": "student-7b", "root": "/models/a"}
+    monkeypatch.setattr(openai_compat, "list_models", lambda url: {"ok": True, "models": [dict(info)]})
+    write_bench(root, decks=["decks/red.txt"], games=4)
+    write_policy(root)
+    argv = ["eval", "bench.json", "--pilot", "student.json", "--forge-dir", str(env.forge_dir), "--user-dir",
+            str(env.user_dir)]
+    FakeRecorder.stop_after = 3
+    assert cli.main(argv) == 1 and "中途換過" not in capsys.readouterr().out
+    FakeRecorder.reset()
+    info["root"] = "/models/b"
+    assert cli.main(argv) == 0 and "中途換過伺服器上的模型" in capsys.readouterr().out
+    data = json.loads((root / "results" / "eval-bench-student-7b" / "eval.json").read_text(encoding="utf-8"))
+    assert data["pilot"]["server_models"] == [{"root": "/models/a"}, {"root": "/models/b"}]
 
 
 @feature("pilot.prompt_version")

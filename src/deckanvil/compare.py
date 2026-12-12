@@ -8,6 +8,7 @@
 - 配對檢定：只看兩邊結果不一樣的局，數 A 比較好、B 比較好各幾局，用二項分布算雙尾 p 值
   （McNemar 精確檢定，也叫符號檢定）。p < 0.05 才判定有差異。
 - 種子不同就拒絕；牌表內容（雜湊）不同、或只有一邊有的局不配對，列在「沒配到」。
+- 兩邊都是 LLM 駕駛時，列出設定差在哪裡（settings_diff）：只差思考開關或 temperature 的兩次評測，標籤可能一模一樣。
 """
 
 from __future__ import annotations
@@ -20,12 +21,21 @@ from pathlib import Path
 
 from . import schemas
 from .evaluate import _result
+from .pilot import prompt
+from .pilot.settings import SAMPLING
 
 SCORE = {"win": 1.0, "draw": 0.5, "loss": 0.0}
 ALPHA = 0.05
 # t 分布雙尾 95% 臨界值，自由度 1～30；超過 30 用近似公式
 _T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
         2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042)
+
+
+# 比較駕駛設定時看哪些欄位。每組設定都有全部後端的欄位（例如 openai 也有 num_ctx），只列那個後端真的會用的；
+# keep_prompts 只影響存檔，不影響怎麼打，不列
+_FIELDS = ("backend", "model", "effort", "stops", "instructions", "timeout", "prompt_version")
+_BACKEND_FIELDS = {"openai": ("base_url", *SAMPLING), "ollama": ("ollama_host", "num_ctx"),
+                   "forge": (), "pass": (), "claude": ()}
 
 
 class CompareError(ValueError):
@@ -94,12 +104,34 @@ def _stats(pairs: list[tuple[dict, dict]]) -> dict:
     }
 
 
+def settings_diff(a: dict, b: dict) -> list[dict] | None:
+    """兩份評測的 LLM 駕駛設定差在哪裡：[{"field", "a", "b"}]，沒填的是 None。有一邊是 Forge AI 時沒得比，回傳 None。"""
+    pa, pb = a.get("pilot") or {}, b.get("pilot") or {}
+    ca, cb = pa.get("config"), pb.get("config")
+    if not ca or not cb:
+        return None
+    # 舊的 eval.json 沒有 prompt_version，等於第 1 版
+    ca, cb = (dict(c, prompt_version=prompt.recorded_version(c)) for c in (ca, cb))
+    own = [_BACKEND_FIELDS.get(c.get("backend"), ()) for c in (ca, cb)]
+    fields = [*_FIELDS, *(f for f in own[0] if f in own[1])]
+    out = [{"field": f, "a": ca.get(f), "b": cb.get(f)} for f in fields if ca.get(f) != cb.get(f)]
+    # 伺服器回報的模型資訊：同一個名稱可能是不同的模型檔。有一邊沒記（舊的結果、LM Studio）就看不出來，不列
+    ma, mb = pa.get("server_models") or [], pb.get("server_models") or []
+    if len(ma) == len(mb) == 1:
+        out += [{"field": f"server_model.{k}", "a": ma[0].get(k), "b": mb[0].get(k)}
+                for k in sorted(set(ma[0]) | set(mb[0])) if ma[0].get(k) != mb[0].get(k)]
+    elif ma and mb and ma != mb:
+        out.append({"field": "server_models", "a": ma, "b": mb})
+    return out
+
+
 def _side(e: dict) -> dict:
     pilot = e.get("pilot") or {}
     d = e.get("decisions")
     keep = ("points", "legal_rate", "retry_rate", "fallback_rate")
     return {"path": e["_path"], "name": pilot.get("name"), "label": pilot.get("label"),
             "status": e.get("status"), "games_done": e.get("games_done"),
+            "parallel": e.get("parallel"),  # 打這些局時的平行數；舊的 eval.json 沒有記，是 None
             "decisions": ({k: d.get(k) for k in keep} | {"seconds_mean": (d.get("seconds") or {}).get("mean"),
                                                          "cost_total": (d.get("cost") or {}).get("total")})
             if d else None}
@@ -134,6 +166,7 @@ def compare(a: dict, b: dict) -> dict:
     return {
         "bench": {"name": ba.get("name"), "seed": ba.get("seed"), "b_name": bb.get("name")},
         "a": _side(a), "b": _side(b),
+        "settings_diff": settings_diff(a, b),
         "unpaired": {"a_only": len(set(ga) - set(gb)), "b_only": len(set(gb) - set(ga)), "decks_changed": changed},
         **_stats(pairs),
         "pairings": [{"deck": d, "deck_name": names.get(d), "opponent": o, "opponent_name": names.get(o), **_stats(ps)}

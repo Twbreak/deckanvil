@@ -263,6 +263,10 @@ def _rate_ci(r: dict) -> tuple[str, str]:
     return pct(r["win_rate"]), f"{pct(lo)}～{pct(hi)}"
 
 
+def _parallel(used: list[int] | None) -> str:
+    return f"平行 {'、'.join(map(str, used))} 局" if used else "平行數沒有記錄"
+
+
 def _share(x: float | None) -> str:
     return "-" if x is None else pct(x)
 
@@ -306,8 +310,11 @@ def cmd_eval(args: argparse.Namespace) -> int:
         print(f"決策：{d['points']} 個決策點（每局 {d['per_game']}），合法率 {_share(d['legal_rate'])}，"
               f"重問率 {_share(d['retry_rate'])}，退回 Forge AI {_share(d['fallback_rate'])}"
               f"（重問後還是不合法 {d['fallbacks']['illegal']}、模型或連線放棄 {d['fallbacks']['gave_up']}）")
-        print(f"速度：每個決策平均 {sec['mean']} 秒、中位數 {sec['median']} 秒、P90 {sec['p90']} 秒；"
+        print(f"速度（{_parallel(data['parallel'])}，含等伺服器排隊的時間）："
+              f"每個決策平均 {sec['mean']} 秒、中位數 {sec['median']} 秒、P90 {sec['p90']} 秒；"
               f"費用：共 ${cost['total']}，每局 ${cost['per_game']}")
+    if len(data["pilot"]["server_models"]) > 1:
+        print("注意：中途換過伺服器上的模型或它的設定，這份結果混了好幾種（見 eval.json 的 pilot.server_models）")
     for e in data["errors"]:
         print(f"失敗：{e}")
     out = out_dir(bench, pilot)
@@ -337,6 +344,40 @@ def _who(side: dict) -> str:
     return label if label.startswith(name) else f"{name}（{label}）"
 
 
+_SETTING_NAMES = {"backend": "後端", "model": "模型", "effort": "思考強度（effort）", "stops": "停點",
+                  "instructions": "額外指示", "timeout": "逾時秒數", "prompt_version": "prompt 版本",
+                  "base_url": "伺服器位址", "ollama_host": "Ollama 位址", "num_ctx": "context 長度（num_ctx）",
+                  "server_models": "伺服器的模型資訊", "server_model.root": "伺服器載入的模型（root）",
+                  "server_model.max_model_len": "伺服器的 context 長度（max_model_len）",
+                  "server_model.slots": "伺服器同時處理幾個請求（slots）"}
+
+
+def _setting(field: str, v: object) -> str:
+    import json
+
+    from .pilot.settings import SAMPLING
+
+    if v is None:
+        return "沒設定（用伺服器的預設）" if field in SAMPLING else "沒有記錄"
+    if v == "":
+        return "（空白）"
+    text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    text = " ".join(text.split())
+    return text if len(text) <= 120 else text[:120] + "…"
+
+
+def _speed_note(a: dict, b: dict) -> str | None:
+    """兩邊的平行數不同（或沒有記錄）時，每個決策的秒數不能直接比。"""
+    if not (a["decisions"] and b["decisions"]):
+        return None
+    pa, pb = a["parallel"], b["parallel"]
+    if pa and pa == pb and len(pa) == 1:
+        return None
+    why = "有一邊沒有記錄平行數" if not (pa and pb) else "平行數不同" if pa != pb else "中途改過平行數"
+    return (f"注意：{why}（A {_parallel(pa)}、B {_parallel(pb)}），每個決策的秒數不能直接比："
+            "秒數包含等伺服器排隊的時間，同時跑越多局越久")
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
     import json
 
@@ -354,7 +395,13 @@ def cmd_compare(args: argparse.Namespace) -> int:
     for c in data["comparisons"]:
         a, b, s, st = c["a"], c["b"], c["score"], c["sign_test"]
         un = c["unpaired"]
-        print(f"A：{_who(a)}  對上  B：{_who(b)}")
+        same = _who(a) == _who(b)  # 標籤一樣時分不出是哪一份，加上路徑
+        print("  對上  ".join(f"{k}：{_who(x)}" + (f"（{x['path']}）" if same else "") for k, x in (("A", a), ("B", b))))
+        if c["settings_diff"]:
+            print("兩邊的駕駛設定不同：")
+            for d in c["settings_diff"]:
+                f = d["field"]
+                print(f"  {_SETTING_NAMES.get(f, f)}：A {_setting(f, d['a'])}；B {_setting(f, d['b'])}")
         print(f"評測組 {c['bench']['name']}（種子 {c['bench']['seed']}），配對 {c['paired']} 局"
               + (f"（沒配到：只有 A 有 {un['a_only']} 局、只有 B 有 {un['b_only']} 局、牌表改過 {un['decks_changed']} 局）"
                  if any(un.values()) else ""))
@@ -388,6 +435,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
             if d:
                 print(f"{label} 的決策：合法率 {_share(d['legal_rate'])}、重問率 {_share(d['retry_rate'])}、"
                       f"退回 Forge AI {_share(d['fallback_rate'])}、每個決策 {d['seconds_mean']} 秒、費用 ${d['cost_total']}")
+        if note := _speed_note(a, b):
+            print(note)
         print()
     if args.json:
         write_atomic(args.json, json.dumps(data, ensure_ascii=False, indent=2))

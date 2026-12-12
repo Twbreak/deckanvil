@@ -226,6 +226,21 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 - 用 `/v1/chat/completions` 加上 `response_format`（`json_schema`，跟 Ollama、Claude 同一份 schema）。這是本機伺服器之間的共同介面，換伺服器不用改程式。只用標準函式庫，不需要 openai SDK。
 - `--base-url` 要包含 `/v1`（LM Studio 預設 `http://127.0.0.1:1234/v1`，llama-server 預設 `http://127.0.0.1:8080/v1`），`--model` 一定要指定（伺服器上 `/v1/models` 列出的名稱）。
 - `--effort` 轉成 `reasoning_effort`（xhigh／max 當成 high）。不會思考的模型收到這個欄位時，有的伺服器回 400，這時拿掉再送一次，這局之後就不再送；llama-server 會直接忽略。
+- **`effort` 不一定有作用**：它只會變成 `reasoning_effort`，模型的 chat template 不看這個欄位時就沒有差別。例如 Gemma 4 只看 `enable_thinking`，有沒有思考取決於伺服器的啟動參數（vLLM 的 `--default-chat-template-kwargs`）。這種模型要用下面的 `chat_template_kwargs` 明確指定。
+- **取樣參數**（選填）：寫在任務檔的 `policies`、評測的駕駛設定檔，或 `data/pilot-settings.json` 的駕駛裡。網頁的設定表單沒有這些欄位，但從網頁存檔時會留著。
+
+  | 欄位 | 值 |
+  |---|---|
+  | `temperature` | 0 以上的數字 |
+  | `top_p` | 大於 0、不超過 1 的數字 |
+  | `max_tokens` | 1 以上的整數，包含思考；太小時答案會被截斷，那一題交給 Forge AI |
+  | `seed` | 整數，每個請求都送同一個 |
+  | `chat_template_kwargs` | JSON 物件，例如 `{"enable_thinking": false}` |
+
+  - 原樣放進每個請求，也寫進 `run.json` 的 `pilot_config`、訓練檔的 `start.pilot`、`eval.json` 的 `pilot.config`。
+  - 沒填就不送，用伺服器的預設，紀錄裡也不會出現這個欄位。伺服器的預設 DeckAnvil 看不到，所以要比較的評測最好都明確填。
+  - 只有 `openai` 後端能用，填在其他後端會報錯。伺服器不接受某個欄位時會回 400，那一題交給 Forge AI，原因寫在決策紀錄的 `error`。
+- **伺服器的模型資訊**：開工時把 `/v1/models` 對這個模型的說明記成 `server_model`（`run.json` 的 `pilot_config`、訓練檔的 `start.pilot`）。vLLM 有 `root`（實際載入的模型）、`max_model_len`，LoRA 另有 `parent`；llama-server 有 `meta`，另外從 `/props` 記下 `slots`（同時處理幾個請求）。伺服器只給名稱時（例如 LM Studio）就沒有這個欄位。
 - **context 長度在伺服器那邊設定**：LM Studio 載入模型時的 Context Length、llama-server 的 `-c`。至少 16384，不然長一點的盤面會被截斷。設定頁的「Context 長度」只用來決定 AI 報告能送多少資料。
 - **不接 Ollama**：連到 Ollama 時直接請使用者改用 `ollama` 後端。Ollama 的 `/v1` 不能指定 context 長度，用預設的 4096 載入模型，而且它啟動 llama-server 時加了 `--context-shift`，超過的部分會從前面默默丟掉（2026-12-11 實測：約 1.5 萬 token 的 prompt 只剩 2,051 token，模型答不出開頭的內容，也沒有任何錯誤）。
 - 不送 API key：本機伺服器預設不需要。如果從網頁設定「讀哪個環境變數當金鑰」，別的網站可以透過 viewer 把金鑰送到任意網址，所以先不做。
@@ -312,7 +327,7 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對�
 - `games/game-XXX.json.gz`：完整回放（`docs/replay-schema.md`）。錄製器逐局設亂數種子，種子記在 `run.json`。
 - `games/game-XXX.pilot.jsonl.gz`：訓練檔（`deckanvil-pilot/1`，見下面），一局打完才寫出。
 - `decisions.jsonl`：每次決策一行（`deckanvil-decisions/1`），給人看的摘要。包含局數、回合、步驟、類型、合法動作清單、選擇、理由、筆記、後端與模型、token 用量、耗時、是否重問、是否退回；`log_index` 對應回放的 `steps[].i`。CLI 的 `--keep-prompts` 時多一個 `prompt` 欄位（送給模型的那一則訊息全文）；駕駛設定的 `keep_prompts` 只寫訓練檔（見 10.1 節）。
-- `run.json`：雙方牌組、駕駛名稱、亂數種子、每局勝負、每個座位的決策統計（`pilot_stats`）、每個 LLM 座位的駕駛設定（`pilot_config`：後端、模型、思考強度、停點、prompt 格式版本），以及執行環境（`environment`：DeckAnvil 版本和 git commit、Forge 版本，見 [formats.md](formats.md)）。
+- `run.json`：雙方牌組、駕駛名稱、亂數種子、每局勝負、每個座位的決策統計（`pilot_stats`）、每個 LLM 座位的駕駛設定（`pilot_config`：後端、模型、思考強度、停點、prompt 格式版本、有填的取樣參數、伺服器的模型資訊），以及執行環境（`environment`：DeckAnvil 版本和 git commit、Forge 版本，見 [formats.md](formats.md)）。
 - `summary.json`／`summary.csv`：勝率表（跟 `forge-sim` 同格式）；`recorder.log`：Forge 的輸出；`decks/`：當時的牌表。
 
 2026-12-11 以前 CLI 寫的是 `game-NNN.log`（文字 log）、`forge-stdout.log` 和另一種格式的 `summary.json`，沒有回放；那些舊資料夾不會出現在結果列表。
@@ -324,7 +339,7 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`，網頁對�
 | `type` | 欄位 |
 |---|---|
 | `header` | `schema`（`deckanvil-pilot/1`）、`game` |
-| `start` | 每個 LLM 座位一行：`seat`、`hello`（Java 送來的開局訊息原文：雙方玩家、自己的牌表）、`pilot`（`backend`、`model`、`effort`、`instructions`、`stops`、`prompt_version`，加上各後端自己的設定，例如 `base_url`）；存送出的 prompt 時多 `system`（系統提示全文） |
+| `start` | 每個 LLM 座位一行：`seat`、`hello`（Java 送來的開局訊息原文：雙方玩家、自己的牌表）、`pilot`（`backend`、`model`、`effort`、`instructions`、`stops`、`prompt_version`，加上各後端自己的設定，例如 `base_url`、有填的取樣參數、`server_model`）；存送出的 prompt 時多 `system`（系統提示全文） |
 | `decision` | `seat`、`id`、`attempt`、`obs`（Java 送來的決策請求原文，只有那個座位看得到的資訊）、`memory`（決策**前**的記憶：`{"notes": …}`）、`response`（模型原始回應：`content`，加上 `thinking`／`reasoning` 等思考內容和停止原因；沒呼叫模型時是 `null`）、`answer`（送回 Java 的答案）、`error`（後端錯誤）、`status`（引擎的結果：`ok`／`retry`／`fallback`／`delegated`）、`engine_error`；存送出的 prompt 時多 `prompt`（那一題送給模型的訊息全文） |
 
 - `id` 跟 `decisions.jsonl` 的 `id` 一樣，可以對起來；重問的決策 `attempt` 會加 1，`obs` 裡有 `error`／`previous`。
