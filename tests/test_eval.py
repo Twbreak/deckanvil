@@ -321,6 +321,33 @@ def test_cli_eval(proj, student, monkeypatch, capsys):
 
 
 @feature("cli.eval")
+def test_results_dir_keeps_everything_out_of_results(proj, student, monkeypatch, capsys, tmp_path):
+    """--results-dir：結果全部寫到別的專案；打到一半把資料夾搬走，指到新位置也能接著跑。"""
+    root, env = proj
+    monkeypatch.chdir(root)
+    write_bench(root, games=3)
+    write_policy(root)
+    run = lambda where, *more: cli.main(["eval", "bench.json", "--pilot", "student.json", "--results-dir", str(where),  # noqa: E731
+                                         "--forge-dir", str(env.forge_dir), "--user-dir", str(env.user_dir), *more])
+    FakeRecorder.stop_after = 5
+    first = tmp_path / "llm" / "results"
+    run(first)
+    partial = json.loads((first / "eval-bench-student-7b" / "eval.json").read_text(encoding="utf-8"))
+    assert partial["status"] == "incomplete" and partial["games_done"] == 5
+    FakeRecorder.stop_after = None
+    moved = first.rename(tmp_path / "moved")
+    capsys.readouterr()
+    assert run(moved) == 0
+    assert str(moved) in capsys.readouterr().out
+    data = json.loads((moved / "eval-bench-student-7b" / "eval.json").read_text(encoding="utf-8"))
+    assert data["status"] == "done" and data["games_done"] == data["games_total"] == 12
+    assert data["games"][:5] == partial["games"][:5]
+    run(moved, "--check")
+    assert len(list(moved.glob("check-bench-student-7b-*"))) == 1
+    assert not (root / "results").exists() and not first.exists()
+
+
+@feature("cli.eval")
 def test_example_bench_is_valid():
     """repo 附的範例評測組用的是 repo 裡的範例牌組，要一直能讀。"""
     repo = Path(__file__).resolve().parents[1]

@@ -330,7 +330,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     try:
         bench = load_bench(args.bench)
         pilot = load_pilot(args.pilot, name=args.name)
-        check = check_job(bench, pilot, parallel=args.parallel) if args.check else None
+        check = check_job(bench, pilot, parallel=args.parallel, results=args.results_dir) if args.check else None
         env = _env(args)
         _ = env.jar
         print(f"評測組 {bench.name}，受測駕駛 {pilot.name}（{pilot.spec}）"
@@ -338,7 +338,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         run = {"db": CardDB(), "javac": args.javac, "log": lambda s: print(s, flush=True)}
         if check:
             return _print_check(run_check(check, env, **run), check.out)
-        data = run_eval(bench, pilot, env, parallel=args.parallel, **run)
+        data = run_eval(bench, pilot, env, parallel=args.parallel, results=args.results_dir, **run)
     except JobError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 2
@@ -347,7 +347,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
             print("\n檢查中斷了，還不知道是不是每副牌都正常。再執行一次會從頭檢查")
             return 130
         print(f"\n中斷了。打完的局都留著（也算進了 eval.json），再執行一次同樣的指令會接著跑："
-              f"deckanvil eval {args.bench} --pilot {args.pilot}" + (f" --name {args.name}" if args.name else ""))
+              f"deckanvil eval {args.bench} --pilot {args.pilot}" + (f" --name {args.name}" if args.name else "")
+              + (f' --results-dir "{args.results_dir}"' if args.results_dir else ""))
         return 130
     rows = []
     for p in data["pairings"]:
@@ -378,8 +379,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
         print(f"警告：{w}")
     for e in data["errors"]:
         print(f"失敗：{e}")
-    out = out_dir(bench, pilot)
-    print(f"結果：{out / 'eval.json'}（每一組的回放在 {out / 'matches'}，可以用 deckanvil viewer 的結果列表回放）")
+    out = out_dir(bench, pilot, results=args.results_dir)
+    print(f"結果：{out / 'eval.json'}（每一組的回放在 {out / 'matches'}"
+          + ("）" if args.results_dir else "，可以用 deckanvil viewer 的結果列表回放）"))
     if data["status"] == "incomplete":
         print(f"還有 {data['games_total'] - data['games_done']} 局沒打完，再執行一次同樣的指令會補打")
         return 1
@@ -786,6 +788,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="受測駕駛：forge（Forge AI）、profile:<網頁設定的 id>，或駕駛設定 JSON 檔")
     ev.add_argument("--name", help="這次評測的名字，決定結果資料夾 results/eval-<評測組>-<名字>"
                                    "（預設是模型名稱；同一個模型換設定比較時要取不同的名字）")
+    ev.add_argument("--results-dir", type=Path, metavar="資料夾",
+                    help="結果放在哪個資料夾底下（預設是執行資料夾的 results/）；例如訓練專案的 D:/code/mtg-llm/results")
     ev.add_argument("--check", action="store_true",
                     help="開跑前檢查：每副受測牌組只打 1 局，逐副列出退回 Forge AI 的比例和選了卻沒打出來的牌，有問題時結束代碼是 1；"
                          "結果另外放在 results/check-…，不影響正式評測")

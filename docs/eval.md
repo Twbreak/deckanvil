@@ -80,7 +80,7 @@ uv run deckanvil eval benches/trained.json --pilot benches/pilots/vllm-gemma-4-1
 
 ## 結果
 
-放在 `results/eval-<評測組名>-<駕駛名>/`：
+放在 `results/eval-<評測組名>-<駕駛名>/`（`--results-dir 資料夾` 可以換掉 `results/`，`--check` 也適用）：
 
 ```
 rollout.json        批次指令的進度和設定（deckanvil-rollout/1）
@@ -91,7 +91,8 @@ eval.json           指標（deckanvil-eval/1）
 
 - 同一份評測組、同一個駕駛名就是同一個資料夾。中斷後（Ctrl+C、當機）再執行同樣的指令會接著跑，跑完再執行只重算 `eval.json`。這也是 E3 的「固定位置」：基準跑一次就留在那裡，之後每個新模型都跟它比。
 - 同一個模型換設定（停點、提示詞、思考強度、取樣參數）比較時，要用 `--name` 取不同的名字。例如開、關思考各寫一份駕駛設定檔，分別用 `--name gemma-think`、`--name gemma-nothink`。設定改了卻用同一個名字，會拒絕執行並說明，避免一份結果混了兩種設定。打到一半時 prompt 格式升了版也一樣。
-- 網頁的結果列表看得到每一組（「批次」標籤），可以回放。
+- 網頁的結果列表看得到每一組（「批次」標籤），可以回放。用 `--results-dir` 放到別的地方時，列表看不到。
+- 用了 `--results-dir`，接著跑時要給同一個資料夾。整個結果資料夾搬走之後，把 `--results-dir` 指到新的位置就能接著跑。
 - 中途中斷時，`eval.json` 也會先算好已經打完的局，`status` 是 `cancelled` 或 `incomplete`。
 
 ## 指標（`eval.json`）
