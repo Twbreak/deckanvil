@@ -433,6 +433,9 @@ COUNTER = {"id": 77, "name": "Counterspell"}
      [(77, "state.battlefield.opponent[4].id")]),
     (lambda o: o["actions"][0]["targets"][0]["candidates"].append({"ref": 77, "text": "Counterspell（對手的，Hand）"}),
      [(77, "actions[0].targets[0].candidates[2].ref"), (None, "actions[].targets[].candidates[].text")]),
+    (lambda o: o["actions"][0].update({"modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "", "targets": [
+        {"slot": 0, "min": 1, "max": 1, "candidates": [{"ref": 77, "text": "Counterspell（對手的，Hand）"}]}]}]}}),
+     [(77, "actions[0].modes.options[0].targets[0].candidates[0].ref"), (None, "actions[].targets[].candidates[].text")]),
     (lambda o: o["card_texts"].update({"Counterspell": {"text": "Counter target spell."}}),
      [(None, "card_texts.Counterspell")]),
     # 對手公開過的手牌（revealed_hand）可以出現
@@ -443,7 +446,7 @@ COUNTER = {"id": 77, "name": "Counterspell"}
     # 重問時附上的上一次回答：id 是決策編號（訊息本身的欄位），剛好等於對手手牌的 id 也不是洩漏
     (lambda o: o.update({"attempt": 2, "error": "不合法", "previous": {"action": "a1", "targets": [], "type": "answer",
                                                                      "id": 77}}), []),
-], ids=["clean", "id-on-battlefield", "target-candidate", "card-text", "revealed", "public-name", "retry-answer-id"])
+], ids=["clean", "id-on-battlefield", "target-candidate", "mode-target", "card-text", "revealed", "public-name", "retry-answer-id"])
 def test_decision_leaks(change, leaked):
     obs = copy.deepcopy(SAMPLE_REQUEST)
     change(obs)

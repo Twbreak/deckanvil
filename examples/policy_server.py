@@ -34,8 +34,37 @@ def choose(body: dict) -> dict:
     first = next((a for a in req["actions"] if a["id"] != "pass"), None)
     if first is None or req.get("error"):  # 有 error 是 Forge 不接受上一個回答、又問了一次
         return {"action": "pass"}
-    return {"action": first["id"],
-            "targets": [[c["ref"] for c in slot["candidates"][:slot["min"]]] for slot in first.get("targets", [])]}
+    x = max(first["x"]) if first.get("x") else None  # 選 X 的動作：選能選的最大值
+    answer = {"action": first["id"], "targets": pick_targets(first.get("targets", []), x)}
+    if x is not None:
+        answer["x"] = x
+    if first.get("modes"):
+        picked = pick_modes(first["modes"])
+        answer["modes"] = [m["mode"] for m in picked]
+        # 只寫選到的模式的目標組，照 modes 的順序接起來
+        answer["targets"] = [group for m in picked for group in pick_targets(m.get("targets", []), x)]
+    return answer
+
+
+def pick_targets(slots: list[dict], x: int | None) -> list[list]:
+    """每組目標選最少的數量，從第一個候選開始。"""
+    out = []
+    for slot in slots:
+        refs = [c["ref"] for c in slot["candidates"] if "x" not in c or x in c["x"]]  # 有些目標只有特定的 X 才合法
+        if slot.get("divide"):  # 分配點數：同一個目標寫幾次就是幾點，這裡全部給第一個目標
+            out.append(refs[:1] * slot["divide"])
+        else:
+            out.append(refs[:slot["min"]])
+    return out
+
+
+def pick_modes(modes: dict) -> list[dict]:
+    """選最少的模式，從第一個開始；可以重複的就一直選第一個。"""
+    options = modes["options"]
+    if options[0].get("pawprints"):  # 模式各要幾個 {P}，max 是 {P} 的總數
+        return options[:1] * (modes["max"] // options[0]["pawprints"])
+    count = max(1, modes["min"])
+    return options[:1] * count if modes.get("repeat") else options[:count]
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -150,10 +150,25 @@ def _describe(req: dict, a: dict) -> str:
         if act["id"] == "pass":
             return act.get("text") or "讓過"
         s = act.get("name") or act.get("text") or act["id"]
-        if act.get("targets") and a.get("targets"):
-            names = {str(c.get("ref")): str(c.get("text")) for t in act["targets"] for c in t.get("candidates", [])}
-            picked = [names.get(str(r), str(r)) for slot in _items(a["targets"]) for r in _items(slot)]
-            s += " → " + "、".join(picked)
+        options = (act.get("modes") or {}).get("options") or []
+        details = []
+        if options and a.get("modes"):
+            texts = {str(o.get("mode")): str(o.get("text")) for o in options}
+            details += [texts.get(str(m), f"模式 {m}") for m in _items(a["modes"])]
+        if act.get("x") is not None and a.get("x") is not None:
+            details.append(f"X＝{a['x']}")
+        if details:
+            s += "（" + "；".join(details) + "）"
+        groups = [t for x in (act, *options) for t in x.get("targets") or []]
+        if groups and a.get("targets"):
+            names = {str(c.get("ref")): str(c.get("text")) for t in groups for c in t.get("candidates", [])}
+            picked = []
+            for slot in _items(a["targets"]):
+                refs = [str(r) for r in _items(slot)]
+                for r in dict.fromkeys(refs):  # 分配點數時同一個目標會寫好幾次，寫成「×次數」
+                    picked.append(names.get(r, r) + (f"×{refs.count(r)}" if refs.count(r) > 1 else ""))
+            if picked:
+                s += " → " + "、".join(picked)
         return s
     if kind == "mulligan":
         return "留下起手" if a.get("keep") is True else "重洗"

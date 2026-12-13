@@ -268,7 +268,8 @@ def decision_leaks(obs: dict, state: dict, seat: int, own_deck: set[str]) -> lis
     seen = {c["name"] for c in _named_cards(body)} | _public_names(state) | own_deck
     recent = "\n".join(str(x) for x in obs.get("recent") or [])
     texts = set((obs.get("card_texts") or {}).keys())
-    targets = [str(c.get("text", "")) for a in obs.get("actions") or [] for t in a.get("targets") or []
+    targets = [str(c.get("text", "")) for a in obs.get("actions") or []
+               for x in (a, *((a.get("modes") or {}).get("options") or [])) for t in x.get("targets") or []
                for c in t.get("candidates") or []]
     for name in {n for n in hidden.values() if n} - seen:
         if name in recent:

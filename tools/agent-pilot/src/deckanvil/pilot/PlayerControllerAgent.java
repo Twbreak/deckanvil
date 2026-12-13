@@ -12,7 +12,6 @@ import forge.ai.PlayerControllerAi;
 import forge.game.Game;
 import forge.game.GameEntity;
 import forge.game.GameObject;
-import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
@@ -21,13 +20,13 @@ import forge.game.combat.CombatUtil;
 import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
+import forge.game.spellability.AbilitySub;
 import forge.game.spellability.SpellAbility;
-import forge.game.spellability.SpellAbilityStackInstance;
-import forge.game.spellability.TargetRestrictions;
 import forge.game.zone.ZoneType;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +50,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     private String windowKey = "";
     private int windowCount = 0;
     private String lastFailure = null;
+    /** 正要執行的動作選好的細節，施放時 Forge 問模式要用（chooseModeForAbility）。 */
+    private ActionDetails details = null;
 
     public PlayerControllerAgent(Game game, Player p, LobbyPlayer lp, Bridge bridge, List<Player> seats, StopPoints stops) {
         super(game, p, lp);
@@ -140,7 +141,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         bridge.send(o);
     }
 
-    private static JsonArray arr(JsonObject o, String key) {
+    static JsonArray arr(JsonObject o, String key) {
         JsonElement e = o.get(key);
         if (e == null || e.isJsonNull()) {
             return new JsonArray();
@@ -258,7 +259,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 if (!ComputerUtilCost.canPayCost(sa, me, false)) {
                     continue;
                 }
-                if (!ComputerUtilAbility.isFullyTargetable(sa)) {
+                // 目標要看 X 的（例如「法術力值為 X 的目標」）這裡還不知道 X，留給 ActionDetails 一個一個看
+                if (!ActionDetails.choosesX(sa) && !ComputerUtilAbility.isFullyTargetable(sa)) {
                     continue;
                 }
                 if (getAi().hasFailedToCast(sa)) {
@@ -272,44 +274,13 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         return out;
     }
 
-    private static List<SpellAbility> targetSlots(SpellAbility sa) {
-        List<SpellAbility> slots = new ArrayList<>();
-        for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
-            if (s.usesTargeting()) {
-                slots.add(s);
-            }
-        }
-        return slots;
+    private static String describe(SpellAbility sa) {
+        return clean(sa.toString());
     }
 
-    /** 目標或費用細節太複雜，交給 Forge AI 決定（LLM 只決定要不要打這張）。 */
-    private static boolean needsForgeDetails(SpellAbility sa) {
-        if (sa.getApi() == ApiType.Charm) {
-            return true;
-        }
-        if (sa.getPayCosts() != null && sa.getPayCosts().hasXInAnyCostPart()) {
-            return true;
-        }
-        List<SpellAbility> slots = targetSlots(sa);
-        if (slots.size() > 3) {
-            return true;
-        }
-        for (SpellAbility s : slots) {
-            TargetRestrictions tr = s.getTargetRestrictions();
-            if (tr == null || s.isDividedAsYouChoose() || tr.isRandomTarget() || s.getTargetingPlayer() != null) {
-                return true;
-            }
-            List<ZoneType> zones = tr.getZone();
-            if (zones != null && zones.contains(ZoneType.Stack)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private String describe(SpellAbility sa) {
-        String s = sa.toString();
-        return s == null ? "" : s.replace("\\n", " ").trim();
+    private static String clean(String s) {
+        // 費用有 X 的永久物，Forge 會在後面加「(X=0)」；這時還沒選 X，留著會讓人以為 X 只能是 0
+        return s == null ? "" : s.replace("\\n", " ").replaceFirst("\\s*\\(X=\\d+\\)\\s*$", "").trim();
     }
 
     private String kindOf(SpellAbility sa) {
@@ -378,6 +349,23 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (legal.isEmpty() || !isStopPoint()) {
             return null; // 沒事可做，或不是停點：讓過
         }
+        Map<SpellAbility, ActionDetails> choices = new IdentityHashMap<>();
+        legal.removeIf(sa -> {
+            if (sa.isLandAbility() || ActionDetails.leftToForge(sa)) {
+                return false;
+            }
+            try {
+                ActionDetails d = ActionDetails.of(sa, getPlayer(), sb(), this::entityRef);
+                choices.put(sa, d);
+                return d == null; // 沒有合法的選法（例如湊不齊目標）
+            } catch (RuntimeException e) { // 一張牌的腳本有問題，不能讓整局中斷：這個動作的細節改由 Forge 決定
+                System.err.println("列不出 " + sa.getHostCard() + " 的選項（" + describe(sa) + "）：" + e);
+                return false;
+            }
+        });
+        if (legal.isEmpty()) {
+            return null;
+        }
         PhaseHandler ph = getGame().getPhaseHandler();
         String key = ph.getTurn() + ":" + ph.getPhase() + ":" + getGame().getStack().size();
         if (!key.equals(windowKey)) {
@@ -396,8 +384,6 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         pass.addProperty("text", getGame().getStack().isEmpty() ? "讓過（進入下一個步驟）" : "讓過（讓堆疊結算）");
         actions.add(pass);
         Map<String, SpellAbility> byId = new LinkedHashMap<>();
-        Map<String, List<SpellAbility>> slotsById = new LinkedHashMap<>();
-        Map<String, List<Set<GameObject>>> candById = new LinkedHashMap<>();
         int n = 1;
         for (SpellAbility sa : legal) {
             String id = "a" + n++;
@@ -410,45 +396,15 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             a.addProperty("card", host.getId());
             a.addProperty("name", host.getName());
             a.addProperty("from", host.getZone() == null ? "?" : host.getZone().getZoneType().name());
-            a.addProperty("text", describe(sa));
+            ActionDetails d = choices.get(sa);
+            a.addProperty("text", d == null ? describe(sa) : clean(d.label));
             if (sa.getPayCosts() != null && !sa.isLandAbility()) {
                 a.addProperty("cost", sa.getPayCosts().toSimpleString());
             }
-            boolean forgeDetails = needsForgeDetails(sa);
-            if (forgeDetails) {
+            if (d != null) {
+                d.describe(a);
+            } else if (!sa.isLandAbility()) {
                 a.addProperty("forge_decides_details", true);
-            } else {
-                List<SpellAbility> slots = targetSlots(sa);
-                if (!slots.isEmpty()) {
-                    JsonArray ts = new JsonArray();
-                    List<Set<GameObject>> cands = new ArrayList<>();
-                    for (int i = 0; i < slots.size(); i++) {
-                        SpellAbility s = slots.get(i);
-                        TargetRestrictions tr = s.getTargetRestrictions();
-                        JsonObject slot = new JsonObject();
-                        slot.addProperty("slot", i);
-                        slot.addProperty("min", tr.getMinTargets(host, s));
-                        slot.addProperty("max", tr.getMaxTargets(host, s));
-                        String d = s.getDescription();
-                        if (d != null && !d.isBlank()) {
-                            slot.addProperty("for", d.trim());
-                        }
-                        JsonArray c = new JsonArray();
-                        Set<GameObject> set = new HashSet<>();
-                        for (GameEntity e : tr.getAllCandidates(s, false)) {
-                            if (s.canTarget(e)) {
-                                c.add(entityRef(e));
-                                set.add(e);
-                            }
-                        }
-                        slot.add("candidates", c);
-                        ts.add(slot);
-                        cands.add(set);
-                    }
-                    a.add("targets", ts);
-                    slotsById.put(id, slots);
-                    candById.put(id, cands);
-                }
             }
             actions.add(a);
         }
@@ -456,6 +412,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
         final SpellAbility[] chosen = {null};
         final boolean[] passed = {false};
+        details = null;
         boolean ok = ask("priority", p, ans -> {
             String id = ans.has("action") ? ans.get("action").getAsString() : null;
             if (id == null) {
@@ -473,54 +430,19 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 chosen[0] = sa;
                 return null;
             }
-            if (needsForgeDetails(sa)) {
-                AiPlayDecision d = getAi().canPlaySa(sa); // 會順便填 X 值、模式、目標
-                if (d != AiPlayDecision.WillPlay) {
-                    sa.resetTargets();
-                    return "這個動作的細節（X 值、模式或目標）由 Forge 決定，但 Forge 判斷現在無法執行：" + d;
-                }
-                chosen[0] = sa;
-                return null;
-            }
-            List<SpellAbility> slots = slotsById.getOrDefault(id, List.of());
-            if (slots.isEmpty()) {
-                chosen[0] = sa;
-                return null;
-            }
-            JsonArray tg = arr(ans, "targets");
-            if (tg.size() != slots.size()) {
-                return "這個動作有 " + slots.size() + " 組目標，targets 必須是 " + slots.size() + " 個陣列";
-            }
-            List<Set<GameObject>> cands = candById.get(id);
-            String err = null;
-            for (int i = 0; i < slots.size() && err == null; i++) {
-                SpellAbility s = slots.get(i);
-                s.resetTargets();
-                JsonElement group = tg.get(i);
-                JsonArray refs = group.isJsonArray() ? group.getAsJsonArray() : new JsonArray();
-                if (!group.isJsonArray()) {
-                    refs.add(group);
-                }
-                for (JsonElement r : refs) {
-                    GameObject o = resolveRef(r);
-                    if (o == null || !cands.get(i).contains(o)) {
-                        err = "第 " + i + " 組目標 " + r + " 不在候選清單裡";
-                        break;
-                    }
-                    s.getTargets().add(o);
-                }
-                if (err == null && !s.isTargetNumberValid()) {
-                    err = "第 " + i + " 組目標數量不對";
-                }
-            }
-            if (err == null && !getGame().getStack().hasLegalTargeting(sa)) {
-                err = "這組目標不合法";
-            }
-            if (err != null) {
-                for (SpellAbility s : slots) {
-                    s.resetTargets();
+            ActionDetails d = choices.get(sa);
+            if (d != null) {
+                String err = d.apply(ans);
+                if (err == null) {
+                    chosen[0] = sa;
+                    details = d;
                 }
                 return err;
+            }
+            AiPlayDecision can = getAi().canPlaySa(sa); // 會順便填對手或隨機決定的模式、目標
+            if (can != AiPlayDecision.WillPlay) {
+                sa.resetTargets();
+                return "這個動作的細節由 Forge 決定，但 Forge 判斷現在無法執行：" + can;
             }
             chosen[0] = sa;
             return null;
@@ -544,13 +466,30 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         int before = getGame().getStack().size();
         Card host = sa.getHostCard();
         ZoneType zoneBefore = host.getZone() == null ? null : host.getZone().getZoneType();
-        boolean r = super.playChosenSpellAbility(sa);
+        boolean r;
+        try {
+            r = super.playChosenSpellAbility(sa);
+        } finally {
+            details = null;
+        }
         ZoneType zoneAfter = host.getZone() == null ? null : host.getZone().getZoneType();
         if (!sa.isLandAbility() && getGame().getStack().size() == before && zoneBefore == zoneAfter
                 && getAi().hasFailedToCast(sa)) {
             lastFailure = "上一個動作（" + describe(sa) + "）沒有成功執行，Forge 已退回費用";
         }
         return r;
+    }
+
+    /** 施放選模式的咒語時，Forge 問要選哪些：agent 已經選好了就照它的，其他（例如觸發）照舊由 Forge AI 選。 */
+    @Override
+    public List<AbilitySub> chooseModeForAbility(SpellAbility sa, List<AbilitySub> possible, int min, int num, boolean allowRepeat) {
+        if (details != null && sa.getHostCard().getId() == details.sa.getHostCard().getId()) {
+            List<AbilitySub> picked = details.takeModes(sa);
+            if (picked != null) {
+                return picked;
+            }
+        }
+        return super.chooseModeForAbility(sa, possible, min, num, allowRepeat);
     }
 
     // ------------------------------------------------------------------ 戰鬥
