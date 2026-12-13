@@ -104,6 +104,8 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 - 「你可以……」類的確認（`confirmAction`）
 - 戰鬥傷害分配、阻擋順序、法術力支付細節
 
+還有一種是交給 Forge AI 填細節的動作（選單上標「Forge 決定細節」）：指定堆疊上咒語、選模式、有 X 費用的牌。LLM 決定要不要打，目標、模式、X 值由 Forge AI 填。已知問題：Forge AI 覺得現在不值得打時會把這個動作退回，LLM 想打也打不出來。實測的次數見 [training-interface.md](training-interface.md) 的 A5。
+
 依現有 log 的頻率估計，第二階段最值得接的是觸發目標、占卜／刺探和棄牌，每局合計約 3～10 次。
 
 ## 4. 什麼時候問 LLM（優先權停點）
