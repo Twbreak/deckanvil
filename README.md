@@ -449,6 +449,8 @@ uv run deckanvil eval benches/example.json --pilot forge
 
 `--pilot` 可以是 `forge`（Forge AI，當基準）、`profile:<id>`（網頁存的 LLM 設定）或駕駛設定 JSON 檔。結果在 `results/eval-<評測組>-<駕駛名>/eval.json`，中斷後再執行同樣的指令會接著跑。
 
+LLM 的評測可能要跑幾十小時，開跑前先加 `--check`：每副受測牌組只打 1 局，逐副列出退回 Forge AI 的比例和選了卻沒打出來的牌，有任何一副有問題就警告、結束代碼是 1。正式評測進行中，某一副退回太多也會馬上警告。
+
 兩次評測用 `deckanvil compare` 逐局配對比較，一次可以跟好幾個基準比：
 
 ```powershell
@@ -498,7 +500,8 @@ src/deckanvil/
   export.py     匯出給 AI 分析的 Markdown
   rollout.py    批次指令：任務檔、好幾組配對平行跑、續跑（rollout）
   branch.py     分支重跑：從錄好的決策重新發牌，比較幾種打法（branch）
-  evaluate.py   評測指令：評測組、受測駕駛、勝率和決策指標（eval）
+  evaluate.py   評測指令：評測組、受測駕駛、勝率和決策指標、進行中逐副警告（eval）
+  preflight.py  評測開跑前的檢查：每副牌先打一局（eval --check）
   compare.py    兩次評測逐局配對比較：得分差、信賴區間、配對檢定（compare）
   environment.py  結果記下的執行環境（DeckAnvil commit、Forge 版本）
   schemas.py    每種輸出檔的格式名稱和版本（變更紀錄在 docs/formats.md）

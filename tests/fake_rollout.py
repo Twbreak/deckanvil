@@ -8,6 +8,8 @@
 - statuses：(局號, 座位) → 那一局那個座位的決策每次嘗試的結果，例如 ["retry", "ok"]（Forge 判定不合法、
   帶著錯誤再問一次）、["retry", "fallback"]（再問還是不合法，交給 Forge AI）。預設每次都 ok；
   駕駛自己交給 Forge AI 時一律是 delegated，跟 Java 端一樣。
+- questions：(那個座位的牌組檔名, 局號) → 那一局要問的每一題 (每次嘗試的結果, 請求要蓋掉的欄位)。每副牌的題目不一樣、
+  一局要問好幾題時用，有給就不看 statuses。
 """
 
 from __future__ import annotations
@@ -42,12 +44,19 @@ class FakeRecorder:
     stop_after: int | None = None
     delay = 0.0  # 每局花幾秒（測中途停止時用）
     statuses = None  # (局號, 座位) → 每次嘗試的結果
+    questions = None  # (牌組檔名, 局號) → [(每次嘗試的結果, 請求要蓋掉的欄位), …]
     played = 0
     _lock = threading.Lock()
 
     @classmethod
     def reset(cls) -> None:
         cls.started, cls.stop_after, cls.played, cls.delay, cls.statuses = [], None, 0, 0.0, None
+        cls.questions = None
+
+    def _questions(self, g: int, seat: int) -> list[tuple[list[str], dict]]:
+        if FakeRecorder.questions:
+            return FakeRecorder.questions(Path(self.cmd[seat - 2]).stem, g)  # 指令最後兩個參數是雙方的牌組檔
+        return [(FakeRecorder.statuses(g, seat) if FakeRecorder.statuses else ["ok"], {})]
 
     def __init__(self, cmd, **kwargs):
         with FakeRecorder._lock:
@@ -117,10 +126,9 @@ class FakeRecorder:
                         break
                     for seat in seats:
                         send(dict(SAMPLE_HELLO, game=g, seat=seat))
-                    for seat in seats:
-                        plan = FakeRecorder.statuses(g, seat) if FakeRecorder.statuses else ["ok"]
+                    for seat, (plan, fields) in [(s, q) for s in seats for q in self._questions(g, s)]:
                         for attempt, planned in enumerate(plan, 1):
-                            req = dict(SAMPLE_REQUEST, id=n, seat=seat, log_index=0, attempt=attempt)
+                            req = {**SAMPLE_REQUEST, "log_index": 0, **fields, "id": n, "seat": seat, "attempt": attempt}
                             if attempt > 1:
                                 req["error"] = "Forge 判定不合法"
                             send(req)
