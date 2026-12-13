@@ -52,7 +52,7 @@ SYSTEM_PROMPT = """\
 - 只能從清單裡選。卡牌用方括號裡的數字 id 指定，玩家用 p0、p1 指定。
 - 一次只做一個動作。做完之後如果你還有優先權，會再問你一次，所以想連續打好幾張牌就一張一張選。
 - 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
-- 標示「Forge 決定細節」的動作，X 值、模式或目標由引擎替你選，你只決定要不要打。
+- 動作要選模式、X 值或目標時，清單會列出能選的，都由你選。只有標示「Forge 決定細節」的少數動作由引擎替你選，引擎覺得不適合時會拒絕執行。
 - 法術力由引擎自動支付，你不用指定橫置哪些地；但要自己判斷打完這張之後還剩多少法術力。
 - 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
 - 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
@@ -63,11 +63,15 @@ SYSTEM_PROMPT = """\
 - 想想對手手牌可能有什麼（例如對手留著未橫置的地不動作，可能有瞬間或反制）。
 - 攻擊前算清楚對手可能的阻擋和交換；阻擋時算清楚自己會不會被打死。
 
-回答格式（JSON，所有欄位都要有；用不到的欄位給空值：字串給 ""、陣列給 []、布林給 false）：
+回答格式（JSON，所有欄位都要有；用不到的欄位給空值：字串給 ""、陣列給 []、布林給 false、x 給 0）：
 - reason：用繁體中文一兩句說明為什麼這樣選。
 - notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
 - action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
-- targets：選的動作沒有目標組就給 []；有目標組時，每組一個陣列，依 slot 順序，元素是候選清單裡的 ref（字串），例如 [["p1"]] 或 [["45"]]。
+- modes：選的動作有列出「模式」時，填要選的模式編號，例如 [0] 或 [0, 2]；沒有就給 []。
+- x：選的動作有列出「X」時，填 X 的值。法術力越多 X 可以越大，選 0 通常等於白打。
+- targets：選的動作沒有目標組就給 []；有目標組時，每組一個陣列，依目標組的順序，元素是候選清單裡等號左邊的代號（字串），例如 [["p1"]]、[["45"]]，堆疊上的咒語或異能是 [["s1"]]。
+  - 有模式的動作：只寫你選的模式的目標組，照 modes 的順序接起來。例如 modes 是 [0, 2]，兩個模式各有一組目標，就寫 [["45"], ["p1"]]。
+  - 標示「分配 N 點」的目標組：同一個目標寫幾次就是分到幾點，總共寫 N 個。例如 3 點分成 2 和 1，寫 [["p1", "p1", "45"]]。
 - keep：mulligan 決策，true 代表留下這手牌。
 - cards：tuck 決策，要放到牌庫底的卡牌 id。
 - attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
@@ -80,6 +84,8 @@ ANSWER_SCHEMA: dict[str, Any] = {
         "reason": {"type": "string"},
         "notes": {"type": "string"},
         "action": {"type": "string"},
+        "modes": {"type": "array", "items": {"type": "integer"}},
+        "x": {"type": "integer"},
         "targets": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
         "keep": {"type": "boolean"},
         "cards": {"type": "array", "items": {"type": "integer"}},
@@ -102,7 +108,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["reason", "notes", "action", "targets", "keep", "cards", "attacks", "blocks"],
+    "required": ["reason", "notes", "action", "modes", "x", "targets", "keep", "cards", "attacks", "blocks"],
     "additionalProperties": False,
 }
 
@@ -110,10 +116,12 @@ ANSWER_SCHEMA: dict[str, Any] = {
 ANSWER_FIELDS = {
     "mulligan": ("keep",),
     "tuck": ("cards",),
-    "priority": ("action", "targets"),
+    "priority": ("action", "modes", "x", "targets"),
     "attack": ("attacks",),
     "block": ("blocks",),
 }
+# 動作有模式、X 值要選時才需要的欄位，回答裡沒寫就不送；真的需要時 Java 端會要求重答
+OPTIONAL_FIELDS = ("modes", "x")
 
 
 def recorded_version(data: dict | None) -> str:
@@ -141,6 +149,11 @@ def answer_problem(kind: str, data: dict) -> str | None:
     elif kind == "priority":
         if not isinstance(data.get("action"), str):
             return "action 要是字串，例如 \"a1\" 或 \"pass\""
+        modes = data.get("modes")
+        if modes is not None and not (isinstance(modes, list) and all(_is_int(m) for m in modes)):
+            return "modes 要是整數陣列（模式的編號），例如 [0] 或 []"
+        if data.get("x") is not None and not _is_int(data["x"]):
+            return "x 要是整數"
         targets = data.get("targets")
         ref = lambda r: isinstance(r, str) or _is_int(r)  # noqa: E731
         # Java 端會把單一值的欄位包成陣列，所以 [45] 跟 [[45]] 都收
@@ -286,6 +299,47 @@ def render_state(state: dict) -> list[str]:
     return out
 
 
+def _span(low: int, high: int) -> str:
+    return f"{low}" if low == high else f"{low}～{high}"
+
+
+def _values(xs: list[int]) -> str:
+    """X 可以選的值：連續的寫成範圍，有跳過的一個一個列。"""
+    return _span(xs[0], xs[-1]) if xs[-1] - xs[0] == len(xs) - 1 else "、".join(map(str, xs))
+
+
+def _targets(targets: list[dict], name: str, text: str, indent: str) -> list[str]:
+    """一個動作（或一個模式）的每組目標。"""
+    out = []
+    for t in targets:
+        rule = f"選 {_span(t['min'], t['max'])} 個"
+        if t.get("divide"):
+            rule += f"，分配 {t['divide']} 點"
+        if t.get("depends_on_x"):
+            rule += "，X 選小一點時會變少"
+        purpose = (t.get("for") or "").replace("CARDNAME", name)
+        if len(targets) > 1 and purpose and purpose not in text:
+            rule += f"，{purpose}"
+        cands = "；".join(f"{c['ref']} = {c['text']}" + (f"（X 要選 {_values(c['x'])}）" if c.get("x") else "")
+                         for c in t["candidates"])
+        out.append(f"{indent}目標組 {t['slot']}（{rule}）：{cands}")
+    return out
+
+
+def _modes(modes: dict, name: str) -> list[str]:
+    options = modes["options"]
+    if any(o.get("pawprints") for o in options):
+        rule = f"{{P}} 總共最多 {modes['max']} 個"
+    else:
+        rule = f"選 {_span(modes['min'], modes['max'])} 個"
+    out = [f"    模式（{rule}{'，同一個可以重複選' if modes.get('repeat') else ''}）："]
+    for o in options:
+        cost = f"（加付 {o['cost']}）" if o.get("cost") else f"（{{P}} {o['pawprints']} 個）" if o.get("pawprints") else ""
+        out.append(f"    - 模式 {o['mode']}{cost}：{o['text']}")
+        out += _targets(o.get("targets", []), name, o["text"], "        ")
+    return out
+
+
 def render_actions(req: dict) -> list[str]:
     kind = req["kind"]
     out: list[str] = []
@@ -304,13 +358,11 @@ def render_actions(req: dict) -> list[str]:
             if a.get("forge_decides_details"):
                 s += "（Forge 決定細節）"
             out.append(s)
-            targets = a.get("targets", [])
-            for t in targets:
-                rng = f"{t['min']}" if t["min"] == t["max"] else f"{t['min']}～{t['max']}"
-                cands = "；".join(f"{c['ref']} = {c['text']}" for c in t["candidates"])
-                purpose = (t.get("for") or "").replace("CARDNAME", a["name"])
-                show = len(targets) > 1 and purpose and purpose not in a["text"]
-                out.append(f"    目標組 {t['slot']}（選 {rng} 個{('，' + purpose) if show else ''}）：{cands}")
+            if a.get("x") is not None:
+                out.append(f"    X 可以選：{_values(a['x'])}")
+            if a.get("modes"):
+                out += _modes(a["modes"], a["name"])
+            out += _targets(a.get("targets", []), a["name"], a["text"], "    ")
     elif kind == "mulligan":
         play = "先手" if req.get("on_play") else "後手"
         out.append(f"你是{play}。手牌：")

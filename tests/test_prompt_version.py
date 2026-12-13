@@ -72,6 +72,31 @@ def _busy_state() -> dict:
     }
 
 
+def _choice_actions() -> list[dict]:
+    """要選模式、X、分配點數、堆疊目標的動作，內容照 Java 端實際送來的樣子。"""
+    p1, spell = {"ref": "p1", "text": "對手"}, {"ref": "s1", "text": "Absorb（對手的咒語，堆疊第 1 個）"}
+    bear = {"ref": 41, "text": "Bear 2/2（對手的，Battlefield）"}
+    one = {"slot": 0, "min": 1, "max": 1}
+    return [
+        {"id": "a1", "kind": "spell", "card": 35, "name": "Cryptic Command", "cost": "{1}{U}{U}{U}", "from": "Hand",
+         "text": "Choose two", "modes": {"min": 2, "max": 2, "options": [
+             {"mode": 0, "text": "Counter target spell.", "targets": [{**one, "candidates": [spell]}]},
+             {"mode": 3, "text": "Draw a card."}]}},
+        {"id": "a2", "kind": "spell", "card": 36, "name": "Collective Brutality", "cost": "{1}{B}", "from": "Hand",
+         "text": "Escalate", "modes": {"min": 1, "max": 3, "repeat": True, "options": [
+             {"mode": 2, "text": "Drain 2.", "cost": "{1}", "targets": [{**one, "candidates": [p1]}]}]}},
+        {"id": "a3", "kind": "spell", "card": 37, "name": "Season of the Burrow", "cost": "{3}{W}{W}", "from": "Hand",
+         "text": "Choose up to five {P}", "modes": {"min": 0, "max": 5, "repeat": True, "options": [
+             {"mode": 0, "text": "Create a Rabbit.", "pawprints": 1}]}},
+        {"id": "a4", "kind": "spell", "card": 38, "name": "Rolling Thunder", "cost": "{X}{R}{R}", "from": "Hand",
+         "text": "X damage divided", "x": [0, 1, 2, 3],
+         "targets": [{"slot": 0, "min": 0, "max": 2, "divide": 3, "depends_on_x": True, "candidates": [p1, bear]}]},
+        {"id": "a5", "kind": "spell", "card": 39, "name": "Repeal", "cost": "{X}{U}", "from": "Hand", "text": "Bounce",
+         "x": [0, 2], "targets": [{**one, "candidates": [{**bear, "x": [2]}]}]},
+        {"id": "pass", "text": "讓過"},
+    ]
+
+
 def _requests() -> list[tuple[str, dict, str]]:
     """（標題, 請求, 筆記）"""
     opening = {"you": {"ref": "p0", "life": 20, "library": 53}}
@@ -97,6 +122,7 @@ def _requests() -> list[tuple[str, dict, str]]:
                                        "Den Protector": {"type": "Creature", "pt": "2/1", "text": "Megamorph"},
                                        "Unknown Card": {},
                                        "Lightning Strike": {"text": "自己牌組裡的牌，不重複列"}}}, "留著燒傷"),
+        ("要選模式、X、分配點數", {"kind": "priority", "state": _busy_state(), "actions": _choice_actions()}, ""),
         ("調度，先手", {"kind": "mulligan", "state": opening, "hand": hand, "on_play": True}, ""),
         ("調度，後手、重洗過", {"kind": "mulligan", "state": opening, "hand": hand, "cards_to_bottom_if_keep": 1}, ""),
         ("放到牌庫底", {"kind": "tuck", "state": opening, "hand": hand, "count": 1}, ""),

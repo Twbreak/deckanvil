@@ -8,8 +8,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .prompt import (ANSWER_FIELDS, ANSWER_SCHEMA, VERSION, answer_problem, deck_block, opponent_name, render_request,
-                     system_prompt)
+from .prompt import (ANSWER_FIELDS, ANSWER_SCHEMA, OPTIONAL_FIELDS, VERSION, answer_problem, deck_block,
+                     opponent_name, render_request, system_prompt)
 
 # 每百萬 token 的價格（美元）：輸入、輸出、快取讀取。快取寫入（5 分鐘）是輸入的 1.25 倍。
 PRICES: dict[str, tuple[float, float, float]] = {
@@ -52,7 +52,7 @@ def parse_answer(raw: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, 
         return None, {}, f"回答不是 JSON：{raw[:200]}"
     if not isinstance(data, dict):
         return None, {}, f"回答不是 JSON 物件：{raw[:200]}"
-    answer = {k: data.get(k) for k in ANSWER_FIELDS.get(kind, ())}
+    answer = {k: data.get(k) for k in ANSWER_FIELDS.get(kind, ()) if k not in OPTIONAL_FIELDS or data.get(k) is not None}
     problem = answer_problem(kind, answer)
     if problem:
         return None, data, f"回答格式不對（{problem}）：{raw[:200]}"

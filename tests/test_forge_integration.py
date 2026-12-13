@@ -130,3 +130,96 @@ def test_same_seed_same_opening_with_llm_seat(tmp_path: Path):
     hands = lambda r: [[c["name"] for c in p["zones"]["hand"]] for p in r["steps"][0]["state"]["players"]]  # noqa: E731
     batch, alone = _replay(tmp_path / "batch", 1), _replay(tmp_path / "alone", 1)
     assert hands(batch) == hands(alone) and all(hands(batch))
+
+
+MODAL_DECK = """Deck
+4 Cryptic Command
+4 Izzet Charm
+4 Mystic Confluence
+4 Abrade
+4 Collective Brutality
+4 Season of the Burrow
+4 Fireball
+4 Forked Bolt
+4 Repeal
+4 Walking Ballista
+4 Steam Vents
+4 Godless Shrine
+4 Watery Grave
+4 Sacred Foundry
+4 Hallowed Fountain
+"""
+
+
+def test_modes_x_and_targets_are_played_as_chosen(tmp_path: Path):
+    """模式、X、目標、分配的點數由駕駛選，Forge 照著打，不會否決：隨機選清單上的選項打 2 局。"""
+    import json
+    import random
+
+    from deckanvil.pilot.backends import Backend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    rng = random.Random(3)
+
+    def targets(slots: list[dict], x: int | None) -> list[list[str]] | None:
+        out = []
+        for t in slots:
+            refs = [str(c["ref"]) for c in t["candidates"] if "x" not in c or x in c["x"]]
+            if len(refs) < t["min"]:
+                return None  # 這個 X 沒有足夠的目標
+            picked = rng.sample(refs, max(t["min"], min(1, t["max"], len(refs))))
+            if t.get("divide") and picked:
+                total = x if t.get("depends_on_x") else t["divide"]
+                if total < len(picked):
+                    return None
+                picked += [picked[0]] * (total - len(picked))
+            out.append(picked)
+        return out
+
+    def answer(a: dict) -> dict | None:
+        x = rng.choice(a["x"]) if a.get("x") else None
+        ans = {"action": a["id"]} | ({} if x is None else {"x": x})
+        if not a.get("modes"):
+            ans["targets"] = targets(a.get("targets", []), x)
+            return ans if ans["targets"] is not None else None
+        m = a["modes"]
+        options = m["options"]
+        if options[0].get("pawprints"):
+            picked = [options[0]]
+        else:
+            picked = rng.choices(options, k=m["max"]) if m.get("repeat") else rng.sample(options, max(m["min"], 1))
+        groups = [targets(o.get("targets", []), x) for o in picked]
+        if None in groups:
+            return None
+        return ans | {"modes": [o["mode"] for o in picked], "targets": [g for mode in groups for g in mode]}
+
+    class Picker(Backend):
+        name = "picker"
+        recent: list[str] = []
+
+        def decide(self, req: dict) -> Decision:
+            if req["kind"] != "priority":
+                return Decision({"delegate": True})
+            self.recent += req["recent"]
+            acts = [a for a in req["actions"] if a["id"] != "pass"]
+            hard = [a for a in acts if a.get("modes") or a.get("x") or a["kind"] == "land"]
+            got = answer(rng.choice(hard or acts)) if acts and not req.get("error") else None
+            return Decision(got or {"action": "pass"})
+
+    deck = tmp_path / "modal.txt"
+    deck.write_text(MODAL_DECK, encoding="utf-8")
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "modal", decks=(deck, deck), games=2, agents={0: picker})
+    rows = [json.loads(x) for x in (tmp_path / "modal" / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+    chosen = [r for r in rows if r["kind"] == "priority" and (r["answer"].get("modes") or r["answer"].get("x") is not None)]
+    refused = [r for r in chosen if r["status"] != "ok"]
+    assert len(chosen) >= 8, "這副牌沒有抽到夠多要選的牌，測不到東西"
+    # 隨機選有時會付不起（多選一個模式要加付、目標越多越貴），其他的都要照著打出來
+    assert len(refused) <= len(chosen) // 4 and all("付不起" in (r.get("engine_error") or "") for r in refused), refused
+    assert not [x for x in picker.recent if "沒有成功執行" in x]
+
+    steps = _replay(tmp_path / "modal", chosen[0]["game"])["steps"]
+    seen = " ".join(s["text"] for g in {r["game"] for r in chosen} for s in _replay(tmp_path / "modal", g)["steps"]
+                    if s["kind"] in ("STACK_ADD", "STACK_RESOLVE"))
+    assert steps and all(r["choice"].split("（")[0] in seen for r in chosen if r["status"] == "ok")

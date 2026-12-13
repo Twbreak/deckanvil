@@ -32,6 +32,7 @@ from featuremark import feature
 
 from test_eval import go as go_eval, write_bench
 from test_pilot_records import play, requests
+from test_prompt_version import _choice_actions
 from test_rollout import go, proj, write_job  # noqa: F401 — proj：假專案（牌組 red／blue／green、假 Forge）
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -405,6 +406,37 @@ def test_eval_and_compare_external_policies(proj, policy, monkeypatch, capsys): 
 
 
 # ---- 範例伺服器 ----
+
+@feature("pilot.choices")
+def test_modes_and_x_reach_forge_as_answered(tmp_path: Path, policy):
+    """模式、X、分配的點數都照外部策略的回答送給 Forge，也寫進紀錄；回答沒寫就不多送欄位。"""
+    req = {**SAMPLE_REQUEST, "actions": _choice_actions()}
+    s = policy(decide=[{"action": "a1", "modes": [0, 3], "targets": [["s1"]]}, {"action": "a4", "x": 3, "targets": [["p1", "p1", "41"]]},
+                       {"action": "pass"}])
+    out = tmp_path / "run"
+    answers = play(PilotBridge({0: HttpPolicyBackend(s.url, timeout=5)}, out, accept_timeout=5), [[req, {**req}, {**req}]])
+    got = [{k: v for k, v in a.items() if k not in ("type", "id")} for a in answers]
+    assert got[0] == {"action": "a1", "modes": [0, 3], "targets": [["s1"]]}
+    assert got[1] == {"action": "a4", "x": 3, "targets": [["p1", "p1", "41"]]}
+    assert "modes" not in got[2] and "x" not in got[2]
+    rows = lines(out / "decisions.jsonl")
+    assert rows[0]["answer"] == got[0] and rows[1]["choice"].startswith("Rolling Thunder（X＝3） → 對手×2")
+
+
+@feature("pilot.choices")
+def test_example_picks_modes_x_and_divides(example):
+    """範例伺服器的第一個合法動作要選模式、X、分配點數時，回答要合規則。"""
+    mod, _ = example
+    got = {a["id"]: mod.choose({"request": {"kind": "priority", "actions": [a]}}) for a in _choice_actions() if a["id"] != "pass"}
+    assert got == {
+        "a1": {"action": "a1", "modes": [0, 3], "targets": [["s1"]]},
+        "a2": {"action": "a2", "modes": [2], "targets": [["p1"]]},
+        "a3": {"action": "a3", "modes": [0] * 5, "targets": []},
+        "a4": {"action": "a4", "x": 3, "targets": [["p1"] * 3]},
+        "a5": {"action": "a5", "x": 2, "targets": [[41]]},
+    }
+    assert all(prompt.answer_problem("priority", a) is None for a in got.values())
+
 
 @feature("pilot.http_policy")
 def test_example_answers_every_kind(example):

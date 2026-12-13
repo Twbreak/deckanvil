@@ -9,12 +9,15 @@ from deckanvil.pilot.backends import Backend, Decision
 from deckanvil.pilot.bridge import PilotBridge, describe_choice
 from deckanvil.pilot.prompt import answer_problem
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
+from featuremark import feature
 from test_pilot import REQ
+from test_prompt_version import _choice_actions
 
 
 @pytest.mark.parametrize("kind,answer", [
     ("priority", {"action": "a1", "targets": [45]}),          # 少一層陣列
     ("priority", {"action": "a1", "targets": "p1"}),
+    ("priority", {"action": "a1", "modes": 3, "x": "很多", "targets": [["p1"]]}),
     ("attack", {"attacks": [{"attacker": 12}]}),               # 沒寫 defender（Java 會自動補）
     ("attack", {"attacks": [12]}),
     ("block", {"blocks": [{"blocker": 1}]}),
@@ -35,6 +38,20 @@ def test_describe_choice_card_target_uses_name():
         assert text == "Play with Fire → Lyra Dawnbringer 5/5（對手的，Battlefield）"
 
 
+@feature("pilot.choices")
+@pytest.mark.parametrize("answer, text", [
+    ({"action": "a1", "modes": [0, 3], "targets": [["s1"]]},
+     "Cryptic Command（Counter target spell.；Draw a card.） → Absorb（對手的咒語，堆疊第 1 個）"),
+    ({"action": "a1", "modes": [9], "targets": []}, "Cryptic Command（模式 9）"),
+    ({"action": "a4", "x": 3, "targets": [["p1", 41, "p1"]]},
+     "Rolling Thunder（X＝3） → 對手×2、Bear 2/2（對手的，Battlefield）"),
+    ({"action": "a4", "x": 0, "targets": [[]]}, "Rolling Thunder（X＝0）"),
+    ({"action": "a4", "targets": [["p1"]]}, "Rolling Thunder → 對手"),
+])
+def test_describe_choice_shows_modes_x_and_divided_points(answer, text):
+    assert describe_choice(dict(REQ, actions=_choice_actions()), Decision(answer)) == text
+
+
 def test_mulligan_keep_must_be_true():
     req = dict(REQ, kind="mulligan")
     assert describe_choice(req, Decision({"keep": True})) == "留下起手"
@@ -52,6 +69,12 @@ def test_mulligan_keep_must_be_true():
     ("priority", {"action": "pass", "targets": None}, True),
     ("priority", {"action": 1, "targets": []}, False),
     ("priority", {"action": "a1", "targets": [[{"x": 1}]]}, False),
+    ("priority", {"action": "a1", "modes": [0, 2], "x": 3, "targets": []}, True),
+    ("priority", {"action": "a1", "modes": None, "x": None}, True),
+    ("priority", {"action": "a1", "modes": 0}, False),
+    ("priority", {"action": "a1", "modes": ["0"]}, False),
+    ("priority", {"action": "a1", "x": "3"}, False),
+    ("priority", {"action": "a1", "x": True}, False),
     ("attack", {"attacks": [{"attacker": 12, "defender": "p1"}]}, True),
     ("attack", {"attacks": [{"attacker": 12, "defender": 45}]}, True),  # 鵬洛客，照抄 can_attack 的整數 id
     ("attack", {"attacks": [{"attacker": 12}]}, True),

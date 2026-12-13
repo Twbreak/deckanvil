@@ -102,9 +102,24 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 |---|---|---|
 | `mulligan` | `hand`、`on_play`、`cards_to_bottom_if_keep` | `{"keep": true}` |
 | `tuck` | `hand`、`count`（要放幾張到牌庫底） | `{"cards": [12, 15]}`，剛好 `count` 張 |
-| `priority` | `actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`） | `{"action": "a2", "targets": [[45], ["p1"]]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |
+| `priority` | `actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`），要選模式、X 的見下面 | `{"action": "a2", "targets": [[45], ["p1"]]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |
 | `attack` | `attackers`（每個有 `can_attack`）、`defenders` | `{"attacks": [{"attacker": 12, "defender": "p1"}]}`，不攻擊是 `[]` |
 | `block` | `attackers`、`blockers`（每個有 `can_block`） | `{"blocks": [{"blocker": 20, "attacker": 12}]}`，不阻擋是 `[]` |
+
+**模式、X、分配點數**（2026-12-13 加的）。`priority` 的動作有這些欄位時，回答要跟著寫：
+
+| 動作裡的欄位 | 意思 | 回答 |
+|---|---|---|
+| `x`：`[0, 1, 2, 3]` | 這個動作要選 X，這些是能選的值 | `"x": 3` |
+| `modes`：`min`、`max`、`options` | 要選幾個模式。每個模式有編號 `mode`、`text`，要目標的有自己的 `targets`。`repeat` 是 `true` 時同一個可以選很多次；`cost` 是選它要加付的費用；有 `pawprints` 時，`max` 是 `{P}` 的總數，不是模式的數量 | `"modes": [0, 3]`。`targets` 只寫選到的模式的目標組，照 `modes` 的順序接起來 |
+| `targets[].divide`：`3` | 這組目標要分配 3 點 | 同一個 `ref` 寫幾次就是幾點，總共寫 3 個：`[["p1", "p1", 45]]` |
+| `targets[].depends_on_x` | `min`、`max`、`divide` 是 X 最大時的數字，X 選小就會變少 | |
+| `candidates[].x`：`[2]` | 這個目標只有選這些 X 時才合法 | |
+| `forge_decides_details`：`true` | 模式或目標由對手或隨機決定，只有少數的牌。Forge AI 覺得不值得打時會退回 | 只寫 `action` |
+
+候選的 `ref` 有三種：牌是整數 id，玩家是 `"p0"`、`"p1"`，堆疊上的咒語和異能是 `"s1"`、`"s2"`（`s1` 最先結算，順序跟 `state.stack` 一樣）。
+
+沒寫 `modes` 或 `x` 的舊伺服器還是能用，但要選模式或 X 的動作會被退回重問，還是沒寫就交給 Forge AI。
 
 ### `/decide` 的回應
 

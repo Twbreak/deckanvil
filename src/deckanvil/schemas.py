@@ -16,6 +16,6 @@ BENCH = "deckanvil-bench/1"            # 評測組（輸入）：固定的牌組
 EVAL = "deckanvil-eval/1"              # eval.json：一個駕駛跑完一份評測組的指標
 COMPARE = "deckanvil-compare/1"        # deckanvil compare --json：兩次評測逐局配對比較
 DECIDE = "deckanvil-decide/1"          # 不是檔案：送給外部策略伺服器的 HTTP 請求（pilot/http_policy.py）
-PROMPT = "deckanvil-prompt/2"          # 不是檔案：pilot/prompt.py 組出的文字和答案格式，改一個字就要升版
+PROMPT = "deckanvil-prompt/3"          # 不是檔案：pilot/prompt.py 組出的文字和答案格式，改一個字就要升版
 
 ALL = (REPLAY, PILOT, DECISIONS, RUN, SUMMARY, TOURNAMENT, ROLLOUT, JOB, BENCH, EVAL, COMPARE, DECIDE, PROMPT)

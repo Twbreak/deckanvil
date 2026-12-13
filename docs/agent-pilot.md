@@ -68,7 +68,7 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 | 調度 | `mulliganKeepHand(Player, int)` | 手牌 `player.getCardsIn(Hand)`，選項只有留／洗 | 直接回傳 boolean | `super` |
 | 調度後放回牌庫底 | `tuckCardsViaMulligan(hand, n)` | 手牌 | 檢查剛好 n 張、都在手上 | `super` |
 | 主要動作（上地、施放、起動異能、讓過） | `chooseSpellAbilityToPlay()` | 見 3.3 | 見 3.3 | 整個決策交給 `super` |
-| 選目標（主動施放時） | 併在上一列一起問 | `TargetRestrictions.getAllCandidates(sa, false)`，加上 `getMinTargets`／`getMaxTargets` | `sa.getTargets().add(...)`，再用 `sa.isTargetNumberValid()` 和 `game.getStack().hasLegalTargeting(sa)` 檢查 | 只讓 Forge AI 選目標：`getAi().canPlaySa(sa)` 會順便填目標 |
+| 選模式、X 值、目標、分配點數（主動施放、起動時） | 併在上一列一起問（`ActionDetails`）；模式在施放時由 `chooseModeForAbility` 交出去 | 見 3.3 | 見 3.3 | 整個決策交給 `super` |
 | 宣告攻擊 | `declareAttackers(Player, Combat)` | 自己的生物逐一用 `CombatUtil.canAttack(card, defender)`，防禦方用 `combat.getDefenders()`（玩家、鵬洛客、戰役） | `combat.addAttacker(card, defender)`，再用 `CombatUtil.validateAttackers(combat)` 檢查「必須攻擊」等限制 | 清空後呼叫 `super` |
 | 宣告阻擋 | `declareBlockers(Player, Combat)` | 每個攻擊者 × 每個未橫置生物，用 `CombatUtil.canBlock(attacker, blocker, combat)` | `combat.addBlocker(...)`，再用 `CombatUtil.validateBlocks(combat, defender)`（回傳錯誤字串或 null） | 清空後呼叫 `super` |
 
@@ -90,6 +90,19 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 跟 Forge AI 的差別：Forge AI 會再問「這張牌我想不想打」（`canPlayAI`），LLM 駕駛不做這層篩選，只要合法就列出來。
 
+每個動作能選的細節由 `ActionDetails.java` 列出來，都由駕駛選：
+
+| 要選什麼 | 怎麼列 | 回答 |
+|---|---|---|
+| 目標 | `TargetRestrictions.getAllCandidates(sa, false)`；堆疊上的咒語和異能另外用 `canTargetSpellAbility` 一個一個看，代號是 `s1`、`s2`…（`s1` 最先結算） | `targets` |
+| 分配點數（`divide`） | 總共幾點 | 同一個目標在 `targets` 裡寫幾次就是幾點 |
+| X | 從 0（或牌上寫的下限）試到付不起為止；候選目標會跟著 X 改變的（例如「法術力值為 X 的目標」），每個 X 各看一次，候選上的 `x` 寫出哪些 X 才合法 | `x` |
+| 模式（`modes`） | `CharmEffect.makePossibleOptions` 留下的模式，每個模式有自己的目標組；可以重複選（`repeat`）、每個模式要加付（`cost`）、用 `{P}` 計算（`pawprints`）的都有標 | `modes`，`targets` 依 `modes` 的順序接起來 |
+
+選完之後 Forge 只檢查規則：目標數量、`hasLegalTargeting`、一定要指定的目標（旗手）、付不付得起（`ComputerUtilMana.canPayManaCost` 加 `CostPayment.canPayAdditionalCosts`）。**不能用 `canPlaySa` 或 `ComputerUtilCost.canPayCost`**：它們會加上 AI 自己的考量，覺得不划算就說不行。2026-12-13 以前用 `canPlaySa` 填這些細節，結果 LLM 想打的牌常被擋掉，次數見 [training-interface.md](training-interface.md) 的 A5。
+
+列選項時不能影響對局：檢查付費時 Forge 會抽亂數，所以先換上另外的亂數；Forge AI 留在牌上的模式、目標、X，看完要放回去。這樣每題都交還給 Forge AI 的駕駛（`backend` 是 `forge`），打出來的對局跟沒列過選項時一樣。
+
 執行時呼叫 `ComputerUtil.handlePlayingSpellAbility(player, sa, null)`。這是 Forge AI 自己施放咒語用的函式，會處理移到堆疊、付費（自動選要橫置哪些地）、觸發。所以 LLM 只要決定「打什麼、指定什麼」，不用管法術力怎麼付。
 
 ### 3.4 第一階段先交給 Forge AI 的決策
@@ -100,9 +113,11 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 - 占卜、刺探（`arrangeForScry`、`arrangeForSurveil`）
 - 因手牌上限而棄牌（`chooseCardsToDiscardToMaximumHandSize`）、效果要求的棄牌
 - 搜尋牌庫（`chooseCardsForZoneChange`、`chooseSingleCardForZoneChange`）
-- 選模式（`chooseModeForAbility`）、X 值（`announceRequirements`）、額外費用（`chooseOptionalCosts`）
+- 觸發式異能的模式（`chooseModeForAbility`）、額外費用（`chooseOptionalCosts`）
 - 「你可以……」類的確認（`confirmAction`）
 - 戰鬥傷害分配、阻擋順序、法術力支付細節
+
+還有約 40 張牌（Forge 2.0.16 的牌庫裡）的模式或目標由對手或隨機決定，選單上標「Forge 決定細節」。駕駛只決定要不要打，細節由 Forge AI 用 `canPlaySa` 填，它覺得不值得打時還是會退回。
 
 依現有 log 的頻率估計，第二階段最值得接的是觸發目標、占卜／刺探和棄牌，每局合計約 3～10 次。
 
@@ -170,7 +185,14 @@ Java → Python，每次決策一筆：
    {"id": "a2", "kind": "spell", "card": 87, "text": "施放 Lightning Strike {1}{R}",
     "targets": [{"slot": 0, "min": 1, "max": 1,
                  "candidates": [{"ref": "p2", "text": "對手"}, {"ref": 45, "text": "Lyra Dawnbringer 5/5"}]}]},
-   {"id": "a3", "kind": "ability", "card": 60, "text": "起動 Castle Embereth：{1}{R}{R},{T}: ..."}
+   {"id": "a3", "kind": "ability", "card": 60, "text": "起動 Castle Embereth：{1}{R}{R},{T}: ..."},
+   {"id": "a4", "kind": "spell", "card": 91, "text": "施放 Cryptic Command {1}{U}{U}{U}",
+    "modes": {"min": 2, "max": 2, "options": [
+      {"mode": 0, "text": "Counter target spell.",
+       "targets": [{"slot": 0, "min": 1, "max": 1, "candidates": [{"ref": "s1", "text": "Absorb（對手的咒語，堆疊第 1 個）"}]}]},
+      {"mode": 3, "text": "Draw a card."}]}},
+   {"id": "a5", "kind": "spell", "card": 92, "text": "施放 Rolling Thunder {X}{R}{R}", "x": [0, 1, 2, 3],
+    "targets": [{"slot": 0, "min": 0, "max": 2, "divide": 3, "depends_on_x": true, "candidates": ["..."]}]}
  ]}
 ```
 
@@ -182,6 +204,8 @@ Python → Java：
  "notes": "對手手上還有 2 張牌，留著 4 費以上的反制可能性"}
 ```
 
+- 要選模式的動作多回答 `modes`（模式的編號），要選 X 的多回答 `x`：`{"action": "a4", "modes": [0, 3], "targets": [["s1"]]}`、`{"action": "a5", "x": 3, "targets": [["p2", "p2", 45]]}`（對手 2 點、Lyra 1 點）。不用選的動作可以不寫。
+- `depends_on_x`：`min`、`max`、`divide` 會跟著 X 改變，清單寫的是 X 最大時的數字。
 - `kind` 有 `mulligan`、`tuck`、`priority`、`attack`、`block`。攻擊的回答是 `[{"attacker": 12, "defender": "p2"}, ...]`，阻擋是 `[{"blocker": 30, "attacker": 12}, ...]`。
 - `notes` 是 agent 留給自己的筆記（上限約 300 字），下次決策時原樣放回 prompt。這樣不用帶整局對話紀錄，也能記得「對手剛才秀出了什麼牌」「這回合打算怎麼打」。
 - Java 收到回答後一定重新驗證，不信任 Python 端。
