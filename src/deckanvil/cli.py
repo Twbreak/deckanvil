@@ -298,22 +298,54 @@ def _share(x: float | None) -> str:
     return "-" if x is None else pct(x)
 
 
+def _print_check(decks: list, out: Path) -> int:
+    """印出 --check 的結果（preflight.DeckCheck 的清單），回傳結束代碼：有任何一副有問題就是 1。"""
+    rows = []
+    for c in decks:
+        m = c.metrics
+        rows.append([c.deck, c.opponent, m["points"], _share(m["legal_rate"]), _share(m["retry_rate"]),
+                     _share(m["fallback_rate"]), c.forge_details, c.unplayed.total(), "有問題" if c.problems else "正常"])
+    print()
+    print(render(["受測牌組", "對手（Forge AI）", "決策", "合法率", "重問率", "退回 Forge AI", "Forge 決定細節", "選了沒打出來", "結果"],
+                 rows, align="llrrrrrrl"))
+    for c in decks:
+        if c.unplayed:
+            print(f"{c.deck} 選了卻沒打出來的牌：" + "、".join(f"{card} {k} 次" for card, k in c.unplayed.most_common()))
+    print(f"每一局的回放和決策在 {out}，可以用 deckanvil viewer 的結果列表回放")
+    bad = [c for c in decks if c.problems]
+    for c in bad:
+        print(f"警告：{c.deck}：{'；'.join(c.problems)}")
+    if bad:
+        print(f"{len(decks)} 副裡有 {len(bad)} 副有問題，先處理再開始正式評測：{'、'.join(c.deck for c in bad)}")
+        return 1
+    print(f"{len(decks)} 副都正常，可以開始正式評測（拿掉 --check）。每副只打了 1 局，沒抽到的牌檢查不到，正式評測中還是會逐副警告")
+    return 0
+
+
 def cmd_eval(args: argparse.Namespace) -> int:
-    from .evaluate import load_bench, load_pilot, out_dir, run_eval
+    from .evaluate import deck_warnings, load_bench, load_pilot, out_dir, run_eval
+    from .preflight import check_job, run_check
     from .rollout import JobError
 
     try:
         bench = load_bench(args.bench)
         pilot = load_pilot(args.pilot, name=args.name)
+        check = check_job(bench, pilot, parallel=args.parallel) if args.check else None
         env = _env(args)
         _ = env.jar
-        print(f"評測組 {bench.name}，受測駕駛 {pilot.name}（{pilot.spec}）", flush=True)
-        data = run_eval(bench, pilot, env, db=CardDB(), parallel=args.parallel, javac=args.javac,
-                        log=lambda s: print(s, flush=True))
+        print(f"評測組 {bench.name}，受測駕駛 {pilot.name}（{pilot.spec}）"
+              + ("：開跑前檢查，每副受測牌組打 1 局" if check else ""), flush=True)
+        run = {"db": CardDB(), "javac": args.javac, "log": lambda s: print(s, flush=True)}
+        if check:
+            return _print_check(run_check(check, env, **run), check.out)
+        data = run_eval(bench, pilot, env, parallel=args.parallel, **run)
     except JobError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
+        if args.check:
+            print("\n檢查中斷了，還不知道是不是每副牌都正常。再執行一次會從頭檢查")
+            return 130
         print(f"\n中斷了。打完的局都留著（也算進了 eval.json），再執行一次同樣的指令會接著跑："
               f"deckanvil eval {args.bench} --pilot {args.pilot}" + (f" --name {args.name}" if args.name else ""))
         return 130
@@ -342,6 +374,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
               f"費用：共 ${cost['total']}，每局 ${cost['per_game']}")
     if len(data["pilot"]["server_models"]) > 1:
         print("注意：中途換過伺服器上的模型或它的設定，這份結果混了好幾種（見 eval.json 的 pilot.server_models）")
+    for w in deck_warnings(data):
+        print(f"警告：{w}")
     for e in data["errors"]:
         print(f"失敗：{e}")
     out = out_dir(bench, pilot)
@@ -752,6 +786,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="受測駕駛：forge（Forge AI）、profile:<網頁設定的 id>，或駕駛設定 JSON 檔")
     ev.add_argument("--name", help="這次評測的名字，決定結果資料夾 results/eval-<評測組>-<名字>"
                                    "（預設是模型名稱；同一個模型換設定比較時要取不同的名字）")
+    ev.add_argument("--check", action="store_true",
+                    help="開跑前檢查：每副受測牌組只打 1 局，逐副列出退回 Forge AI 的比例和選了卻沒打出來的牌，有問題時結束代碼是 1；"
+                         "結果另外放在 results/check-…，不影響正式評測")
     ev.add_argument("-p", "--parallel", type=int, default=1, help="最多同時開幾個 Forge（預設 1）")
     ev.add_argument("--xmx", default="3g", help="每個 Java 的記憶體上限（預設 3g）")
     ev.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")

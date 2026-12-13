@@ -56,6 +56,7 @@ from .fileio import write_atomic
 from .forge import ForgeEnv, _install_deck, forge_card_index, prepare_card_loading
 from .pilot import http_policy, prompt, settings
 from .pilot.backends import Backend, ForgeBackend, PassBackend
+from .pilot.bridge import GameResult
 from .scryfall import CardDB
 from .viewer import recorder
 from .viewer.recorder import RecordedGame, finished_games, new_seed, prune_unfinished
@@ -335,8 +336,12 @@ def _tally(games: list[RecordedGame]) -> dict:
 
 def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = recorder.DEFAULT_CACHE,
                 root: Path = Path("."), javac: str | None = None, log: Callable[[str], None] = print,
-                cancel: threading.Event | None = None) -> dict:
-    """跑任務檔，回傳最後的 rollout.json 內容。cancel 被 set 時停下（打完的局保留，再跑會接著跑）。"""
+                cancel: threading.Event | None = None,
+                on_pilot_game: Callable[[Group, GameResult, tuple[str, str]], None] | None = None) -> dict:
+    """跑任務檔，回傳最後的 rollout.json 內容。cancel 被 set 時停下（打完的局保留，再跑會接著跑）。
+
+    on_pilot_game：有 LLM 座位的局一打完就呼叫，收到（哪一組、那一局的決策統計、雙方牌組名稱），這時那一局的
+    decisions.jsonl 和訓練檔都寫好了。好幾組平行時會從不同的執行緒同時呼叫。"""
     out = job.out
     state_path = out / "rollout.json"
     prev = None
@@ -441,6 +446,13 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
             except OSError:
                 pass  # 進度寫不進去不影響對局，下次會再寫
 
+    def pilot_game(g: Group, r: GameResult) -> None:
+        try:
+            on_pilot_game(g, r, states[g.id].names)
+        except Exception as e:  # noqa: BLE001 — 在 bridge 的執行緒裡，往上丟會斷掉連線、停掉後面的局
+            with lock:
+                log(f"[{g.id}] 檢查第 {r.game + 1} 局的決策時出錯：{type(e).__name__}: {e}")
+
     def run_group(g: Group, games: list[int], procs: int) -> None:
         st = states[g.id]
         previous = [x for x in st.games]
@@ -450,6 +462,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
                 env, g.decks[0], g.decks[1], games=len(games), db=db, out_dir=out / g.folder, seed=seed,
                 timeout=timeout_for(g), cache_dir=cache_dir, on_game=lambda rg: on_game(g, rg),
                 on_saved=lambda saved: on_saved(g, saved),
+                on_pilot_game=(lambda r: pilot_game(g, r)) if on_pilot_game else None,
                 pilots={s: pilot_name(g.profiles.get(s)) for s in range(2)}, javac=javac, cancel=cancel,
                 parallel=procs, only=games, previous=previous, agent_factory=factory,
                 forge_decks=(installed[g.decks[0].resolve()], installed[g.decks[1].resolve()]))

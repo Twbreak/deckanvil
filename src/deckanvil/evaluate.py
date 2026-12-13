@@ -22,6 +22,10 @@
 實際跑的是批次指令（rollout.py）：評測組加上受測駕駛組成一份任務檔，結果在
 results/eval-<評測組名>-<駕駛名>/，結構跟批次指令一樣，另外多一份 eval.json（指標）。
 同一份評測組、同一個駕駛名就是同一個資料夾：中斷後再跑會接著跑，跑完再跑只重算 eval.json。
+
+某一副受測牌組退回 Forge AI 的比例太高（too_many_fallbacks），那副牌的成績就有一部分是 Forge AI 打的：評測中途馬上警告
+（DeckWatch），結束時再列一次（deck_warnings）。一定逐副看：2026-12-12 的 base 基準跑到一半時，全部平均只有 0.6%，
+其中一副最後是 14%。開跑前每副先打一局的檢查（--check）在 preflight.py。
 """
 
 from __future__ import annotations
@@ -39,13 +43,20 @@ from . import schemas
 from .fileio import write_atomic
 from .forge import ForgeEnv
 from .pilot import prompt, records, settings
-from .rollout import (JobError, Job, _profile, _rel, _safe_name, parallel_used, parse_job, pilot_name, read_json,
+from .pilot.bridge import GameResult
+from .rollout import (Group, JobError, Job, _profile, _rel, _safe_name, parallel_used, parse_job, pilot_name, read_json,
                       run_rollout)
 from .scryfall import CardDB
 from .stats import wilson
+from .tables import pct
 from .viewer import recorder
 
 _BENCH_KEYS = {"schema", "name", "description", "decks", "opponents", "games", "seed", "swap_seats", "stops", "timeout"}
+
+# 一副牌「退回太多」的門檻：比例超過 2%，而且至少 2 次（逾時、格式錯偶爾一次不算）。用 2026-12-13 的 base 基準（322 局）定的：
+# 正常的 5 副最高 0.43%，受擋牌影響的 2 副是 3.85% 和 14.1%。設成 5% 會漏掉前一副
+FALLBACK_LIMIT = 0.02
+MIN_FALLBACKS = 2
 
 
 @dataclass
@@ -72,6 +83,11 @@ class Pilot:
     job_pilot: str
     policies: dict = field(default_factory=dict)
     profile: dict | None = None  # 駕駛設定（Forge AI 是 None）
+
+    @property
+    def decides(self) -> bool:
+        """有沒有自己做決定。Forge AI、和每題都交給 Forge AI 的 backend forge（測流程用）沒有，看退回的比例沒有意義。"""
+        return self.profile is not None and self.profile["backend"] != "forge"
 
 
 def _deck_list(raw: dict, key: str, root: Path) -> list[str]:
@@ -143,21 +159,27 @@ def out_dir(bench: Bench, pilot: Pilot, root: Path = Path(".")) -> Path:
     return root / "results" / f"eval-{_safe_name(bench.name)}-{_safe_name(pilot.name)}"
 
 
-def bench_job(bench: Bench, pilot: Pilot, root: Path = Path("."), parallel: int = 1) -> Job:
-    """評測組 + 受測駕駛 → 任務檔。第 i 組配對是 decks × opponents 的第 i 個組合，座位 0 是受測方
-    （換邊的那一組受測方坐座位 1）。"""
-    out = out_dir(bench, pilot, root)
-    raw = {"schema": schemas.JOB, "seed": bench.seed, "games": bench.games, "swap_seats": bench.swap_seats,
+def make_job(bench: Bench, pilot: Pilot, root: Path, out: Path, pairs: list[tuple[str, str]], *, games: int,
+             swap_seats: bool, parallel: int) -> Job:
+    """任務檔：pairs 是（受測牌組, 對手）。種子、駕駛、停點、逾時照評測組。"""
+    raw = {"schema": schemas.JOB, "seed": bench.seed, "games": games, "swap_seats": swap_seats,
            "parallel": parallel, "out": _rel(out, root),
-           "pairings": [{"decks": [d, o], "pilots": [pilot.job_pilot, "forge"]}
-                        for d in bench.decks for o in bench.opponents]}
+           "pairings": [{"decks": [d, o], "pilots": [pilot.job_pilot, "forge"]} for d, o in pairs]}
     if pilot.policies:
         raw["policies"] = pilot.policies
     if bench.stops:
         raw["stops"] = bench.stops
     if bench.timeout:
         raw["timeout"] = bench.timeout
-    job = parse_job(raw, bench.path, root)
+    return parse_job(raw, bench.path, root)
+
+
+def bench_job(bench: Bench, pilot: Pilot, root: Path = Path("."), parallel: int = 1) -> Job:
+    """評測組 + 受測駕駛 → 任務檔。第 i 組配對是 decks × opponents 的第 i 個組合，座位 0 是受測方
+    （換邊的那一組受測方坐座位 1）。"""
+    out = out_dir(bench, pilot, root)
+    job = make_job(bench, pilot, root, out, [(d, o) for d in bench.decks for o in bench.opponents],
+                   games=bench.games, swap_seats=bench.swap_seats, parallel=parallel)
     job.resume_hint = (f"同一份評測組要比較不同的駕駛設定，請用 --name 幫這次取別的名字"
                        f"（結果會放在別的資料夾），或刪掉 {out}")
     return job
@@ -347,6 +369,67 @@ def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path(".")) 
     }
 
 
+# ---- 逐副牌看退回 Forge AI 的比例 ----
+
+def too_many_fallbacks(points: int, fallbacks: int) -> bool:
+    return fallbacks >= MIN_FALLBACKS and fallbacks > FALLBACK_LIMIT * points
+
+
+def _fallback_text(name: str, games: int, points: int, fallbacks: int) -> str:
+    return (f"{name} 有 {pct(fallbacks / points)} 的決策退回 Forge AI 決定（{games} 局、{points} 個決策裡 {fallbacks} 個），"
+            f"超過 {FALLBACK_LIMIT:.0%}，這副牌的結果可能不能用")
+
+
+class DeckWatch:
+    """評測進行中逐副累計退回 Forge AI 的比例，某一副超過門檻就印一行警告（每副一次），不停止評測。"""
+
+    def __init__(self, bench: Bench, job: Job, log: Callable[[str], None]):
+        self.log = log
+        self._lock = threading.Lock()
+        self._warned: set[Path] = set()
+        self._games: dict[Path, dict[tuple[str, int], tuple[int, int]]] = {}  # 牌組 → (組, 局號) → (決策數, 退回數)
+        for g in job.groups:  # 續跑：上次打完的局也算
+            seat = 1 if g.swapped else 0
+            gdir = job.out / g.folder
+            done = {x.index for x in recorder.finished_games(gdir) if x.index < bench.games}
+            lines = [r for r in _read_lines(gdir / "decisions.jsonl") if r.get("seat") == seat and r.get("game") in done]
+            for (_, game, _), attempts in _points(lines).items():
+                n, back = self._of(g).get((g.id, game), (0, 0))
+                self._of(g)[g.id, game] = n + 1, back + (_final(attempts) in ("fallback", "delegated"))
+
+    def _of(self, g: Group) -> dict[tuple[str, int], tuple[int, int]]:
+        return self._games.setdefault(g.decks[1 if g.swapped else 0], {})
+
+    def game_over(self, g: Group, r: GameResult, names: tuple[str, str]) -> None:
+        """run_rollout 的 on_pilot_game。"""
+        seat = 1 if g.swapped else 0
+        s, deck = r.seats[seat], g.decks[seat]
+        with self._lock:
+            games = self._of(g)
+            # decisions 是模型有回答的次數，重問算兩次；放棄的題目不在裡面
+            games[g.id, r.game] = s["decisions"] - s["retries"] + s["delegated"], s["fallbacks"] + s["delegated"]
+            points, back = (sum(x[i] for x in games.values()) for i in (0, 1))
+            if deck in self._warned or not too_many_fallbacks(points, back):
+                return
+            self._warned.add(deck)
+            self.log(f"警告：{_fallback_text(names[seat], len(games), points, back)}。"
+                     "評測會繼續跑；要停就按 Ctrl+C，打完的局會留著")
+
+
+def deck_warnings(data: dict) -> list[str]:
+    """eval.json 的內容 → 退回太多的受測牌組，每副一句。"""
+    config = data["pilot"]["config"]
+    if config is None or config["backend"] == "forge":
+        return []
+    out = []
+    for d in data["bench"]["decks"]:
+        gs = [g for g in data["games"] if g["deck"] == d["path"]]
+        points, back = sum(g["decisions"] for g in gs), sum(g["fallbacks"] for g in gs)
+        if too_many_fallbacks(points, back):
+            out.append(_fallback_text(d["name"] or d["path"], len(gs), points, back))
+    return out
+
+
 def write_eval(bench: Bench, pilot: Pilot, root: Path = Path(".")) -> dict | None:
     """照資料夾裡現在的 rollout.json 重算 eval.json；還沒有 rollout.json 時回傳 None。"""
     out = out_dir(bench, pilot, root)
@@ -364,8 +447,10 @@ def run_eval(bench: Bench, pilot: Pilot, env: ForgeEnv, *, db: CardDB, parallel:
              log: Callable[[str], None] = print, cancel: threading.Event | None = None) -> dict:
     """跑評測組，回傳 eval.json 的內容。中途中斷（Ctrl+C）時也先把打完的局算進 eval.json 再往上丟。"""
     job = bench_job(bench, pilot, root, parallel)
+    watch = DeckWatch(bench, job, log).game_over if pilot.decides else None
     try:
-        run_rollout(job, env, db=db, cache_dir=cache_dir, root=root, javac=javac, log=log, cancel=cancel)
+        run_rollout(job, env, db=db, cache_dir=cache_dir, root=root, javac=javac, log=log, cancel=cancel,
+                    on_pilot_game=watch)
     except JobError:
         raise
     except BaseException:
