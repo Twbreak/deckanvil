@@ -123,6 +123,36 @@ def test_only_matching_games_are_paired(tmp_path):
 
 
 @feature("cli.compare")
+def test_without_deck_drops_every_game_of_that_deck(tmp_path, capsys):
+    """--without-deck：那副牌受測的局全部不比，其他的統計跟本來就沒有那副牌時一樣。"""
+    luck = luck_table(10)
+    new, old = simulate(0.3, luck, random.Random(1)), simulate(0.0, luck, random.Random(2))
+    a, b = load_eval(fake_eval(tmp_path / "a", new)), load_eval(fake_eval(tmp_path / "b", old))
+    only_b = [load_eval(fake_eval(tmp_path / n, {k: v for k, v in r.items() if k[0] == "decks/b.txt"}))
+              for n, r in (("a2", new), ("b2", old))]
+    want = compare(*only_b)
+    for name in ("a", "A", "a.txt", "decks/a.txt", "decks\\a.txt"):  # 牌組名稱、檔名、路徑都可以
+        got = compare(a, b, [name])
+        assert got["excluded"] == {"decks": [{"path": "decks/a.txt", "name": "a"}], "games": 20}
+        assert got["paired"] == 20 and got["unpaired"] == {"a_only": 0, "b_only": 0, "decks_changed": 0}
+        assert {k: got[k] for k in ("result", "score", "sign_test", "verdict", "pairings", "by_seat")} == \
+            {k: want[k] for k in ("result", "score", "sign_test", "verdict", "pairings", "by_seat")}
+    assert compare(a, b)["excluded"] is None and compare(a, b)["paired"] == 40
+    with pytest.raises(CompareError, match="沒有「x」，有的是：a、b"):  # 只當對手的牌組不算受測牌組
+        compare(a, b, ["x"])
+    with pytest.raises(CompareError, match="已經排除 a、b"):
+        compare(a, b, ["a", "b"])
+
+    out = tmp_path / "cmp.json"
+    args = ["compare", str(tmp_path / "a"), str(tmp_path / "b"), str(tmp_path / "b"), "--without-deck", "a"]
+    assert cli.main([*args, "--json", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert text.count("排除受測牌組：a（20 局）") == 2 and "配對 20 局" in text
+    assert [c["excluded"]["games"] for c in json.loads(out.read_text(encoding="utf-8"))["comparisons"]] == [20, 20]
+    assert cli.main([*args[:-1], "nope"]) == 2 and "沒有「nope」" in capsys.readouterr().err
+
+
+@feature("cli.compare")
 def test_cli_compare_against_several_baselines(tmp_path, capsys):
     luck = luck_table(10)
     new = fake_eval(tmp_path / "new", simulate(0.0, luck, random.Random(1)), name="new")

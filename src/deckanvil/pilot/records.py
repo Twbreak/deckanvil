@@ -20,6 +20,9 @@ Java 送來的請求原文和當時的記憶，訓練專案換 prompt 格式時�
 prompt 格式版本：``rebuild_prompt``、``rebuild_system`` 用的是現在的 prompt.py。紀錄的版本不同時會發出
 ``PromptVersionWarning``，重組出來的不是模型當時看到的文字；要原文就用存下來的 ``system``、``prompt``。
 
+訓練時只想學模型自己的決定：``training_view(…, own_decisions=True)`` 去掉沒照模型的答案打、和細節由 Forge 代選的題目
+（規則在 ``skip_reason``）。
+
 資訊邊界：訓練用 ``training_view``（只有那個座位看得到的東西）；回放（games/game-XXX.json.gz）有雙方手牌，
 是全知資訊，只給教練復盤用。``find_leaks`` 拿回放對照每個 ``obs``，檢查對手沒公開的手牌有沒有漏進去。
 """
@@ -29,6 +32,7 @@ from __future__ import annotations
 import gzip
 import json
 import warnings
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -160,13 +164,34 @@ VIEW_FIELDS = ("id", "attempt", "obs", "memory", "prompt", "response", "answer",
                "engine_error")
 
 
-def training_view(run_dir: Path, seat: int) -> Iterator[dict]:
+# skip_reason 的結果
+NOT_PLAYED = "not_played"        # 模型的答案沒有照著打：被退回（retry、fallback），或交給 Forge AI（delegated）
+FORGE_DETAILS = "forge_details"  # 選項裡有細節由 Forge 決定的動作
+
+
+def skip_reason(decision: dict) -> str | None:
+    """這一題不能當成「模型自己的決定」來學的原因；可以用時是 None。
+
+    有 ``forge_decides_details`` 的動作就整題不用，不管模型選了什麼。prompt 第 2 版以前，要選模式、X 值、堆疊目標的牌
+    都是這種動作，Forge AI 覺得不值得打就退回（docs/training-interface.md 的 A5）。只去掉被退回的題目，
+    留下的就都是「手上有這張牌卻沒打」，模型會學成不打這些牌。"""
+    if decision.get("status") != "ok":
+        return NOT_PLAYED
+    if any(a.get("forge_decides_details") for a in decision["obs"].get("actions") or []):
+        return FORGE_DETAILS
+    return None
+
+
+def training_view(run_dir: Path, seat: int, own_decisions: bool = False) -> Iterator[dict]:
     """一個座位在每一局看得到的東西，給訓練用；不讀回放，所以不會混進雙方手牌、牌庫順序這些全知資訊。
 
     每局一筆：{"game", "seat", "hello"（開局訊息：雙方玩家、自己的牌表）, "pilot"（駕駛設定）,
     "system"（送出的系統提示全文，沒開 keep_prompts 時是 None；決策裡的 prompt 也一樣）,
     "decisions"（每個決策的 VIEW_FIELDS）, "result"（{"outcome": win／loss／draw, "turns"}，沒有 run.json 時是 None）}。
-    這個座位不是 LLM 駕駛的局會略過。"""
+    這個座位不是 LLM 駕駛的局會略過。
+
+    own_decisions＝True：只留模型自己決定、而且照著打出來的題目（見 skip_reason），每局多一個
+    "skipped"（{原因: 去掉幾題}）。整局都去掉時仍然有這一筆，decisions 是空的。"""
     results = _game_results(run_dir)
     for path in sorted((run_dir / "games").glob(f"game-*{SUFFIX}")):
         game = read_game(path)
@@ -178,11 +203,16 @@ def training_view(run_dir: Path, seat: int) -> Iterator[dict]:
         if r is not None:
             winner = r.get("winner")
             result = {"outcome": "draw" if winner is None else "win" if winner == seat else "loss", "turns": r.get("turns")}
+        mine = [d for d in game["decisions"] if d["seat"] == seat]
+        skipped = Counter(r for d in mine if (r := skip_reason(d))) if own_decisions else {}
+        if own_decisions:
+            mine = [d for d in mine if skip_reason(d) is None]
         yield {
             "game": game["game"], "seat": seat, "hello": start["hello"], "pilot": start["pilot"],
             "system": start.get("system"),
-            "decisions": [{k: d.get(k) for k in VIEW_FIELDS} for d in game["decisions"] if d["seat"] == seat],
+            "decisions": [{k: d.get(k) for k in VIEW_FIELDS} for d in mine],
             "result": result,
+            **({"skipped": dict(skipped)} if own_decisions else {}),
         }
 
 

@@ -19,7 +19,7 @@ import pytest
 from deckanvil import cli, schemas
 from deckanvil.pilot import openai_compat, records, settings
 from deckanvil.pilot.runner import duration
-from deckanvil.pilot.backends import ClaudeBackend, ForgeBackend, OpenAICompatBackend
+from deckanvil.pilot.backends import Backend, ClaudeBackend, Decision, ForgeBackend, OpenAICompatBackend
 from deckanvil.pilot.bridge import PilotBridge
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
 from deckanvil.viewer import recorder
@@ -413,6 +413,47 @@ def test_training_view_has_only_what_the_seat_saw(tmp_path: Path):
     assert set(game["decisions"][0]) == set(records.VIEW_FIELDS)
     assert game["decisions"][0]["obs"]["state"]["opponent"] == SAMPLE_REQUEST["state"]["opponent"]
     assert list(records.training_view(tmp_path, 1)) == []  # 座位 1 是 Forge AI，沒有訓練資料
+
+
+@feature("pilot.own_decisions")
+@pytest.mark.parametrize("status, details, reason", [
+    ("ok", False, None),
+    ("retry", False, records.NOT_PLAYED), ("fallback", False, records.NOT_PLAYED), ("delegated", False, records.NOT_PLAYED),
+    ("ok", True, records.FORGE_DETAILS), ("retry", True, records.NOT_PLAYED),
+])
+def test_skip_reason(status, details, reason):
+    """選項裡有「Forge 決定細節」的動作就整題不用，跟模型有沒有選它無關（這裡選的是讓過）。"""
+    obs = copy.deepcopy(SAMPLE_REQUEST)
+    if details:
+        obs["actions"][0]["forge_decides_details"] = True
+    assert records.skip_reason({"status": status, "obs": obs, "answer": {"action": "pass"}}) == reason
+    assert records.skip_reason({"status": "ok", "obs": {"kind": "mulligan", "hand": []}, "answer": {"keep": True}}) is None
+
+
+class _Passing(Backend):
+    """每題都讓過，第二題交給 Forge AI。"""
+    name = "passing"
+
+    def __init__(self):
+        self.asked = 0
+
+    def decide(self, req):
+        self.asked += 1
+        return Decision({"delegate": True} if self.asked == 2 else {"action": "pass"})
+
+
+@feature("pilot.own_decisions")
+def test_training_view_can_keep_only_the_models_own_decisions(tmp_path: Path):
+    details = copy.deepcopy(SAMPLE_REQUEST)
+    details["actions"][0]["forge_decides_details"] = True
+    play(PilotBridge({0: _Passing()}, tmp_path, accept_timeout=5),
+         [[SAMPLE_REQUEST, SAMPLE_REQUEST, details, SAMPLE_REQUEST], [details]])
+    [g0, g1] = records.training_view(tmp_path, 0, own_decisions=True)
+    everything = list(records.training_view(tmp_path, 0))
+    assert [len(g["decisions"]) for g in everything] == [4, 1] and all("skipped" not in g for g in everything)
+    kept = [d for d in everything[0]["decisions"] if d["id"] in (1, 4)]
+    assert g0["decisions"] == kept and g0["skipped"] == {records.NOT_PLAYED: 1, records.FORGE_DETAILS: 1}
+    assert g1["decisions"] == [] and g1["skipped"] == {records.FORGE_DETAILS: 1}  # 整局都去掉也看得到
 
 
 def _replay_state(opp_hand: list[dict]) -> dict:

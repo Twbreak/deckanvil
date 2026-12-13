@@ -126,6 +126,14 @@ uv run deckanvil compare results/eval-trained-student results/eval-trained-base 
 - **配對檢定**：只看兩邊結果不一樣的局，數 A 比較好、B 比較好各幾局，用二項分布算雙尾 p 值（McNemar 精確檢定，也叫符號檢定）。**p < 0.05 才判定有差異**，否則印「看不出差異」：可能真的差不多，也可能局數不夠，要加局數再比。
 - 每組配對、每個座位也各算一份。
 - 種子不同就拒絕。牌表內容（雜湊）不同、或只有一邊有的局不配對，列在「沒配到」。還沒打完的評測也可以比，只比已經打完的局，並提醒。
+- **排除牌組**：`--without-deck 牌組`（牌組名稱或檔名，可以寫很多次）不比那副受測牌組，它當對手的局還是會比。例如舊的 `base` 受擋牌問題影響，只影響兩副牌，排除之後其他的還能當暫時的基準：
+
+  ```
+  uv run deckanvil compare results/eval-trained-base results/eval-trained-forge --without-deck "Four-Color Control"
+  uv run deckanvil compare results/eval-heldout-base results/eval-heldout-forge --without-deck example-azorius-control
+  ```
+
+  只能整副排除，不能只挑掉有出問題的局：那樣留下來的是比較順的局，勝率會不準。合法率、秒數和費用仍然是整份評測的。
 - 兩邊有 LLM 決策時，順便列出合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。平行數不同、中途改過、或有一邊沒有記錄（舊的結果）時，提示秒數不能直接比。
 - 兩邊都是 LLM 駕駛時，列出設定差在哪裡，例如 `chat_template_kwargs：A {"enable_thinking": true}；B {"enable_thinking": false}`。只看會影響怎麼打的欄位；後端不同時，各自才有的欄位不列。也會比伺服器回報的模型資訊，所以同一個名稱換了模型檔看得出來。有一邊沒有記錄時不列。
 
@@ -142,7 +150,8 @@ Forge AI 是確定性的：同一個種子的同一局，跑幾次都一模一�
     "a": {"path", "name", "label", "status", "games_done", "parallel", "decisions"},   // decisions：合法率等，Forge AI 是 null
     "b": {...},
     "settings_diff": [{"field", "a", "b"}],   // 駕駛設定差在哪裡，沒填的是 null；一樣是 []，有一邊是 Forge AI 是 null
-    "unpaired": {"a_only", "b_only", "decks_changed"},
+    "excluded": {"decks": [{"path", "name"}], "games": 54},   // --without-deck 排除的受測牌組和局數；沒有用是 null
+    "unpaired": {"a_only", "b_only", "decks_changed"},        // 不含排除的
     "paired": 80,
     "result": {"a": {...}, "b": {...}}, // 配對到的局的勝負，欄位跟 eval.json 的 result 一樣
     "score": {"a", "b", "diff", "ci95": [下限, 上限]},

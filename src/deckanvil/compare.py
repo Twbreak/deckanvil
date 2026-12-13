@@ -8,6 +8,8 @@
 - 配對檢定：只看兩邊結果不一樣的局，數 A 比較好、B 比較好各幾局，用二項分布算雙尾 p 值
   （McNemar 精確檢定，也叫符號檢定）。p < 0.05 才判定有差異。
 - 種子不同就拒絕；牌表內容（雜湊）不同、或只有一邊有的局不配對，列在「沒配到」。
+- 可以排除幾副受測牌組（without），例如某個舊版問題只影響那幾副牌時。只能整副排除：一題被影響，後面整局都不一樣，
+  挑掉「有出問題的局」會留下比較順的局，勝率就不準。
 - 兩邊都是 LLM 駕駛時，列出設定差在哪裡（settings_diff）：只差思考開關或 temperature 的兩次評測，標籤可能一模一樣。
 """
 
@@ -128,6 +130,21 @@ def settings_diff(a: dict, b: dict) -> list[dict] | None:
     return out
 
 
+def find_decks(e: dict, names: list[str]) -> list[dict]:
+    """使用者給的牌組（牌組名稱、檔名、路徑都可以，不分大小寫）→ 評測組裡的受測牌組。"""
+    decks = (e.get("bench") or {}).get("decks") or []
+    out = []
+    for name in names:
+        want = name.strip().replace("\\", "/").lower()
+        found = [d for d in decks if want in {str(d.get("name") or "").lower(), d["path"].lower(), Path(d["path"]).name.lower(),
+                                              Path(d["path"]).stem.lower()}]
+        if not found:
+            known = "、".join(d.get("name") or d["path"] for d in decks)
+            raise CompareError(f"{e['_path']} 的受測牌組沒有「{name}」，有的是：{known}")
+        out += [d for d in found if d not in out]
+    return out
+
+
 def _side(e: dict) -> dict:
     pilot = e.get("pilot") or {}
     d = e.get("decisions")
@@ -140,8 +157,8 @@ def _side(e: dict) -> dict:
             if d else None}
 
 
-def compare(a: dict, b: dict) -> dict:
-    """兩份 eval.json 的內容 → 比較結果。"""
+def compare(a: dict, b: dict, without: list[str] = ()) -> dict:
+    """兩份 eval.json 的內容 → 比較結果。without：不比這幾副受測牌組（它們當對手的局還是會比）。"""
     ba, bb = a.get("bench") or {}, b.get("bench") or {}
     if ba.get("seed") != bb.get("seed"):
         raise CompareError(f"兩份評測的種子不同（{a['_path']} 是 {ba.get('seed')}，{b['_path']} 是 {bb.get('seed')}），"
@@ -152,6 +169,10 @@ def compare(a: dict, b: dict) -> dict:
     key = lambda g: (g["deck"], g["opponent"], g["seat"], g["game"])  # noqa: E731
     ga = {key(g): g for g in a.get("games") or []}
     gb = {key(g): g for g in b.get("games") or []}
+    out = find_decks(a, without) if without else []
+    skip = {d["path"] for d in out}
+    dropped = sum(k[0] in skip for k in set(ga) | set(gb))
+    ga, gb = ({k: g for k, g in x.items() if k[0] not in skip} for x in (ga, gb))
     pairs, changed = [], 0
     for k in sorted(set(ga) & set(gb), key=lambda k: (k[0], k[1], k[2], k[3])):
         deck, opp = k[0], k[1]
@@ -160,7 +181,8 @@ def compare(a: dict, b: dict) -> dict:
             continue
         pairs.append((ga[k], gb[k]))
     if not pairs:
-        raise CompareError(f"{a['_path']} 和 {b['_path']} 一局都配不起來（受測牌組、對手、座位、局號要一樣，牌表內容也要一樣）")
+        raise CompareError(f"{a['_path']} 和 {b['_path']} 一局都配不起來（受測牌組、對手、座位、局號要一樣，牌表內容也要一樣）"
+                           + (f"；已經排除 {'、'.join(d.get('name') or d['path'] for d in out)}" if out else ""))
     groups: dict[tuple[str, str], list] = {}
     seats: dict[int, list] = {}
     for p in pairs:
@@ -170,6 +192,7 @@ def compare(a: dict, b: dict) -> dict:
         "bench": {"name": ba.get("name"), "seed": ba.get("seed"), "b_name": bb.get("name")},
         "a": _side(a), "b": _side(b),
         "settings_diff": settings_diff(a, b),
+        "excluded": {"decks": [{"path": d["path"], "name": d.get("name")} for d in out], "games": dropped} if out else None,
         "unpaired": {"a_only": len(set(ga) - set(gb)), "b_only": len(set(gb) - set(ga)), "decks_changed": changed},
         **_stats(pairs),
         "pairings": [{"deck": d, "deck_name": names.get(d), "opponent": o, "opponent_name": names.get(o), **_stats(ps)}
@@ -178,8 +201,8 @@ def compare(a: dict, b: dict) -> dict:
     }
 
 
-def compare_all(subject: Path, others: list[Path]) -> dict:
+def compare_all(subject: Path, others: list[Path], without: list[str] = ()) -> dict:
     """新的結果跟後面每一個比（例如新模型跟三個基準）。"""
     a = load_eval(subject)
     return {"schema": schemas.COMPARE, "created": dt.datetime.now().isoformat(timespec="seconds"),
-            "subject": str(subject), "comparisons": [compare(a, load_eval(p)) for p in others]}
+            "subject": str(subject), "comparisons": [compare(a, load_eval(p), without) for p in others]}
