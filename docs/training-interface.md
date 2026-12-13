@@ -209,6 +209,9 @@
   - 不重跑也能先用（使用者 2026-12-13 決定先往下走）：訓練資料用 `training_view(…, own_decisions=True)` 濾掉受影響的題目（[agent-pilot.md](agent-pilot.md) 10.1 節）。`trained` 的 5,009 題剩 3,790 題：紅先鋒 1,047、Air Nomad Legacy 1,643、Four-Color Control 1,100。剩下的沒有反擊咒語和選模式的例子，要靠新錄的對局補。`heldout` 是考題，不能拿來訓練。
     - **拿這批題目訓練，`trained` 就要換種子。** 它們是 `trained` 評測組自己的局，種子固定，微調後再考同樣的局，等於先看過考題。換種子後 `forge`（約 3 分鐘）和 `base` 的 `trained` 都要重跑；`base` 本來就要重跑，所以不會多花時間。不換的話，只能看 `heldout`。
   - 影響：這次 `base` 的成績裡，這兩副牌有一部分是 Forge AI 在打，所以要重跑。prompt 第 2 版以前的訓練資料，也混著「模型選了卻沒打出來」的決策；訓練檔的 `status`、`engine_error` 分得出來。
+- **召集、水馭的合法動作沒列出來**（2026-12-14 做分支重跑時發現，同一天修好）：要橫置生物付費的動作，以前看 Forge AI 想不想留著生物，常常沒列給模型，或列了卻說付不起（[agent-pilot.md](agent-pilot.md) 3.3 節）。
+  - 影響有這類牌的牌組，`trained` 裡是 Air Nomad Legacy。修好以後這副牌的選項變多，`forge` 和 `base` 的成績都要重跑才能跟新的比。
+  - 拿修好以前錄的 `trained` 重打 151 局：以前重打得出來的 111 局裡，沒出現這些選項的 75 局照樣可以；另外 36 局會從多出選項的那一題開始跟紀錄不同，`deckanvil branch` 標成 `not_replayable`。
 - **完成條件**：一局對局裡，LLM 那一方所有「需要選擇」的時點都出現在紀錄裡，沒有沉默地交給 Forge AI 的決策。
 
 #### A6 影子 Forge AI（P1）
