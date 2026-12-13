@@ -61,7 +61,7 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-job/1` | 2026-12-11 | 第一版。2026-12-12：`policies` 的設定多選填的 `keep_prompts`、`hide_opponent` 和 `openai` 後端的取樣參數；`policies` 可以是外部策略伺服器（`"type": "http"`）（新增欄位，不升版） |
 | `deckanvil-bench/1` | 2026-12-11 | 第一版 |
 | `deckanvil-eval/1` | 2026-12-11 | 第一版。2026-12-12：`pilot.config` 多 `prompt_version`、有填的取樣參數、有開的 `hide_opponent`；`pilot` 多 `server_models`；多 `parallel`（新增欄位，不升版） |
-| `deckanvil-compare/1` | 2026-12-11 | 第一版。2026-12-12：多 `settings_diff`，`a`、`b` 多 `parallel`（新增欄位，不升版） |
+| `deckanvil-compare/1` | 2026-12-11 | 第一版。2026-12-12：多 `settings_diff`，`a`、`b` 多 `parallel`（新增欄位，不升版）。2026-12-13：多 `excluded` |
 | `deckanvil-decide/1` | 2026-12-12 | 第一版。2026-12-13：`actions` 多 `x`、`modes`，`targets` 多 `divide`、`depends_on_x`，候選多 `x` 和堆疊的代號 `s1`、`s2`…，回答多 `modes`、`x`（見 [policy-server.md](policy-server.md)） |
 | `deckanvil-prompt/1` | 2026-12-12 | 第一版。文字跟 2026-12-11 開始存訓練檔時一樣，所以沒有 `prompt_version` 的舊紀錄也是這一版 |
 | `deckanvil-prompt/2` | 2026-12-12 | 系統提示拿掉寫死的「對手由 Forge 內建 AI 操作」，對手的身分只寫在牌組段落（以前 LLM 對 LLM 時兩邊互相矛盾）。多了選填的 `hide_opponent`，打開時對手的牌組名稱、身分、玩家名稱都不出現。沒打開時，牌組段落和每題的 prompt 跟第 1 版一樣，只有系統提示少了那一句 |

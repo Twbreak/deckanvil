@@ -390,7 +390,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         print("錯誤：至少要兩份評測結果：deckanvil compare <新的結果> <基準1> [基準2 …]", file=sys.stderr)
         return 2
     try:
-        data = compare_all(args.results[0], args.results[1:])
+        data = compare_all(args.results[0], args.results[1:], args.without_deck)
     except CompareError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 2
@@ -407,6 +407,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
         print(f"評測組 {c['bench']['name']}（種子 {c['bench']['seed']}），配對 {c['paired']} 局"
               + (f"（沒配到：只有 A 有 {un['a_only']} 局、只有 B 有 {un['b_only']} 局、牌表改過 {un['decks_changed']} 局）"
                  if any(un.values()) else ""))
+        if c["excluded"]:
+            print(f"排除受測牌組：{'、'.join(d['name'] or d['path'] for d in c['excluded']['decks'])}（{c['excluded']['games']} 局）")
         for side in ("a", "b"):
             if c[side]["status"] != "done":
                 print(f"注意：{side.upper()} 還沒打完（{c[side]['status']}），只比已經打完的局")
@@ -437,6 +439,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
             if d:
                 print(f"{label} 的決策：合法率 {_share(d['legal_rate'])}、重問率 {_share(d['retry_rate'])}、"
                       f"退回 Forge AI {_share(d['fallback_rate'])}、每個決策 {d['seconds_mean']} 秒、費用 ${d['cost_total']}")
+        if c["excluded"] and (a["decisions"] or b["decisions"]):
+            print("（合法率、秒數和費用是整份評測的，包含排除的牌組）")
         if note := _speed_note(a, b):
             print(note)
         print()
@@ -720,6 +724,8 @@ def build_parser() -> argparse.ArgumentParser:
                                         "可以一次跟好幾個基準比")
     cp.add_argument("results", type=Path, nargs="+",
                     help="評測結果資料夾（results/eval-…）或 eval.json：第一個是要比的（例如新模型），後面每一個都跟它比")
+    cp.add_argument("--without-deck", action="append", default=[], metavar="牌組",
+                    help="不比這副受測牌組，給牌組名稱或檔名，可以寫很多次（它當對手的局還是會比）")
     cp.add_argument("--json", type=Path, help="比較結果另存成 JSON（deckanvil-compare/1，格式見 docs/eval.md）")
     cp.set_defaults(func=cmd_compare)
     r = sub.add_parser("forge-record", help="用 Forge AI 對打少量局數，錄製可逐步回放的完整盤面")

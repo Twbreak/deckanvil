@@ -378,6 +378,10 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`（可以用 
   - 牌組段落只寫對手的代號。事件紀錄、目標候選、堆疊敘述、錯誤訊息、筆記裡的對手名稱都換成「對手」。自己的名稱不變。
   - 只影響送給模型的文字。訓練檔的 `hello` 和 `obs` 仍是原文，裡面還有對手的名稱，所以自己從 `obs` 或 `training_view` 組訓練資料時要自己拿掉；用 `rebuild_prompt`、`rebuild_system` 重組時會照紀錄的設定隱藏。
   - 預設不隱藏。
+- 只學模型自己的決定：`training_view(run, seat, own_decisions=True)` 去掉兩種題目，每局多一個 `skipped`（原因和題數）。單獨一題用 `skip_reason(decision)` 判斷。
+  - `not_played`：模型的答案沒有照著打（被 Forge 退回，或交給 Forge AI）。
+  - `forge_details`：選項裡有「Forge 決定細節」的動作，**不管模型有沒有選它**。prompt 第 2 版以前，要選模式、X 值、堆疊目標的牌常被 Forge AI 擋掉（[training-interface.md](training-interface.md) 的 A5）。只去掉被擋的題目，留下的就都是「手上有這張牌卻沒打」，模型會學成不打這些牌。
+  - 留下的舊紀錄可以用 `rebuild_prompt` 重組成第 3 版。模型的回答沒有 `modes`、`x`，當訓練目標時要補 `"modes": []`、`"x": 0`。
 - 資訊邊界：訓練用 `training_view(run, seat)`，只有那個座位看得到的東西（開局訊息、每個決策的 `obs`、筆記、模型回應、答案，加上一局結束時公開的勝負）。回放有雙方手牌，是全知資訊，只給教練復盤用。`find_leaks(run)` 拿回放對照每個 `obs`，找出對手沒公開的手牌（id 出現在任何地方，或名稱出現在 `card_texts`、候選目標說明卻不是公開的牌；請求最外層和重問時附上的上一次回答 `previous` 裡的 `id` 是決策編號，不算）；`deckanvil forge-check` 的 LLM 駕駛試打每次都會跑這項檢查（停點全開）。
 - 版本規則和變更紀錄見 [formats.md](formats.md)。
 
