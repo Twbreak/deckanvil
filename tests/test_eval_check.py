@@ -206,7 +206,7 @@ def test_check_refuses_forge_and_handles_ctrl_c(proj, check, monkeypatch):
 def test_java_still_reports_failed_casts_with_the_same_words():
     """「施放失敗」只能從 Java 端寫的那一行認出來，那邊改了字這裡要跟著改。"""
     java = Path(__file__).resolve().parents[1] / "tools/agent-pilot/src/deckanvil/pilot/PlayerControllerAgent.java"
-    [line] = [x for x in java.read_text(encoding="utf-8").splitlines() if "lastFailure = \"" in x]
+    [line] = [x for x in java.read_text(encoding="utf-8").splitlines() if '"上一個動作（" + describe(' in x]
     assert preflight.FAILED_CAST in line
 
 
