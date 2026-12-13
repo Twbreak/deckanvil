@@ -53,12 +53,14 @@ class DeckCheck:
     problems: list[str] = field(default_factory=list)
 
 
-def check_job(bench: Bench, pilot: Pilot, root: Path = Path("."), parallel: int = 1) -> Job:
+def check_job(bench: Bench, pilot: Pilot, root: Path = Path("."), parallel: int = 1,
+              results: Path | None = None) -> Job:
     """每副受測牌組一組，坐座位 0 打第 0 局。對手有同一副牌時打內戰：有問題的多半是控制牌，內戰打得久、出過的牌多
     （那次 base 基準單看一局，抓到 Four-Color Control 的機率是 83%，對快攻只有 22%）；沒有就輪流挑。"""
     if not pilot.decides:
         raise JobError("--check 只檢查 LLM 駕駛和外部策略：這個駕駛每一步都是 Forge AI 決定的，沒有東西可以檢查")
-    out = root / "results" / f"check-{_safe_name(bench.name)}-{_safe_name(pilot.name)}-{dt.datetime.now():%Y%m%d-%H%M%S}"
+    name = f"check-{_safe_name(bench.name)}-{_safe_name(pilot.name)}-{dt.datetime.now():%Y%m%d-%H%M%S}"
+    out = (results or root / "results") / name
     pairs = [(d, d if d in bench.opponents else bench.opponents[i % len(bench.opponents)])
              for i, d in enumerate(bench.decks)]
     return make_job(bench, pilot, root, out, pairs, games=1, swap_seats=False, parallel=parallel)

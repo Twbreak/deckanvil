@@ -155,8 +155,9 @@ def load_pilot(spec: str, root: Path = Path("."), name: str | None = None) -> Pi
     return Pilot(spec, name, f"policy:{name}", {name: raw}, profile)
 
 
-def out_dir(bench: Bench, pilot: Pilot, root: Path = Path(".")) -> Path:
-    return root / "results" / f"eval-{_safe_name(bench.name)}-{_safe_name(pilot.name)}"
+def out_dir(bench: Bench, pilot: Pilot, root: Path = Path("."), results: Path | None = None) -> Path:
+    """results 是放結果的資料夾，沒給是 root 底下的 results/。"""
+    return (results or root / "results") / f"eval-{_safe_name(bench.name)}-{_safe_name(pilot.name)}"
 
 
 def make_job(bench: Bench, pilot: Pilot, root: Path, out: Path, pairs: list[tuple[str, str]], *, games: int,
@@ -174,10 +175,11 @@ def make_job(bench: Bench, pilot: Pilot, root: Path, out: Path, pairs: list[tupl
     return parse_job(raw, bench.path, root)
 
 
-def bench_job(bench: Bench, pilot: Pilot, root: Path = Path("."), parallel: int = 1) -> Job:
+def bench_job(bench: Bench, pilot: Pilot, root: Path = Path("."), parallel: int = 1,
+              results: Path | None = None) -> Job:
     """評測組 + 受測駕駛 → 任務檔。第 i 組配對是 decks × opponents 的第 i 個組合，座位 0 是受測方
     （換邊的那一組受測方坐座位 1）。"""
-    out = out_dir(bench, pilot, root)
+    out = out_dir(bench, pilot, root, results)
     job = make_job(bench, pilot, root, out, [(d, o) for d in bench.decks for o in bench.opponents],
                    games=bench.games, swap_seats=bench.swap_seats, parallel=parallel)
     job.resume_hint = (f"同一份評測組要比較不同的駕駛設定，請用 --name 幫這次取別的名字"
@@ -297,9 +299,9 @@ def _server_model(run_dir: Path, game: int, seat: int) -> dict | None:
     return ((start or {}).get("pilot") or {}).get("server_model")
 
 
-def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path(".")) -> dict:
+def build_eval(bench: Bench, pilot: Pilot, state: dict, root: Path = Path("."), results: Path | None = None) -> dict:
     """rollout.json 的內容 + 每一組的 run.json、decisions.jsonl → eval.json 的內容。"""
-    out = out_dir(bench, pilot, root)
+    out = out_dir(bench, pilot, root, results)
     games: list[dict] = []
     lines: list[dict] = []
     pairings = []
@@ -430,23 +432,24 @@ def deck_warnings(data: dict) -> list[str]:
     return out
 
 
-def write_eval(bench: Bench, pilot: Pilot, root: Path = Path(".")) -> dict | None:
+def write_eval(bench: Bench, pilot: Pilot, root: Path = Path("."), results: Path | None = None) -> dict | None:
     """照資料夾裡現在的 rollout.json 重算 eval.json；還沒有 rollout.json 時回傳 None。"""
-    out = out_dir(bench, pilot, root)
+    out = out_dir(bench, pilot, root, results)
     try:
         state = json.loads((out / "rollout.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    data = build_eval(bench, pilot, state, root)
+    data = build_eval(bench, pilot, state, root, results)
     write_atomic(out / "eval.json", json.dumps(data, ensure_ascii=False, indent=2))
     return data
 
 
 def run_eval(bench: Bench, pilot: Pilot, env: ForgeEnv, *, db: CardDB, parallel: int = 1,
              cache_dir: Path = recorder.DEFAULT_CACHE, root: Path = Path("."), javac: str | None = None,
-             log: Callable[[str], None] = print, cancel: threading.Event | None = None) -> dict:
+             log: Callable[[str], None] = print, cancel: threading.Event | None = None,
+             results: Path | None = None) -> dict:
     """跑評測組，回傳 eval.json 的內容。中途中斷（Ctrl+C）時也先把打完的局算進 eval.json 再往上丟。"""
-    job = bench_job(bench, pilot, root, parallel)
+    job = bench_job(bench, pilot, root, parallel, results)
     watch = DeckWatch(bench, job, log).game_over if pilot.decides else None
     try:
         run_rollout(job, env, db=db, cache_dir=cache_dir, root=root, javac=javac, log=log, cancel=cancel,
@@ -455,10 +458,10 @@ def run_eval(bench: Bench, pilot: Pilot, env: ForgeEnv, *, db: CardDB, parallel:
         raise
     except BaseException:
         try:
-            write_eval(bench, pilot, root)
+            write_eval(bench, pilot, root, results)
         except Exception:  # noqa: BLE001 — 算不出來就算了，原本的例外比較重要
             pass
         raise
-    data = write_eval(bench, pilot, root)
+    data = write_eval(bench, pilot, root, results)
     assert data is not None
     return data
