@@ -256,6 +256,33 @@ def cmd_rollout(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_branch(args: argparse.Namespace) -> int:
+    from .branch import load_job, run_branch
+    from .rollout import JobError
+
+    try:
+        job = load_job(args.job, seed=args.seed, deals=args.deals, parallel=args.parallel, out=args.out)
+        env = _env(args)
+        _ = env.jar
+        state = run_branch(job, env, db=CardDB(), javac=args.javac, log=lambda s: print(s, flush=True))
+    except JobError as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print(f"\n中斷了。打完的都留著，再執行一次同樣的指令會接著跑：deckanvil branch {args.job}")
+        return 130
+    bad = [q for q in state["questions"] if q["status"] != "ok"]
+    for q in bad:
+        print(f"不能用：{q['key']}（{q['reason']}）{q['detail']}")
+    print(f"可以用的題目 {len(state['questions']) - len(bad)}／{len(state['questions'])}；"
+          f"打完 {state['playouts_done']} 次：" + "、".join(f"{k} {n}" for k, n in state["playout_status"].items()))
+    if state["timing"]:
+        t = state["timing"][-1]
+        print(f"平行 {t['parallel']} 個，平均每次 {t['seconds_per_playout']} 秒（{t['playouts']} 次，{t['wall_seconds']} 秒）")
+    print(f"結果：{job.out}（branch.json、playouts.jsonl）")
+    return 0
+
+
 def _rate_ci(r: dict) -> tuple[str, str]:
     if r["win_rate"] is None:
         return "-", "-"
@@ -708,6 +735,16 @@ def build_parser() -> argparse.ArgumentParser:
     ro.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     forge_args(ro)
     ro.set_defaults(func=cmd_rollout)
+    br = sub.add_parser("branch", help="從錄好的對局中途分支：每種打法重新發牌各打完很多次，回報每一次的勝負；給訓練專案用")
+    br.add_argument("job", type=Path, help="任務檔（deckanvil-branch-job/1 的 JSON，格式見 docs/branch.md）")
+    br.add_argument("-n", "--deals", type=int, help="每個候選重新發牌幾次（蓋過任務檔的 deals）")
+    br.add_argument("--seed", type=int, help="亂數種子（蓋過任務檔的 seed）；換種子就是全新的發牌")
+    br.add_argument("-p", "--parallel", type=int, help="最多同時開幾個 Forge（蓋過任務檔的 parallel）")
+    br.add_argument("--out", help="結果資料夾（預設 results/branch-<任務檔名>-s<種子>）")
+    br.add_argument("--xmx", default="3g", help="每個 Java 的記憶體上限（預設 3g）")
+    br.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
+    forge_args(br)
+    br.set_defaults(func=cmd_branch)
     ev = sub.add_parser("eval", help="用固定的評測組評測一個駕駛：勝率、合法率、重問率、退回 Forge AI 的比例、"
                                      "秒數和費用；換不同駕駛跑，輸出格式一樣，可以直接比較")
     ev.add_argument("bench", type=Path, help="評測組（deckanvil-bench/1 的 JSON，格式見 docs/eval.md）")

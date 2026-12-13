@@ -15,14 +15,19 @@ import forge.game.GameObject;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
+import forge.game.card.CardView;
 import forge.game.combat.Combat;
 import forge.game.combat.CombatUtil;
 import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
+import forge.game.player.DelayedReveal;
 import forge.game.player.Player;
+import forge.game.player.PlayerView;
 import forge.game.spellability.AbilitySub;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
+import forge.util.collect.FCollectionView;
+import org.apache.commons.lang3.tuple.ImmutablePair;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -61,6 +66,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     }
 
     private boolean active() {
+        return wired() && !bridge.handedOver();
+    }
+
+    /** 有接 agent，而且是真的對局（不是 Forge AI 拿來試算的複本）。 */
+    private boolean wired() {
         return bridge != null && !getGame().isSimulationCopy();
     }
 
@@ -460,13 +470,14 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     @Override
     public boolean playChosenSpellAbility(SpellAbility sa) {
-        if (!active()) {
+        if (!wired()) {  // 不看 handedOver：分支重跑時，候選打法就是在交給 Forge AI 之後才執行的
             return super.playChosenSpellAbility(sa);
         }
         int before = getGame().getStack().size();
         Card host = sa.getHostCard();
         ZoneType zoneBefore = host.getZone() == null ? null : host.getZone().getZoneType();
         boolean r;
+        String failed = null;
         try {
             r = super.playChosenSpellAbility(sa);
         } finally {
@@ -475,8 +486,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         ZoneType zoneAfter = host.getZone() == null ? null : host.getZone().getZoneType();
         if (!sa.isLandAbility() && getGame().getStack().size() == before && zoneBefore == zoneAfter
                 && getAi().hasFailedToCast(sa)) {
-            lastFailure = "上一個動作（" + describe(sa) + "）沒有成功執行，Forge 已退回費用";
+            failed = "上一個動作（" + describe(sa) + "）沒有成功執行，Forge 已退回費用";
+            lastFailure = failed;
         }
+        bridge.played(failed);
         return r;
     }
 
@@ -490,6 +503,109 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
         }
         return super.chooseModeForAbility(sa, possible, min, num, allowRepeat);
+    }
+
+    // ------------------------------------------------------------------ 看過哪些牌（分支重跑重新發牌時要留在原位）
+    // 決定照舊由 Forge AI 做，這裡只把「這個座位看得到哪些牌」告訴 bridge；一般對局的 Bridge.saw 什麼都不做。
+
+    private void saw(Iterable<?> cards) {
+        if (cards == null || !wired()) {
+            return;
+        }
+        List<Integer> ids = new ArrayList<>();
+        for (Object o : cards) {
+            if (o instanceof Card c) {
+                ids.add(c.getId());
+            } else if (o instanceof CardView v) {
+                ids.add(v.getId());
+            }
+        }
+        if (!ids.isEmpty()) {
+            bridge.saw(getPlayer(), ids);
+        }
+    }
+
+    private void saw(DelayedReveal r) {
+        if (r != null) {
+            saw(r.getCards());
+        }
+    }
+
+    @Override
+    public void reveal(CardCollectionView cards, ZoneType zone, Player owner, String message, boolean addSuffix) {
+        saw(cards);
+        super.reveal(cards, zone, owner, message, addSuffix);
+    }
+
+    @Override
+    public void reveal(List<CardView> cards, ZoneType zone, PlayerView owner, String message, boolean addSuffix) {
+        saw(cards);
+        super.reveal(cards, zone, owner, message, addSuffix);
+    }
+
+    @Override
+    public ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection topN) {
+        saw(topN);
+        return super.arrangeForScry(topN);
+    }
+
+    @Override
+    public ImmutablePair<CardCollection, CardCollection> arrangeForSurveil(CardCollection topN) {
+        saw(topN);
+        return super.arrangeForSurveil(topN);
+    }
+
+    @Override
+    public boolean willPutCardOnTop(Card c) {
+        saw(List.of(c));
+        return super.willPutCardOnTop(c);
+    }
+
+    @Override
+    public CardCollectionView orderMoveToZoneList(CardCollectionView cards, ZoneType destinationZone, SpellAbility source) {
+        saw(cards);
+        return super.orderMoveToZoneList(cards, destinationZone, source);
+    }
+
+    @Override
+    public <T extends GameEntity> T chooseSingleEntityForEffect(FCollectionView<T> options, DelayedReveal delayedReveal,
+            SpellAbility sa, String title, boolean isOptional, Player targetedPlayer, Map<String, Object> params) {
+        saw(options);
+        saw(delayedReveal);
+        return super.chooseSingleEntityForEffect(options, delayedReveal, sa, title, isOptional, targetedPlayer, params);
+    }
+
+    @Override
+    public <T extends GameEntity> List<T> chooseEntitiesForEffect(FCollectionView<T> options, int min, int max,
+            DelayedReveal delayedReveal, SpellAbility sa, String title, Player targetedPlayer, Map<String, Object> params) {
+        saw(options);
+        saw(delayedReveal);
+        return super.chooseEntitiesForEffect(options, min, max, delayedReveal, sa, title, targetedPlayer, params);
+    }
+
+    @Override
+    public Card chooseSingleCardForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
+            CardCollection fetchList, DelayedReveal delayedReveal, String selectPrompt, boolean isOptional, Player decider) {
+        saw(fetchList);
+        saw(delayedReveal);
+        return super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
+                isOptional, decider);
+    }
+
+    @Override
+    public List<Card> chooseCardsForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
+            CardCollection fetchList, int min, int max, DelayedReveal delayedReveal, String selectPrompt, Player decider) {
+        saw(fetchList);
+        saw(delayedReveal);
+        return super.chooseCardsForZoneChange(destination, origin, sa, fetchList, min, max, delayedReveal, selectPrompt, decider);
+    }
+
+    @Override
+    public CardCollection chooseCardsToDiscardFrom(Player p, SpellAbility sa, CardCollection validCards, int min, int max,
+            CardCollectionView visibleCards) {
+        saw(validCards);
+        saw(visibleCards);
+        return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, visibleCards);
     }
 
     // ------------------------------------------------------------------ 戰鬥

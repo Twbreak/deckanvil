@@ -223,3 +223,46 @@ def test_modes_x_and_targets_are_played_as_chosen(tmp_path: Path):
     seen = " ".join(s["text"] for g in {r["game"] for r in chosen} for s in _replay(tmp_path / "modal", g)["steps"]
                     if s["kind"] in ("STACK_ADD", "STACK_RESOLVE"))
     assert steps and all(r["choice"].split("（")[0] in seen for r in chosen if r["status"] == "ok")
+
+
+def test_branch_replays_redeals_and_is_repeatable(tmp_path: Path):
+    """C1：照紀錄重打跟原局一樣；同一打法當兩個候選，每次發牌的結果都相同；換平行數也一樣；每次發的牌不同。"""
+    from deckanvil.branch import parse_job, read_playouts, run_branch
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import Backend, Decision
+    from deckanvil.scryfall import CardDB
+
+    class First(Backend):
+        """每題選第一個能打而且不用選目標的動作，其他交給 Forge AI。"""
+        name = "first"
+
+        def decide(self, req: dict) -> Decision:
+            acts = [a for a in req.get("actions", []) if a["id"] != "pass" and not (a.get("targets") or a.get("modes")
+                                                                                    or a.get("x"))]
+            return Decision({"action": acts[0]["id"]} if acts and not req.get("error") else {"delegate": True})
+
+    _record(tmp_path, "source", games=2, agents={0: First()})
+    questions = []
+    for g in range(2):
+        ds = [d for d in records.read_game(records.record_path(tmp_path / "source", g))["decisions"]
+              if d["obs"]["kind"] == "priority" and d["status"] == "ok" and d["attempt"] == 1
+              and not d["obs"]["state"]["stack"] and "action" in d["answer"]]
+        assert ds, "這一局沒有可以用的題目，測不到東西"
+        for d in {x["id"]: x for x in (ds[0], ds[len(ds) // 2])}.values():
+            questions.append({"run": "source", "game": g, "seat": 0, "id": d["id"], "candidates": [
+                "recorded", {"name": "same", "action": d["answer"]["action"]}, {"name": "wait", "action": "pass"}]})
+    forge_dir = Path(FORGE_DIR)
+    user_dir = Path(os.environ.get("DECKANVIL_FORGE_USER_DIR") or forge_dir.parent / "forge-user")
+    cache = Path(os.environ.get("DECKANVIL_CACHE_DIR", "data/cache"))
+    got = {}
+    for p in (1, 2):
+        job = parse_job({"schema": "deckanvil-branch-job/1", "seed": 3, "deals": 3, "parallel": p, "out": f"p{p}",
+                         "questions": questions}, tmp_path)
+        state = run_branch(job, ForgeEnv(forge_dir, user_dir), db=CardDB(cache / "cards.json"), cache_dir=cache)
+        assert all(q["status"] == "ok" for q in state["questions"]), state["questions"]
+        assert all(g["same_result"] for g in state["games"].values()), state["games"]
+        got[p] = [{k: v for k, v in r.items() if k not in ("ms", "replay_ms")} for r in read_playouts(job.out)]
+    assert got[1] == got[2] and all(r["status"] == "ok" for r in got[1])
+    by = {(r["question"], r["candidate"], r["deal"]): {k: v for k, v in r.items() if k != "candidate"} for r in got[1]}
+    assert all(r == by[q, "same", k] for (q, c, k), r in by.items() if c == "recorded")
+    assert len({r["deal_id"] for r in got[1]}) == 3 * len(questions)  # 同一題的候選共用，其他的都不同
