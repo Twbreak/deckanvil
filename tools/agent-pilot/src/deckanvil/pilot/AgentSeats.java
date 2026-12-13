@@ -41,6 +41,13 @@ public final class AgentSeats implements AutoCloseable {
         this.stops = new HashMap<>(stops);
     }
 
+    /** 用現成的 Bridge（分支重跑的 ReplayBridge，不連線）。 */
+    public AgentSeats(Bridge bridge, Set<Integer> agents, Map<Integer, StopPoints> stops) {
+        this.bridge = bridge;
+        this.agents = new TreeSet<>(agents);
+        this.stops = new HashMap<>(stops);
+    }
+
     /** 解析命令列的 --stops 參數：「座位=停點,停點,...」，例如 0=all 或 1=own:MAIN1,stack:opp。 */
     public static void parseStopsArg(String arg, Map<Integer, StopPoints> into) {
         int eq = arg.indexOf('=');

@@ -4,6 +4,8 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import forge.game.player.Player;
+
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -20,7 +22,7 @@ import java.nio.charset.StandardCharsets;
  * 以前 send 會丟 UncheckedIOException，斷線後的下一次 outcome／game_over 就把對局執行緒
  * 和主程式一起打掉（進度行沒印、System.exit 沒跑到）。
  */
-public final class Bridge implements AutoCloseable {
+public class Bridge implements AutoCloseable {
     private final Socket socket;
     private final BufferedReader in;
     private final BufferedWriter out;
@@ -33,6 +35,26 @@ public final class Bridge implements AutoCloseable {
         socket.setTcpNoDelay(true);
         in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
         out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
+    }
+
+    /** 不連線：給從紀錄重打的 {@link ReplayBridge} 用。 */
+    protected Bridge() {
+        socket = null;
+        in = null;
+        out = null;
+    }
+
+    /** 之後的決策都交給 Forge AI（分支重跑：候選打法已經套用）。 */
+    public boolean handedOver() {
+        return false;
+    }
+
+    /** viewer 看過這些牌（占卜、檢索、公開…）。分支重跑重新發牌時，看過的牌要留在原位。 */
+    public void saw(Player viewer, Iterable<Integer> cardIds) {
+    }
+
+    /** agent 選的動作執行完；problem 不是 null 代表沒有真的打出來（Forge 退回費用）。 */
+    public void played(String problem) {
     }
 
     public synchronized int nextId() {
@@ -95,6 +117,9 @@ public final class Bridge implements AutoCloseable {
 
     @Override
     public void close() {
+        if (socket == null) {
+            return;
+        }
         try {
             socket.close();
         } catch (IOException ignored) {

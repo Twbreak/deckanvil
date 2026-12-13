@@ -30,6 +30,8 @@ from ..replaylog import GameText, read_game_text, write_text_log
 from ..scryfall import CardDB
 
 JAVA_SOURCE = Path(__file__).resolve().parents[3] / "tools" / "forge-events" / "src" / "ReplayRecorder.java"
+# 分支重跑（deckanvil branch，見 branch.py），跟錄製器一起編譯
+BRANCH_SOURCE = JAVA_SOURCE.with_name("BranchRunner.java")
 # LLM 駕駛的控制器（deckanvil.pilot.AgentSeats 等），跟錄製器一起編譯，--agent 時才會用到
 PILOT_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot" / "src"
 DEFAULT_CACHE = Path("data/cache")
@@ -141,6 +143,7 @@ def recorder_key(env: ForgeEnv) -> str:
     if not JAVA_SOURCE.exists():
         raise FileNotFoundError(f"找不到錄製器原始碼：{JAVA_SOURCE}")
     h = hashlib.sha1(JAVA_SOURCE.read_bytes() + forge_fingerprint(env).encode())
+    h.update(BRANCH_SOURCE.read_bytes())
     for f in sorted(PILOT_SOURCES.rglob("*.java")) if PILOT_SOURCES.exists() else []:
         h.update(f.read_bytes())
     return h.hexdigest()[:12]
@@ -159,7 +162,7 @@ def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-even
     out.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [javac or _javac(env), "--release", "17", "-encoding", "UTF-8", "-nowarn", "-cp", str(jar), "-d", str(out),
-         str(JAVA_SOURCE), *map(str, pilot)],
+         str(JAVA_SOURCE), str(BRANCH_SOURCE), *map(str, pilot)],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if proc.returncode != 0:

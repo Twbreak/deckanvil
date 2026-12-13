@@ -429,6 +429,16 @@ uv run deckanvil rollout jobs/student-vs-forge.json
 
 **接自己的模型**：任務檔和評測的駕駛可以是 `{"type": "http", "url": "http://127.0.0.1:9000"}`，每個決策都送到這個伺服器，由它決定給模型看什麼、怎麼回答，不用 DeckAnvil 的 prompt。格式見 [docs/policy-server.md](docs/policy-server.md)，範例 `examples/policy_server.py` 永遠選第一個合法動作。
 
+## 分支重跑（branch）
+
+從錄好的對局中途分支：回到某個決策，重新發看不到的牌，把幾種打法各往下打很多次（雙方由 Forge AI 打完），回報每一次誰贏。給訓練專案用對局結果挑出比較好的打法。
+
+```powershell
+uv run deckanvil branch jobs/branch-try.json
+```
+
+任務檔是 JSON（`deckanvil-branch-job/1`），寫哪幾局的哪幾個決策、要比哪些打法、每種打幾次。中斷後再執行會接著跑。格式、Python 用法、限制見 [docs/branch.md](docs/branch.md)。
+
 ## 評測駕駛（eval）
 
 拿一份固定的評測組（受測牌組 × 對手牌組、局數、種子）評測一個駕駛：勝率和 95% 信賴區間、合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。換不同駕駛跑，輸出格式一樣，可以直接比較。
@@ -487,6 +497,7 @@ src/deckanvil/
   pilot/        LLM 駕駛：bridge、prompt、後端（claude／ollama／openai／forge）、網頁設定
   export.py     匯出給 AI 分析的 Markdown
   rollout.py    批次指令：任務檔、好幾組配對平行跑、續跑（rollout）
+  branch.py     分支重跑：從錄好的決策重新發牌，比較幾種打法（branch）
   evaluate.py   評測指令：評測組、受測駕駛、勝率和決策指標（eval）
   compare.py    兩次評測逐局配對比較：得分差、信賴區間、配對檢定（compare）
   environment.py  結果記下的執行環境（DeckAnvil commit、Forge 版本）
@@ -501,6 +512,7 @@ tools/forge-events/  Forge 對局錄製器（Java）
 docs/replay-schema.md  回放 JSON 格式
 docs/formats.md  所有輸出檔的格式與版本紀錄
 docs/rollout.md  批次指令的任務檔與續跑規則
+docs/branch.md   分支重跑的任務檔、結果格式和限制
 docs/eval.md     評測和配對比較：評測組格式、受測駕駛、指標和檢定的定義、基準駕駛
 docs/policy-server.md  外部策略伺服器（HTTP）的請求和回應格式
 examples/       外部策略伺服器的範例
