@@ -266,3 +266,61 @@ def test_branch_replays_redeals_and_is_repeatable(tmp_path: Path):
     by = {(r["question"], r["candidate"], r["deal"]): {k: v for k, v in r.items() if k != "candidate"} for r in got[1]}
     assert all(r == by[q, "same", k] for (q, c, k), r in by.items() if c == "recorded")
     assert len({r["deal_id"] for r in got[1]}) == 3 * len(questions)  # 同一題的候選共用，其他的都不同
+
+
+TAPPING_DECK = """Deck
+4 Waterbender Ascension
+4 Siege Wurm
+4 Conclave Tribunal
+4 Stoke the Flames
+4 Memnite
+4 Ornithopter
+4 Savannah Lions
+4 Elite Vanguard
+4 Wall of Omens
+4 Raging Goblin
+7 Island
+7 Plains
+3 Mountain
+3 Forest
+"""
+
+
+def test_creatures_can_always_be_tapped_to_pay(tmp_path: Path):
+    """召集、水馭：能橫置生物來付的動作，列得出來就一定付得起，不看 Forge AI 想不想留生物阻擋（它每次想的還不一樣）。"""
+    import json
+
+    from deckanvil.pilot.backends import Backend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    cards = ("Waterbender Ascension", "Siege Wurm", "Conclave Tribunal", "Stoke the Flames")
+
+    class Tapper(Backend):
+        name = "tapper"
+        recent: list[str] = []
+
+        def decide(self, req: dict) -> Decision:
+            if req["kind"] != "priority":
+                return Decision({"delegate": True})
+            self.recent += req["recent"]
+            # 水馭一半的回合在攻擊前用、一半留到攻擊之後：Forge AI 攻擊前不肯橫置生物，之後會扣下想留著阻擋的
+            state = req["state"]
+            after = state["turn"] % 4 < 2 or state["phase"].startswith("COMBAT") or state["active"] != "you"
+            for a in req["actions"]:
+                if (a.get("kind") != "ability" or after) and a.get("name") in cards and a["from"] in ("Battlefield", "Hand") and not req.get("error"):
+                    return Decision({"action": a["id"], "targets": [[str(t["candidates"][0]["ref"])]
+                                                                    for t in a.get("targets", [])]})
+            return Decision({"action": "pass"} if req["state"]["active"] != "you" else {"delegate": True})
+
+    deck = tmp_path / "tapping.txt"
+    deck.write_text(TAPPING_DECK, encoding="utf-8")
+    tapper = Tapper()
+    tapper.stops = stop_points("full")
+    _record(tmp_path, "tapping", decks=(deck, deck), games=10, agents={0: tapper})
+    rows = [json.loads(x) for x in (tmp_path / "tapping" / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+    chosen = [r for r in rows if r["kind"] == "priority" and any(c in (r.get("choice") or "") for c in cards)]
+    assert len(chosen) >= 20, "這副牌沒有用到夠多次，測不到東西"
+    assert not [r for r in chosen if r["status"] != "ok"]
+    assert not [x for x in tapper.recent if "沒有成功執行" in x]
+    waterbend = {r["phase"] for r in chosen if "Waterbend" in r["choice"]}
+    assert "MAIN1" in waterbend and any(p.startswith("COMBAT") for p in waterbend), waterbend

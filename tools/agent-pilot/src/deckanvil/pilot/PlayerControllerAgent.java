@@ -4,10 +4,13 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import forge.LobbyPlayer;
+import forge.card.mana.ManaCost;
+import forge.card.mana.ManaCostShard;
 import forge.ai.AiPlayDecision;
 import forge.ai.ComputerUtilAbility;
 import forge.ai.ComputerUtilCard;
 import forge.ai.ComputerUtilCost;
+import forge.ai.ComputerUtilMana;
 import forge.ai.PlayerControllerAi;
 import forge.game.Game;
 import forge.game.GameEntity;
@@ -18,6 +21,7 @@ import forge.game.card.CardCollectionView;
 import forge.game.card.CardView;
 import forge.game.combat.Combat;
 import forge.game.combat.CombatUtil;
+import forge.game.mana.ManaCostBeingPaid;
 import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.DelayedReveal;
@@ -30,6 +34,7 @@ import forge.util.collect.FCollectionView;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -57,6 +62,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     private String lastFailure = null;
     /** 正要執行的動作選好的細節，施放時 Forge 問模式要用（chooseModeForAbility）。 */
     private ActionDetails details = null;
+    /** agent 這次選的動作（null 是讓過或交給 Forge AI）；付費時要知道是誰選的。 */
+    private SpellAbility agentChoice = null;
+    /** 正在列 agent 能選的動作、檢查它的選擇，或付它選的動作的費用：能橫置來付的都可以用。 */
+    private boolean agentPays = false;
 
     public PlayerControllerAgent(Game game, Player p, LobbyPlayer lp, Bridge bridge, List<Player> seats, StopPoints stops) {
         super(game, p, lp);
@@ -355,9 +364,25 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (!active()) {
             return super.chooseSpellAbilityToPlay();
         }
+        agentChoice = null;
+        agentPays = true;
+        try {
+            List<SpellAbility> chosen = askForAction();
+            if (chosen != null) {
+                agentChoice = chosen.isEmpty() ? null : chosen.get(0);
+                return chosen.isEmpty() ? null : chosen;
+            }
+        } finally {
+            agentPays = false;
+        }
+        return super.chooseSpellAbilityToPlay();
+    }
+
+    /** 問 agent 要做什麼。空的清單是讓過；null 是交給 Forge AI 決定。 */
+    private List<SpellAbility> askForAction() {
         List<SpellAbility> legal = legalActions();
         if (legal.isEmpty() || !isStopPoint()) {
-            return null; // 沒事可做，或不是停點：讓過
+            return List.of(); // 沒事可做，或不是停點：讓過
         }
         Map<SpellAbility, ActionDetails> choices = new IdentityHashMap<>();
         legal.removeIf(sa -> {
@@ -374,7 +399,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
         });
         if (legal.isEmpty()) {
-            return null;
+            return List.of();
         }
         PhaseHandler ph = getGame().getPhaseHandler();
         String key = ph.getTurn() + ":" + ph.getPhase() + ":" + getGame().getStack().size();
@@ -383,7 +408,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             windowCount = 0;
         }
         if (++windowCount > MAX_PER_WINDOW) {
-            return super.chooseSpellAbilityToPlay();
+            return null;
         }
 
         JsonObject p = new JsonObject();
@@ -458,10 +483,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             return null;
         });
         if (!ok) {
-            return super.chooseSpellAbilityToPlay();
+            return null;
         }
         if (passed[0] || chosen[0] == null) {
-            return null;
+            return List.of();
         }
         List<SpellAbility> out = new ArrayList<>();
         out.add(chosen[0]);
@@ -479,9 +504,12 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         boolean r;
         String failed = null;
         try {
+            agentPays = sa == agentChoice;
             r = super.playChosenSpellAbility(sa);
         } finally {
             details = null;
+            agentPays = false;
+            agentChoice = null;
         }
         ZoneType zoneAfter = host.getZone() == null ? null : host.getZone().getZoneType();
         if (!sa.isLandAbility() && getGame().getStack().size() == before && zoneBefore == zoneAfter
@@ -503,6 +531,61 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
         }
         return super.chooseModeForAbility(sa, possible, min, num, allowRepeat);
+    }
+
+    /**
+     * 召集、即興、水馭（Waterbend）要橫置哪些牌來付。Forge AI 的挑法混了它自己的考量：攻擊前不肯為水馭橫置生物，
+     * 之後會扣下它想留著阻擋的，而且帶隨機，所以合法的動作會列不出來，或列得出來卻說付不起。agent 選的動作先照 Forge AI 的挑法，不夠付時再加其他能橫置的牌。
+     * 列選項、檢查、真的付費都會問到這裡，三邊的結果才會一致。
+     */
+    @Override
+    public Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost cost, CardCollectionView untapped,
+                                                                     boolean artifacts, boolean creatures, Integer max) {
+        Map<Card, ManaCostShard> picked = super.chooseCardsForConvokeOrImprovise(sa, cost, untapped, artifacts, creatures, max);
+        if (!agentPays) {
+            return picked;
+        }
+        return ActionDetails.withoutGameRandom(() -> tapMore(sa, cost, picked, untapped, artifacts, creatures, max));
+    }
+
+    private Map<Card, ManaCostShard> tapMore(SpellAbility sa, ManaCost cost, Map<Card, ManaCostShard> picked,
+                                             CardCollectionView untapped, boolean artifacts, boolean creatures, Integer max) {
+        ManaCostBeingPaid left = new ManaCostBeingPaid(cost);
+        picked.values().forEach(shard -> left.decreaseShard(shard, 1));
+        if (canFinish(left, sa)) {
+            return picked;
+        }
+        CardCollection manaSources = ComputerUtilMana.getAvailableManaSources(getPlayer(), true);
+        List<Card> more = new ArrayList<>();
+        for (Card c : untapped) {
+            if (!picked.containsKey(c) && !manaSources.contains(c)) { // 能產生法術力的已經算在法術力裡，不能算兩次
+                more.add(c);
+            }
+        }
+        // 損失小的先橫置：被這個動作指定的、還能攻擊的、強的生物留到最後
+        more.sort(Comparator.comparing((Card c) -> sa.isTargeting(c))
+                .thenComparing(c -> c.isCreature() && CombatUtil.canAttack(c))
+                .thenComparing(c -> c.isCreature() ? ComputerUtilCard.evaluateCreature(c) : 0));
+        Map<Card, ManaCostShard> all = new LinkedHashMap<>(picked);
+        for (Card c : more) {
+            if (max != null && all.size() >= max) {
+                break;
+            }
+            Map<Card, ManaCostShard> one = ComputerUtilMana.getConvokeOrImproviseFromList(
+                    left.toManaCost(), new ArrayList<>(List.of(c)), artifacts, creatures);
+            one.forEach((card, shard) -> {
+                all.put(card, shard);
+                left.decreaseShard(shard, 1);
+            });
+            if (canFinish(left, sa)) {
+                return all;
+            }
+        }
+        return picked; // 全部橫置也不夠：照原本的，讓 Forge 判定付不起
+    }
+
+    private boolean canFinish(ManaCostBeingPaid left, SpellAbility sa) {
+        return left.isPaid() || ComputerUtilMana.canPayManaCost(new ManaCostBeingPaid(left), sa, getPlayer(), false);
     }
 
     // ------------------------------------------------------------------ 看過哪些牌（分支重跑重新發牌時要留在原位）

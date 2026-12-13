@@ -101,6 +101,8 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 選完之後 Forge 只檢查規則：目標數量、`hasLegalTargeting`、一定要指定的目標（旗手）、付不付得起（`ComputerUtilMana.canPayManaCost` 加 `CostPayment.canPayAdditionalCosts`）。**不能用 `canPlaySa` 或 `ComputerUtilCost.canPayCost`**：它們會加上 AI 自己的考量，覺得不划算就說不行。2026-12-13 以前用 `canPlaySa` 填這些細節，結果 LLM 想打的牌常被擋掉，次數見 [training-interface.md](training-interface.md) 的 A5。
 
+召集、即興、水馭（Waterbend）可以橫置生物或神器來付費。要橫置哪些由 Forge AI 挑（`chooseCardsForConvokeOrImprovise`），它同樣混了自己的考量：攻擊前不肯為水馭橫置生物，之後會扣下想留著阻擋的，而且帶隨機。`PlayerControllerAgent` 覆寫了這個函式：先照 Forge AI 的挑法，不夠付時再加其他能橫置的牌（先挑損失小的，被這個動作指定的、還能攻擊的生物留到最後）。列動作、檢查、真的付費都走這裡，所以列得出來的就付得起。只用在駕駛選的動作，Forge AI 自己的決定不變。2026-12-14 以前這些合法動作常常沒列出來，或列了卻說付不起。
+
 列選項時不能影響對局：檢查付費時 Forge 會抽亂數，所以先換上另外的亂數；Forge AI 留在牌上的模式、目標、X，看完要放回去。這樣每題都交還給 Forge AI 的駕駛（`backend` 是 `forge`），打出來的對局跟沒列過選項時一樣。
 
 執行時呼叫 `ComputerUtil.handlePlayingSpellAbility(player, sa, null)`。這是 Forge AI 自己施放咒語用的函式，會處理移到堆疊、付費（自動選要橫置哪些地）、觸發。所以 LLM 只要決定「打什麼、指定什麼」，不用管法術力怎麼付。

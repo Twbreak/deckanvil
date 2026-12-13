@@ -166,7 +166,7 @@ final class ActionDetails {
 
     /** Forge 檢查付不付得起時，每看一個法術力來源就抽一次亂數。列選項和檢查回答用另外的亂數，
      *  這一局後面的洗牌和 Forge AI 的決定才不會因為多問了幾次就不一樣。 */
-    private static <T> T withoutGameRandom(Supplier<T> work) {
+    static <T> T withoutGameRandom(Supplier<T> work) {
         Random game = MyRandom.getRandom();
         MyRandom.setRandom(new Random(0));
         try {
@@ -535,10 +535,11 @@ final class ActionDetails {
         if (!StaticAbilityMustTarget.meetsMustTargetRestriction(sa)) {
             return "場上有效果規定一定要指定某個目標（例如旗手），這組目標沒有選它";
         }
-        return affordable() ? null : "付不起：選這些模式、X 值和目標之後，費用超過你能付的（被選為目標的東西不能拿來付費）";
+        return affordable() ? null : "付不起：選這些模式、X 值和目標之後，費用超過你能付的（例如靠被指定的生物產生法術力時，Forge 可能不讓它付）";
     }
 
-    /** 只看付不付得起。ComputerUtilCost.canPayCost 還會加上 AI 自己的考量（例如不想付守護的費用），不能用。 */
+    /** 只看付不付得起。ComputerUtilCost.canPayCost 還會加上 AI 自己的考量（例如不想付守護的費用），不能用。
+     *  橫置生物或神器來付的費用，見 PlayerControllerAgent.chooseCardsForConvokeOrImprovise。 */
     private boolean affordable() {
         return ComputerUtilMana.canPayManaCost(sa.getPayCosts(), sa, me, 0, false)
                 && CostPayment.canPayAdditionalCosts(sa.getPayCosts(), sa, false, me);
