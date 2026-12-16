@@ -99,7 +99,7 @@ uv run deckanvil goldfish decks/combo.dck --need "Thassa's Oracle+Demonic Consul
 uv run deckanvil forge-update
 ```
 
-會從 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載最新的正式版（約 290 MB），解壓縮到專案內的 `forge/`，並寫好 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在專案內的 `forge-user/`，不會寫到 `%APPDATA%`。裝好之前會先跑一遍檢查（見下面「升級 Forge」），沒通過就不會裝上去。
+會從 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載最新的正式版（約 290 MB），解壓縮到專案內的 `forge/`，並寫好 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在專案內的 `forge-user/`，不會寫到 `%APPDATA%`。專案資料夾改名或搬家後不用重新設定，每次啟動 Forge 前會自動把路徑改對。裝好之前會先跑一遍檢查（見下面「升級 Forge」），沒通過就不會裝上去。
 
 也可以自己下載 `forge-installer-<版本>.tar.bz2` 解壓縮到 `forge/`，再執行 `uv run deckanvil forge-setup` 寫設定檔。
 

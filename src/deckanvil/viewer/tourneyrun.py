@@ -286,8 +286,7 @@ def match_folder(event: int, pairing: str) -> str:
 
 def prepare(env: ForgeEnv, deck_paths: list[Path], db: CardDB, cache_dir: Path) -> Prepared:
     """編譯錄製器、把每副牌轉成 Forge 的 .dck（同一副只轉一次）。"""
-    if not (env.forge_dir / "forge.profile.properties").exists():
-        env.write_profile()
+    env.ensure_profile()
     env.deck_dir("Constructed").mkdir(parents=True, exist_ok=True)
     classes = recorder.build_recorder(env, cache_dir / "forge-events")
     index = forge_card_index(env, cache_dir)

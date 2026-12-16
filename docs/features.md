@@ -191,6 +191,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.forge_update` | `deckanvil forge-update` | 安裝、升級、換回 Forge，升級前先檢查，壞了自動換回 | 自動 |
 | `cli.forge_check` | `deckanvil forge-check` | 檢查 Forge 能不能用（安裝、Java、卡牌索引、編譯、Forge sim、錄製器、LLM 駕駛、店家賽 LLM 座位一場三戰兩勝每局都經過 bridge），失敗時說明該找誰修 | 自動 |
 | `cli.forge_setup` | `deckanvil forge-setup` | 寫好 Forge 的設定檔 | 手動（要 Forge）：在新的 forge-user 資料夾跑一次，確認 preferences 有寫出來，接著 forge-sim 能跑 |
+| `cli.forge_path` | Forge 設定檔跟著專案走 | 專案改名、搬家，或換過 `--user-dir` 之後，網頁對打、店家賽和命令列在啟動 Forge 前自動把設定檔的路徑改到現在的 `forge-user`；使用者自己加的其他設定留著；路徑本來就對時不動檔案 | 自動 |
 | `cli.forge_sim` | `deckanvil forge-sim` | 用 Forge 批次對打，印出勝率表 | 手動（要 Forge）：`uv run deckanvil forge-sim decks/example-mono-red.txt --vs decks/example-azorius-control.txt -n 4`，確認有勝率表 |
 | `cli.forge_record` | `deckanvil forge-record` | 用 Forge 錄製對局，結果可以在網頁回放 | 手動（要 Forge）：錄 2 局，用 viewer 打開確認可以回放 |
 | `cli.rollout` | `deckanvil rollout` | 照任務檔（`deckanvil-job/1`，見 `docs/rollout.md`）跑好幾組配對、雙方各坐一次，最多同時開 `parallel` 個 Forge（LLM 駕駛也能平行，每個 Forge 各自一個 bridge）；每一組寫成一般的回放資料夾（`results/rollout-*/matches/*`），進度在 `rollout.json`（局數跟各組 `run.json` 一致；也記下打這些局時用過的平行數）；中斷後再跑同一個任務檔只打沒打完的局，不會重複，沒打完的局的決策紀錄會先清掉；沒打到的局自動再試一次，打到一半那局的決策不會留下兩份；種子、配對、牌表內容、駕駛設定改過就拒絕並說明，局數可以加；任務檔有錯時說明哪裡錯；結束時印出每組勝負和勝率 | 自動 |

@@ -234,12 +234,8 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
         report.channel = inst.channel if inst else ""
         report.fingerprint = forge_fingerprint(env)
         # 設定檔已經指到這份 forge-user 就不動它（平常跑 forge-check 不該改到 Forge 資料夾裡的東西）
-        profile = env.forge_dir / "forge.profile.properties"
-        want = "userDir=" + env.user_dir.resolve().as_posix().rstrip("/") + "/"
         try:
-            text = profile.read_text(encoding="utf-8", errors="replace") if profile.exists() else ""
-            if want not in text.splitlines():
-                env.write_profile()
+            if env.ensure_profile():
                 return f"{jar.name}（已寫入 forge.profile.properties）"
         except OSError as e:
             raise CheckFailed(f"寫不進 forge.profile.properties：{e}", "env") from None

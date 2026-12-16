@@ -265,8 +265,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     """
     if human is not None and (agents or agent_factory or games != 1):
         raise ValueError("人機對打一次打一局，對手是 Forge AI")
-    if not (env.forge_dir / "forge.profile.properties").exists():
-        env.write_profile()
+    env.ensure_profile()
     env.deck_dir("Constructed").mkdir(parents=True, exist_ok=True)
     out_dir = out_dir or Path("results") / f"replay-{dt.datetime.now():%Y%m%d-%H%M%S}"
     games_dir = out_dir / "games"
