@@ -290,6 +290,7 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
             raise Skipped("找不到試打用的牌組：" + "、".join(missing))
         card_db = db or CardDB(cache_dir / "cards.json")
         state["db"] = card_db
+        env.deck_dir("Constructed").mkdir(parents=True, exist_ok=True)  # 設定檔還在但 forge-user 被刪掉
         used: set[str] = set()
         out = []
         for p in decks:

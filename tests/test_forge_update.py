@@ -596,6 +596,23 @@ def test_check_blames_deckanvil_when_only_recorder_breaks(fake_forge_runs, monke
     assert "forge-update --rollback" in text  # 已經裝上去的版本：建議換回上一版
 
 
+@feature("cli.forge_check")
+def test_check_works_when_forge_user_is_gone(fake_forge_runs, monkeypatch):
+    """設定檔還在、forge-user 被刪掉：重新建立資料夾，不能誤報成連不上 Scryfall。"""
+    env = fake_forge_runs.env
+    env.write_profile()
+    shutil.rmtree(env.user_dir)
+
+    def install(p, env, fmt, db, used, index):
+        (env.deck_dir(fmt) / f"{p.stem}.dck").write_text("", encoding="utf-8")
+        return p.stem, p.stem + ".dck"
+
+    monkeypatch.setattr(forgecheck, "_install_deck", install)
+    monkeypatch.setattr(recorder, "record_games", lambda *a, **kw: Path("沒有這個檔案").read_text())  # 試打不是這裡要測的
+    report, _ = _check(fake_forge_runs)
+    assert next(s for s in report.steps if s.key == "decks").status == "ok", report.markdown()
+
+
 def _fake_pilot_game(out: Path, obs_extra: dict | None = None) -> None:
     """forge-check 的 LLM 駕駛試打：一個決策的訓練檔，加上對手手上有 Counterspell（id 77）的回放。"""
     import gzip
