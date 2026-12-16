@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .programs import which
 from .forge import ForgeEnv, _parse_card_script, builtin_card_index, check_deck, custom_cards_dir, forge_card_index
 from .forgecheck import REPORT_DIR, SMOKE_DECKS, BLAME, run_checks
 from .scryfall import CardDB, norm
@@ -397,7 +398,7 @@ def update(env: ForgeEnv, *, channel: str = "release", force: bool = False, chec
         return False
     if forge_dir.exists() and current is None:
         raise RuntimeError(f"{forge_dir} 已經存在，但裡面沒有 {_JAR_GLOB}，不敢覆蓋；請確認後刪掉或換一個 --forge-dir")
-    if shutil.which(env.java) is None:
+    if which(env.java) is None:
         raise RuntimeError(f"找不到 Java（{env.java}），Forge 需要 Java 17 以上")
 
     size = f"（{latest.size / 2**20:,.0f} MB）" if latest.size else ""

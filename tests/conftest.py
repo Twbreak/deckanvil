@@ -1,6 +1,6 @@
 import pytest
 
-from deckanvil import scryfall
+from deckanvil import home, scryfall
 
 
 @pytest.fixture(autouse=True)
@@ -10,3 +10,10 @@ def scryfall_gate(monkeypatch):
     gate = scryfall.Gate(sleep=lambda s: None)
     monkeypatch.setattr(scryfall, "GATE", gate)
     return gate
+
+
+@pytest.fixture(autouse=True)
+def default_home(tmp_path_factory, monkeypatch):
+    """命令列在專案資料夾以外執行時會用 ~/DeckAnvil：測試換成臨時資料夾，不碰使用者真正的資料。"""
+    monkeypatch.delenv(home.ENV_VAR, raising=False)
+    monkeypatch.setattr(home, "DEFAULT_HOME", tmp_path_factory.mktemp("home") / "DeckAnvil")

@@ -25,8 +25,10 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .programs import command
 from .forge import (ForgeEnv, _install_deck, check_deck, custom_card_index, forge_card_index, forge_fingerprint,
                     prepare_card_loading, run_chunk, unsupported_cards)
+from .home import EXAMPLES
 from .scryfall import CardDB
 
 Log = Callable[[str], None]
@@ -35,7 +37,8 @@ MIN_CARDS = 10_000  # 正式版有 3 萬多張；少於這個數字就是卡片�
 FORGE_ISSUES = "https://github.com/Card-Forge/forge/issues"
 # 延遲載入卡片腳本出問題時的暫時解法（見 forge.prepare_card_loading）
 LAZY_HINT = "這次是只載入用到的卡片腳本；可以加 --no-lazy-cards 改回完整載入再試一次，那樣能過就是延遲載入的問題"
-SMOKE_DECKS = (Path("decks/example-mono-red.txt"), Path("decks/example-azorius-control.txt"))
+# 用套件裡的範例牌組：使用者刪掉 decks/ 裡的範例也照樣能試打
+SMOKE_DECKS = (EXAMPLES / "example-mono-red.txt", EXAMPLES / "example-azorius-control.txt")
 
 BLAME = {
     "env": "這台電腦的環境",
@@ -142,7 +145,7 @@ def advice(blame: str, channel: str, staging: bool = False) -> str:
                 + f"確定是 Forge 的問題的話，到 {FORGE_ISSUES} 回報，附上下面的錯誤輸出和 Forge 版本。")
     return ("新版 Forge 改了 DeckAnvil 用到的東西。" + back
             + "把這份報告交給 Claude Code（或開發者），說「forge-check 失敗，請修」，"
-            "需要改的通常是 tools/forge-events/src/ReplayRecorder.java、tools/agent-pilot/ 或 src/deckanvil/forgelog.py。")
+            "需要改的通常是 src/deckanvil/java/forge-events/ReplayRecorder.java、src/deckanvil/java/agent-pilot/ 或 src/deckanvil/forgelog.py。")
 
 
 def _tail(text: str, n: int = 4000) -> str:
@@ -151,7 +154,7 @@ def _tail(text: str, n: int = 4000) -> str:
 
 def _version_line(cmd: list[str]) -> str:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        proc = subprocess.run(command(cmd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     out = (proc.stderr or proc.stdout).strip().splitlines()
@@ -169,11 +172,11 @@ def _java_major(line: str) -> int | None:
 def _git_rev() -> str:
     try:
         root = Path(__file__).resolve().parents[2]
-        proc = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%h %cs %s"], capture_output=True,
+        proc = subprocess.run(command(["git", "-C", str(root), "log", "-1", "--format=%h %cs %s"]), capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=10)
         if proc.returncode != 0:
             return ""
-        dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+        dirty = subprocess.run(command(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"]),
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         return proc.stdout.strip() + ("（有還沒 commit 的修改）" if dirty.stdout.strip() else "")
     except (OSError, subprocess.TimeoutExpired):
@@ -275,9 +278,9 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
             state["classes"] = recorder.build_recorder(env, cache_dir / "forge-events")
             recorder.build_play(env, cache_dir / "forge-play")
         except RuntimeError as e:
-            raise CheckFailed("錄製器（tools/forge-events）、LLM 駕駛（tools/agent-pilot）或人機對打（tools/human-play）編譯不過：Forge 的內部 API 改了",
+            raise CheckFailed("錄製器（java/forge-events）、LLM 駕駛（java/agent-pilot）或人機對打（java/human-play）編譯不過：Forge 的內部 API 改了",
                               "deckanvil", _tail(str(e))) from None
-        return "tools/forge-events、tools/agent-pilot、tools/human-play"
+        return "java/forge-events、java/agent-pilot、java/human-play"
 
     def check_decks(s: Step) -> str:
         if not decks:

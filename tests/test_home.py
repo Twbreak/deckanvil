@@ -1,0 +1,132 @@
+"""資料放哪個資料夾（home.py）：專案資料夾、~/DeckAnvil、自己指定。"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from deckanvil import cli, home
+from deckanvil.forgecheck import SMOKE_DECKS
+from deckanvil.viewer import recorder
+from featuremark import feature
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = Path(home.__file__).resolve().parent
+
+
+@pytest.fixture
+def elsewhere(tmp_path: Path, monkeypatch) -> Path:
+    """不是專案的資料夾（使用者隨便在哪裡開終端機）。"""
+    folder = tmp_path / "desktop"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    return folder
+
+
+@pytest.fixture
+def ran(monkeypatch) -> list:
+    """記下 viewer 啟動時的資料夾，不真的開網頁。"""
+    seen: list[Path] = []
+    monkeypatch.setattr("deckanvil.viewer.server.serve", lambda root, env, **kw: seen.append(root.resolve()))
+    return seen
+
+
+@feature("cli.home")
+def test_outside_a_project_uses_the_default_home(elsewhere: Path, ran, capsys):
+    assert cli.main(["viewer"]) == 0
+    assert ran == [home.DEFAULT_HOME.resolve()]
+    assert str(home.DEFAULT_HOME) in capsys.readouterr().err
+    assert sorted(p.name for p in (home.DEFAULT_HOME / "decks").iterdir()) == \
+        ["example-azorius-control.txt", "example-mono-red.txt"]
+    assert list(elsewhere.iterdir()) == []  # 執行指令的地方不留東西
+
+
+@feature("cli.home")
+def test_deleted_examples_do_not_come_back(elsewhere: Path, ran, monkeypatch):
+    cli.main(["viewer"])
+    for f in (home.DEFAULT_HOME / "decks").iterdir():
+        f.unlink()
+    monkeypatch.chdir(elsewhere)
+    cli.main(["viewer"])
+    assert list((home.DEFAULT_HOME / "decks").iterdir()) == []
+
+
+@feature("cli.home")
+@pytest.mark.parametrize("marker", home.MARKERS)
+def test_inside_a_project_nothing_changes(elsewhere: Path, ran, capsys, marker: str):
+    (elsewhere / marker).mkdir(parents=True)
+    assert cli.main(["viewer"]) == 0
+    assert ran == [elsewhere.resolve()] and capsys.readouterr().err == ""
+    assert not home.DEFAULT_HOME.exists()
+
+
+@feature("cli.home")
+def test_home_option_wins_over_environment(elsewhere: Path, tmp_path: Path, ran, monkeypatch):
+    monkeypatch.setenv(home.ENV_VAR, str(tmp_path / "from-env"))
+    cli.main(["viewer"])
+    monkeypatch.chdir(elsewhere)
+    cli.main(["--home", "mine", "viewer"])
+    assert ran == [(tmp_path / "from-env").resolve(), (elsewhere / "mine").resolve()]
+
+
+@feature("cli.home")
+def test_files_are_found_here_first_then_in_home(elsewhere: Path, monkeypatch):
+    (elsewhere / "mine.txt").write_text("Deck\n60 Mountain\n", encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(cli, "cmd_convert", lambda args: seen.update(vars(args)) or 0)
+    assert cli.main(["convert", "mine.txt", "-o", "out.dck"]) == 0
+    assert seen["deck"].samefile(elsewhere / "mine.txt") and seen["output"].parent.samefile(elsewhere)
+    monkeypatch.chdir(elsewhere)
+    assert cli.main(["convert", "decks/example-mono-red.txt"]) == 0
+    assert seen["deck"].resolve() == (home.DEFAULT_HOME / "decks" / "example-mono-red.txt").resolve()
+    assert seen["deck"].exists()
+
+
+@feature("cli.home")
+def test_advanced_commands_and_explicit_forge_stay_here(elsewhere: Path, ran, monkeypatch):
+    monkeypatch.setattr(cli, "cmd_rollout", lambda args: 0)
+    assert cli.main(["rollout", "job.json"]) == 0
+    assert cli.main(["viewer", "--forge-dir", "../forge"]) == 0
+    assert Path(os.getcwd()).samefile(elsewhere) and ran == [elsewhere.resolve()]
+    assert not home.DEFAULT_HOME.exists()
+
+
+@feature("cli.home")
+def test_packaged_examples_match_the_repo():
+    """範例牌組在 repo 和套件裡各有一份，改了一邊要改另一邊。"""
+    repo = {p.name: p.read_bytes() for p in (ROOT / "decks").glob("example-*.txt")}
+    assert repo and {p.name: p.read_bytes() for p in home.EXAMPLES.glob("*.txt")} == repo
+
+
+def test_runtime_files_live_inside_the_package():
+    """執行時要用的檔案都要在套件裡：放在外面的話，用安裝檔裝的人會缺檔案，在 repo 裡跑卻一切正常。"""
+    for p in (recorder.JAVA_SOURCE, recorder.BRANCH_SOURCE, recorder.PILOT_SOURCES, recorder.PLAY_SOURCES, *SMOKE_DECKS):
+        assert p.exists() and p.is_relative_to(PACKAGE), p
+
+
+@feature("app.exe")
+def test_double_clicked_exe_opens_the_viewer(monkeypatch):
+    from deckanvil import __main__ as entry
+
+    calls, pauses = [], []
+    codes = iter([0, 1, 0, 0])
+    monkeypatch.setattr(entry, "main", lambda argv: calls.append(argv) or next(codes))
+    monkeypatch.setattr("builtins.input", lambda prompt: pauses.append(prompt))
+    entry.run([], frozen=True)
+    assert calls == [["viewer"]] and pauses == []
+    assert entry.run([], frozen=True) == 1 and len(pauses) == 1  # 出錯時視窗要停住
+    entry.run(["goldfish", "x.txt"], frozen=True)
+    entry.run([], frozen=False)  # python -m deckanvil：跟 deckanvil 指令一樣
+    assert calls[2:] == [["goldfish", "x.txt"], []]
+
+
+@feature("cli.viewer")
+def test_viewer_says_when_the_port_is_taken(elsewhere: Path, capsys):
+    import socket
+
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+        assert cli.main(["viewer", "--no-browser", "--port", str(port)]) == 1
+    assert "可能是 DeckAnvil 已經開著" in capsys.readouterr().err

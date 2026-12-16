@@ -15,8 +15,8 @@ LLM 不需要懂所有規則細節：每次決策只能從 Forge 列出的合法
 ## 2. 架構總覽
 
 ```
-┌──────────────── Java（tools/agent-pilot/）────────────────┐      ┌──────── Python（src/deckanvil/pilot/）────────┐
-│ ReplayRecorder --bridge（tools/forge-events）+ AgentSeats  │      │ deckanvil pilot（CLI）／網頁對打               │
+┌──────────────── Java（java/agent-pilot/）─────────────────┐      ┌──────── Python（src/deckanvil/pilot/）────────┐
+│ ReplayRecorder --bridge（java/forge-events） + AgentSeats  │      │ deckanvil pilot（CLI）／網頁對打               │
 │  ├─ LobbyPlayerAgent  extends LobbyPlayerAi               │      │  ├─ bridge：本機 TCP 伺服器，JSON lines      │
 │  └─ PlayerControllerAgent extends PlayerControllerAi      │ TCP  │  ├─ prompt：盤面 → 文字、卡牌 Oracle 文字    │
 │       ├─ 關鍵決策 → 列合法動作 → 問 bridge ─────────────────┼─────►│  ├─ backends：claude / ollama /              │
@@ -28,7 +28,7 @@ LLM 不需要懂所有規則細節：每次決策只能從 Forge 列出的合法
 
 - Python 先開 bridge（`127.0.0.1` 的隨機埠），再啟動 Java 子行程，用 `--bridge 127.0.0.1:PORT` 告訴它連回來。
 - 不用 stdin/stdout：Forge 會往 stdout 印大量 log，跟協定混在一起很難處理。用獨立的 TCP 連線比較乾淨，Forge log 照常寫進檔案。
-- Java 端就是視覺化那條線的錄製器 `tools/forge-events/ReplayRecorder`：無頭 `GuiDesktop`、`FModel.initialize`、自己建 `Match`。`--bridge`／`--agent N` 時，`AgentSeats` 把指定座位換成 LLM 控制器。`tools/agent-pilot/src` 跟錄製器一起用 `javac -cp forge-gui-desktop-…-jar-with-dependencies.jar` 編譯（結果在 `data/cache/forge-events/`），不需要 Maven。工作目錄必須是 `forge/`，才讀得到 `forge.profile.properties`（只讀，不改）。
+- Java 端就是視覺化那條線的錄製器 `src/deckanvil/java/forge-events/ReplayRecorder`：無頭 `GuiDesktop`、`FModel.initialize`、自己建 `Match`。`--bridge`／`--agent N` 時，`AgentSeats` 把指定座位換成 LLM 控制器。`src/deckanvil/java/agent-pilot` 跟錄製器一起用 `javac -cp forge-gui-desktop-…-jar-with-dependencies.jar` 編譯（結果在 `data/cache/forge-events/`），不需要 Maven。工作目錄必須是 `forge/`，才讀得到 `forge.profile.properties`（只讀，不改）。
 - 2026-12-11 以前 CLI 用另一個主程式 `AgentPilotMain`，只寫文字 log、整批只設一次亂數種子；之後改成跟網頁一樣經過錄製器，`AgentPilotMain` 已移除（見第 10 節）。
 
 ### 為什麼繼承 `PlayerControllerAi`
@@ -142,7 +142,7 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 | `full` 完整 | 每次拿到優先權都問（包括抽牌步驟、戰鬥傷害、自己的咒語還在堆疊上時） |
 
 實作：等級定義在 `src/deckanvil/pilot/settings.py` 的 `STOP_LEVELS`，Python 把停點清單用
-`--stops 座位=停點,停點,...` 傳給 Java；Java 端 `tools/agent-pilot` 的 `StopPoints` 判斷。停點的寫法：
+`--stops 座位=停點,停點,...` 傳給 Java；Java 端 `src/deckanvil/java/agent-pilot` 的 `StopPoints` 判斷。停點的寫法：
 
 - `own:階段`／`opp:階段`：堆疊是空的、在自己／對手回合的這個步驟。階段是 Forge 的 `PhaseType` 名稱
   （`UPKEEP`、`DRAW`、`MAIN1`、`COMBAT_BEGIN`、`COMBAT_DECLARE_ATTACKERS`、`COMBAT_DECLARE_BLOCKERS`、

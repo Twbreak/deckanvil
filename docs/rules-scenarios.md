@@ -13,7 +13,7 @@ Forge 是被測的對象之一，不是標準答案。這裡不替 Forge 的每�
 ## 怎麼跑
 
 ```bash
-DECKANVIL_FORGE_DIR=/Users/andrew/code/deckanvil/forge uv run pytest tests/rules
+DECKANVIL_FORGE_DIR="$PWD/forge" uv run pytest tests/rules
 ```
 
 全部共用一個 Forge 行程，連啟動約 10 秒。沒設定 `DECKANVIL_FORGE_DIR` 就略過。編譯結果、使用者資料、`forge.profile.properties` 都在臨時資料夾，不會寫進 Forge 資料夾、`forge-user/` 或 `data/cache/`。
@@ -78,7 +78,7 @@ def test_trample_needs_lethal_first(table):
 
 | 主題 | 依據 |
 |---|---|
-| 沒有踐踏、被擋住：不能分給玩家（`0af3f66`） | 510.1c、509.1h |
+| 沒有踐踏、被擋住：不能分給玩家（`ddea48c`） | 510.1c、509.1h |
 | 踐踏：每個阻擋者先致命傷害；可以全留給阻擋者；扣掉已受的傷害、扣掉另一個攻擊者這次分的 | 702.19b |
 | 踐踏加死觸：每隻 1 點 | 702.19b、702.2c |
 | 踐踏鵬洛客：阻擋者 → 忠誠度 → 玩家；死觸不減少鵬洛客那一份 | 702.19c、702.2c |

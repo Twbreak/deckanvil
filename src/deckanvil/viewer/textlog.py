@@ -12,6 +12,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..forgelog import card_refs, log_lines
+
 SCHEMA = "deckanvil-replay/1"
 
 # GameLogEntryType 的顯示名稱 → 列舉名稱（Forge 2.0.16）
@@ -56,12 +58,10 @@ PHASES = {
     "Cleanup step": "CLEANUP",
 }
 
-_HEADER = re.compile(r"^(Ai\(1\)-.+?) vs (Ai\(2\)-.+?) - .*games? of ")
 # 標題行的名稱可能切錯（牌組名稱裡有「 - 」或「 vs 」），以調度行的完整名稱為準
 _MULLIGAN_NAME = re.compile(r"^Mulligan: (Ai\(([12])\)-.+?) has (?:kept a hand of|mulliganed down to) \d+ cards")
 _RESULT_WIN = re.compile(r"^Game Result: Game (\d+) ended in (\d+) ms\. (.+?) has won!")
 _RESULT_DRAW = re.compile(r"^Game Result: Game (\d+) ended in a Draw! Took (\d+) ms")
-_REF = re.compile(r"(?:, | and )?(.+?) \((\d+)\)")
 _REF_ONE = re.compile(r"(.+?) \((\d+)\)")
 _TURN = re.compile(r"^Turn (\d+) \((.+)\)$")
 _LIFE = re.compile(r"^Life: (.+) (-?\d+) > (-?\d+)$")
@@ -82,6 +82,27 @@ class TextGame:
     ms: int = 0
 
 
+def _header(line: str) -> list[str] | None:
+    """標題行「Ai(1)-甲 vs Ai(2)-乙 - 3 games of …」的雙方名稱。
+    不用正規表示式：特製的長行會讓它跑上好幾分鐘（log 可能是別人給的）。"""
+    if not line.startswith("Ai(1)-"):
+        return None
+    a = line.find(" vs Ai(2)-", len("Ai(1)-") + 1)
+    b = line.find(" - ", a + len(" vs Ai(2)-") + 1) if a > 0 else -1
+    if b < 0 or max(line.rfind("game of "), line.rfind("games of ")) < b + 3:
+        return None
+    return [line[:a], line[a + len(" vs "):b]]
+
+
+def _refs(text: str) -> list[tuple[str, int]]:
+    """一串牌的名稱和編號，去掉中間的「, 」和「 and 」。"""
+    out = []
+    for name, cid in card_refs(text):
+        sep = next((s for s in (", ", " and ") if name.startswith(s) and len(name) > len(s)), "")
+        out.append((name[len(sep):], cid))
+    return out
+
+
 def split_games(text: str) -> list[TextGame]:
     """把一個 forge-sim log 檔切成每局。"""
     players: list[str] = []
@@ -89,12 +110,10 @@ def split_games(text: str) -> list[TextGame]:
     games: list[TextGame] = []
     current: list[tuple[str, str]] = []
     last_kind = ""
-    for raw in text.splitlines():
+    for raw in log_lines(text):
         line = raw.rstrip()
         if not players:
-            m = _HEADER.match(line)
-            if m:
-                players = [m.group(1), m.group(2)]
+            players = _header(line) or []
             continue
         if len(named) < 2 and (m := _MULLIGAN_NAME.match(line)):
             # 直接改 players 這個 list：每局的 TextGame 共用它，第 1 局的調度行一定在任何一局結束之前
@@ -316,8 +335,8 @@ class _Board:
             return
         seat = _seat_of(text, self.players)
         if seat is not None and " milled " in text:
-            for name, cid in _REF.findall(text.split(" milled ", 1)[1]):
-                self.card(name, int(cid), seat, zone="graveyard").zone = "graveyard"
+            for name, cid in _refs(text.split(" milled ", 1)[1]):
+                self.card(name, cid, seat, zone="graveyard").zone = "graveyard"
 
     def _discard(self, text: str) -> None:
         seat = _seat_of(text, self.players)
@@ -336,15 +355,15 @@ class _Board:
             tseat = _seat_of(target, self.players)
             tm = _REF_ONE.match(target)
             defender = f"p{tseat}" if tseat is not None else (int(tm.group(2)) if tm else None)
-            for name, cid in _REF.findall(refs):
-                c = self.card(name.strip(), int(cid), seat)
+            for name, cid in _refs(refs):
+                c = self.card(name.strip(), cid, seat)
                 c.tapped = True
                 self.combat.append({"attacker": c.id, "defender": defender, "blockers": []})
         elif " to block " in rest:
             blocker, attacker = rest.removeprefix(" assigned ").split(" to block ", 1)
             am = _REF_ONE.match(attacker)
-            for name, cid in _REF.findall(blocker):
-                b = self.card(name.strip(), int(cid), seat)
+            for name, cid in _refs(blocker):
+                b = self.card(name.strip(), cid, seat)
                 for a in self.combat:
                     if am and a["attacker"] == int(am.group(2)):
                         a["blockers"].append(b.id)

@@ -23,7 +23,9 @@ _KEPT = re.compile(r"^Mulligan: (P[12]) has kept a hand of (\d+) cards")
 _TURN = re.compile(r"^Turn: Turn (\d+) \((P[12])\)")
 _LAND = re.compile(r"^Land: (P[12]) played (.+) \((\d+)\)\s*$")
 _STACK = re.compile(r"^Add To Stack: (P[12]) (cast|activated) (.+?)(?: targeting \[(.*)\])?\s*$")
-_REF = re.compile(r"(.+?) \((\d+)\)")
+_REF = re.compile(r"(.+?) \((\d+)\)")  # 只用在整段比對；找出一行裡的每一張牌用 card_refs
+_REF_ID = re.compile(r" \((\d+)\)")
+MAX_LINE = 4000  # 實際的 log 一行最多幾百字。log 可能是別人給的，特製的超長行會讓正規表示式跑上好幾分鐘
 _COUNTER = re.compile(r"^Resolve Stack: (.+?) \((\d+)\) - Counter (.+?) \((\d+)\)")
 _DAMAGE = re.compile(r"^Damage: (.+?)(?: \((\d+)\))? deals (\d+) (combat |non-combat )?damage to (.+?)\.?\s*$")
 _LIFE = re.compile(r"^Life: Life: (P[12]) (-?\d+) > (-?\d+)")
@@ -193,8 +195,8 @@ def _combat_control(line: str, control: dict[int, int]) -> None:
     """攻擊、阻擋宣告裡的生物由宣告的玩家控制；沒被阻擋的生物屬於另一方。"""
     line = line.removeprefix("Combat: ")
     if m := _ASSIGN.match(line):
-        for ref in _REF.finditer(m.group(2)):
-            control[int(ref.group(2))] = int(m.group(1)[1])
+        for _, cid in card_refs(m.group(2)):
+            control[cid] = int(m.group(1)[1])
     elif m := _NOBLOCK.match(line):
         control[int(m.group(3))] = 3 - int(m.group(1)[1])
 
@@ -246,7 +248,26 @@ def _build_owners(lines: list[str], decks: list[Deck | None]) -> tuple[Owners, s
 # ---------------------------------------------------------------- 解析
 
 
+def log_lines(text: str) -> list[str]:
+    """log 的每一行；長得不正常的當成空行（行號不變）。"""
+    return [x if len(x) <= MAX_LINE else "" for x in text.splitlines()]
+
+
+def card_refs(text: str) -> list[tuple[str, int]]:
+    """「Goblin Guide (12), Bear (34) and Wall (56)」→ 每張牌的（前面的文字, 編號）。"""
+    out, start = [], 0
+    for m in _REF_ID.finditer(text):
+        if m.start() > start:
+            out.append((text[start:m.start()], int(m.group(1))))
+            start = m.end()
+    return out
+
+
 def find_dck(name: str, search: list[Path]) -> Path | None:
+    """name 來自 log 的第一行，log 可能是別人給的：只收檔名。帶路徑的話會讀到別的地方，
+    Windows 上 \\\\主機\\分享 這種路徑光是檢查存不存在就會連過去（可能送出登入用的雜湊）。"""
+    if any(c in name for c in "/\\:"):
+        return None
     for d in search:
         for sub in ("", "decks/constructed", "decks/commander"):
             p = d / sub / name
@@ -256,7 +277,7 @@ def find_dck(name: str, search: list[Path]) -> Path | None:
 
 
 def parse_log(path: Path, deck_search: list[Path] | None = None) -> LogFile:
-    raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    raw = log_lines(path.read_text(encoding="utf-8", errors="replace"))
     dck_files: list[str] = []
     for line in raw[:5]:
         if m := _CMD_DECKS.search(line):
@@ -329,10 +350,9 @@ def parse_log(path: Path, deck_search: list[Path] | None = None) -> LogFile:
             p = int(m.group(1)[1])
             g.casts.append(Cast(p, m.group(3), own[p - 1], rnd, m.group(2)))
             if m.group(2) == "cast" and m.group(4):
-                for ref in _REF.finditer(m.group(4)):
+                for ref, tid in card_refs(m.group(4)):
                     # 指定堆疊上的咒語時，名稱後面會接說明文字，例如 "Soul-Scar Mage - Creature 1 / 2 by …"
-                    tname = re.split(r" - | deals | by ", ref.group(1).strip(" ,[]").removeprefix("and ").strip())[0]
-                    tid = int(ref.group(2))
+                    tname = re.split(r" - | deals | by ", ref.strip(" ,[]").removeprefix("and ").strip())[0]
                     towner = owners(tid, tname)
                     if towner and towner != p:
                         g.targeted.append({"round": rnd, "player": p, "card": m.group(3),

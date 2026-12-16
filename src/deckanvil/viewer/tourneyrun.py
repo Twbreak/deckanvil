@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from ..programs import command
 from .. import schemas
 from ..environment import environment
 from ..fileio import write_atomic
@@ -362,7 +363,7 @@ class ForgePool:
             self.inbox.put(("output", i, line))
 
     def _start(self, i: int) -> subprocess.Popen | None:
-        proc = subprocess.Popen(self.command(), cwd=self.env.forge_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(command(self.command()), cwd=self.env.forge_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         with self.lock:
             self.procs[i] = proc
@@ -686,12 +687,12 @@ class TourneyRunner:
         return self._submit(pool, t, new)
 
 
-def deck_themes(paths: list[Path], counts: list[int]) -> list[dict]:
+def deck_themes(paths: list[Path | None], counts: list[int]) -> list[dict]:
     """把參賽牌組依主牌相似度分成主題（見 themes.py）。讀不到的牌表自己一個主題。"""
     decks = []
     for p in paths:
         try:
-            decks.append(parse_deck(p))
+            decks.append(parse_deck(p) if p else None)
         except (OSError, ValueError):
             decks.append(None)
     return group_themes(decks, counts)
@@ -735,6 +736,15 @@ _cache: dict[str, tuple[tuple, dict]] = {}
 _cache_lock = threading.Lock()
 
 
+def _usable(data: dict) -> bool:
+    """歷史清單用得到的欄位型別對不對。店家賽可能是別人給的，一個壞掉不能讓整頁打不開。"""
+    decks, summary = data.get("decks", []), data.get("summary") or {}
+    return (isinstance(decks, list) and isinstance(summary, dict) and isinstance(data.get("config") or {}, dict)
+            and all(isinstance(d, dict) and isinstance(d.get("name"), str) and isinstance(d.get("count"), int) for d in decks)
+            and isinstance(summary.get("me") or {}, dict)
+            and isinstance(data.get("created") or "", str))
+
+
 def read_tournament(d: Path) -> dict | None:
     """讀 tournament.json（沒變就用快取）。不是店家賽資料夾回傳 None。"""
     f = d / "tournament.json"
@@ -750,9 +760,9 @@ def read_tournament(d: Path) -> dict | None:
         return hit[1]
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
-    if not isinstance(data, dict) or data.get("kind") != KIND:
+    if not isinstance(data, dict) or data.get("kind") != KIND or not _usable(data):
         return None
     data["id"] = d.name
     with _cache_lock:

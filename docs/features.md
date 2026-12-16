@@ -17,6 +17,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 
 | 代號 | 功能 | 怎樣算正常 | 驗證 |
 |---|---|---|---|
+| `app.exe` | 雙擊 DeckAnvil.exe | 沒有參數時直接開網頁；啟動失敗時視窗停住，看得到錯誤；加參數時跟 `deckanvil` 指令一樣 | 自動 |
 | `app.tabs` | 上方分頁 | 結果、對打、店家賽、牌組、設定五個分頁可以切換，一打開網頁在「結果」 | 自動 |
 | `app.dark` | 深色模式 | 系統是深色模式時，網頁背景和文字跟著變深色 | 自動 |
 | `app.legacy_keys` | 舊版設定搬家 | 改名前（mtgsim）存在瀏覽器裡的設定會搬到新名稱，舊的刪掉 | 自動 |
@@ -89,6 +90,8 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `battle.pilots` | 選駕駛 | 每一方可以選 Forge AI 或 LLM 駕駛；選 LLM 時局數上限是 10 × 同時局數（「設定 → LLM 駕駛」的「同時跑幾局」，雙方用不同伺服器時取小的，最多 100），並顯示時間（同時跑好幾局時照批數算，停點是加強、完整時乘上決策次數的倍數，兩邊都是 LLM 時再乘 2 並說明，超過兩小時改寫小時）、費用提示；只能同時跑 1 局時提示去哪裡調；沒有駕駛時提示去設定 | 自動 |
 | `battle.llm_parallel` | LLM 對打同時跑好幾局 | 有 LLM 駕駛時向 LLM 名額表拿名額（跟店家賽共用，雙方用不同伺服器時兩邊都要拿到），拿到幾個就同時開幾個 Forge、每個 Forge 一組新的駕駛；名額不夠時照拿到的數量跑，進度寫「LLM 名額只剩 N 個（店家賽用了 M 個），這次同時跑 N 局」；一個都拿不到時拒絕並寫出伺服器、誰在用、去哪裡調高；對打完成、停止或出錯時名額一定還回去；不再限制同時只能一場 LLM 對打 | 自動 |
 | `battle.start` | 開始、進度、取消 | 按「開始對打」送出設定（含亂數種子），顯示進度條和勝負，可以停止；完成後可以「觀看回放」「看分析」；伺服器拒絕時顯示原因 | 自動 |
+| `battle.forge_setup` | 第一次安裝 Forge | 還沒有 Forge 時，對打頁和店家賽頁最上面有安裝引導：沒有 JDK 17 以上（包括只有 JRE）時說明原因、給下載連結和「重新檢查」；有的話按「安裝 Forge」就下載安裝，顯示進度，重新整理後接著顯示；失敗時寫出原因、可以「再試一次」；裝好後說可以開始對打，之後不再出現。已經有 Forge 時不顯示，也不能從網頁重裝（升級用 `forge-update`） | 自動 |
+| `battle.forge_setup.real` | 真的從網頁安裝 Forge | 從空的資料夾開始，按一次按鈕就裝到能對打 | 手動（要連網和 JDK）：`deckanvil --home 空資料夾 viewer`，對打頁按「安裝 Forge」，等它說裝好了，用兩副範例牌組打 1 局，確認可以觀看回放 |
 | `battle.resume` | 接回進行中的對打 | 對打進行中重新整理網頁，回到對打頁會接著顯示進度 | 自動 |
 | `battle.forge` | 真的跑 Forge 對打 | 用 Forge 實際錄製對局，完成後結果出現在「結果」頁，可以回放 | 手動（要 Forge）：選兩副牌、3 局，按開始對打，等完成後按「觀看回放」，確認盤面和 log 正常 |
 | `battle.llm` | LLM 駕駛對打 | 讓 LLM 駕駛打一局，顯示每個決策和理由 | 手動（要 LLM 和 Forge）：在「設定 → LLM 駕駛」建一個駕駛，對打頁我方選它、1 局，確認決策清單有出現、完成後可以回放 |
@@ -106,7 +109,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `play.leave` | 自己打：投降和中止 | 「投降」先確認，算輸並存成回放；「中止」先確認，不留紀錄並回到對打設定 | 自動 |
 | `play.finish` | 自己打：打完 | 顯示贏或輸、共幾回合，可以「再打一局」「觀看回放」「看分析」「回到對打設定」；結果卡片的駕駛標籤寫「自己打」 | 自動 |
 | `play.small_window` | 自己打：小視窗 | 視窗再小，手牌、提示和按鈕都在畫面裡，網頁本身不會捲；戰場和 log 在自己的框裡捲，log 停在最底下時跟著新的走，往上捲時不會被拉回去 | 自動 |
-| `play.forge` | 自己打：真的跟 Forge 打 | 用 Forge 打完一整局，存成可以回放的結果 | 手動（要 Forge）：我方選「我自己」，按開始對打；調度一次、出地、施放一個有目標的咒語、攻擊、阻擋各一次，打到一半重新整理確認接得回來，再按「投降」，確認「觀看回放」打得開。改了 `tools/human-play` 或升級 Forge 時另外跑 `uv run python tools/human-play/stress.py`（機器人用真的網頁打好幾局，檢查會不會卡住、網頁會不會出錯） |
+| `play.forge` | 自己打：真的跟 Forge 打 | 用 Forge 打完一整局，存成可以回放的結果 | 手動（要 Forge）：我方選「我自己」，按開始對打；調度一次、出地、施放一個有目標的咒語、攻擊、阻擋各一次，打到一半重新整理確認接得回來，再按「投降」，確認「觀看回放」打得開。改了 `src/deckanvil/java/human-play` 或升級 Forge 時另外跑 `uv run python tools/human-play/stress.py`（機器人用真的網頁打好幾局，檢查會不會卡住、網頁會不會出錯） |
 
 ## 店家賽
 
@@ -180,6 +183,17 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `settings.cache` | 快取 | 列出各種快取的大小，可以清除 | 自動 |
 | `settings.notice` | 聲明 | 「設定 → 聲明」說明資料來源和要遵守的規定：Wizards 粉絲內容政策要求的非官方聲明（英文原文）、卡牌資料和卡圖來自 Scryfall（跟 Scryfall 無關、直接從 Scryfall 下載不轉發、遵守速率上限、完整卡圖照原樣顯示、哪些地方只用插畫、畫家列在哪裡、聯名牌的其他權利人沒有列）、Forge 是另一個開源專案（GPL-3.0）、哪些資料會送到這台電腦以外（Scryfall、GitHub、LLM 伺服器）、分享和拿去訓練模型要注意的事；外部連結在新分頁開 | 自動 |
 
+## 資訊安全
+
+威脅、做法和已知的限制見 [security.md](security.md)。
+
+| 代號 | 功能 | 怎樣算正常 | 驗證 |
+|---|---|---|---|
+| `security.web` | 別的網站不能操作 DeckAnvil | 別的網站（包括同一台電腦其他連接埠的網頁）呼叫 API 一律 403；Host 不是本機的 400；網頁不能被嵌進別的網站，也只執行自己的程式檔；網址裡的網路路徑不會碰到檔案系統 | 自動 |
+| `security.import` | 匯入別人的結果不會動到其他檔案 | zip 裡的 log、店家賽、分析指到結果資料夾外面的檔案時不讀也不寫；內容壞掉的結果照樣列得出來、刪得掉，其他結果不受影響；解開後超過 200 MB 的回放不讀，顯示原因；特製的長行不會讓程式停住 | 自動 |
+| `security.export` | 匯出的結果不含使用者名稱 | zip 裡的路徑 `C:\Users\名字`、`/Users/名字`、`/home/名字` 換成 `user`，牌表檔名留著；自己電腦上的檔案不變 | 自動 |
+| `security.programs` | Windows 不執行放在旁邊的程式 | java、javac、git、ant 只從 PATH 找，不用 DeckAnvil.exe 旁邊或目前資料夾裡的同名檔案 | 自動 |
+
 ## 命令列（CLI）
 
 | 代號 | 功能 | 怎樣算正常 | 驗證 |
@@ -188,7 +202,9 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.convert` | `deckanvil convert` | 把 Arena／純文字牌表轉成 Forge 的 .dck | 自動 |
 | `cli.export` | `deckanvil export` | 把一批 Forge 結果匯出成給 AI 看的 Markdown | 自動 |
 | `cli.analyze` | `deckanvil analyze` | 分析一批結果，印出摘要並寫出報告檔 | 自動 |
-| `cli.viewer` | `deckanvil viewer` | 啟動網頁（參數會傳過去） | 自動 |
+| `cli.viewer` | `deckanvil viewer` | 啟動網頁（參數會傳過去）；連接埠已經有程式在用時說明可能已經開著、怎麼換 | 自動 |
+| `cli.home` | 資料放在固定的資料夾 | 在專案資料夾（有 decks/、forge-user/ 或 data/cache/）裡執行就用那裡；其他地方一律用 `~/DeckAnvil`，或 `--home`、環境變數 `DECKANVIL_HOME` 指定的資料夾，並印出是哪一個。第一次用時放兩副範例牌組，刪掉後不會再出現。使用者打的檔案先在目前資料夾找、再到那個資料夾找，`-o` 等輸出檔放在目前資料夾。rollout、branch、eval、compare，或自己指定了 `--forge-dir`／`--user-dir` 時，照舊用目前資料夾 | 自動 |
+| `cli.install` | 一行指令安裝 | 安裝檔有執行時要用的 Java 原始碼、網頁和範例牌組，沒有 tests；裝進全新的環境後，在空資料夾能啟動網頁 | 手動（要連網）：`DECKANVIL_INSTALL_TEST=1 uv run pytest tests/test_install.py`，確認通過 |
 | `cli.forge_update` | `deckanvil forge-update` | 安裝、升級、換回 Forge，升級前先檢查，壞了自動換回 | 自動 |
 | `cli.forge_check` | `deckanvil forge-check` | 檢查 Forge 能不能用（安裝、Java、卡牌索引、編譯、Forge sim、錄製器、LLM 駕駛、店家賽 LLM 座位一場三戰兩勝每局都經過 bridge），失敗時說明該找誰修 | 自動 |
 | `cli.forge_setup` | `deckanvil forge-setup` | 寫好 Forge 的設定檔 | 手動（要 Forge）：在新的 forge-user 資料夾跑一次，確認 preferences 有寫出來，接著 forge-sim 能跑 |
@@ -205,7 +221,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局；跟網頁對打一樣錄完整回放，結果寫到 `results/pilot-*`（或 `--out` 指定的資料夾），出現在網頁的結果列表 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局，確認終端機印出每局結果和亂數種子、`results/pilot-*/games/` 有回放和 `.pilot.jsonl.gz` 訓練檔、`deckanvil viewer` 的結果列表看得到這批而且可以回放；再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio、llama-server 或 vLLM）跑 1 局 |
 | `cli.pilot_output` | `deckanvil pilot` 的結果資料夾和每局結果 | `--out` 指定結果資料夾（沒給是 `results/pilot-<日期時間>`），放在 `results/` 底下時網頁的結果列表看得到；資料夾裡已經有東西就拒絕並說明，不動裡面的檔案、也不先載入模型；每局結束印出花的時間，不到 1 分鐘印秒數 | 自動 |
 | `pilot.records` | LLM 駕駛的訓練檔 | 有 LLM 駕駛的對局（命令列和網頁都是），每局多一個 `games/game-XXX.pilot.jsonl.gz`：開局資料、每個決策的請求原文、決策前的筆記、對手這一局秀過的牌（`known_cards`，每種駕駛都有）、模型原始回應；只靠這個檔就能用 `pilot.records.rebuild_prompt` 重組出當時送給模型的 prompt，跟 `--keep-prompts` 存的逐字相同；`decisions.jsonl` 格式不變 | 自動 |
-| `pilot.choices` | 模式、X、目標由駕駛選 | 要選模式、X 值、堆疊上的咒語（反擊咒語）或分配點數的動作，提示詞和外部策略的請求都列出能選的，回答用 `modes`、`x`、`targets`（分配時同一個目標寫幾次就是幾點）；Forge 只檢查合不合規則、付不付得起，不會因為 AI 覺得不划算就否決，也不會因為 AI 想留著生物就說召集、水馭付不起；對戰紀錄寫出選了哪些模式、X 和點數；只有由對手或隨機決定的牌還標「Forge 決定細節」。改到 `tools/agent-pilot/` 時，另外設 `DECKANVIL_FORGE_DIR` 跑 `tests/test_forge_integration.py`，用真的 Forge 確認選的都打得出來 | 自動 |
+| `pilot.choices` | 模式、X、目標由駕駛選 | 要選模式、X 值、堆疊上的咒語（反擊咒語）或分配點數的動作，提示詞和外部策略的請求都列出能選的，回答用 `modes`、`x`、`targets`（分配時同一個目標寫幾次就是幾點）；Forge 只檢查合不合規則、付不付得起，不會因為 AI 覺得不划算就否決，也不會因為 AI 想留著生物就說召集、水馭付不起；對戰紀錄寫出選了哪些模式、X 和點數；只有由對手或隨機決定的牌還標「Forge 決定細節」。改到 `src/deckanvil/java/agent-pilot/` 時，另外設 `DECKANVIL_FORGE_DIR` 跑 `tests/test_forge_integration.py`，用真的 Forge 確認選的都打得出來 | 自動 |
 | `pilot.prompt_version` | prompt 格式版本 | 訓練檔、`run.json`、`rollout.json`、`eval.json` 記下 `prompt_version`（沒有這個欄位的舊紀錄是第 1 版）；`rebuild_prompt`、`rebuild_system` 發現紀錄的版本跟現在的 `prompt.py` 不同時發出 `PromptVersionWarning`；批次和評測打到一半時 prompt 升了版，就拒絕接著跑並說明，已經打完的可以重算 `eval.json`；改了 prompt 文字或答案格式卻沒升版本，測試會失敗 | 自動 |
 | `pilot.keep_prompts` | 存送出的 prompt | 任務檔 `policies` 和評測駕駛設定檔的 `"keep_prompts": true`：系統提示和每個決策的 prompt 原文存進訓練檔，跟伺服器收到的逐字相同，不寫進 `decisions.jsonl`；沒開就不存。`deckanvil pilot --keep-prompts` 兩邊都寫 | 自動 |
 | `pilot.hide_opponent` | 隱藏對手資訊 | 任務檔 `policies`、評測駕駛設定檔、`data/pilot-settings.json` 的 `"hide_opponent": true`：送給模型的系統提示和每個決策的 prompt 都沒有對手的牌組名稱、身分（Forge AI 還是另一個 LLM）、玩家名稱，`claude`、`ollama`、`openai` 後端都一樣；訓練檔存的請求仍是原文，重組時照紀錄的設定隱藏；`compare` 列出兩邊有沒有開；沒開就不出現在設定和紀錄裡，值不是 true／false 時說明；網頁設定表單沒有這個欄位，但存檔時會留著。沒開時，對手的身分只寫在牌組段落，LLM 對 LLM 時不會跟系統提示矛盾 | 自動 |

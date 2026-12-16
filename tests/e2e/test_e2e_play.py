@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import Site, open_tab
+from conftest import Site, open_tab, wait_js
 from deckanvil.viewer import server as viewer_server
 from featuremark import feature
 from test_e2e_battle import FakeForge, open_battle
@@ -372,7 +372,7 @@ def test_opponent_moves_slower_than_i_do(page: Page, table: FakeTable):
     table.state(you=me, battlefield={**mine_now, "opponent": [*field["opponent"], {"id": 24, "name": "Island"}]}, log=[("LAND", f"{OPP} played Island (24)")])
     table.input()
     expect(page.locator('#play [data-pile-cards~="24"]')).to_have_count(1)  # 疊進同名的那一疊，也要看得到它飛過去
-    page.wait_for_function("flights.length >= 2")
+    wait_js(page, "flights.length >= 2")
     assert [d for d, _ in page.evaluate("flights")][:2] == [260, 450]
 
 
@@ -417,7 +417,7 @@ def test_same_triggers_pile_up_and_go_by_quickly(page: Page, table: FakeTable):
     table.state(stack=[{**pile[0], "id": 90}])
     table.state()
     table.input()
-    page.wait_for_function("took !== null")
+    wait_js(page, "took !== null")
     assert page.evaluate("took") < 900
 
 

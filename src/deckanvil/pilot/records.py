@@ -37,7 +37,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from .. import schemas
-from ..fileio import write_atomic
+from ..fileio import read_gzip, write_atomic
 from . import prompt
 from .prompt import deck_block, opponent_name, render_request, system_prompt
 
@@ -56,8 +56,7 @@ def write_game(path: Path, lines: list[dict]) -> None:
 
 def read_game(path: Path) -> dict:
     """讀一局的訓練檔：{"game", "starts": {座位: 開局資料}, "decisions": [決策…]}。"""
-    with gzip.open(path, "rt", encoding="utf-8") as f:
-        lines = [json.loads(x) for x in f if x.strip()]
+    lines = [json.loads(x) for x in read_gzip(path).decode("utf-8").split("\n") if x.strip()]
     if not lines or lines[0].get("type") != "header":
         raise ValueError(f"{path.name} 不是 LLM 駕駛的訓練檔")
     head = lines[0]
@@ -320,8 +319,7 @@ def find_leaks(run_dir: Path) -> list[dict]:
         replay = path.with_name(path.name.removesuffix(SUFFIX) + ".json.gz")
         if not replay.exists():
             continue
-        with gzip.open(replay, "rt", encoding="utf-8") as f:
-            steps = json.load(f).get("steps") or []
+        steps = json.loads(read_gzip(replay)).get("steps") or []
         decks = {seat: known_cards(st) for seat, st in game["starts"].items()}
         for d in game["decisions"]:
             state = _state_before(steps, d["obs"].get("log_index"))

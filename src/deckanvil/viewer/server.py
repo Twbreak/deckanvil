@@ -42,7 +42,7 @@ from ..pilot import capacity as pilot_capacity
 from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
 from ..pilot.slots import LlmSlots
-from . import caches, prefetch, recorder, sysinfo, tourneyapi
+from . import caches, forgesetup, prefetch, recorder, sysinfo, tourneyapi
 from .play import ACTIONS as PLAY_ACTIONS
 from .play import PlayError, PlaySession
 from .runimport import ImportProblem, import_zip
@@ -332,6 +332,33 @@ def _safe_filename(name: str) -> str:
 LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"]
 
 
+# 只執行自己的程式檔、不能被別的網站嵌進框架（騙使用者點按鈕）
+SECURITY_HEADERS = {
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                "img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+def from_other_site(headers) -> bool:
+    """請求是不是別的網站發的。瀏覽器會帶 Sec-Fetch-Site、Origin，網頁改不了；命令列工具兩個都沒有。
+    same-site 也算：同一台電腦其他連接埠的網頁也是 same-site。"""
+    if headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        return True
+    origin = headers.get("origin")
+    return origin is not None and urllib.parse.urlsplit(origin).netloc != headers.get("host")
+
+
+# 匯出給別人時，路徑裡的使用者名稱換掉（JSON 裡的反斜線是兩個）
+_USER_DIR = re.compile(rb"""((?:[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/))|/(?:Users|home)/)[^\\/"'\r\n:;]+""", re.I)
+
+
+def without_user_names(data: bytes) -> bytes:
+    return _USER_DIR.sub(rb"\1user", data)
+
+
 def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB | None = None,
                allowed_hosts: list[str] | None = None) -> FastAPI:
     """allowed_hosts：只接受這些 Host 標頭（serve 在本機位址時用 LOCAL_HOSTS）。
@@ -350,10 +377,20 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     # LLM 名額：每台伺服器同時幾局，對打和店家賽共用（上限每次拿的時候從設定讀）
     slots = LlmSlots(lambda key: pilot_settings.server_parallel(root, key))
 
-    app = FastAPI(title="DeckAnvil viewer")
+    app = FastAPI(title="DeckAnvil viewer", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.llm_slots = slots  # 測試用：模擬店家賽佔著名額
     if allowed_hosts:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+    @app.middleware("http")
+    async def own_page_only(request, call_next):
+        """只有自己的網頁能呼叫 API。使用者同時開著的別的網站，也能叫瀏覽器對 127.0.0.1 送請求。"""
+        if request.url.path.startswith("/api/") and from_other_site(request.headers):
+            response = JSONResponse({"detail": "只有 DeckAnvil 自己的網頁可以用"}, status_code=403)
+        else:
+            response = await call_next(request)
+        response.headers.update(SECURITY_HEADERS)
+        return response
 
     @app.middleware("http")
     async def no_stale_cache(request, call_next):
@@ -387,6 +424,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return {f"{DECK_DIR}/{f.name}" for f in d.iterdir() if f.suffix.lower() in DECK_SUFFIXES} if d.is_dir() else set()
 
     def deck_path(rel: str) -> Path:
+        # 只收牌組清單裡有的名稱，不拿網址裡的字去碰檔案系統：\\\\主機\\分享 光是 resolve，Windows 就會連過去
+        if rel not in deck_files():
+            raise HTTPException(404, f"找不到牌組：{rel}")
         p = (root / rel).resolve()
         if p.parent.name != DECK_DIR or p.parent.parent != root or not p.is_file():
             raise HTTPException(404, f"找不到牌組：{rel}")
@@ -861,7 +901,10 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
                 for d in dirs:
                     for f in run_files(d):
-                        z.write(f, f"{d.name}/{f.relative_to(d).as_posix()}")
+                        info = zipfile.ZipInfo.from_file(f, f"{d.name}/{f.relative_to(d).as_posix()}", strict_timestamps=False)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        data = f.read_bytes()
+                        z.writestr(info, data if f.suffix == ".gz" else without_user_names(data))
         except BaseException:
             os.unlink(tmp)
             raise
@@ -925,6 +968,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             return JSONResponse(load_replay(results, run, game, type_of=type_of))
         except FileNotFoundError:
             raise HTTPException(404, "找不到這一局") from None
+        except (ValueError, RecursionError) as e:
+            raise HTTPException(400, f"這一局的回放壞了：{e}") from None
 
     # ---------------------------------------------------------------- LLM 駕駛設定
 
@@ -1101,9 +1146,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         slug 會拿來組檔名，只認 analysis.json 裡有的。"""
         try:
             decks = json.loads((d / "analysis" / "analysis.json").read_text(encoding="utf-8")).get("decks", [])
-        except (OSError, ValueError):
+            slugs = [x["slug"] for x in decks if ai_report.valid_slug(x.get("slug"))]
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError):  # 別人給的可能不是這個樣子
             return None
-        slugs = [x.get("slug") for x in decks if x.get("slug")]
         if not slugs:
             return None
         if deck is None:
@@ -1377,6 +1422,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                                           trash=lambda p: trash(p), recycle_problem=lambda p: recycle_problem(p),
                                           stamp=_stamp, slots=slots)
 
+    forgesetup.register(app, root=root, env=env, db=db)  # 還沒有 Forge 時，在網頁上安裝
+
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/")
@@ -1393,9 +1440,16 @@ def _stamp() -> str:
 
 
 def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+    import socket
     import webbrowser
 
     import uvicorn
+
+    with socket.socket() as s:
+        s.settimeout(1)
+        if s.connect_ex(("127.0.0.1" if host in ("0.0.0.0", "::", "") else host, port)) == 0:
+            raise ValueError(f"連接埠 {port} 已經有程式在用，可能是 DeckAnvil 已經開著：先看看 http://127.0.0.1:{port}/。"
+                             f"不是的話，用 deckanvil viewer --port {port + 1} 換一個")
 
     if host in ("0.0.0.0", "::", ""):
         # 給其他電腦連線時列不出所有可能的名稱，不檢查 Host

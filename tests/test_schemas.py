@@ -41,7 +41,7 @@ def test_every_format_is_listed():
 
 
 def test_java_recorder_writes_the_replay_schema():
-    java = (ROOT / "tools" / "forge-events" / "src" / "ReplayRecorder.java").read_text(encoding="utf-8")
+    java = (ROOT / "src" / "deckanvil" / "java" / "forge-events" / "ReplayRecorder.java").read_text(encoding="utf-8")
     assert f'"schema", "{schemas.REPLAY}"' in java
 
 

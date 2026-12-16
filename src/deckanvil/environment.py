@@ -12,6 +12,7 @@ import subprocess
 from importlib import metadata
 from pathlib import Path
 
+from .programs import command
 from .forge import ForgeEnv, forge_fingerprint
 
 REPO = Path(__file__).resolve().parents[2]
@@ -22,7 +23,7 @@ _POPEN = subprocess.Popen
 def _git(*args: str) -> str | None:
     """執行 git，拿不到就是 None：只是紀錄，不能讓對打因此失敗。"""
     try:
-        proc = _POPEN(["git", "-C", str(REPO), *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        proc = _POPEN(command(["git", "-C", str(REPO), *args]), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                       text=True, encoding="utf-8", errors="replace")
     except OSError:
         return None

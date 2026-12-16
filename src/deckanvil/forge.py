@@ -23,6 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .programs import command
 from . import schemas
 from .cards import forge_name
 from .deck import Deck, ascii_hash, parse_deck, to_dck_text
@@ -447,7 +448,7 @@ def run_chunk(env: ForgeEnv, file_a: str, file_b: str, names: tuple[str, str], g
         cmd.append("-q")
     interrupted = False
     try:
-        proc = subprocess.run(cmd, cwd=env.forge_dir, capture_output=True, timeout=timeout)
+        proc = subprocess.run(command(cmd), cwd=env.forge_dir, capture_output=True, timeout=timeout)
         out, err = proc.stdout, proc.stderr
         note = f"exit code {proc.returncode}"
         interrupted = proc.returncode in _CTRL_C_EXIT

@@ -1,0 +1,47 @@
+# -*- mode: python ; coding: utf-8 -*-
+# 打包成單一執行檔：uv run pyinstaller --noconfirm --clean DeckAnvil.spec
+# 平常由 .github/workflows/release.yml 在 Windows 上執行；執行檔只能在同一種系統上打包。
+
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
+
+a = Analysis(
+    ['src/deckanvil/__main__.py'],
+    pathex=['src'],
+    binaries=[],
+    # 跟安裝檔一樣的檔案：網頁、執行時才編譯的 Java、範例牌組
+    datas=[
+        ('src/deckanvil/viewer/static', 'deckanvil/viewer/static'),
+        ('src/deckanvil/java', 'deckanvil/java'),
+        ('src/deckanvil/examples', 'deckanvil/examples'),
+        *copy_metadata('deckanvil'),  # 版本號（environment.py）
+    ],
+    hiddenimports=collect_submodules('deckanvil') + collect_submodules('uvicorn'),
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name='DeckAnvil',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,  # UPX 壓縮過的 exe 容易被防毒誤判
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=True,  # 關掉視窗就是結束程式
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)

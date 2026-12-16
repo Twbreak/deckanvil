@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import goldfish
+from .programs import command
+from . import goldfish, home
 from .cards import SimDeck, forge_name, load_sim_deck
 from .deck import parse_deck, to_dck_text
 from .forge import ForgeEnv, run_gauntlet, write_summary
@@ -158,7 +160,7 @@ def cmd_forge_setup(args: argparse.Namespace) -> int:
     print(f"已寫入 {profile}")
     print(f"Forge 使用者資料：{env.user_dir.resolve()}")
     try:
-        proc = subprocess.run([env.java, "-version"], capture_output=True, text=True)
+        proc = subprocess.run(command([env.java, "-version"]), capture_output=True, text=True)
         print("Java：" + (proc.stderr or proc.stdout).splitlines()[0])
     except OSError:
         print(f"找不到 Java（{env.java}），Forge 需要 Java 17 以上")
@@ -666,7 +668,12 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="deckanvil", description="MTG 牌組驗證：抽牌模擬 + Forge AI 批次對打")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    parser.add_argument("--home", type=Path, metavar="資料夾",
+                        help="牌組、結果、Forge 放在哪個資料夾（要寫在指令名稱前面）。預設：在 DeckAnvil 專案資料夾裡執行就用那裡，"
+                             f"其他地方用 ~/DeckAnvil；也可以設環境變數 {home.ENV_VAR}")
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="指令", title="指令",
+                                description="一般使用：viewer、goldfish、convert、forge-update、forge-check、forge-sim、analyze、export；"
+                                            "其他是進階指令，標著（進階）")
 
     g = sub.add_parser("goldfish", help="抽牌模擬：調度、上地、顏色、法術力曲線")
     g.add_argument("deck", type=Path)
@@ -692,7 +699,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-lazy-cards", action="store_true",
                        help="每次開 Forge 都完整載入全部卡片腳本（多約 9 秒）；預設只載入牌組用到的牌")
 
-    s = sub.add_parser("forge-setup", help="設定 Forge，把使用者資料放在專案內")
+    s = sub.add_parser("forge-setup", help="（進階）設定 Forge，把使用者資料放在專案內")
     forge_args(s)
     s.set_defaults(func=cmd_forge_setup)
 
@@ -733,7 +740,7 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("-o", "--output", type=Path, help="輸出檔（預設放在結果資料夾裡）")
     ex.set_defaults(func=cmd_export)
 
-    pl = sub.add_parser("pilot", help="讓 LLM 駕駛一方，對 Forge AI 打，錄下完整回放和訓練檔（見 docs/agent-pilot.md）")
+    pl = sub.add_parser("pilot", help="（進階）讓 LLM 駕駛一方，對 Forge AI 打，錄下完整回放和訓練檔（見 docs/agent-pilot.md）")
     pl.add_argument("deck", type=Path, help="LLM 駕駛的牌組")
     pl.add_argument("opponent", type=Path, help="Forge AI 駕駛的對手牌組")
     pl.add_argument("--pilot", choices=["claude", "ollama", "openai", "forge"], default="claude",
@@ -762,14 +769,14 @@ def build_parser() -> argparse.ArgumentParser:
                          "請求原文和筆記不管有沒有加都會存）")
     forge_args(pl)
     pl.set_defaults(func=cmd_pilot)
-    ro = sub.add_parser("rollout", help="照任務檔跑一批對局（好幾組配對、雙方各坐一次、平行好幾個 Forge），"
+    ro = sub.add_parser("rollout", help="（進階）照任務檔跑一批對局（好幾組配對、雙方各坐一次、平行好幾個 Forge），"
                                         "中斷後再跑同一個任務檔會接著跑；給訓練專案用")
     ro.add_argument("job", type=Path, help="任務檔（deckanvil-job/1 的 JSON，格式見 docs/rollout.md）")
     ro.add_argument("--xmx", default="3g", help="每個 Java 的記憶體上限（預設 3g）")
     ro.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     forge_args(ro)
     ro.set_defaults(func=cmd_rollout)
-    br = sub.add_parser("branch", help="從錄好的對局中途分支：每種打法重新發牌各打完很多次，回報每一次的勝負；給訓練專案用")
+    br = sub.add_parser("branch", help="（進階）從錄好的對局中途分支：每種打法重新發牌各打完很多次，回報每一次的勝負；給訓練專案用")
     br.add_argument("job", type=Path, help="任務檔（deckanvil-branch-job/1 的 JSON，格式見 docs/branch.md）")
     br.add_argument("-n", "--deals", type=int, help="每個候選重新發牌幾次（蓋過任務檔的 deals）")
     br.add_argument("--seed", type=int, help="亂數種子（蓋過任務檔的 seed）；換種子就是全新的發牌")
@@ -779,7 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
     br.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     forge_args(br)
     br.set_defaults(func=cmd_branch)
-    ev = sub.add_parser("eval", help="用固定的評測組評測一個駕駛：勝率、合法率、重問率、退回 Forge AI 的比例、"
+    ev = sub.add_parser("eval", help="（進階）用固定的評測組評測一個駕駛：勝率、合法率、重問率、退回 Forge AI 的比例、"
                                      "秒數和費用；換不同駕駛跑，輸出格式一樣，可以直接比較")
     ev.add_argument("bench", type=Path, help="評測組（deckanvil-bench/1 的 JSON，格式見 docs/eval.md）")
     ev.add_argument("--pilot", required=True,
@@ -796,7 +803,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     forge_args(ev)
     ev.set_defaults(func=cmd_eval)
-    cp = sub.add_parser("compare", help="拿兩次評測逐局配對比較（同一份評測組）：得分差和信賴區間、配對檢定；"
+    cp = sub.add_parser("compare", help="（進階）拿兩次評測逐局配對比較（同一份評測組）：得分差和信賴區間、配對檢定；"
                                         "可以一次跟好幾個基準比")
     cp.add_argument("results", type=Path, nargs="+",
                     help="評測結果資料夾（results/eval-…）或 eval.json：第一個是要比的（例如新模型），後面每一個都跟它比")
@@ -804,7 +811,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="不比這副受測牌組，給牌組名稱或檔名，可以寫很多次（它當對手的局還是會比）")
     cp.add_argument("--json", type=Path, help="比較結果另存成 JSON（deckanvil-compare/1，格式見 docs/eval.md）")
     cp.set_defaults(func=cmd_compare)
-    r = sub.add_parser("forge-record", help="用 Forge AI 對打少量局數，錄製可逐步回放的完整盤面")
+    r = sub.add_parser("forge-record", help="（進階）用 Forge AI 對打少量局數，錄製可逐步回放的完整盤面")
     r.add_argument("deck", type=Path, help="我方牌組")
     r.add_argument("--vs", type=Path, required=True, help="對手牌組")
     r.add_argument("-n", "--games", type=int, default=3, help="局數（預設 3）")
@@ -834,6 +841,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# 訓練、研究用的指令：任務檔和結果常放在別的專案（例如訓練專案），沒有指定 --home 時照舊用目前資料夾
+CWD_COMMANDS = {"rollout", "branch", "eval", "compare"}
+PATH_DEFAULTS = {"forge_dir": Path("forge"), "user_dir": Path("forge-user"), "cards_cache": Path("data/cache/cards.json")}
+
+
+def _enter_home(args: argparse.Namespace) -> None:
+    """換到放資料的資料夾（見 home.py）。在專案資料夾裡執行，或自己指定了 Forge 的位置時，什麼都不做。"""
+    cwd = Path.cwd()
+    if args.home is None and (args.cmd in CWD_COMMANDS or any(
+            getattr(args, k, PATH_DEFAULTS[k]) != PATH_DEFAULTS[k] for k in ("forge_dir", "user_dir"))):
+        return
+    target = home.find_home(args.home, cwd)
+    if target == cwd:
+        return
+    home.anchor_paths(args, cwd, PATH_DEFAULTS)
+    home.prepare(target)
+    os.chdir(target)
+    print(f"資料夾：{target}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -842,6 +869,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
     args = build_parser().parse_args(argv)
     try:
+        _enter_home(args)
         return args.func(args) or 0
     except (CardNotFound, FileNotFoundError, ValueError) as e:
         print(f"錯誤：{e}", file=sys.stderr)

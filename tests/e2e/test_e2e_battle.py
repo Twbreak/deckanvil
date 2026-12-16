@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from conftest import REPLAY_RUN, Site, open_tab
+from deckanvil.viewer import forgesetup
 from deckanvil.viewer import server as viewer_server
 from deckanvil.viewer.recorder import RecordedGame, RecordRun
 from featuremark import feature
@@ -383,3 +384,81 @@ def test_llm_slots_full_or_short(page: Page, site: Site, forge: FakeForge, fake_
     assert slot_usage(page, site) == {"claude": 2}  # 對打的還回去了，店家賽的還在
     slots.release(["claude"], 2, "店家賽")
     assert slot_usage(page, site) == {"claude": 0}
+
+
+# ---------------------------------------------------------------- 第一次安裝 Forge
+
+
+class FakeInstall:
+    """代替 forgeupdate.update：下載到一半停住，等測試放行；fail 設了就失敗。"""
+
+    def __init__(self, monkeypatch):
+        self.gate = threading.Event()
+        self.fail: str | None = None
+        self.calls = 0
+        monkeypatch.setattr(forgesetup.forgeupdate, "update", self)
+
+    def __call__(self, env, *, log, **kw):
+        self.calls += 1
+        log("下載 forge-installer-2.0.16.tar.bz2（290 MB）…")
+        log("  40%")
+        assert self.gate.wait(15)
+        if self.fail:
+            raise RuntimeError(self.fail)
+        env.forge_dir.mkdir()
+        (env.forge_dir / "forge-gui-desktop-2.0.16-jar-with-dependencies.jar").write_bytes(b"jar")
+        return True
+
+
+def forge_panel(page: Page, tab: str = "battle"):
+    return page.locator(f"#tab-{tab} [data-forge-setup]")
+
+
+@feature("battle.forge_setup")
+def test_install_forge_from_the_page(page: Page, site: Site, monkeypatch):
+    install = FakeInstall(monkeypatch)
+    open_tab(page, "battle")
+    panel = forge_panel(page)
+    expect(panel).to_contain_text("先安裝 Forge 才能對打")
+    panel.get_by_role("button", name="安裝 Forge").click()
+    expect(panel).to_contain_text("40%")
+    page.reload()  # 安裝在背景繼續，重新整理後接著顯示
+    open_tab(page, "tournament")
+    expect(forge_panel(page, "tournament")).to_contain_text("40%")
+    install.gate.set()
+    expect(forge_panel(page, "tournament")).to_contain_text("Forge 2.0.16 裝好了")
+    assert install.calls == 1
+    page.reload()
+    open_tab(page, "battle")
+    expect(page.locator("#battle-start")).to_be_visible()
+    expect(forge_panel(page)).to_be_hidden()
+
+
+@feature("battle.forge_setup")
+def test_install_forge_failure_can_be_retried(page: Page, monkeypatch):
+    install = FakeInstall(monkeypatch)
+    install.fail = "連不上 GitHub"
+    install.gate.set()
+    open_tab(page, "battle")
+    panel = forge_panel(page)
+    panel.get_by_role("button", name="安裝 Forge").click()
+    expect(panel.locator(".fs-error")).to_contain_text("連不上 GitHub")
+    install.fail = None
+    panel.get_by_role("button", name="再試一次").click()
+    expect(panel).to_contain_text("裝好了")
+
+
+@feature("battle.forge_setup")
+def test_install_forge_needs_a_jdk(page: Page, monkeypatch):
+    install = FakeInstall(monkeypatch)
+    java = {"ok": False, "version": None, "problem": "找不到 Java。Forge 需要 JDK 17 以上。"}
+    monkeypatch.setattr(forgesetup, "java_status", lambda env: dict(java))
+    open_tab(page, "battle")
+    panel = forge_panel(page)
+    expect(panel).to_contain_text("找不到 Java")
+    expect(panel.get_by_role("link", name="Adoptium")).to_have_attribute("href", re.compile("^https://adoptium.net/"))
+    expect(panel.get_by_role("button", name="安裝 Forge")).to_have_count(0)
+    java.update(ok=True, problem=None)  # 使用者裝好 JDK 了
+    panel.get_by_role("button", name="重新檢查").click()
+    expect(panel.get_by_role("button", name="安裝 Forge")).to_be_visible()
+    assert install.calls == 0

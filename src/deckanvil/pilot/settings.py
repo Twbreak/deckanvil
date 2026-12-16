@@ -10,7 +10,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import threading
 import urllib.error
@@ -18,6 +17,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from ..programs import which
 from ..fileio import write_atomic
 from . import openai_compat
 from .backends import PRICES, Backend, ClaudeBackend, OllamaBackend, OpenAICompatBackend
@@ -385,7 +385,7 @@ def claude_credentials() -> dict:
         return {"ok": True, "source": "環境變數 ANTHROPIC_API_KEY"}
     if os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         return {"ok": True, "source": "環境變數 ANTHROPIC_AUTH_TOKEN"}
-    ant = shutil.which("ant")
+    ant = which("ant")
     if ant:
         try:
             out = subprocess.run([ant, "auth", "status"], capture_output=True, text=True, timeout=10,

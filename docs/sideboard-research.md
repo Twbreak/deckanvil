@@ -7,7 +7,7 @@
 ## 1. 結論
 
 1. **Forge AI 會換備牌，而且有兩套邏輯**，但 DeckAnvil 現在用的 `forge sim` 命令列**一律不換**：`-m 3` 打 BO3 也是三局都用主牌組。
-   要換就得自己寫 Java 主程式建 `Match`（DeckAnvil 已經有 `tools/agent-pilot`、`tools/forge-events` 這種寫法），把開關打開，或接管換牌那一步。
+   要換就得自己寫 Java 主程式建 `Match`（DeckAnvil 已經有 `src/deckanvil/java/agent-pilot`、`src/deckanvil/java/forge-events` 這種寫法），把開關打開，或接管換牌那一步。
 2. **換牌不會改到任何檔案**。有兩層隔離：Forge 從來不讀 `decks/*.txt`；Forge 自己也是改記憶體裡的複本。實測前後雜湊值完全相同（第 4 節）。
 3. Forge 內建的兩套換法都不可靠：簡易版不看對手、只是同費用互換；看對手版用卡牌文字分類，會誤判。實測同一場對戰裡，一方換了勝率沒有明顯變化，另一方換了勝率從 20% 掉到 12%（第 4、5 節）。
 4. LLM 換牌技術上不難，但**不建議讓 LLM 在每場比賽中途換**：LLM 駕駛一局約 16 分鐘，局數太少，看不出換得好不好。

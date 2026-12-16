@@ -1,5 +1,5 @@
 """自己打（對打頁的「我自己」）的實測：機器人在無頭瀏覽器裡用真的網頁跟真的 Forge 打，檢查會不會卡住、
-網頁有沒有錯誤或整頁捲動、有沒有送出玩家看不到的牌、被擋住的攻擊者有沒有打到玩家、打完的回放打不打得開。改了 tools/human-play 或升級 Forge 之後跑。
+網頁有沒有錯誤或整頁捲動、有沒有送出玩家看不到的牌、被擋住的攻擊者有沒有打到玩家、打完的回放打不打得開。改了 src/deckanvil/java/human-play 或升級 Forge 之後跑。
 
 uv run python tools/human-play/stress.py [--port 8800] [我的牌組.txt:對手.txt[:種子] …]
 

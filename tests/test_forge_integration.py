@@ -46,8 +46,7 @@ def _record(tmp_path: Path, name: str, decks: tuple[Path, Path] | None = None, *
     forge_dir = Path(FORGE_DIR)
     user_dir = Path(os.environ.get("DECKANVIL_FORGE_USER_DIR") or forge_dir.parent / "forge-user")
     cache = Path(os.environ.get("DECKANVIL_CACHE_DIR", "data/cache"))
-    root = Path(__file__).resolve().parents[1]
-    mine, opp = decks or (root / p for p in SMOKE_DECKS)
+    mine, opp = decks or SMOKE_DECKS
     return record_games(ForgeEnv(forge_dir, user_dir), mine, opp, db=CardDB(cache / "cards.json"),
                         out_dir=tmp_path / name, timeout=300, cache_dir=cache, **{"seed": 20261211, **kw})
 

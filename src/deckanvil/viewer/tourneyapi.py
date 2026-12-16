@@ -16,7 +16,7 @@ from ..pilot import settings as pilot_settings
 from ..scryfall import CardDB
 from ..tournament import structure_problem
 from . import recorder, tourneyrun
-from .runs import has_dir, valid_run_id
+from .runs import has_dir, inside, valid_run_id
 
 MAX_EVENTS = 100
 MAX_PARALLEL = 8  # 跟 sysinfo.MAX_PARALLEL 一樣
@@ -54,8 +54,10 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
             return any(j.status == "running" for j in jobs.values())
 
     def tournament_dir(tid: str) -> Path:
+        if not valid_run_id(tid):  # 先看字串再碰檔案系統：\\\\主機\\分享 光是 resolve，Windows 就會連過去
+            raise HTTPException(404, "找不到這次店家賽")
         d = (results / tid).resolve()
-        if (not valid_run_id(tid) or not tid.startswith(f"{tourneyrun.KIND}-") or d.parent != results.resolve()
+        if (not tid.startswith(f"{tourneyrun.KIND}-") or d.parent != results.resolve()
                 or d.name != tid or not has_dir(results, tid) or tourneyrun.read_tournament(d) is None):
             raise HTTPException(404, "找不到這次店家賽")
         return d
@@ -159,9 +161,9 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
         d = tournament_dir(tid)
         data = mark_interrupted(dict(tourneyrun.read_tournament(d)), live())
         if "themes" not in data:  # 加上主題以前打的店家賽：用資料夾裡的牌表副本現算
-            data["themes"] = tourneyrun.deck_themes([d / x["snapshot"] for x in data.get("decks", [])],
+            data["themes"] = tourneyrun.deck_themes([inside(d, x.get("snapshot")) for x in data.get("decks", [])],
                                                     [x.get("count", 0) for x in data.get("decks", [])])
-        data["decks"] = [dict(x, **covers.get(d / x["snapshot"], snapshot=True)) for x in data.get("decks", [])]
+        data["decks"] = [dict(x, **covers.get(inside(d, x.get("snapshot")), snapshot=True)) for x in data.get("decks", [])]
         return data
 
     @app.post("/api/tournaments/{tid}/delete")

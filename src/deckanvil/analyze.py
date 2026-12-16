@@ -835,6 +835,13 @@ def _analysis_lock(results: Path) -> threading.Lock:
         return _locks.setdefault(key, threading.Lock())
 
 
+def _usable(decks: object) -> bool:
+    """存好的分析能不能直接用。結果可能是別人給的，代號不對（會拿來組檔名）就不用它，從 log 重算。"""
+    from .report import valid_slug
+
+    return isinstance(decks, list) and all(isinstance(d, dict) and valid_slug(d.get("slug")) for d in decks)
+
+
 def _cached_analysis(results: Path, *, user_dir: Path | None, forge_dir: Path | None, cards_cache: Path | None,
                      refresh: bool, min_games: int) -> dict:
     out = results / "analysis" / "analysis.json"
@@ -843,9 +850,9 @@ def _cached_analysis(results: Path, *, user_dir: Path | None, forge_dir: Path | 
     if not refresh and out.exists() and out.stat().st_mtime >= newest:
         try:
             data = json.loads(out.read_text(encoding="utf-8"))
-            if data.get("format") == FORMAT:
+            if isinstance(data, dict) and data.get("format") == FORMAT and _usable(data.get("decks")):
                 return data
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
     reports, files = analyze_results(results, user_dir=user_dir, forge_dir=forge_dir, cards_cache=cards_cache)
     write_outputs(results, out.parent, reports, files, min_games)

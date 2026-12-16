@@ -67,6 +67,7 @@ function showTab(name, sub) {
     loadRuns();
   }
   if (name === "tournament") showTournament();
+  if (name === "battle" || name === "tournament") loadForgeSetup();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
@@ -1012,7 +1013,7 @@ function coverTile(deck, seat, { preview = true } = {}) {
   } else if (info) {
     tile.append(manaCost(info.mana_cost));
   }
-  tile.append(el("span", { class: "rc-art-name", text: name ? shownName(name, info) : "找不到牌表" }));
+  tile.append(el("span", { class: "rc-art-name", text: name ? shownName(name, info) : deck?.path ? "還沒下載卡牌資料" : "找不到牌表" }));
   if (info && preview) attachPreview(tile, info, name);
   return tile;
 }

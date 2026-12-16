@@ -8,7 +8,7 @@ import time
 
 from playwright.sync_api import Page, expect
 
-from conftest import BLUE, RED, Site, open_tab
+from conftest import BLUE, RED, Site, open_tab, wait_js
 from featuremark import feature
 
 
@@ -146,7 +146,7 @@ def test_set_cover_without_deck_name(page: Page, site: Site):
     arena = "Deck\n24 Mountain\n16 Soul-Scar Mage\n16 Lightning Strike\n4 Kumano Faces Kakkazan\n"
     (site.root / "decks" / "arena.txt").write_text(arena, encoding="utf-8")
     page.reload()
-    page.wait_for_function("typeof showTab === 'function'")
+    wait_js(page, "typeof showTab === 'function'")
     open_deck(page, "arena")
     expect(page.locator(".dv-cover-name")).to_contain_text("Soul-Scar Mage")
     expect(page.locator("#dv-cover-msg")).to_contain_text("依檔名記錄")

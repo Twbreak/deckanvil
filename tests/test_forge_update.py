@@ -497,7 +497,7 @@ def test_update_with_real_checks_blocks_api_break(project, monkeypatch):
     [report] = (project.root / "reports").glob("*-FAILED.md")
     text = report.read_text(encoding="utf-8")
     assert "還沒換上去" in text and "新版沒有換上去，目前的 Forge 照常可以用" in text
-    assert "ReplayRecorder.java:139: error: cannot find symbol" in text and "tools/forge-events" in text
+    assert "ReplayRecorder.java:139: error: cannot find symbol" in text and "java/forge-events" in text
     data = json.loads(report.with_suffix(".json").read_text(encoding="utf-8"))
     assert data["ok"] is False and [s["key"] for s in data["steps"] if s["status"] == "fail"] == ["compile"]
 

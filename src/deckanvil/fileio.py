@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import os
 import tempfile
 import time
+import zlib
 from pathlib import Path
+
+MAX_GZIP_BYTES = 200 << 20  # 一局回放解開約 800 KB；別人給的壓縮檔可能幾百 KB 解開成好幾 GB
 
 
 def write_atomic(path: Path, data: str | bytes, encoding: str = "utf-8") -> None:
@@ -32,3 +36,17 @@ def write_atomic(path: Path, data: str | bytes, encoding: str = "utf-8") -> None
                 time.sleep(0.05)
     finally:
         Path(tmp).unlink(missing_ok=True)
+
+
+def read_gzip(path: Path) -> bytes:
+    """解開 .gz。太大或壞掉丟 ValueError：結果可能是別人給的，不能把記憶體吃光。"""
+    try:
+        with gzip.open(path, "rb") as f:
+            data = f.read(MAX_GZIP_BYTES + 1)
+    except FileNotFoundError:
+        raise
+    except (OSError, EOFError, zlib.error) as e:
+        raise ValueError(f"{path.name} 讀不出來：{e}") from None
+    if len(data) > MAX_GZIP_BYTES:
+        raise ValueError(f"{path.name} 解開後超過 {MAX_GZIP_BYTES >> 20} MB，不像是對局紀錄")
+    return data

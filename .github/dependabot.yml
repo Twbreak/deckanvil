@@ -1,0 +1,17 @@
+# 每週檢查相依套件更新；新版本發布 7 天後才提出，避開剛發布就被發現有問題的版本（跟 region-pin 一樣）
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: fastapi  # 下限要配合訓練專案的 vLLM，見 docs/training-interface.md

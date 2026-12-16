@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 
-from conftest import MULTI_RUN, PNG, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images
+from conftest import MULTI_RUN, PNG, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images, wait_js
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -54,7 +54,7 @@ def test_old_settings_are_moved(page: Page):
         localStorage.setItem("deckanvil.hands", "1");  // 新的已經有值：不被舊的蓋掉
     }""")
     page.reload()
-    page.wait_for_function("typeof showTab === 'function'")
+    wait_js(page, "typeof showTab === 'function'")
     keys = page.evaluate("Object.keys(localStorage).filter((k) => k.startsWith('mtgsim.'))")
     assert keys == []
     assert page.evaluate("[localStorage.getItem('deckanvil.images'), localStorage.getItem('deckanvil.hands')]") == ["1", "1"]
@@ -94,7 +94,7 @@ def record_decks(page: Page, site: Site) -> None:
     data = json.loads(meta.read_text(encoding="utf-8"))
     meta.write_text(json.dumps({**data, "deck_snapshots": ["decks/red.txt", "decks/blue.txt"]}), encoding="utf-8")
     page.reload()
-    page.wait_for_function("typeof showTab === 'function'")
+    wait_js(page, "typeof showTab === 'function'")
 
 
 @feature("app.art_credit")
@@ -146,7 +146,7 @@ def test_art_credit_for_a_batch_lists_the_other_decks(page: Page, site: Site):
     green = run / "logs" / "c__vs__b__000.log"
     green.write_text(green.read_text(encoding="utf-8").replace("-d a.dck b.dck", "-d c.dck b.dck"), encoding="utf-8")
     page.reload()
-    page.wait_for_function("typeof showTab === 'function'")
+    wait_js(page, "typeof showTab === 'function'")
     fake_card_images(page)
     turn_on_images(page)
     page.locator(f'#rg-list .rc[data-run="{MULTI_RUN}"]', has_text="Mono Red").click()

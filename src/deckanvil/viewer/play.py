@@ -1,4 +1,4 @@
-"""人機對打：網頁 ⇄ 這裡 ⇄ Java 的 PlayGame（tools/human-play）。
+"""人機對打：網頁 ⇄ 這裡 ⇄ Java 的 PlayGame（java/human-play）。
 
 Java 那邊用 Forge 的真人控制器打一局，畫面上的東西（盤面、提示、問題）一行一個 JSON 送過來；
 網頁用長輪詢拿。盤面每變一次就是一格（frame），依序留著：對手一口氣做好幾件事時，網頁才能一步一步播；

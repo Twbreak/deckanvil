@@ -22,7 +22,7 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 
 | 格式 | 檔案 | 誰寫的 | 說明 |
 |---|---|---|---|
-| `deckanvil-replay` | `games/game-XXX.json.gz` | Java 錄製器（`tools/forge-events`） | 一局的完整回放，每一步一份全知盤面（含雙方手牌）。見 [replay-schema.md](replay-schema.md) |
+| `deckanvil-replay` | `games/game-XXX.json.gz` | Java 錄製器（`src/deckanvil/java/forge-events`） | 一局的完整回放，每一步一份全知盤面（含雙方手牌）。見 [replay-schema.md](replay-schema.md) |
 | `deckanvil-pilot` | `games/game-XXX.pilot.jsonl.gz` | `pilot/bridge.py`、`pilot/records.py` | LLM 駕駛的訓練檔，一行一個 JSON（第一行 `header` 帶 `schema`）。見 [agent-pilot.md](agent-pilot.md) 10.1 節 |
 | `deckanvil-decisions` | `decisions.jsonl` | `pilot/bridge.py` | LLM 駕駛每個決策的摘要，每一行都帶 `schema`。見 [agent-pilot.md](agent-pilot.md) 第 10 節 |
 | `deckanvil-run` | `run.json` | `viewer/recorder.py`、店家賽每一場（`viewer/tourneyrun.py`） | 一批回放：雙方牌組、駕駛、亂數種子、每局勝負、LLM 決策統計、執行環境（`environment`）、LLM 駕駛設定（`pilot_config`） |

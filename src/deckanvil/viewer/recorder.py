@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..programs import command, which
 from .. import schemas
 from ..environment import environment
 from ..fileio import write_atomic
@@ -29,13 +30,15 @@ from ..forge import (ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_car
 from ..replaylog import GameText, read_game_text, write_text_log
 from ..scryfall import CardDB
 
-JAVA_SOURCE = Path(__file__).resolve().parents[3] / "tools" / "forge-events" / "src" / "ReplayRecorder.java"
+# Java 原始碼放在套件裡，用 uv tool install 安裝的人也能編譯
+JAVA_ROOT = Path(__file__).resolve().parents[1] / "java"
+JAVA_SOURCE = JAVA_ROOT / "forge-events" / "ReplayRecorder.java"
 # 分支重跑（deckanvil branch，見 branch.py），跟錄製器一起編譯
 BRANCH_SOURCE = JAVA_SOURCE.with_name("BranchRunner.java")
 # LLM 駕駛的控制器（deckanvil.pilot.AgentSeats 等），跟錄製器一起編譯，--agent 時才會用到
-PILOT_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot" / "src"
+PILOT_SOURCES = JAVA_ROOT / "agent-pilot"
 # 人機對打（PlayGame）：另外編譯到 forge-play/，改它不會讓錄製器的版本（recorder_key）跟著變
-PLAY_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "human-play" / "src"
+PLAY_SOURCES = JAVA_ROOT / "human-play"
 PLAY_CLASS = "PlayGame"
 DEFAULT_CACHE = Path("data/cache")
 MAIN_CLASS = "ReplayRecorder"
@@ -127,13 +130,13 @@ def parse_progress(line: str) -> RecordedGame | None:
 
 def _javac(env: ForgeEnv) -> str:
     """找 javac：先找 java 旁邊的，再找 PATH。"""
-    java = shutil.which(env.java)
+    java = which(env.java)
     if java:
         for name in ("javac", "javac.exe"):
             cand = Path(java).with_name(name)
             if cand.exists():
                 return str(cand)
-    found = shutil.which("javac")
+    found = which("javac")
     if not found:
         raise FileNotFoundError("找不到 javac：錄製器需要 JDK 17 以上（只有 JRE 不夠）")
     return found
@@ -167,7 +170,7 @@ def build_play(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-play", j
     h = hashlib.sha1(recorder_key(env).encode())
     for f in sources:
         h.update(f.read_bytes())
-    return _compile(env, build_root / h.hexdigest()[:12], PLAY_CLASS, sources, javac, "人機對打（tools/human-play）")
+    return _compile(env, build_root / h.hexdigest()[:12], PLAY_CLASS, sources, javac, "人機對打（java/human-play）")
 
 
 def _compile(env: ForgeEnv, out: Path, main: str, extra: list[Path], javac: str | None, what: str) -> Path:
@@ -395,7 +398,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         procs = []
         try:
             for cmd in cmds:
-                procs.append(subprocess.Popen(cmd, cwd=env.forge_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                procs.append(subprocess.Popen(command(cmd), cwd=env.forge_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                               text=True, encoding="utf-8", errors="replace"))
         except BaseException:
             for p in procs:

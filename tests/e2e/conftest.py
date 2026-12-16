@@ -29,6 +29,7 @@ from playwright.sync_api import Browser, Page, expect, sync_playwright  # noqa: 
 
 from deckanvil.forge import ForgeEnv  # noqa: E402
 from deckanvil.scryfall import CardDB, CardNotFound, norm  # noqa: E402
+from deckanvil.viewer import forgesetup  # noqa: E402
 from deckanvil.viewer import server as viewer_server  # noqa: E402
 from deckanvil.viewer.server import create_app  # noqa: E402
 
@@ -244,6 +245,8 @@ def site(tmp_path: Path, monkeypatch) -> Site:
         return {"ok": True, "models": [{"id": "local-model"}]}
 
     monkeypatch.setattr(compat, "list_models", openai_models)
+    # 安裝引導：不看這台電腦有沒有 Java（安裝本身由測試換掉 forgeupdate.update）
+    monkeypatch.setattr(forgesetup, "java_status", lambda env: {"ok": True, "version": "測試用 Java 17", "problem": None})
     app = create_app(root, ForgeEnv(root / "no-forge", root / "forge-user"), db)
     out.app = app
     port = _free_port()
@@ -311,10 +314,18 @@ def page(browser: Browser, site: Site, errors: PageErrors) -> Page:
     pg.on("requestfailed", lambda r: "ERR_ABORTED" not in (r.failure or "")
           and errors.seen.append(f"request failed: {r.url} {r.failure}"))
     pg.goto(site.url)
-    pg.wait_for_function("typeof showTab === 'function'")
+    wait_js(pg, "typeof showTab === 'function'")
     yield pg
     ctx.close()
     assert not errors.unexpected(), "網頁上出現 JS 錯誤：\n" + "\n".join(errors.unexpected())
+
+
+def wait_js(page: Page, expression: str, timeout: float = 30) -> None:
+    """等網頁裡的運算式成立。Playwright 的 wait_for_function 在網頁裡用 eval，會被網頁的 CSP 擋下。"""
+    end = time.monotonic() + timeout
+    while not page.evaluate(expression):
+        assert time.monotonic() < end, f"等不到：{expression}"
+        page.wait_for_timeout(20)
 
 
 def open_tab(page: Page, name: str) -> None:

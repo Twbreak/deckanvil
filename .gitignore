@@ -30,3 +30,6 @@ decks/*
 # 自己的評測組不進 repo，只保留範例
 benches/*
 !benches/example*
+
+# macOS
+.DS_Store

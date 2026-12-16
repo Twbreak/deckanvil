@@ -4,7 +4,7 @@
 讀的人要忽略不認得的欄位。tests/test_schemas.py 檢查這裡的每個版本在 docs/formats.md 都有紀錄。
 """
 
-REPLAY = "deckanvil-replay/1"          # games/game-XXX.json.gz（Java 錄製器寫，見 tools/forge-events）
+REPLAY = "deckanvil-replay/1"          # games/game-XXX.json.gz（Java 錄製器寫，見 java/forge-events）
 PILOT = "deckanvil-pilot/1"            # games/game-XXX.pilot.jsonl.gz：LLM 駕駛的訓練檔
 DECISIONS = "deckanvil-decisions/1"    # decisions.jsonl 的每一行
 RUN = "deckanvil-run/1"                # run.json：一批回放的設定和每局勝負

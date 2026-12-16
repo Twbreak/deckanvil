@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -108,8 +109,15 @@ def _find_deck(results: Path, name: str) -> Deck | None:
     return None
 
 
+def valid_slug(slug: object) -> bool:
+    """牌組代號會拿來組檔名，而 analysis.json 可能是別人給的：只收 analyze._slug 會產生的樣子。"""
+    return isinstance(slug, str) and re.fullmatch(r"[a-z0-9_-]+", slug) is not None
+
+
 def report_path(results: Path, deck: str | None = None) -> Path:
     """deck 是 analysis.json 裡牌組的 slug；None 是舊版整個結果一份的 ai-report.md。"""
+    if deck and not valid_slug(deck):
+        raise ReportError("牌組代號不能用")
     return results / "analysis" / (f"ai-report--{deck}.md" if deck else "ai-report.md")
 
 
@@ -155,6 +163,8 @@ def build_input(results: Path, budget_chars: int, cards_cache: Path | None = Non
     decks = data.get("decks", [])
     key_files = None
     if deck:
+        if not valid_slug(deck):
+            raise ReportError("牌組代號不能用")
         me = next((d for d in decks if d.get("slug") == deck), None)
         if me is None:
             raise ReportError(f"分析裡沒有這副牌：{deck}")

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .programs import command
 from . import schemas
 from .deck import parse_deck
 from .environment import environment
@@ -281,7 +282,7 @@ class _Worker(threading.Thread):
             self.proc.kill()
 
     def _open(self) -> None:
-        self.proc = subprocess.Popen(self.cmd, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen(command(self.cmd), cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self._log, text=True, encoding="utf-8", errors="replace")
         if self._read() is None:
             raise RuntimeError(f"Forge 啟動失敗，請看 {self.log_path}")

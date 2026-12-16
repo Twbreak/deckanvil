@@ -389,7 +389,7 @@
   - **重跑之前的暫時基準**：`compare --without-deck` 排除受影響的兩副（Four-Color Control、Azorius Control (example)），只看另外 5 副。`trained` 的 `base` 65／108、`forge` 62／108（p = 0.72）；`heldout` 59／120、62／120（p = 0.74）。合計都是 124／228。
   - **重跑前先做**：兩份評測組各跑一次 `deckanvil eval … --check`（2026-12-13 加的，見 [eval.md](eval.md)「開跑前檢查」），結束代碼是 0 再放著跑。每一副受測牌組由 LLM 打一局，逐副看退回 Forge AI 的比例，以及模型想打的牌有沒有真的打出來。拿舊紀錄裡的同一局來算，兩副有問題的牌都會被指出來，其他 5 副正常。正式評測進行中，某一副退回太多也會馬上警告。這次就是漏了這一步：開跑前 LLM 只開過 example-mono-red，開跑後也只看了前 4 局，都是紅色快攻，碰不到有問題的牌。
     - 2026-12-14 用 gemma-4-12b 檢查過兩份（`--name base-p3`，prompt 第 3 版，共約 2 小時）：7 副都正常，以前被擋的 Jeskai Revelation、No More Lies、Spell Snare、Absorb、Dovin's Veto 都打出來了。Four-Color Control 是壓著門檻過的：101 個決策退回 2 次（1.98%，門檻 2%），一次是逾時，一次是模型重問後還是漏寫目標，都不是 Forge AI 擋牌。這副在正式評測時可能會出現警告。檢查時的駕駛程式是 `ce832a1`；之後合併的分支重跑（C1）也動到駕駛，但一般對局裡只多了不做事的記錄點，不用因此再檢查。
-    - 之後改了駕駛的程式（`tools/agent-pilot/`、`pilot/`）或駕駛設定，重跑前要再檢查一次。
+    - 之後改了駕駛的程式（`src/deckanvil/java/agent-pilot/`、`pilot/`）或駕駛設定，重跑前要再檢查一次。
   - **可以分段跑**：中途停掉，再執行同樣的指令會接著打，打完的局會保留。也可以先寫一份只有受影響那兩副的評測組（`seed`、`games`、對手不變，`decks` 只留一副），牌局跟完整的一樣，因為每局的牌序只由種子和局號決定。這兩副占這次總時間的 40%。
 
   評測組在訓練專案的 `D:\code\mtg-llm\benches`，`trained` 162 局（3 副互打）、`heldout` 160 局（4 副互打）。牌表的 sha1 跟訓練專案的 README 核對過，都一致。2026-12-14 起，評測結果（`results/eval-*`）都搬到訓練專案的 `D:\code\mtg-llm\results`，本文件提到的 `results/eval-*` 指的是那裡。

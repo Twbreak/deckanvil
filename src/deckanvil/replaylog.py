@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .deck import parse_deck, to_dck_text
-from .fileio import write_atomic
+from .fileio import read_gzip, write_atomic
 
 # GameLogEntryType 列舉名稱 → forge-sim log 的類別名稱
 CAPTIONS = {
@@ -78,9 +78,9 @@ def source_dir(results: Path) -> Path:
 
 def _read(path: Path) -> dict | None:
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError, EOFError):
+        data = json.loads(read_gzip(path))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, RecursionError):
         return None  # 錄到一半被中斷的檔案
 
 

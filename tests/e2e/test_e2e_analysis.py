@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from conftest import REPLAY_RUN, Site, open_tab
+from conftest import REPLAY_RUN, Site, open_tab, wait_js
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -52,7 +52,7 @@ def test_section_nav_scrolls_the_report(page: Page):
     links = page.locator("#ana-nav a")
     expect(links).to_have_count(len(SECTIONS))
     links.filter(has_text="關鍵局").click()
-    page.wait_for_function("document.querySelector('#ana-body').scrollTop > 100")
+    wait_js(page, "document.querySelector('#ana-body').scrollTop > 100")
     assert page.url.rstrip("/").endswith(str(page.url.split("/")[2])) or "#" not in page.url  # 網址不變
 
 

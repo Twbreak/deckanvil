@@ -1,0 +1,25 @@
+About
+Name Azorius Control (example)
+
+Deck
+4 Consider
+4 Portable Hole
+4 Fateful Absence
+2 Dovin's Veto
+4 Absorb
+4 Memory Deluge
+3 Supreme Verdict
+2 The Wandering Emperor
+3 Teferi, Hero of Dominaria
+4 Shark Typhoon
+1 Sea Gate Restoration
+4 Hallowed Fountain
+4 Glacial Fortress
+4 Adarkar Wastes
+2 Castle Ardenvale
+1 Castle Vantress
+5 Plains
+5 Island
+
+Sideboard
+2 Rest in Peace

@@ -137,6 +137,7 @@
   <section id="tab-battle" class="tab">
     <div class="panel narrow bt">
       <h2>對打並錄製回放</h2>
+      <div class="forge-setup" data-forge-setup hidden></div>
       <p class="muted small">點牌組可以換，選好駕駛和局數就按「開始對打」。每局都錄下完整盤面（含手牌），打完可以逐步回放和看分析。駕駛可以是 Forge AI 或 LLM（在「設定 → LLM 駕駛」新增）。一次最多 50 局，要更多局先到「設定 → 對打」打開「大量對局」；上萬局的勝率統計用 <code>deckanvil forge-sim</code> 比較快，它不錄回放。</p>
       <!-- 實際送出的牌組路徑；畫面上是下面的代表牌卡片 -->
       <input type="hidden" id="battle-mine">
@@ -255,6 +256,7 @@
     <div id="tn-home" class="tn-home">
       <div class="panel tn-setup">
         <h2>模擬店家賽</h2>
+        <div class="forge-setup" data-forge-setup hidden></div>
         <p class="muted small">設定有幾個人來、每個人用哪一副牌、用哪一種 Forge 人格或 LLM 駕駛，第一個人是你；牌組從下面的「牌組池」選，牌組池放這次店家可能出現的牌組，可以一次勾好幾副加入。瑞士輪三戰兩勝（勝 3 分、平 1 分，同分比 OMW%、GW%、OGW%），前幾名進單淘汰的決賽圈；輪數和決賽圈人數依人數照 MTR 建議帶入，也可以自己改。每場比賽都錄下完整回放，可以連打好幾屆看名次分布。</p>
         <h3 class="tn-sub">參賽者</h3>
         <div class="tn-lineup-tools">
@@ -522,12 +524,12 @@
         </ul>
 
         <h3>對局引擎：Forge</h3>
-        <p><a href="https://github.com/Card-Forge/forge" target="_blank" rel="noopener">Forge</a> 是另一個開源專案（GPL-3.0 授權），跟 DeckAnvil 是分開的。DeckAnvil 不附帶 Forge；<code>forge-update</code> 會從 Forge 在 GitHub 的官方發行版下載到這台電腦。</p>
+        <p><a href="https://github.com/Card-Forge/forge" target="_blank" rel="noopener">Forge</a> 是另一個開源專案（GPL-3.0 授權），跟 DeckAnvil 是分開的。DeckAnvil 不附帶 Forge；對打頁的「安裝 Forge」和 <code>forge-update</code> 會從 Forge 在 GitHub 的官方發行版下載到這台電腦。</p>
 
         <h3>資料會送到哪裡</h3>
         <ul>
           <li><b>Scryfall</b>：要查的卡名（牌組、回放裡的牌）和要下載的卡圖。</li>
-          <li><b>GitHub</b>：<code>forge-update</code> 檢查、下載 Forge 新版時。</li>
+          <li><b>GitHub</b>：在對打頁按「安裝 Forge」，或用 <code>forge-update</code> 檢查、下載新版時。</li>
           <li><b>LLM</b>：用 LLM 駕駛代打時，對局狀態和牌表會送到你設定的伺服器；產生 AI 報告時，對局統計、雙方牌表和關鍵局也會送過去。選 Claude 時送到 Anthropic 的 API。只用 Forge AI 對打、不產生 AI 報告時不會送出。</li>
           <li><b>機器翻譯</b>：用瀏覽器內建的翻譯，在這台電腦上處理。</li>
           <li>牌組、回放、對局結果和設定都存在這台電腦的專案資料夾裡。</li>
@@ -712,29 +714,12 @@ Sideboard
   </div>
 </dialog>
 
-<script>
-// 改名前（mtgsim）存的設定、上次選的牌組、機翻結果，搬到 deckanvil.* 的 key
-// 每個 key 各自 try：機翻快取很大時寫新 key 可能超過容量，不能讓它擋住其他設定的搬移，也不能每次載入都重試。
-// 所以先讀出來、刪掉舊的騰出空間再寫；還是寫不進去就放棄（機翻結果只是快取，之後會重翻）
-(() => {
-  let oldKeys = [];
-  try {
-    oldKeys = Object.keys(localStorage).filter((k) => k.startsWith("mtgsim."));
-  } catch {}
-  for (const old of oldKeys) {
-    try {
-      const key = "deckanvil." + old.slice("mtgsim.".length);
-      const value = localStorage.getItem(old);
-      localStorage.removeItem(old);
-      if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
-    } catch {}
-  }
-})();
-</script>
+<script src="/static/migrate.js"></script>
 <script src="/static/logtext.js"></script>
 <script src="/static/glossary.js"></script>
 <script src="/static/translate.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/forgesetup.js"></script>
 <script src="/static/playfx.js"></script>
 <script src="/static/play.js"></script>
 <script src="/static/analysis.js"></script>

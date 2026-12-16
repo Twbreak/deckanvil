@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import gzip
 import json
 import os
 import re
@@ -16,6 +15,7 @@ import threading
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
+from ..fileio import read_gzip
 from ..replaylog import game_files
 from .textlog import TextGame, replay_from_text, split_games
 
@@ -24,10 +24,42 @@ NESTED_SEP = "~"  # 店家賽的比賽、批次指令的每一組：<店家賽�
 
 
 def _read_json(path: Path) -> dict | None:
+    """讀不出來，或內容不是 {…} 時是 None。"""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
         return None
+    return data if isinstance(data, dict) else None
+
+
+def _matchups(summary: dict) -> list:
+    m = summary.get("matchups")
+    return m if isinstance(m, list) else []
+
+
+def _is(value: object, *types: type) -> bool:
+    return value is None or isinstance(value, types)
+
+
+def _usable_meta(meta: dict) -> bool:
+    """run.json 的內容是不是清單用得上的樣子。別人給的結果可能缺欄位或型別不對，一個壞掉不能讓整頁打不開。"""
+    games = meta.get("games") or []
+    pilots = meta.get("pilots") or {}
+    return (isinstance(games, list) and isinstance(pilots, dict)
+            and all(isinstance(g, dict) and isinstance(g.get("file"), str)
+                    and all(k in g and _is(g[k], int) for k in ("winner", "turns", "steps")) for g in games)
+            and all(_is(meta.get(k), str) for k in ("deck", "opponent"))
+            and all(isinstance(p, str) for p in pilots.values())
+            and all(_is(meta.get(k), list) for k in ("deck_files", "deck_snapshots")))
+
+
+def inside(folder: Path, rel: object) -> Path | None:
+    """rel 在 folder 裡面的話，回傳完整路徑。先只用字串判斷、不碰檔案系統（理由見 run_deck_paths）。"""
+    if not isinstance(rel, str) or "\\" in rel or ":" in rel:
+        return None
+    root = folder.resolve()
+    p = Path(os.path.normpath(root / rel))
+    return p if p.is_relative_to(root) and p.resolve().is_relative_to(root) else None
 
 
 @lru_cache(maxsize=64)
@@ -74,10 +106,8 @@ def run_deck_paths(run_dir: Path, meta: dict) -> list[Path | None]:
     out: list[Path | None] = []
     for seat in (0, 1):
         found = None
-        if seat < len(snaps) and isinstance(snaps[seat], str):
-            p = Path(os.path.normpath(root / snaps[seat]))  # 先用字串擋掉跑出結果資料夾的（理由同下）
-            if p.is_relative_to(root) and (p := p.resolve()).is_relative_to(root) and p.is_file():
-                found = p
+        if seat < len(snaps) and (p := inside(root, snaps[seat])) and p.is_file():
+            found = p
         if found is None and seat < len(files) and isinstance(files[seat], str):
             # 只信專案資料夾裡的檔案，而且先用字串判斷、不碰檔案系統：匯入別人給的結果時，run.json
             # 可能指到任何地方，\\主機\分享 這種路徑光是檢查存不存在，Windows 就會連過去（可能送出 NTLM 雜湊）
@@ -122,6 +152,8 @@ def _game_id(file: str) -> str:
 def _read_replay_run(d: Path) -> dict:
     summary = _read_json(d / "summary.json") or {}
     meta = _read_json(d / "run.json") or {}
+    if not _usable_meta(meta):  # 當成沒有 run.json：清單照樣列出來，才能刪掉
+        meta = {}
     games = [{"id": _game_id(g["file"]), "winner": g["winner"], "turns": g["turns"], "steps": g["steps"]}
              for g in meta.get("games", [])]
     if not games:  # 沒有 run.json（例如被中斷）就直接看檔案
@@ -133,7 +165,7 @@ def _read_replay_run(d: Path) -> dict:
             "players": players,
             "pilots": [pilots.get("0", "Forge AI"), pilots.get("1", "Forge AI")],
             "cancelled": bool(meta.get("cancelled")),
-            "matchups": summary.get("matchups", []), "games": games,
+            "matchups": _matchups(summary), "games": games,
             "pairings": [_pairing(players, games, run_deck_paths(d, meta))]}
 
 
@@ -155,7 +187,7 @@ def _read_log_run(d: Path, user_dir: Path | None) -> dict:
                 group = groups[tuple(names)] = {"games": [], "decks": _log_deck_paths(log, search)}
             group["games"].append(game)
     return {"id": d.name, "kind": "forge-log", "approximate": True, "created": _created(d, summary),
-            "players": players, "matchups": summary.get("matchups", []), "games": games,
+            "players": players, "matchups": _matchups(summary), "games": games,
             "pairings": [_pairing(list(k), v["games"], v["decks"]) for k, v in groups.items()]}
 
 
@@ -355,8 +387,9 @@ def load_replay(results: Path, run: str, game: str, type_of=lambda name: None) -
         raise FileNotFoundError(game)
     gz = d / "games" / f"{game}.json.gz"
     if gz.exists():
-        with gzip.open(gz, "rt", encoding="utf-8") as f:
-            data = json.load(f)
+        data = json.loads(read_gzip(gz))
+        if not isinstance(data, dict):
+            raise ValueError(f"{gz.name} 不是回放")
         if game.startswith("game-") and game[5:].isdigit():
             decisions = load_decisions(d, int(game[5:]))
             if decisions:
@@ -382,6 +415,7 @@ def replay_gzip(results: Path, run: str, game: str) -> Path | None:
         raise FileNotFoundError(game)
     gz = d / "games" / f"{game}.json.gz"
     if gz.is_file() and not (d / "decisions.jsonl").exists():
+        read_gzip(gz)  # 只檢查：解開後太大的不能交給瀏覽器（約 2 毫秒）
         return gz
     return None
 
@@ -395,7 +429,9 @@ def load_decisions(run_dir: Path, game: int) -> list[dict]:
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
             r = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(r, dict):
             continue
         if r.get("game") != game or r.get("status") == "delegated" and not r.get("reason"):
             continue
