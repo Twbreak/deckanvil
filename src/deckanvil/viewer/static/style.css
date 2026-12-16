@@ -526,8 +526,7 @@ nav.dd-view-only { display: flex; }
 @media (max-width: 1100px) {
   #tab-replay, #tab-replay.view-analysis:not(.browsing) { grid-template-columns: 180px minmax(0, 1fr); height: auto; }
   .run-gallery { overflow-y: visible; } /* 整頁一起捲；清單自己捲的話選取列的 sticky 會失效 */
-  .side { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); max-height: 50vh; }
-  .board { min-height: 70vh; }
+  .side { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); }
   .deck-detail[data-mode="edit"] .dd-body, .deck-detail[data-mode="new"] .dd-body { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 700px) {
@@ -536,6 +535,24 @@ nav.dd-view-only { display: flex; }
   #tab-replay .runs { display: block; overflow-y: auto; } /* 太矮了，整欄一起捲 */
   #tab-replay .game-list { overflow: visible; }
   :root { --card-w: 78px; --card-h: 64px; }
+}
+/* 回放：牌桌和 log 要同時看得到，所以固定成一個畫面高，牌桌、log、對局列表各自捲，網頁不捲 */
+@media (min-width: 701px) {
+  body:has(#tab-replay.active:not(.browsing, .view-analysis)) { display: flex; flex-direction: column; height: 100dvh; }
+  body:has(#tab-replay.active:not(.browsing, .view-analysis)) > main { flex: 1; min-height: 0; }
+  #tab-replay:not(.browsing, .view-analysis) { height: 100%; }
+}
+@media (min-width: 701px) and (max-width: 1100px) {
+  /* 下面一條：左邊 log、右邊牌的詳細資料 */
+  #tab-replay:not(.browsing, .view-analysis) { grid-template-rows: minmax(0, 1fr) clamp(170px, 32%, 320px); }
+  .side { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(220px, 38%); }
+  .side .detail { grid-area: 1 / 2 / 3 / 3; max-height: none; border-bottom: 0; border-left: 1px solid var(--border); }
+}
+@media (max-width: 700px) {
+  /* 對局列表在最上面；捲過它之後，牌桌和 log 剛好佔滿一個畫面 */
+  .table-wrap { height: 62dvh; }
+  .side { height: 38dvh; }
+  .side .detail { max-height: 45%; }
 }
 
 /* ---------------------------------------------------------------- LLM 駕駛 */

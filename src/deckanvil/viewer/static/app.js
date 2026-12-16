@@ -1442,9 +1442,20 @@ function syncControls() {
   $("#slider").value = Math.max(0, pos);
   $("#step-label").textContent = `${pos + 1} / ${visible.length}`;
   document.querySelectorAll("#log li").forEach((li) => li.classList.toggle("current", Number(li.dataset.i) === step));
-  const cur = document.querySelector(`#log li[data-i="${step}"]`);
-  if (cur) cur.scrollIntoView({ block: "nearest" });
+  scrollLogTo(document.querySelector("#log li.current"));
 }
+
+// 只捲 log 自己的框。不能用 scrollIntoView：它連外層的網頁一起捲，視窗小的時候牌桌會被捲走
+function scrollLogTo(li) {
+  if (!li) return;
+  const ol = $("#log");
+  const box = ol.getBoundingClientRect();
+  const row = li.getBoundingClientRect();
+  if (row.top < box.top) ol.scrollTop -= box.top - row.top;
+  else if (row.bottom > box.bottom) ol.scrollTop += row.bottom - box.bottom;
+}
+// 詳細資料變長或視窗改大小時 log 會變矮，目前步驟要留在看得到的地方
+new ResizeObserver(() => scrollLogTo(document.querySelector("#log li.current"))).observe($("#log"));
 
 function goto(i) {
   if (!replay) return;

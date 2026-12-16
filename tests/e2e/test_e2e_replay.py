@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+import pytest
 from conftest import LOG_RUN, MULTI_RUN, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images
 from featuremark import feature
 from playwright.sync_api import Page, expect
@@ -212,6 +213,52 @@ def test_log_jumps_and_is_translated(page: Page):
     expect(line).to_have_class(re.compile(r"\bcurrent\b"))
     expect(label(page)).to_have_text("4 / 15")
     expect(page.locator('#log li[data-i="7"]')).to_have_class(re.compile(r"\bseat-opp\b"))
+
+
+LAYOUT = """() => {
+  const box = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.top, r.bottom]; };
+  return { scroll: window.scrollY, height: window.innerHeight, pageHeight: document.documentElement.scrollHeight,
+           board: box("#board"), controls: box("#tab-replay .controls"), log: box("#log"), current: box("#log li.current") };
+}"""
+
+
+@feature("replay.small_window")
+@pytest.mark.parametrize("size", [(1280, 600), (1000, 700), (820, 560), (390, 780)])
+def test_log_follows_without_scrolling_the_page(page: Page, size: tuple[int, int]):
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    open_game(page)
+    if size[0] <= 700:  # 手機寬度：對局列表在最上面，捲過它之後牌桌和 log 剛好佔滿一個畫面
+        page.evaluate("document.querySelector('.table-wrap').scrollIntoView({ block: 'start' })")
+    before = page.evaluate(LAYOUT)
+    if size[0] > 700:
+        assert before["pageHeight"] <= before["height"], "整頁不該捲動，各區自己捲"
+
+    def check(detail_open: bool = False) -> None:
+        now = page.evaluate(LAYOUT)
+        assert now["scroll"] == before["scroll"], "網頁被捲走"
+        assert now["board"] == before["board"], "牌桌的位置跑掉"
+        if not detail_open:
+            assert now["log"] == before["log"], "log 的位置跑掉"
+        for part in ("board", "controls", "log"):  # 三個都在畫面裡，不用捲網頁
+            assert now[part][0] >= -1 and now[part][1] <= now["height"] + 1, (part, now)
+        assert now["board"][1] - now["board"][0] >= 150 and now["log"][1] - now["log"][0] >= 80, now
+        assert now["current"][0] >= now["log"][0] - 1 and now["current"][1] <= now["log"][1] + 1, "目前步驟不在 log 的可見範圍"
+
+    check()
+    for _ in range(14):
+        page.keyboard.press("ArrowRight")
+        check()
+    expect(label(page)).to_have_text("15 / 15")
+    page.keyboard.press("Home")
+    check()
+    page.select_option("#speed", "120")
+    page.click("#btn-play")
+    expect(label(page)).to_have_text("15 / 15")
+    check()
+    board_card(page, "me", "Soul-Scar Mage").click()  # 詳細資料變長時 log 會變矮，但不能被擠掉
+    expect(page.locator("#detail h3")).to_have_text("Soul-Scar Mage")
+    page.wait_for_timeout(100)  # 等 ResizeObserver 重新對齊
+    check(detail_open=True)
 
 
 @feature("replay.copy_log")
