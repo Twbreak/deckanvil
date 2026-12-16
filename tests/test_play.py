@@ -42,14 +42,26 @@ def wait(session, check):
     return v
 
 
-def test_view_keeps_the_latest_and_only_new_log(linked):
+def test_view_gives_the_last_board_with_the_whole_log(linked):
     session, conn = linked
     send(conn, type="state", state={"turn": 1}, log=[{"kind": "LAND", "text": "a"}], card_texts={"A": {}})
     send(conn, type="state", state=None, log=[{"kind": "LAND", "text": "b"}], card_texts={"B": {}})
-    v = wait(session, lambda v: len(v["log"]) == 2)
-    assert v["state"] == {"turn": 1}  # 對手離場後沒有新盤面：留著最後一份
-    assert set(v["texts"]) == {"A", "B"}
-    assert [x["text"] for x in session.view(-1, 1, timeout=0)["log"]] == ["b"]
+    v = wait(session, lambda v: set(v["texts"]) == {"A", "B"})
+    [f] = v["frames"]  # 剛打開網頁：只給最後一格，帶整局的 log
+    assert f["n"] == 1 and f["state"] == {"turn": 1}  # 對手離場後沒有新盤面：留著最後一份
+    assert [x["text"] for x in f["log"]] == ["a", "b"]
+
+
+def test_every_step_is_kept_in_order(linked, monkeypatch):
+    session, conn = linked
+    monkeypatch.setattr("deckanvil.viewer.play.MAX_FRAMES", 4)
+    for n in range(6):
+        send(conn, type="state", state={"turn": n}, log=[{"kind": "LAND", "text": str(n)}], card_texts={str(n): {}})
+    wait(session, lambda v: "5" in v["texts"])
+    after = lambda n: [(f["n"], f["state"]["turn"], "".join(x["text"] for x in f["log"])) for f in session.view(-1, n, timeout=0)["frames"]]
+    assert after(3) == [(4, 4, "4"), (5, 5, "5")]
+    assert after(5) == []
+    assert after(0) == [(2, 2, "12"), (3, 3, "3"), (4, 4, "4"), (5, 5, "5")]  # 落後太多：少播一格，log 不會少
 
 
 def test_question_goes_away_only_when_that_one_is_answered(linked):

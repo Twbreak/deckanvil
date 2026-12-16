@@ -1,11 +1,18 @@
 // 對打頁「我自己」：在網頁上打一局。盤面、提示、問題都由 Forge 決定（Java 的 WebGui），這裡只負責畫和把點擊送回去。
-// 牌的樣子、詳細資料、log 的翻譯跟回放共用 app.js／logtext.js。
+// 牌的樣子、詳細資料、log 的翻譯跟回放共用 app.js／logtext.js；移動、衝撞、連線在 playfx.js。
+// 盤面一格一格來（frames），排隊播完才輪到玩家動作。呈現的規則見 docs/play-feel.md。
 "use strict";
 
 const Play = (() => {
   const tab = $("#tab-battle");
   let job = null; // 正在打的工作 id
-  let v = null; // 最新的畫面（play.PlaySession.view）
+  let v = null; // 畫面上的樣子：play.PlaySession.view，加上現在播到的盤面 state；busy＝還在播
+  let net = null; // 伺服器給的最新一份
+  let queue = []; // 還沒播的盤面
+  let drawn = null; // 上一次畫出來的盤面：比對牌從哪裡來、去了哪裡
+  let caption = ""; // 播放中下面那一條寫的字
+  let recent = []; // 最近用過的牌 [{seat, verb, name}]
+  const known = new Map(); // 牌的 id → 最後看到的樣子（正在付費、選目標的牌暫時不在任何一區）
   let names = []; // 雙方在 Forge 裡的名稱，顯示時換成「你／對手」
   let base = new Map(); // 上次輪到你動作時每張牌的樣子：標出對手動作之後變了什麼
   let openPile = null; // {seat, zone, label}
@@ -15,6 +22,9 @@ const Play = (() => {
   let lastClick = 0;
   let lastNote = "";
   let scrolled = false; // 玩家自己捲過戰場
+  let reading = false; // 對手用了沒看過的牌，停著等玩家看完
+  const met = new Set(); // 這一局在堆疊上看過的咒語
+  let told = { turn: null, keys: new Set() }; // 這回合演過的觸發：一樣的再來就快快帶過
 
   const stripIds = (s) => (s || "").replace(/ \((\d+)\)/g, "");
   const cardName = (text) => (text || "").replace(/ \(\d+\)$/, "");
@@ -88,6 +98,8 @@ const Play = (() => {
     [/^Enter a number greater than or equal to (\d+):$/, (m) => `輸入 ${m[1]} 以上的數字`],
   ];
 
+  // 拿掉 Forge 附在說明後面的內部資訊：[Zone Changer: …]、(Targeting: …)
+  const tidy = (t) => t.replace(/ ?\[[A-Z][\w ]+: .*\]$/, "").replace(/ ?\(Targeting: .*\)/, "");
   function plain(text) {
     let t = text || "";
     names.forEach((n, i) => (t = t.split(n).join(i ? "對手" : "你")));
@@ -149,7 +161,7 @@ const Play = (() => {
     if (/^Select creatures to attack/.test(text)) ok = st.combat?.length ? "確定攻擊" : "不攻擊";
     if (/declare blockers for/.test(text)) ok = (st.combat || []).some((c) => c.blockers.length) ? "確定阻擋" : "不阻擋";
     const parts = text.split(/\n\s*\n/);
-    if (parts.length > 1 && !/going first|going 2nd|coin toss/.test(text)) about = plain(parts.shift());
+    if (parts.length > 1 && !/going first|going 2nd|coin toss/.test(text)) about = tidy(plain(parts.shift()));
     return { about, say: zh(parts.join("\n")).replace(/\n/g, "　"), ok, cancel };
   }
 
@@ -212,58 +224,196 @@ const Play = (() => {
       });
     };
     const target = refMarked(v.input, p.ref);
+    const due = incoming(p.ref);
     const bar = el("div", { class: `pbar ${v.state.active === (seat ? "opponent" : "you") ? "active" : ""}` },
-      el("button", { type: "button", class: `who pname ${target ? "target" : ""}`, "data-player": p.ref, title: target ? "選這位玩家" : null, onclick: () => v.input && !v.ask && send({ type: "player", ref: p.ref }) },
-        el("b", { text: LABELS[seat] }), " ", v.hello?.[seat ? "opponent" : "you"] || ""),
-      el("span", { class: `life ${p.life <= 5 ? "low" : ""}`, title: "生命", text: `♥ ${p.life}` }),
-      p.poison ? el("span", { class: "poison", text: `毒 ${p.poison}` }) : null,
-      seat ? el("span", { class: "muted", text: `手牌 ${p.hand_count}` }) : null,
-      el("span", { class: "muted", text: `牌庫 ${p.library}` }),
-      pileOf("graveyard", "墳墓場"), pileOf("exile", "放逐"),
-      p.mana_pool ? el("b", { class: "ok", text: `法術力 ${p.mana_pool}` }) : null);
-    const others = row("row-perm", roots.filter((c) => !isLand(c)));
-    const lands = row("row-lands", roots.filter(isLand));
+      el("div", { class: "p-side" },
+        el("span", { class: "pname" }, el("b", { text: LABELS[seat] }), " ", v.hello?.[seat ? "opponent" : "you"] || ""),
+        seat ? el("span", { class: "backs muted", "data-hand": 1 }, `手牌 ${p.hand_count}`, el("span", { class: "fan" }, Array.from({ length: Math.min(10, p.hand_count) }, () => el("i")))) : null,
+        el("span", { class: "muted", "data-lib": seat, text: `牌庫 ${p.library}` })),
+      el("button", { type: "button", class: `who avatar ${target ? "target" : ""} ${p.life <= 5 ? "low" : ""}`, "data-player": p.ref, title: target ? `選${LABELS[seat]}當目標` : "生命",
+        onclick: () => target && send({ type: "player", ref: p.ref }) },
+        el("span", { class: "life" }, "♥ ", el("span", { class: "life-n", text: p.life })),
+        target ? el("span", { class: "tag", text: "點這裡" }) : null,
+        due ? el("span", { class: "due", title: "沒被擋住的攻擊力合計（沒算踐踏、連擊和之後的變化）", text: `預計 −${due}` }) : null),
+      el("div", { class: "p-side end" },
+        p.mana_pool ? el("b", { class: "ok", text: `法術力 ${p.mana_pool}` }) : null,
+        p.poison ? el("span", { class: "poison", text: `毒 ${p.poison}` }) : null,
+        pileOf("graveyard", "墳墓場"), pileOf("exile", "放逐")));
+    const home = roots.filter((c) => !ctx.fighting.has(c.id)); // 在戰鬥的牌站到中間去了
+    const others = row("row-perm", home.filter((c) => !isLand(c)));
+    const lands = row("row-lands", home.filter(isLand));
     const hand = (cards, label) =>
       el("div", { class: "zone row-hand" }, el("span", { class: "zone-label", text: label }),
         groupCards(cards, (c) => `${c.name}|${ctx.marks.get(c.id) || ""}`).map((g) => pile(g, seat, "hand", ctx)));
     const shown = (p.revealed_hand || []).map(card);
     const rows = seat
-      ? [bar, shown.length ? hand(shown, "已知手牌") : null, lands, others]
+      ? [shown.length ? hand(shown, "已知手牌") : null, lands, others]
       : [others, lands];
-    // 自己的手牌和狀態列固定在牌桌下面，視窗再小也看得到，只有戰場會捲
-    if (!seat) $("#play-mine").replaceChildren(hand(p.hand.map(card), `手牌 ${p.hand.length}`), bar);
+    // 雙方的狀態列（頭像）和自己的手牌固定在戰場上下，視窗再小也看得到、點得到，只有戰場會捲
+    if (seat) $("#play-opp").replaceChildren(bar);
+    else $("#play-mine").replaceChildren(hand(p.hand.map(card), `手牌 ${p.hand.length}`), bar);
     return el("section", { class: `player ${seat ? "side-opp" : "side-me"}` }, rows);
   }
 
+  // 打到這位玩家的攻擊力合計；傷害開始結算之後就不用預告了
+  function incoming(ref) {
+    if (!/^COMBAT_(BEGIN|DECLARE)/.test(v.state.phase || "")) return 0;
+    const power = new Map([...v.state.battlefield.you, ...v.state.battlefield.opponent].map((c) => [c.id, Number(c.power) || 0]));
+    return (v.state.combat || []).filter((a) => a.defender === ref && open(a)).reduce((t, a) => t + Math.max(0, power.get(a.attacker) || 0), 0);
+  }
+  const open = (a) => !a.blocked && !a.blockers.length; // 沒被擋住
+
   function middle(st) {
-    const targets = new Map((v.ask ? [] : [...(v.input?.targets || []), ...(v.input?.cards || [])]).filter((x) => x.stack !== undefined).map((x) => [x.stack, x]));
     return el("div", { class: "middle" },
       el("div", { class: "turn" }, el("b", { text: st.turn ? `第 ${st.turn} 回合` : "開局" }),
         st.turn ? ` ${LABELS[seatOf(st.active)] || ""}・${LogText.PHASE_ZH[st.phase] || ""}` : "", st.turn ? phaseTrack({ ...st, active: seatOf(st.active) }) : null),
-      el("div", { class: "stack" }, el("span", { class: "zone-label", text: `堆疊 ${st.stack.length}` }),
-        st.stack.map((s) =>
-          el("div", { class: `stack-item ${targets.has(s.id) ? "target" : ""}`, title: stripIds(s.text), "data-stack": s.id,
-            onclick: () => targets.has(s.id) && send({ type: "stack", id: s.id }), onmouseenter: () => s.name && hover({ id: s.source, name: s.name }, seatOf(s.controller), "stack") },
-          el("b", { text: s.name ? shownName(s.name) : "?" }), el("span", { class: "muted", text: ` ${LABELS[seatOf(s.controller)] || ""}` })))),
-      el("div"));
+      el("div", { class: "recent" }, recent.length ? el("span", { class: "zone-label", text: "最近" }) : null,
+        recent.map((x) => el("span", { class: `used ${x.seat ? "seat-opp" : "seat-me"}`, title: `${LABELS[x.seat]}${x.verb} ${x.name}`, text: shownName(x.name), onmouseenter: () => hover({ name: x.name }, x.seat, "stack") }))));
   }
 
-  function renderTable() {
+  // 戰鬥：一個攻擊者一路，對手那一側在上面，阻擋者站在攻擊者對面。橫置的牌在這裡擺正，數字才看得清楚
+  function arena(st, bf, ctx) {
+    if (!ctx.fighting.size) return null;
+    const all = new Map([...bf.you.map((c) => [c.id, [c, 0]]), ...bf.opponent.map((c) => [c.id, [c, 1]])]);
+    const attached = new Map();
+    for (const [c] of all.values()) if (c.attachedTo !== undefined) attached.set(c.attachedTo, [...(attached.get(c.attachedTo) || []), c]);
+    const placed = new Set();
+    const stand = (id) => {
+      if (placed.has(id) || !all.has(id)) return null; // 一隻擋好幾個攻擊者時只站第一路
+      placed.add(id);
+      const [c, seat] = all.get(id);
+      return cardStack({ ...c, tapped: false }, attached, seat, ctx);
+    };
+    return el("div", { class: "arena" }, (st.combat || []).map((a) => {
+      const mine = all.get(a.attacker)?.[1] === 0;
+      const atk = el("div", { class: "cell" }, stand(a.attacker));
+      const def = el("div", { class: "cell" }, a.blockers.map(stand));
+      const mark = el("div", { class: `clash ${open(a) ? "open" : ""}`, text: a.blockers.length ? "⚔" : a.blocked ? "已被擋住" : mine ? "▲" : "▼" });
+      return el("div", { class: `lane ${mine ? "mine" : "theirs"}` }, mine ? [def, mark, atk] : [atk, mark, def]);
+    }));
+  }
+
+  // 堆疊：最上面那個（下一個結算的）放大顯示內文，其他只留標題。要在牌桌上選目標時全部縮小，不擋住牌
+  const VERB = { spell: "施放", trigger: "觸發", ability: "啟動" };
+  function stage(st, picking) {
+    const targets = new Set((v.ask ? [] : [...(v.input?.targets || []), ...(v.input?.cards || [])]).map((x) => x.stack).filter((x) => x !== undefined));
+    const items = [...st.stack];
+    const held = pending(st);
+    if (held) items.unshift({ ...held, source: held.id, controller: "you", kind: "spell", pending: true });
+    const box = $("#play-stage");
+    box.classList.toggle("slim", picking || !$("#play-ask").hidden);
+    box.replaceChildren(...bundle(items, targets).map((same, n) => {
+      const s = same[0];
+      const seat = seatOf(s.controller);
+      const info = cardInfo[s.name];
+      const face = info?.faces?.find((f) => f.name === s.name) || info?.faces?.[0] || info;
+      const zhText = info && Translate.detail(info)?.faces?.[Math.max(0, info.faces?.indexOf(face) ?? 0)]?.text;
+      const text = s.kind === "spell" || !s.kind ? zhText || face?.oracle_text || v.texts[s.name]?.text || "" : tidy(plain(s.text));
+      const hot = targets.has(s.id);
+      const art = opts.images.checked && info && s.name;
+      return el("div", {
+        class: `stack-item ${n ? "" : "lead"} ${seat ? "seat-opp" : "seat-me"} ${hot ? "target" : ""} ${info ? colorClass(info, s) : ""}`,
+        "data-stack": s.id ?? null, "data-stack-more": same.length > 1 ? same.slice(1).map((x) => x.id).join(" ") : null, "data-spell": s.kind === "spell" || !s.kind ? s.source : null, "data-source": s.source,
+        onclick: () => hot && send({ type: "stack", id: s.id }), onmouseenter: () => s.name && hover({ id: s.source, name: s.name }, seat, "stack"),
+      },
+        el("div", { class: "s-who", text: `${LABELS[seat] || ""}${s.pending ? "準備施放" : VERB[s.kind] || ""}` }, same.length > 1 ? el("span", { class: "s-times", title: `${same.length} 個一樣的，一個一個結算`, text: `×${same.length}` }) : null),
+        el("div", { class: "c-head" }, el("b", { text: s.name ? shownName(s.name) : "?" }), info && s.kind === "spell" ? manaCost(info.mana_cost) : null),
+        art ? el("div", { class: "s-art", style: `--art: url("${imageUrl(info.name, "art_crop", faceOf(info, s.name))}")` }) : null,
+        el("div", { class: "s-text" }, withMana(text)));
+    }));
+  }
+  // 同一種觸發連著好幾個：疊成一個標 ×N。有目標的、現在可以選來當目標的要分開看
+  const sameKey = (s) => (s.kind === "trigger" && !s.targets?.length ? `${s.controller}|${s.name}|${stripIds(s.text)}` : null);
+  function bundle(items, hot) {
+    const out = [];
+    for (const s of items) {
+      const last = out.at(-1), key = hot.has(s.id) ? null : sameKey(s);
+      if (last && key !== null && !hot.has(last[0].id) && sameKey(last[0]) === key) last.push(s);
+      else out.push([s]);
+    }
+    return out;
+  }
+  // 正在選目標、付費的那張牌：Forge 已經把它拿出手牌，但還沒放上堆疊
+  function pending(st) {
+    const id = v.input?.card;
+    if (id === null || id === undefined || !known.has(id) || /^Priority:/.test(v.input.prompt || "")) return null;
+    return [...cardsIn(st), ...st.stack.map((s) => ({ id: s.source }))].some((c) => c.id === id) ? null : known.get(id);
+  }
+
+  const cardNode = (id) => document.querySelector(`#play-table .card[data-card="${id}"], #play-mine .card[data-card="${id}"], #play .card[data-pile-cards~="${id}"]`);
+  const stackNode = (id) => document.querySelector(`#play-stage [data-stack="${id}"], #play-stage [data-stack-more~="${id}"]`);
+  const sourceNode = (id) => document.querySelector(`#play-stage [data-source="${id}"]`) || cardNode(id);
+  const avatar = (ref) => document.querySelector(`#play [data-player="${ref}"]`);
+  const refNode = (x) => (x.card !== undefined ? cardNode(x.card) : x.stack !== undefined ? stackNode(x.stack) : avatar(x.player));
+
+  // 衝著誰：堆疊上的東西 → 它的目標，沒被擋住的攻擊者 → 打的人；我在選目標時，線跟著滑鼠
+  function wires(st, picking) {
+    const list = [];
+    for (const s of st.stack) for (const t of s.targets || []) list.push({ key: `${s.id}>${JSON.stringify(t)}`, from: () => stackNode(s.id), to: () => refNode(t), cls: s.controller === "you" ? "me" : "opp" });
+    for (const a of st.combat || [])
+      if (open(a)) list.push({ key: `${a.attacker}>atk`, from: () => cardNode(a.attacker), to: () => (typeof a.defender === "string" ? avatar(a.defender) : cardNode(a.defender)), cls: "atk" });
+    const src = v.input?.card ?? st.stack[0]?.source;
+    Fx.wire(list, picking && src !== undefined ? { from: () => sourceNode(src) } : null);
+  }
+
+  // 牌在盤面的哪一區
+  function zoneOf(st, id) {
+    const has = (list) => (list || []).some((c) => c.id === id);
+    for (const seat of [0, 1]) {
+      const who = seat ? "opponent" : "you", p = st[who];
+      const c = st.battlefield[who].find((x) => x.id === id);
+      if (c) return { seat, zone: "battlefield", token: c.token };
+      for (const zone of ["graveyard", "exile"]) if (has(p[zone])) return { seat, zone };
+      if (has(seat ? p.revealed_hand : p.hand)) return { seat, zone: "hand" };
+    }
+    const s = st.stack.find((x) => x.source === id);
+    return s ? { seat: seatOf(s.controller), zone: "stack" } : null;
+  }
+  const at = (sel) => document.querySelector(`#play ${sel}`);
+  // 新出現的牌從哪裡來（null：憑空出現，例如衍生物）
+  function origin(id) {
+    const was = zoneOf(drawn, id), now = zoneOf(v.state, id);
+    if (was && (was.zone === "graveyard" || was.zone === "exile")) return at(`[data-pile="${was.seat}-${was.zone}"]`);
+    if (now?.token) return null;
+    if (now?.seat === 1) return at("[data-hand]");
+    if (now?.zone === "hand" || !known.has(id)) return at('[data-lib="0"]');
+    return "seen";
+  }
+  // 不見的牌去了哪裡（null：原地消失；undefined：還不知道）
+  function exit(id) {
+    const was = zoneOf(drawn, id), now = zoneOf(v.state, id);
+    if (now && (now.zone === "graveyard" || now.zone === "exile")) return at(`[data-pile="${now.seat}-${now.zone}"]`);
+    if (!was || was.zone === "hand") return undefined;
+    if (was.token || was.zone === "stack") return null;
+    return at(was.seat ? "[data-hand]" : '[data-lib="0"]');
+  }
+
+  function renderTable(slow = false) {
     const board = $("#play-board");
-    for (const x of [board, $("#play-mine")]) x.classList.toggle("art-mode", opts.images.checked && opts.tableArt.checked);
+    for (const x of [board, $("#play-mine"), $("#play-opp")]) x.classList.toggle("art-mode", opts.images.checked && opts.tableArt.checked);
     const st = v?.state;
-    if (!st) return $("#play-mine").replaceChildren(), board.replaceChildren(el("p", { class: "empty", text: "Forge 啟動中…" }));
+    if (!st) {
+      drawn = null;
+      for (const x of ["#play-mine", "#play-opp", "#play-stage"]) $(x).replaceChildren();
+      return board.replaceChildren(el("p", { class: "empty", text: "Forge 啟動中…" }));
+    }
+    const before = drawn && Fx.survey($("#play"));
     const combat = st.combat || [];
     const bf = { you: st.battlefield.you.map(card), opponent: st.battlefield.opponent.map(card) };
     const now = look(st);
+    const attackers = new Set(combat.map((a) => a.attacker)), blockers = new Set(combat.flatMap((a) => a.blockers));
     const ctx = {
-      marks: marksOf(v.input), onpick: pick, onhover: hover,
-      changed: new Set(base.size ? [...now].filter(([id, k]) => base.get(id) !== k).map(([id]) => id) : []),
-      attackers: new Set(combat.map((a) => a.attacker)), blockers: new Set(combat.flatMap((a) => a.blockers)),
+      marks: marksOf(v.input), onpick: pick, onhover: hover, attackers, blockers, fighting: new Set([...attackers, ...blockers]),
+      changed: new Set(base.size && !v.busy ? [...now].filter(([id, k]) => base.get(id) !== k).map(([id]) => id) : []),
     };
-    board.replaceChildren(player(st.opponent, bf.opponent, 1, ctx), middle(st), player(st.you, bf.you, 0, ctx));
-    if (!scrolled) { // 戰場放不下時對準中線，雙方靠近中線的生物都看得到；自己捲過就不再動它
-      const mid = board.querySelector(".middle");
+    const picking = !v.ask && !v.result && !!(v.input?.targets?.length || v.input?.cards?.length) && !/creatures to (attack|block)|declare blockers|to discard|bottom of your library/.test(v.input.prompt || "");
+    const top = board.scrollTop;
+    const strip = middle(st), fight = arena(st, bf, ctx);
+    board.replaceChildren(...[player(st.opponent, bf.opponent, 1, ctx), strip, fight, player(st.you, bf.you, 0, ctx)].filter(Boolean));
+    stage(st, picking);
+    if (scrolled) board.scrollTop = top;
+    else { // 戰場放不下時對準中線（戰鬥時對準交戰的地方）；自己捲過就不再動它
+      const mid = fight || strip;
       board.scrollTop = mid.offsetTop + mid.offsetHeight / 2 - board.offsetTop - board.clientHeight / 2;
     }
     const box = $("#play-pile");
@@ -275,6 +425,189 @@ const Play = (() => {
           el("button", { type: "button", class: "small-btn", text: "關閉", onclick: () => { openPile = null; render(); } })),
         el("div", { class: "play-opts" }, cards.map((c) => cardEl(c, openPile.seat, openPile.zone, ctx))));
     }
+    Fx.settle($("#play"), before, { origin, exit, slow });
+    const fresh = new Map(); // 疊成一個的只從第一個來源冒出來
+    if (drawn) for (const s of st.stack) if (s.kind !== "spell" && !drawn.stack.some((x) => x.id === s.id) && !fresh.has(stackNode(s.id))) fresh.set(stackNode(s.id), cardNode(s.source));
+    for (const [node, source] of fresh) Fx.emerge(node, source);
+    for (const c of cardsIn(st)) if (c.name) known.set(c.id, c);
+    drawn = st;
+    wires(st, picking);
+  }
+
+  // ---------------------------------------------------------------- 播放：一格一格比對前後，決定要演什麼、停多久
+
+  const DAMAGE = /^(.+?) \((\d+)\) deals (\d+) (?:(?:non-)?combat )?damage(?: \([^)]*\))? to (.+?)(?: \((\d+)\))?\.?$/; // 生物互打時不寫 combat，死觸等會多一段括號
+  function damageIn(log) {
+    const hits = [];
+    for (const x of log)
+      for (const line of x.kind === "DAMAGE" ? x.text.split("\n") : []) {
+        const m = line.trim().match(DAMAGE);
+        if (!m) continue;
+        const seat = m[5] === undefined ? names.indexOf(m[4]) : -1;
+        if (seat < 0 && m[5] === undefined) continue;
+        hits.push({ source: Number(m[2]), amount: Number(m[3]), to: seat >= 0 ? { player: `p${seat}` } : { card: Number(m[5]) } });
+      }
+    return hits;
+  }
+
+  // 這一格停多久（毫秒，含移動的時間）；slow：是對手做的，用慢的節奏動。秒數見 docs/play-feel.md
+  function holdFor(a, b) {
+    let ms = 0, slow = false;
+    const hold = (x, theirs = false) => {
+      ms = Math.max(ms, x);
+      slow ||= theirs;
+    };
+    if (a.turn !== b.turn) hold(b.active === "you" ? 650 : 450);
+    const ids = (st) => new Set(st.stack.map((s) => s.id));
+    const [was, now] = [ids(a), ids(b)];
+    if (told.turn !== b.turn) told = { turn: b.turn, keys: new Set() };
+    for (const s of b.stack) {
+      if (was.has(s.id) || s.controller !== "opponent") continue;
+      const key = sameKey(s);
+      if (key !== null && told.keys.has(key)) hold(300);
+      else hold(1350, true);
+      if (key !== null) told.keys.add(key);
+    }
+    for (const s of a.stack) {
+      if (now.has(s.id) || s.controller !== "opponent") continue;
+      if (b.stack.some((x) => sameKey(x) !== null && sameKey(x) === sameKey(s))) hold(150); // 後面還有一樣的
+      else hold(550, true);
+    }
+    const had = new Set([...a.battlefield.you, ...a.battlefield.opponent].map((c) => c.id));
+    if (b.battlefield.opponent.some((c) => !had.has(c.id))) hold(700, true);
+    if (gone(a, b).length) hold(350);
+    const sum = (st, f) => (st.combat || []).reduce((t, x) => t + f(x), 0);
+    const actor = (st, attacking) => (st.active === "opponent") === attacking; // 這一步是不是對手做的
+    if (sum(b, () => 1) > sum(a, () => 1) && actor(b, true)) hold(900, true);
+    if (sum(b, (x) => x.blockers.length) > sum(a, (x) => x.blockers.length) && actor(b, false)) hold(900, true);
+    return { ms, slow };
+  }
+
+  const onField = (st) => [...st.battlefield.you, ...st.battlefield.opponent].map((c) => c.id);
+  // 離開戰場的牌
+  function gone(a, b) {
+    const has = new Set(onField(b));
+    return onField(a).filter((id) => !has.has(id));
+  }
+  // 同時死掉的牌 Forge 一張一張報：接著來的幾格如果也只是牌離開戰場，併成一格一起走
+  async function gatherDeaths(a, f) {
+    if (!gone(a, f.state).length) return f;
+    if (!queue.length) await Fx.wait(80);
+    while (queue.length && onlyLeaves(f.state, queue[0])) f = { state: queue[0].state, log: [...f.log, ...queue.shift().log] };
+    return f;
+  }
+  function onlyLeaves(a, f) {
+    const b = f.state;
+    const stack = (st) => st.stack.map((s) => s.id).join();
+    return !f.log.length && a.turn === b.turn && a.phase === b.phase && stack(a) === stack(b) && a.you.life === b.you.life && a.opponent.life === b.opponent.life &&
+      gone(a, b).length > 0 && !gone(b, a).length;
+  }
+
+  // 對手用了這一局還沒看過的牌，而且 Forge 沒問你就往下走了：沒有別的機會看，停到玩家按下去
+  function unread(a, b) {
+    const was = new Set(a.stack.map((s) => s.id));
+    const fresh = b.stack.filter((s) => !was.has(s.id) && s.kind === "spell" && s.name);
+    const seen = new Set([...known.values()].map((c) => c.name));
+    const strange = fresh.some((s) => s.controller === "opponent" && !met.has(s.name) && !seen.has(s.name));
+    for (const s of fresh) met.add(s.name);
+    return strange;
+  }
+
+  function impact(hits) {
+    for (const h of hits) {
+      const node = refNode(h.to);
+      if (!node) continue;
+      Fx.hit(node, h.amount);
+      Fx.float(node, `−${h.amount}`, h.amount >= 5 ? "big" : "");
+      const life = node.querySelector(".life-n");
+      if (life) life.textContent = Number(life.textContent) - h.amount;
+    }
+  }
+
+  async function strikes(hits) {
+    const left = new Set(hits);
+    const fighting = v.state.phase?.startsWith("COMBAT") ? v.state.combat || [] : [];
+    for (const a of fighting) { // 一路一路打：攻擊者衝過去，碰到的同時對方也還手
+      const out = hits.filter((h) => h.source === a.attacker && (h.to.player === a.defender || h.to.card === a.defender || a.blockers.includes(h.to.card)));
+      const back = hits.filter((h) => h.to.card === a.attacker && a.blockers.includes(h.source));
+      if (!out.length && !back.length) continue;
+      for (const h of [...out, ...back]) left.delete(h);
+      const aim = refNode(out[0]?.to || { card: back[0].source });
+      await Fx.strike(cardNode(a.attacker), aim, out.reduce((t, h) => t + h.amount, 0), () => impact([...out, ...back]));
+    }
+    const sources = new Map();
+    for (const h of left) sources.set(h.source, [...(sources.get(h.source) || []), h]);
+    for (const [id, list] of sources) await Promise.all(list.map((h) => Fx.bolt(sourceNode(id), refNode(h.to), () => impact([h]))));
+  }
+
+  // 戰鬥傷害是好幾筆連著來的，併成一格一起演
+  async function gather(f) {
+    if (!queue.length) await Fx.wait(80);
+    while (queue.length && queue[0].state.turn === f.state.turn && queue[0].log.every((x) => x.kind === "DAMAGE" || x.kind === "LIFE"))
+      f = { state: queue[0].state, log: [...f.log, ...queue.shift().log] };
+    return f;
+  }
+
+  async function playFrame(f) {
+    const a = v.state;
+    if (!a) {
+      v.state = f.state;
+      return addLog(f.log);
+    }
+    let hits = damageIn(f.log);
+    if (hits.length) {
+      f = await gather(f);
+      hits = damageIn(f.log);
+      if (drawn !== a) renderTable(); // 前面不用停的幾格還沒畫
+      say1(f.log);
+      await strikes(hits);
+    }
+    f = await gatherDeaths(a, f);
+    const b = f.state, { ms, slow } = holdFor(a, b), strange = unread(a, b);
+    const changed = [["you", "p0"], ["opponent", "p1"]].map(([who, ref]) => [ref, b[who].life - a[who].life, hits.some((h) => h.to.player === ref)]).filter(([, d, seen]) => d && !seen);
+    v.state = b;
+    addLog(f.log);
+    if (!ms && !changed.length && !hits.length) return; // 沒有要停的：跟下一格一起畫，自己的動作不用等
+    if (ms) say1(f.log);
+    renderTable(slow);
+    if (a.turn !== b.turn) Fx.banner(b.active === "you" ? "你的回合" : "對手的回合", b.active === "you" ? "seat-me" : "seat-opp", ms);
+    for (const [ref, d] of changed) Fx.float(avatar(ref), d > 0 ? `+${d}` : `−${-d}`, d > 0 ? "gain" : "");
+    await Fx.wait(ms);
+    if (strange && queue.length && Fx.canRead()) {
+      reading = true;
+      renderBar();
+      await Fx.read();
+      reading = false;
+      renderBar();
+    }
+  }
+  function say1(log) {
+    const x = log.filter((l) => l.kind !== "LIFE").at(-1);
+    if (x) caption = LogText.translateLog(x.kind, x.text, names.map((name, seat) => ({ name, seat })));
+    renderBar();
+  }
+
+  async function pump() {
+    if (v?.busy) return;
+    const id = job;
+    const state = v?.state || null;
+    if (queue.length) {
+      v = { ...net, state, input: null, ask: null, result: null, closed: false, busy: true };
+      while (queue.length && job === id) {
+        Fx.hurry(queue.length > 8);
+        try {
+          await playFrame(queue.shift());
+        } catch (e) {
+          reportError(e); // 演出出錯也要繼續，不然這一局就卡死了
+        }
+        if (job === id) v.texts = net.texts;
+      }
+    }
+    if (job !== id) return;
+    Fx.resume();
+    caption = "";
+    v = { ...net, state: v?.state || null };
+    render();
   }
 
   // ---------------------------------------------------------------- 下面那一條、問題、log
@@ -288,8 +621,12 @@ const Play = (() => {
     say.classList.toggle("flash", !!flashing);
     if (v?.result || v?.closed) return; // 結束的訊息由 finish() 寫
     if (idle) {
-      $("#play-about").textContent = "";
-      say.textContent = v?.ask ? "請在上面選擇" : "Forge 啟動中…";
+      $("#play-about").textContent = reading ? "第一次看到這張牌，看完再繼續" : v?.busy ? "點牌桌或按空白鍵可以跳過" : "";
+      if (reading) {
+        ok.hidden = ok.disabled = false;
+        ok.textContent = "繼續";
+      }
+      say.textContent = flashing ? flash.text : v?.ask ? "請在上面選擇" : st ? caption || "對手動作中…" : "Forge 啟動中…";
       return;
     }
     const d = describe(i, st);
@@ -301,7 +638,7 @@ const Play = (() => {
       b.disabled = !on;
       b.hidden = !label;
     }
-    undo.hidden = !i.undo || !/^Priority:/.test(i.prompt || "");
+    undo.hidden = !i.undo || i.cancel === "Undo" || !/^Priority:/.test(i.prompt || "");
   }
 
   function renderAsk() {
@@ -371,7 +708,10 @@ const Play = (() => {
     const check = () => {
       const rest = a.total - inputs.reduce((t, x) => t + (Number(x.value) || 0), 0);
       left.textContent = `總共 ${a.total} 點` + (rest > 0 ? `，還有 ${rest} 點沒分` : rest < 0 ? `，多分了 ${-rest} 點` : "");
-      done.disabled = rest !== 0 || inputs.some((x) => x.value === "" || Number(x.value) < a.least || !Number.isInteger(Number(x.value)));
+      const past = a.options.some((o, n) => o.after_lethal && Number(inputs[n].value) > 0); // 踐踏過去的傷害
+      const short = past && a.options.some((o, n) => o.lethal !== undefined && Number(inputs[n].value) < o.lethal);
+      if (short) left.textContent += "。每個阻擋者都要先分到致命傷害，剩下的才能給玩家";
+      done.disabled = short || rest !== 0 || inputs.some((x) => x.value === "" || Number(x.value) < a.least || !Number.isInteger(Number(x.value)));
     };
     inputs.forEach((x) => (x.oninput = check));
     check();
@@ -385,6 +725,11 @@ const Play = (() => {
     const stick = ol.scrollTop + ol.clientHeight >= ol.scrollHeight - 8; // 往上捲在看舊的時候不要拉回來
     const players = names.map((name, seat) => ({ name, seat }));
     for (const s of lines) {
+      const used = s.text.match(/ (cast|played|activated|triggered) (.+?)(?: \(\d+\))?(?: targeting .*)?$/);
+      if (used && (s.kind === "STACK_ADD" || s.kind === "LAND")) {
+        const seat = names.findIndex((n) => s.text.startsWith(n));
+        if (seat >= 0) recent = [...recent, { seat, verb: { cast: "施放", played: "使用", activated: "啟動", triggered: "觸發" }[used[1]], name: used[2] }].slice(-6);
+      }
       ol.append(el("li", { class: `log-${s.kind.toLowerCase()} ${seatClass(LogText.stepActor({ ...s, state: null }, null, players))}`, title: s.text },
         el("span", { class: "kind", text: LogText.KIND_ZH[s.kind] || s.kind }), el("span", { text: LogText.translateLog(s.kind, s.text, players) })));
     }
@@ -394,9 +739,9 @@ const Play = (() => {
   function render() {
     if (!job) return;
     hidePreview();
+    renderAsk();
     renderTable();
     renderBar();
-    renderAsk();
   }
 
   // ---------------------------------------------------------------- 收送
@@ -428,12 +773,19 @@ const Play = (() => {
   async function start(j) {
     if (job) return;
     job = j.id;
-    v = null;
+    v = net = drawn = null;
+    queue = [];
+    recent = [];
+    caption = "";
+    known.clear();
+    Fx.clear();
     names = [];
     base = new Map();
     openPile = shownAsk = flash = null;
     seenNote = 0;
-    scrolled = false;
+    scrolled = reading = false;
+    met.clear();
+    told = { turn: null, keys: new Set() };
     lastNote = "";
     tab.classList.add("playing");
     $("#play-log").replaceChildren();
@@ -442,11 +794,11 @@ const Play = (() => {
     $("#play-concede").disabled = $("#play-quit").disabled = false;
     render();
     const id = job;
-    let since = -1, logFrom = 0, tries = 0;
+    let since = -1, frame = -1, tries = 0;
     while (job === id) {
       let next;
       try {
-        next = await api(`/api/jobs/${id}/play?since=${since}&log_from=${logFrom}`);
+        next = await api(`/api/jobs/${id}/play?since=${since}&frame=${frame}`);
         tries = 0;
       } catch (e) {
         if (++tries > 5) return fail("跟伺服器斷線了：" + e.message);
@@ -455,12 +807,13 @@ const Play = (() => {
         continue;
       }
       if (job !== id) return;
-      v = next;
-      since = v.version;
-      if (v.hello) names = v.hello.players;
-      addLog(v.log);
-      logFrom = v.log_from + v.log.length;
-      for (const n of v.notes.filter((x) => x.seq > seenNote)) {
+      net = next;
+      since = net.version;
+      if (net.hello) names = net.hello.players;
+      const last = net.frames.at(-1);
+      if (last) frame = last.n;
+      queue.push(...net.frames);
+      for (const n of net.notes.filter((x) => x.seq > seenNote)) {
         seenNote = n.seq;
         if (n.kind === "bad") say(badText);
         else if (n.kind !== "unsupported") {
@@ -470,18 +823,18 @@ const Play = (() => {
           say(text, 4000);
         }
       }
-      try {
-        render();
-      } catch (e) {
-        reportError(e); // 畫面出錯也要繼續收，不然這一局就卡死了
+      // 卡牌資料先要：堆疊上的大張要有內文可以讀，所以等一下下（最多 0.4 秒），等不到就先播
+      const state = last?.state;
+      const wanted = [...(state ? [...cardsIn(state).map((c) => c.name), ...net.frames.flatMap((f) => f.state.stack.map((s) => s.name))] : []), ...(net.ask?.options || []).filter((o) => o.card !== undefined).map((o) => cardName(o.text))];
+      if (wanted.some((n) => n && !(n in cardInfo))) {
+        const got = loadCardInfo(wanted).then(() => { shownAsk = null; if (job === id && v && !v.busy) render(); }).catch(() => {});
+        await Promise.race([got, new Promise((ok) => setTimeout(ok, 400))]);
+        if (job !== id) return;
       }
-      if (v.state) {
-        const wanted = [...cardsIn(v.state).map((c) => c.name), ...v.state.stack.map((s) => s.name), ...(v.ask?.options || []).filter((o) => o.card !== undefined).map((o) => cardName(o.text))];
-        if (wanted.some((n) => n && !(n in cardInfo)))
-          loadCardInfo(wanted).then(() => { shownAsk = null; render(); }).catch(() => {});
-      }
-      if (v.result || v.closed) break;
+      pump();
+      if (net.result || net.closed) break;
     }
+    while (job === id && v?.busy) await new Promise((ok) => setTimeout(ok, 50)); // 最後一擊播完再宣布結果
     if (job === id) await finish(id);
   }
 
@@ -500,7 +853,7 @@ const Play = (() => {
 
   // 打完了：等伺服器把回放和分析存好
   async function finish(id) {
-    const r = v.result;
+    const r = net.result;
     const text = r ? (r.winner === 0 ? "你贏了！" : r.winner === 1 ? "你輸了" : "平手") : "這一局結束了";
     ending(text, "儲存回放中…");
     let done;
@@ -530,7 +883,9 @@ const Play = (() => {
 
   function leave() {
     job = null;
-    v = null;
+    v = net = drawn = null;
+    queue = [];
+    Fx.clear();
     hidePreview();
     tab.classList.remove("playing");
     if (shownDetail?.box === $("#play-detail")) shownDetail = null;
@@ -540,7 +895,27 @@ const Play = (() => {
   }
 
   for (const ev of ["wheel", "touchmove", "pointerdown"]) $("#play-board").addEventListener(ev, (e) => (scrolled ||= ev !== "pointerdown" || e.target === e.currentTarget), { passive: true });
-  $("#play-ok").addEventListener("click", () => button("ok"));
+  for (const x of ["#play-table", "#play-mine"]) $(x).addEventListener("click", () => v?.busy && Fx.skip(), true);
+  // 空白鍵＝主要的按鈕（播放中是跳過）。焦點在按鈕、輸入框上時照瀏覽器原本的行為
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== " " || !job || !tab.classList.contains("active") || e.target.closest("button, input, select, textarea, summary, dialog")) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (v?.busy) Fx.skip();
+    else if (!$("#play-ok").hidden && !$("#play-ok").disabled) button("ok");
+  });
+  const speed = $("#play-speed");
+  speed.value = store("deckanvil.playSpeed") || "normal";
+  Fx.setRate(speed.value);
+  speed.addEventListener("change", () => {
+    store("deckanvil.playSpeed", speed.value);
+    Fx.setRate(speed.value);
+  });
+  $("#play-ok").addEventListener("click", () => {
+    if (!v?.busy) return button("ok");
+    lastClick = Date.now(); // 連點「繼續」不會順便送出下一個動作
+    Fx.skip();
+  });
   $("#play-cancel").addEventListener("click", () => button("cancel"));
   $("#play-undo").addEventListener("click", () => button("undo"));
   $("#play-concede").addEventListener("click", () => confirm("要投降嗎？這一局算你輸，會存成回放。") && send({ type: "concede" }));

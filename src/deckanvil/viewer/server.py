@@ -1359,9 +1359,9 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         return session
 
     @app.get("/api/jobs/{job_id}/play")
-    def play_view(job_id: str, since: int = -1, log_from: int = Query(0, ge=0)) -> dict:
+    def play_view(job_id: str, since: int = -1, frame: int = -1) -> dict:
         """人機對打的畫面。長輪詢：有比 since 新的才回，最多等 20 秒。"""
-        return play_session(job_id).view(since, log_from)
+        return play_session(job_id).view(since, frame)
 
     @app.post("/api/jobs/{job_id}/play")
     def play_act(job_id: str, body: PlayAction) -> dict:

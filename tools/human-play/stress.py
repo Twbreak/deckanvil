@@ -1,9 +1,9 @@
 """自己打（對打頁的「我自己」）的實測：機器人在無頭瀏覽器裡用真的網頁跟真的 Forge 打，檢查會不會卡住、
-網頁有沒有錯誤或整頁捲動、有沒有送出玩家看不到的牌、打完的回放打不打得開。改了 tools/human-play 或升級 Forge 之後跑。
+網頁有沒有錯誤或整頁捲動、有沒有送出玩家看不到的牌、被擋住的攻擊者有沒有打到玩家、打完的回放打不打得開。改了 tools/human-play 或升級 Forge 之後跑。
 
 uv run python tools/human-play/stress.py [--port 8800] [我的牌組.txt:對手.txt[:種子] …]
 
-牌組是 decks/ 裡的檔名，不給就用內建的幾組。用臨時的專案資料夾，不會動到 results/；牌組會照一般對打裝進 forge-user/。
+牌組是 decks/ 裡的檔名（或完整路徑），不給就用內建的幾組。用臨時的專案資料夾，不會動到 results/；牌組會照一般對打裝進 forge-user/。
 """
 
 import argparse
@@ -56,14 +56,37 @@ def leaks(replay_file: Path, views: list[dict], mine: Path, opp: Path) -> list[s
     def board(st: dict | None) -> dict:
         return {**st, "stack": [{k: x for k, x in s.items() if k != "id"} for s in st["stack"]]} if st else {}
 
-    boards = json.dumps([{"state": board(v["state"]), "input": v["input"]} for v in views])
+    boards = json.dumps([[v["input"], [board(f["state"]) for f in v["frames"]]] for v in views])
     sent = {int(x) for x in re.findall(r'"(?:id|card|source|attacker|attached_to)": (\d+)', boards)}
     return ([f"名稱 {n}" for n in secret if f'"{n}"' in wire or f"{n} (" in wire]
             + [f"id {i} {hidden[i]}" for i in set(hidden) - shown if i in sent])
 
 
+def blocked_hits(replay_file: Path, texts: dict) -> list[str]:
+    """被擋住、牌上又沒寫踐踏的攻擊者，不該對玩家造成戰鬥傷害（臨時得到踐踏的會誤報，要自己看）。"""
+    out = []
+    for s in json.loads(gzip.open(replay_file).read())["steps"]:
+        if s["kind"] != "DAMAGE":
+            continue
+        st = s["state"]
+        blocked = {a["attacker"] for a in st.get("combat") or [] if a["blockers"]}
+        names = {c["id"]: c["name"] for p in st["players"] for c in p["zones"]["battlefield"]}
+        players = [p["name"] for p in st["players"]] if "name" in st["players"][0] else []
+        for line in s["text"].split("\n"):
+            m = re.match(r".+ \((\d+)\) deals \d+ combat damage to (.+?)\.?$", line)
+            if m and int(m[1]) in blocked and not re.search(r"\(\d+\)$", m[2]) and (not players or m[2] in players):
+                text = (texts.get(names.get(int(m[1]), "")) or {}).get("text") or ""
+                if "trample" not in text.lower():
+                    out.append(line)
+    return out
+
+
 def play(browser: Browser, url: str, project: Path, spec: str, size: tuple[int, int], seen: dict) -> bool:
     mine, opp, *seed = spec.split(":")
+    for f in (Path(mine), Path(opp)):  # 也可以給別處的牌組檔
+        if f.is_absolute():
+            shutil.copy(f, project / "decks" / f.name)
+    mine, opp = Path(mine).name, Path(opp).name
     page = browser.new_page(viewport={"width": size[0], "height": size[1]})
     page.set_default_timeout(60_000)
     errors, views = [], []
@@ -105,6 +128,8 @@ def play(browser: Browser, url: str, project: Path, spec: str, size: tuple[int, 
         views = [json.loads(t) for t in page.evaluate("__views")]
         newest = max((project / "results").iterdir(), key=lambda p: p.stat().st_mtime)
         leaked = leaks(newest / "games" / "game-000.json.gz", views, project / "decks" / mine, project / "decks" / opp)
+        through = blocked_hits(newest / "games" / "game-000.json.gz", {k: t for v in views for k, t in v["texts"].items()})
+        errors += [f"被擋住還打到玩家：{x}" for x in through]
         if leaked:
             (newest / "views.json").write_text(json.dumps(views, ensure_ascii=False), encoding="utf-8")
             leaked.append(f"原始畫面在 {newest / 'views.json'}")

@@ -66,6 +66,8 @@ function translateLog(kind, text, players) {
   players.forEach((p, i) => {
     t = t.split(p.name).join(labels[i] || p.name);
   });
+  // 同時造成的傷害、同時宣告的阻擋寫在同一筆，一行一件
+  if ((kind === "DAMAGE" || kind === "COMBAT") && t.includes("\n")) return t.split("\n").map((x) => translateLog(kind, x, players)).join("\n");
   let m;
   switch (kind) {
     case "TURN":
@@ -93,7 +95,7 @@ function translateLog(kind, text, players) {
       if ((m = t.match(/^Life: (.+) (-?\d+) > (-?\d+)$/))) return `${m[1]} 生命 ${m[2]} → ${m[3]}`;
       break;
     case "DAMAGE":
-      if ((m = t.match(/^(.+?) deals (\d+) (combat |non-combat )?damage to (.+?)\.?$/)))
+      if ((m = t.match(/^(.+?) deals (\d+) (combat |non-combat )?damage(?: \([^)]*\))? to (.+?)\.?$/)))
         return `${stripIds(m[1])} 對 ${stripIds(m[4])} 造成 ${m[2]} 點${m[3] === "combat " ? "戰鬥" : ""}傷害`;
       break;
     case "COMBAT":

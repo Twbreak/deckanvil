@@ -163,8 +163,8 @@ def test_start_opens_the_table_and_only_one_game_at_a_time(page: Page, site: Sit
 def test_table_shows_the_game_and_sends_clicks(page: Page, table: FakeTable):
     sit_down(page, table)
     opp, me = page.locator("#play-board .side-opp"), page.locator("#play-mine")
-    expect(opp).to_contain_text("♥ 20")
-    expect(opp).to_contain_text("手牌 6")
+    expect(page.locator("#play-opp")).to_contain_text("♥ 20")
+    expect(page.locator("#play-opp")).to_contain_text("手牌 6")
     expect(me).to_contain_text("♥ 18")
     expect(me.locator(".card")).to_have_count(2)
     expect(opp.locator(".card")).to_have_count(2)  # 只有戰場上的；手牌只有張數
@@ -198,6 +198,255 @@ def test_table_shows_the_game_and_sends_clicks(page: Page, table: FakeTable):
     expect(page.locator("#play-pile")).to_be_hidden()
 
 
+@feature("play.target", "play.stack")
+def test_targets_are_big_and_lines_show_who_is_aimed_at(page: Page, table: FakeTable):
+    sit_down(page, table)
+    face = page.locator('#play-opp [data-player="p1"]')
+    box = face.bounding_box()
+    assert box["width"] >= 70 and box["height"] >= 35
+    expect(face).not_to_have_class(re.compile(r"\btarget\b"))
+    face.click()
+    page.wait_for_timeout(300)
+    assert table.nothing()  # 現在不能選，點了不送
+
+    # 我在選目標：牌已經離開手牌，放在堆疊那邊（縮小），線跟著滑鼠，碰到目標就鎖上去
+    hand = {"hand": [{"id": 12, "name": "Mountain"}]}
+    table.state(you={**state()["you"], **hand})
+    table.input("Lightning Strike (11) - x\n\nSelect any target", card=11, cancel="Cancel", ok_on=False, targets=[{"player": "p1", "text": "x"}])
+    held = page.locator("#play-stage.slim .stack-item")
+    expect(held).to_contain_text("我方準備施放")
+    expect(held).to_contain_text("Lightning Strike")
+    expect(face).to_have_class(re.compile(r"\btarget\b"))
+    expect(face).to_contain_text("點這裡")
+    face.hover()
+    expect(page.locator("#play-wires .wire.aim.locked")).to_have_count(1)
+
+    # 對手的咒語：大張、有內文，畫線指向目標
+    spell = {"id": 77, "source": 30, "name": "Lightning Strike", "controller": "opponent", "kind": "spell", "text": "x", "targets": [{"player": "p0"}, {"card": 10}]}
+    below = {"id": 76, "source": 10, "name": "Soul-Scar Mage", "controller": "you", "kind": "trigger", "text": "Prowess"}
+    table.state(stack=[spell, below], log=[("STACK_ADD", f"{OPP} cast Lightning Strike targeting {ME}")])
+    table.input()
+    top, under = page.locator('#play-stage [data-stack="77"]'), page.locator('#play-stage [data-stack="76"]')
+    expect(top).to_contain_text("對手施放")
+    expect(top.locator(".s-text")).to_contain_text("Lightning Strike deals 3 damage")
+    expect(top.locator(".s-text")).to_be_visible()
+    expect(under).to_contain_text("我方觸發")
+    expect(under.locator(".s-text")).to_be_hidden()
+    expect(page.locator("#play-wires .wire.opp")).to_have_count(2)
+    # 箭頭停在目標的邊上，目標也亮框；牌桌重畫時線一直都在，不會重新長一次
+    expect(page.locator('#play-mine [data-player="p0"]')).to_have_attribute("data-aimed", "opp")
+    expect(mine(page, 10)).to_have_attribute("data-aimed", "opp")
+    tip, hit = page.locator("#play-wires .wire.opp path").first.bounding_box(), page.locator('#play-mine [data-player="p0"]').bounding_box()
+    assert -2 <= hit["y"] - (tip["y"] + tip["height"]) <= 12
+    page.evaluate("""() => { window.gaps = 0; new MutationObserver(() => { if (document.querySelectorAll('#play-wires .wire.opp').length < 2) gaps++; })
+      .observe(document.querySelector('#play-board'), {childList: true}); }""")
+    table.state(stack=[spell, below], phase="MAIN2")
+    table.input()
+    expect(page.locator("#play .turn")).to_contain_text("戰鬥後")
+    expect(page.locator("#play-wires .wire.opp")).to_have_count(2)
+    assert page.evaluate("gaps") == 0
+    expect(page.locator("#play .recent .used")).to_have_text("Lightning Strike")
+
+    # 堆疊不能蓋住中間那一條字，視窗大小都一樣
+    table.state(stack=[spell, below], log=[("STACK_ADD", f"{OPP} cast Tolarian Scholar") for _ in range(5)])
+    table.input()
+    expect(page.locator("#play .recent .used")).to_have_count(6)
+    for width in (1900, 1280, 900, 600):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.wait_for_timeout(350)
+        stage = page.locator("#play-stage").bounding_box()
+        for x in page.locator("#play .middle .turn, #play .recent").all():
+            b = x.bounding_box()
+            assert b["x"] + b["width"] <= stage["x"], width
+        assert page.locator("#play .recent").bounding_box()["width"] > 30 or width < 900
+
+
+def center(page: Page, sel: str) -> float:
+    b = page.locator(sel).bounding_box()
+    return b["y"] + b["height"] / 2
+
+
+@feature("play.combat")
+def test_combat_lines_up_and_damage_lands(page: Page, table: FakeTable):
+    sit_down(page, table)
+    two = {**SCHOLAR, "id": 23, "tapped": True}
+    field = {"you": [{"id": 1, "name": "Mountain"}, MAGE], "opponent": [{**SCHOLAR, "tapped": True}, two]}
+    fight = [{"attacker": 21, "defender": "p0", "blockers": [], "blocked": False}, {"attacker": 23, "defender": "p0", "blockers": [], "blocked": False}]
+    table.state(active="opponent", phase="COMBAT_DECLARE_ATTACKERS", battlefield=field, combat=fight)
+    table.input("declare blockers for x")
+    expect(page.locator(".arena .lane.theirs")).to_have_count(2)
+    expect(page.locator("#play-mine .due")).to_have_text("預計 −4")
+    expect(page.locator("#play-wires .wire.atk")).to_have_count(2)
+
+    fight = [{**fight[0], "blockers": [10], "blocked": True}, fight[1]]
+    table.state(active="opponent", phase="COMBAT_DECLARE_BLOCKERS", battlefield=field, combat=fight,
+                log=[("COMBAT", f"{ME} assigned Soul-Scar Mage (10) to block Tolarian Scholar (21).\n{ME} didn't block Tolarian Scholar (23).")])
+    expect(page.locator("#play-log li")).to_contain_text("我方 用 Soul-Scar Mage 阻擋 Tolarian Scholar")
+    expect(page.locator("#play-log li")).to_contain_text("我方 沒有阻擋 Tolarian Scholar")
+    table.input()
+    expect(page.locator("#play-mine .due")).to_have_text("預計 −2")
+    expect(page.locator("#play-wires .wire.atk")).to_have_count(1)
+    lane = page.locator(".arena .lane").first
+    expect(lane.locator('[data-card="10"]')).to_have_count(1)
+    expect(lane.locator(".clash")).to_have_text("⚔")
+    page.wait_for_timeout(400)  # 走到位
+    assert center(page, '.arena [data-card="21"]') < center(page, '.arena [data-card="10"]')
+
+    # 撞到才扣血：數字跳出來時，頭像上的生命已經是扣完的
+    page.evaluate("""() => { window.seen = []; new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) =>
+      n.classList?.contains('fx-float') && setTimeout(() => seen.push([n.textContent, document.querySelector('#play-mine .life-n').textContent]))))).observe(document.querySelector('#play-fx'), {childList: true}); }""")
+    table.state(active="opponent", phase="COMBAT_DAMAGE", battlefield=field, combat=fight, you={**state()["you"], "life": 16},
+                log=[("DAMAGE", f"Tolarian Scholar (21) deals 2 damage to Soul-Scar Mage (10).\nSoul-Scar Mage (10) deals 1 damage (Deathtouch) to Tolarian Scholar (21)."
+                      f"\nTolarian Scholar (23) deals 2 combat damage to {ME}."), ("LIFE", f"Life: {ME} 18 > 16")])
+    table.state(active="opponent", phase="MAIN2", you={**state()["you"], "life": 16})
+    table.input()
+    expect(page.locator("#play-prompt")).to_contain_text("Tolarian Scholar 對 我方 造成 2 點戰鬥傷害")
+    expect(page.locator("#play-prompt")).to_contain_text("要在對手的回合做什麼嗎")
+    assert page.evaluate("seen") == [["−2", "18"], ["−1", "18"], ["−2", "16"]]
+    expect(page.locator(".arena")).to_have_count(0)
+    expect(page.locator("#play-mine")).to_contain_text("♥ 16")
+
+
+@feature("play.motion")
+def test_steps_play_in_order_then_it_is_my_turn(page: Page, table: FakeTable):
+    sit_down(page, table)
+    say, ok = page.locator("#play-prompt"), page.locator("#play-ok")
+
+    def opponent_casts(n: int) -> None:
+        table.state(active="opponent", stack=[{"id": n, "source": 30 + n, "name": "Opt", "controller": "opponent", "kind": "spell", "text": "x"}],
+                    log=[("STACK_ADD", f"{OPP} cast Opt")])
+        table.state(log=[("STACK_RESOLVE", "Opt")])
+        table.input()
+
+    opponent_casts(1)
+    expect(page.locator('#play-stage [data-stack="1"]')).to_be_visible()  # 網頁沒被問到也看得到這一步
+    expect(say).to_contain_text("對手 施放 Opt")
+    expect(ok).to_be_hidden()
+    expect(say).to_contain_text("輪到你")
+    expect(page.locator("#play-stage .stack-item")).to_have_count(0)
+
+    # 播放中按空白鍵是跳過，不會送出；播完再按才是主要按鈕
+    for n in range(2, 7):
+        opponent_casts(n)
+    expect(page.locator("#play-stage .stack-item")).to_have_count(1)
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Space")
+    expect(say).to_contain_text("輪到你", timeout=1500)
+    assert table.nothing()
+    page.keyboard.press("Space")
+    assert table.action() == {"type": "ok"}
+
+    # 出牌：從手牌飛到戰場，有分身在路上
+    page.evaluate("""() => { window.flew = 0; new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) =>
+      n.classList?.contains('fx-ghost') && flew++))).observe(document.querySelector('#play-fx'), {childList: true}); }""")
+    me = {**state()["you"], "hand": [{"id": 11, "name": "Lightning Strike"}]}
+    field = {**state()["battlefield"], "you": [{"id": 1, "name": "Mountain"}, {"id": 12, "name": "Mountain"}, MAGE]}
+    table.state(you=me, battlefield=field)
+    expect(page.locator("#play-mine .card")).to_have_count(1)
+    assert page.evaluate("flew") == 1
+
+    page.select_option("#play-speed", "off")  # 關掉：不飛也不停
+    table.state()
+    expect(page.locator("#play-mine .card")).to_have_count(2)
+    assert page.evaluate("flew") == 1
+    page.reload()
+    open_tab(page, "battle")
+    expect(page.locator("#play-speed")).to_have_value("off")
+
+
+WATCH = """() => { window.flights = []; new MutationObserver((l) => { const now = performance.now(); l.forEach((m) => m.addedNodes.forEach((n) =>
+  n.classList?.contains('fx-ghost') && flights.push([n.getAnimations()[0].effect.getTiming().duration, now]))); }).observe(document.querySelector('#play-fx'), {childList: true}); }"""
+
+
+@feature("play.motion")
+def test_opponent_moves_slower_than_i_do(page: Page, table: FakeTable):
+    sit_down(page, table)
+    page.evaluate(WATCH)
+    field = state()["battlefield"]
+    mine_now = {**field, "you": [*field["you"], {"id": 12, "name": "Mountain"}]}
+    me = {**state()["you"], "hand": [{"id": 11, "name": "Lightning Strike"}]}
+    table.state(you=me, battlefield=mine_now)
+    table.input()
+    expect(page.locator("#play-mine .card")).to_have_count(1)
+    page.wait_for_timeout(300)
+    table.state(you=me, battlefield={**mine_now, "opponent": [*field["opponent"], {"id": 24, "name": "Island"}]}, log=[("LAND", f"{OPP} played Island (24)")])
+    table.input()
+    expect(page.locator('#play [data-pile-cards~="24"]')).to_have_count(1)  # 疊進同名的那一疊，也要看得到它飛過去
+    page.wait_for_function("flights.length >= 2")
+    assert [d for d, _ in page.evaluate("flights")][:2] == [260, 450]
+
+
+@feature("play.motion")
+def test_creatures_that_die_together_leave_together(page: Page, table: FakeTable):
+    sit_down(page, table)
+    page.evaluate(WATCH)
+    field = state()["battlefield"]
+    grave = {**state()["opponent"], "graveyard": [{"id": 22, "name": "Opt"}, SCHOLAR]}
+    table.state(battlefield={**field, "opponent": field["opponent"][:1]}, opponent=grave)  # Forge 一張一張報
+    table.state(battlefield={"you": field["you"][:1], "opponent": field["opponent"][:1]}, opponent=grave,
+                you={**state()["you"], "graveyard": [MAGE]})
+    table.input()
+    expect(page.locator("#play-prompt")).to_contain_text("輪到你")
+    flights = page.evaluate("flights")
+    assert len(flights) == 2 and flights[0][1] == flights[1][1]
+
+
+@feature("play.stack")
+def test_same_triggers_pile_up_and_go_by_quickly(page: Page, table: FakeTable):
+    sit_down(page, table)
+    pile = [{"id": n, "source": 21, "name": "Tolarian Scholar", "controller": "opponent", "kind": "trigger", "text": "Tolarian Scholar (21) draws", "targets": []} for n in (83, 82, 81)]
+    table.state(stack=pile)
+    table.input()
+    item = page.locator("#play-stage .stack-item")
+    expect(item).to_have_count(1)
+    expect(item.locator(".s-times")).to_have_text("×3")
+    expect(page.locator("#play-prompt")).to_contain_text("要回應嗎")
+
+    # 各自有目標的要分開看
+    table.state(stack=[{**s, "targets": [{"player": "p0"}]} for s in pile])
+    table.input()
+    expect(item).to_have_count(3)
+
+    # 這回合演過的同一種觸發：快快帶過，不用再讀一次（第一次要停 1350）
+    table.state()
+    table.input()
+    expect(item).to_have_count(0)
+    page.wait_for_timeout(800)
+    page.evaluate("""() => { window.took = null; let t; new MutationObserver(() => { const on = document.querySelector('#play-stage .stack-item');
+      if (on && !t) t = performance.now(); if (!on && t && took === null) took = performance.now() - t; }).observe(document.querySelector('#play-stage'), {childList: true}); }""")
+    table.state(stack=[{**pile[0], "id": 90}])
+    table.state()
+    table.input()
+    page.wait_for_function("took !== null")
+    assert page.evaluate("took") < 900
+
+
+@feature("play.read")
+def test_unfamiliar_card_waits_until_i_have_read_it(page: Page, table: FakeTable):
+    sit_down(page, table)
+    about, ok = page.locator("#play-about"), page.locator("#play-ok")
+
+    def cast(n: int) -> None:  # 施放完沒問我就結算了
+        table.state(active="opponent", stack=[{"id": n, "source": n, "name": "Counterspell", "controller": "opponent", "kind": "spell", "text": "x"}],
+                    log=[("STACK_ADD", f"{OPP} cast Counterspell")])
+        table.state(log=[("STACK_RESOLVE", "Counterspell")])
+        table.input()
+
+    cast(60)
+    expect(about).to_contain_text("第一次看到這張牌")
+    expect(ok).to_have_text("繼續")
+    page.wait_for_timeout(1500)
+    expect(page.locator('#play-stage [data-stack="60"]')).to_be_visible()  # 不會自己走掉
+    ok.dblclick()
+    expect(page.locator("#play-prompt")).to_contain_text("輪到你")
+    expect(page.locator("#play-stage .stack-item")).to_have_count(0)
+    assert table.nothing()  # 「繼續」只給網頁用，不送給 Forge
+
+    cast(61)  # 看過了：停一下就走
+    expect(page.locator('#play-stage [data-stack="61"]')).to_be_visible()
+    expect(page.locator("#play-prompt")).to_contain_text("輪到你")
+
+
 @feature("play.prompt")
 def test_prompts_and_buttons_are_translated(page: Page, table: FakeTable):
     sit_down(page, table)
@@ -215,6 +464,12 @@ def test_prompts_and_buttons_are_translated(page: Page, table: FakeTable):
     table.input(undo=True)
     page.click("#play-undo")
     assert table.action() == {"type": "undo"}
+    table.input(undo=True, cancel="Undo")  # Forge 自己的按鈕就是復原時，不要出現兩顆
+    expect(cancel).to_have_text("復原")
+    expect(page.locator("#play-undo")).to_be_hidden()
+
+    table.input("Soul-Scar Mage (10) - Deal 2 damage. [Zone Changer: Soul-Scar Mage (10)]\n\nSelect any target", cancel="Cancel")
+    expect(about).to_have_text("Soul-Scar Mage - Deal 2 damage.")
 
     table.input("Lightning Strike (11)\n\nPay Mana Cost: {1}{R}", ok="Auto", cancel="Cancel")
     expect(say).to_contain_text("點地產生法術力")
@@ -273,9 +528,14 @@ def test_questions(page: Page, table: FakeTable):
     assert table.action() == {"type": "answer", "id": 3, "picks": [1, 0]}
 
     table.send(type="ask", id=4, kind="amounts", title="Assign damage", total=4, least=0,
-               options=[{"text": "Tolarian Scholar (21)", "lethal": 3}, {"text": OPP}])
+               options=[{"text": "Tolarian Scholar (21)", "lethal": 3}, {"text": OPP, "after_lethal": True}])
     inputs = box.locator('input[type="number"]')
     expect(box).to_contain_text("致命傷害 3")
+    inputs.nth(0).fill("2")
+    inputs.nth(1).fill("2")  # 踐踏：阻擋者還沒分到致命傷害，不能打玩家
+    expect(box).to_contain_text("先分到致命傷害")
+    expect(done).to_be_disabled()
+    inputs.nth(1).fill("0")
     inputs.nth(0).fill("3")
     expect(box).to_contain_text("還有 1 點沒分")
     expect(done).to_be_disabled()
@@ -367,7 +627,7 @@ def test_small_window_keeps_hand_and_buttons_in_view(page: Page, table: FakeTabl
     log = page.locator("#play-log")
     expect(log.locator("li")).to_have_count(60)
     assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
-    for sel in ("#play-mine .card", "#play-ok", "#play-prompt"):
+    for sel in ("#play-mine .card", "#play-ok", "#play-prompt", '#play [data-player="p0"]', '#play [data-player="p1"]'):
         expect(page.locator(sel).first).to_be_in_viewport(ratio=1)
     at_end = "(e) => e.scrollTop + e.clientHeight >= e.scrollHeight - 8"
     assert log.evaluate(at_end)

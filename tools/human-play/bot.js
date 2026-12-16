@@ -20,7 +20,13 @@
       const click = (o) => (o.querySelector(".card") || o).click();
       if (!done || !done.offsetParent) { const skip = ask.querySelector("[data-skip]"); if (skip && (!opts.length || !rnd(6))) skip.click(); else click(opts[rnd(opts.length)]); return "ask"; }
       if (opts.length && (done.disabled || rnd(2))) { const n = rnd(opts.length); if (!tried.has("o" + n) || done.disabled) { tried.add("o" + n); click(opts[n]); if (!ask.querySelector(".row-buttons .primary")?.disabled) ask.querySelector(".row-buttons .primary")?.click(); return "ask"; } }
-      if (!done.disabled) done.click(); else if (ask.querySelector("input[type=number]") ) { const xs=[...ask.querySelectorAll("input[type=number]")]; xs[0].value = Number(xs[0].max); xs.slice(1).forEach(x=>x.value=0); xs[0].oninput(); }
+      const xs = [...ask.querySelectorAll("input[type=number]")];
+      if (xs.length > 1) { // 分配傷害：盡量給最後一個（能打玩家時就是玩家），網頁不讓分就照致命傷害給，最後全給第一個
+        const total = Number(xs[0].max), lethal = xs.map((x) => Number(x.closest("label")?.textContent.match(/致命傷害 (\d+)/)?.[1] || 0));
+        const put = (f) => { let left = total; const want = xs.map((x, n) => { const k = Math.min(left, f(n)); left -= k; return k; }); want[want.length - 1] += left; xs.forEach((x, n) => (x.value = want[n])); xs[0].oninput(); return !done.disabled; };
+        if (!put(() => 0) && !put((n) => lethal[n])) put((n) => (n ? 0 : total));
+      }
+      if (!done.disabled) done.click();
       return "ask";
     }
     const ok = document.querySelector("#play-ok"), cancel = document.querySelector("#play-cancel");

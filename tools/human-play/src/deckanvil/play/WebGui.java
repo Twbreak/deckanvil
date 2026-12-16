@@ -19,9 +19,11 @@ import forge.game.player.DelayedReveal;
 import forge.game.player.IHasIcon;
 import forge.game.player.Player;
 import forge.game.player.PlayerView;
+import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.spellability.SpellAbilityView;
 import forge.game.spellability.StackItemView;
+import forge.game.spellability.TargetChoices;
 import forge.gamemodes.match.AbstractGuiGame;
 import forge.gamemodes.match.Selection;
 import forge.gui.FThreads;
@@ -55,7 +57,8 @@ import java.util.function.Function;
  *
  * 送出去的盤面都經過 StateBuilder，只有這個玩家看得到的資訊。
  *
- * 送出：hello（PlayGame 送）、state{state,log,card_texts}（state 是 null 時盤面沿用上一份）、input{prompt,ok,cancel,ok_on,cancel_on,undo,cards,targets,
+ * 送出：hello（PlayGame 送）、state{state,log,card_texts}（state 是 null 時盤面沿用上一份；
+ * 堆疊補上 id、kind、targets，攻擊者補上 blocked）、input{prompt,ok,cancel,ok_on,cancel_on,undo,cards,targets,
  * chosen,actionable}、ask{id,kind,title,…}（kind：choose／amounts／text）、ask_done{id}、note{kind,title,text}、
  * game_over（PlayGame 送）。
  * 收到：answer{id,picks|amounts|text}、ok、cancel、undo、concede、card{id}、player{ref}、stack{id}。
@@ -158,11 +161,8 @@ public final class WebGui extends AbstractGuiGame {
             sb.begin();
             JsonObject m = msg("state");
             JsonObject state = sb.state();
-            JsonArray stack = state.getAsJsonArray("stack"); // 補上 id，網頁才能點堆疊上的咒語當目標
-            int i = 0;
-            for (SpellAbilityStackInstance si : game.getStack()) {
-                if (i < stack.size()) stack.get(i++).getAsJsonObject().addProperty("id", si.getId());
-            }
+            describeStack(state.getAsJsonArray("stack"));
+            if (state.has("combat")) describeCombat(state.getAsJsonArray("combat"));
             // 對手輸掉的那一刻就不在場上了：盤面留著上一份，只補 log
             m.add("state", state.has("opponent") ? state : JsonNull.INSTANCE);
             m.add("log", freshLog());
@@ -170,6 +170,49 @@ public final class WebGui extends AbstractGuiGame {
             link.send(m);
         } catch (RuntimeException e) {
             System.err.println("[play] 盤面略過一次：" + e);
+        }
+    }
+
+    /** 堆疊補上 id（網頁才能點它當目標）、種類和目標（畫線用）。目標是公開資訊。 */
+    private void describeStack(JsonArray stack) {
+        int i = 0;
+        for (SpellAbilityStackInstance si : game.getStack()) {
+            if (i >= stack.size()) break;
+            JsonObject m = stack.get(i++).getAsJsonObject();
+            m.addProperty("id", si.getId());
+            m.addProperty("kind", si.isSpell() ? "spell" : si.isTrigger() ? "trigger" : "ability");
+            JsonArray targets = new JsonArray();
+            for (SpellAbilityStackInstance part = si; part != null; part = part.getSubInstance()) {
+                TargetChoices tc = part.getTargetChoices();
+                if (tc == null) continue;
+                for (Card c : tc.getTargetCards()) targets.add(target("card", c.getId()));
+                for (Player p : tc.getTargetPlayers()) {
+                    JsonObject t = new JsonObject();
+                    t.addProperty("player", sb.ref(p));
+                    targets.add(t);
+                }
+                for (SpellAbility sa : tc.getTargetSpells()) {
+                    SpellAbilityStackInstance hit = game.getStack().getInstanceMatchingSpellAbilityID(sa);
+                    if (hit != null) targets.add(target("stack", hit.getId()));
+                }
+            }
+            m.add("targets", targets);
+        }
+    }
+
+    private static JsonObject target(String kind, int id) {
+        JsonObject t = new JsonObject();
+        t.addProperty(kind, id);
+        return t;
+    }
+
+    /** 攻擊者補上「已經被擋住」：阻擋者離場之後 blockers 是空的，但傷害還是打不到玩家。 */
+    private void describeCombat(JsonArray combat) {
+        if (game.getCombat() == null) return;
+        for (JsonElement e : combat) {
+            JsonObject m = e.getAsJsonObject();
+            Card c = game.findById(m.get("attacker").getAsInt());
+            m.addProperty("blocked", c != null && game.getCombat().isBlocked(c));
         }
     }
 
@@ -303,6 +346,16 @@ public final class WebGui extends AbstractGuiGame {
     }
 
     /** 把 total 點分給好幾個對象。 */
+    private static boolean lethalFirst(List<JsonObject> rows, Map<Integer, Integer> out) {
+        boolean past = false, all = true;
+        for (int i = 0; i < rows.size(); i++) {
+            JsonObject r = rows.get(i);
+            if (r.has("after_lethal")) past |= out.get(i) > 0;
+            else if (r.has("lethal")) all &= out.get(i) >= r.get("lethal").getAsInt();
+        }
+        return all || !past;
+    }
+
     private Map<Integer, Integer> amounts(String title, List<JsonObject> rows, int total, int least) {
         while (true) {
             JsonObject m = new JsonObject();
@@ -322,7 +375,7 @@ public final class WebGui extends AbstractGuiGame {
                 sum += v;
                 out.put(out.size(), v);
             }
-            if (!bad && sum == total) return out;
+            if (!bad && sum == total && lethalFirst(rows, out)) return out;
         }
     }
 
@@ -438,14 +491,20 @@ public final class WebGui extends AbstractGuiGame {
                                                      GameEntityView defender, boolean overrideOrder, boolean maySkip) {
         List<CardView> keys = new ArrayList<>(blockers);
         List<JsonObject> rows = new ArrayList<>();
+        CardView.CardStateView st = attacker.getCurrentState();
         for (CardView b : blockers) {
+            int lethal = Math.max(0, b.getLethalDamage());
             JsonObject o = option(b, null);
-            o.addProperty("lethal", b.getLethalDamage());
+            o.addProperty("lethal", st.hasDeathtouch() ? Math.min(1, lethal) : lethal);
             rows.add(o);
         }
-        if (defender != null) {
+        // 跟 Forge 桌面版（VAssignCombatDamage）一樣：被擋住的攻擊者要有踐踏，或「任意分配傷害」的異能，才分得到後面的玩家或鵬洛客
+        boolean divide = st.hasDivideDamage() && overrideOrder;
+        if (defender != null && (st.hasTrample() || divide || blockers.isEmpty())) {
             keys.add(null); // Forge 的約定：null 是被攻擊的玩家或鵬洛客
-            rows.add(option(defender, null));
+            JsonObject o = option(defender, null);
+            if (!divide) o.addProperty("after_lethal", true); // 踐踏：每個阻擋者都分到致命傷害，剩下的才能給
+            rows.add(o);
         }
         Map<Integer, Integer> got = amounts("分配戰鬥傷害：" + attacker, rows, damage, 0);
         if (got == null) return null;

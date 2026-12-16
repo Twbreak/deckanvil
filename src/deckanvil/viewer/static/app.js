@@ -1668,6 +1668,7 @@ function pile(g, seat, zone, ctx, attached = new Map()) {
   const depth = Math.min(n - 1, 3);
   const top = g.cards.find((c) => selected?.card.id === c.id) || g.cards[0];
   const node = cardEl(top, seat, zone, ctx, `stacked stacked-${depth}`);
+  node.dataset.pileCards = g.cards.map((c) => c.id).join(" ");
   node.title += `（共 ${n} 張）`;
   return el("div", { class: `pile-stack depth-${depth} ${top.tapped ? "tapped-pile" : ""}` }, node, el("span", { class: "count", text: `×${n}` }));
 }

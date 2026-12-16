@@ -208,8 +208,12 @@
     <!-- 自己打：駕駛選「我自己」按開始之後，整頁換成牌桌（#tab-battle.playing） -->
     <div id="play" class="play">
       <div class="table-wrap">
-        <div id="play-board" class="board"></div>
-        <div id="play-mine" class="board player side-me"></div>
+        <div id="play-opp" class="board player side-opp" data-fxbox></div>
+        <div id="play-table" class="play-table">
+          <div id="play-board" class="board" data-fxbox></div>
+          <div id="play-stage" class="stage" data-fxbox aria-label="堆疊"></div>
+        </div>
+        <div id="play-mine" class="board player side-me" data-fxbox></div>
         <div id="play-pile" class="play-panel" hidden></div>
         <div id="play-ask" class="play-panel" role="dialog" aria-label="要你決定的事" hidden></div>
         <div class="play-bar">
@@ -228,11 +232,21 @@
         <div id="play-detail" class="detail"><p class="muted small">滑鼠移到牌上看詳細資料。</p></div>
         <div class="log-tools">
           <span class="muted small">對局 log</span>
+          <label class="small muted">動畫
+            <select id="play-speed" title="播放中點牌桌或按空白鍵可以直接跳到最後">
+              <option value="normal">標準</option>
+              <option value="fast">快</option>
+              <option value="off">關</option>
+            </select>
+          </label>
           <button type="button" id="play-concede" class="small-btn" title="這一局算輸，會存成回放">投降</button>
           <button type="button" id="play-quit" class="small-btn" title="直接結束，不留紀錄">中止</button>
         </div>
         <ol id="play-log" class="log"></ol>
       </aside>
+      <div id="play-fx" aria-hidden="true">
+        <svg id="play-wires"></svg>
+      </div>
     </div>
   </section>
 
@@ -721,6 +735,7 @@ Sideboard
 <script src="/static/glossary.js"></script>
 <script src="/static/translate.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/playfx.js"></script>
 <script src="/static/play.js"></script>
 <script src="/static/analysis.js"></script>
 <script src="/static/goldfish.js"></script>
