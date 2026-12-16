@@ -277,10 +277,11 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
             raise Skipped("找不到 javac")
         try:
             state["classes"] = recorder.build_recorder(env, cache_dir / "forge-events")
+            recorder.build_play(env, cache_dir / "forge-play")
         except RuntimeError as e:
-            raise CheckFailed("錄製器（tools/forge-events）或 LLM 駕駛（tools/agent-pilot）編譯不過：Forge 的內部 API 改了",
+            raise CheckFailed("錄製器（tools/forge-events）、LLM 駕駛（tools/agent-pilot）或人機對打（tools/human-play）編譯不過：Forge 的內部 API 改了",
                               "deckanvil", _tail(str(e))) from None
-        return "tools/forge-events、tools/agent-pilot"
+        return "tools/forge-events、tools/agent-pilot、tools/human-play"
 
     def check_decks(s: Step) -> str:
         if not decks:

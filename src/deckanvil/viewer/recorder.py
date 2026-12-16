@@ -34,6 +34,9 @@ JAVA_SOURCE = Path(__file__).resolve().parents[3] / "tools" / "forge-events" / "
 BRANCH_SOURCE = JAVA_SOURCE.with_name("BranchRunner.java")
 # LLM 駕駛的控制器（deckanvil.pilot.AgentSeats 等），跟錄製器一起編譯，--agent 時才會用到
 PILOT_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "agent-pilot" / "src"
+# 人機對打（PlayGame）：另外編譯到 forge-play/，改它不會讓錄製器的版本（recorder_key）跟著變
+PLAY_SOURCES = Path(__file__).resolve().parents[3] / "tools" / "human-play" / "src"
+PLAY_CLASS = "PlayGame"
 DEFAULT_CACHE = Path("data/cache")
 MAIN_CLASS = "ReplayRecorder"
 # Forge AI 決定攻擊時，用「處理器數量」條執行緒同時檢查必須攻擊的生物，誰先檢查完誰先加進攻擊者名單，
@@ -153,21 +156,35 @@ def build_recorder(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-even
     """編譯 ReplayRecorder.java（原始碼或 Forge jar 有變才重新編譯），回傳 class 資料夾。
 
     javac 沒指定時先找 java 旁邊的，再找 PATH。"""
-    key = recorder_key(env)
+    return _compile(env, build_root / recorder_key(env), MAIN_CLASS, [], javac, "錄製器")
+
+
+def build_play(env: ForgeEnv, build_root: Path = DEFAULT_CACHE / "forge-play", javac: str | None = None) -> Path:
+    """編譯人機對打的 PlayGame（連同它用到的錄製器和 StateBuilder），回傳 class 資料夾。"""
+    sources = sorted(PLAY_SOURCES.rglob("*.java"))
+    if not sources:
+        raise FileNotFoundError(f"找不到人機對打的原始碼：{PLAY_SOURCES}")
+    h = hashlib.sha1(recorder_key(env).encode())
+    for f in sources:
+        h.update(f.read_bytes())
+    return _compile(env, build_root / h.hexdigest()[:12], PLAY_CLASS, sources, javac, "人機對打（tools/human-play）")
+
+
+def _compile(env: ForgeEnv, out: Path, main: str, extra: list[Path], javac: str | None, what: str) -> Path:
+    """錄製器、LLM 駕駛加上 extra 一起編譯到 out；已經編譯過就直接用。"""
     jar = env.jar.resolve()
     pilot = sorted(PILOT_SOURCES.rglob("*.java")) if PILOT_SOURCES.exists() else []
-    out = build_root / key
-    if (out / f"{MAIN_CLASS}.class").exists():
+    if (out / f"{main}.class").exists():
         return out
     out.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [javac or _javac(env), "--release", "17", "-encoding", "UTF-8", "-nowarn", "-cp", str(jar), "-d", str(out),
-         str(JAVA_SOURCE), str(BRANCH_SOURCE), *map(str, pilot)],
+         str(JAVA_SOURCE), str(BRANCH_SOURCE), *map(str, pilot), *map(str, extra)],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if proc.returncode != 0:
         shutil.rmtree(out, ignore_errors=True)
-        raise RuntimeError("編譯錄製器失敗（Forge 版本可能改了內部 API）：\n" + proc.stderr[-3000:])
+        raise RuntimeError(f"編譯{what}失敗（Forge 版本可能改了內部 API）：\n" + proc.stderr[-3000:])
     return out
 
 
@@ -198,6 +215,15 @@ def recorder_command(env: ForgeEnv, classes: Path, deck_files: tuple[str, str], 
     return cmd + list(extra or []) + [str(deck_dir / f) for f in deck_files]
 
 
+def play_command(env: ForgeEnv, classes: Path, deck_files: tuple[str, str], out_dir: Path, seed: int,
+                 extra: list[str]) -> list[str]:
+    """人機對打的 Forge 指令：一個行程打一局，沒有時間限制。"""
+    deck_dir = env.deck_dir("Constructed").resolve()
+    cp = os.pathsep.join([str(env.jar.resolve()), str(classes.resolve())])
+    return [env.java, f"-Xmx{env.xmx}", *_ENCODING_ARGS, *env.jvm_args(), *REPEATABLE_JVM_ARGS, "-cp", cp, PLAY_CLASS,
+            "--out", str(out_dir.resolve()), "--seed", str(seed), *extra, *(str(deck_dir / f) for f in deck_files)]
+
+
 def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: CardDB,
                  out_dir: Path | None = None, seed: int | None = None, timeout: int = 120,
                  cache_dir: Path = DEFAULT_CACHE,
@@ -210,7 +236,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                  only: list[int] | None = None, previous: list[RecordedGame] | None = None,
                  agent_factory: Callable[[], dict] | None = None,
                  on_saved: Callable[[list[RecordedGame]], None] | None = None,
-                 forge_decks: tuple[tuple[str, str], tuple[str, str]] | None = None) -> RecordRun:
+                 forge_decks: tuple[tuple[str, str], tuple[str, str]] | None = None,
+                 human=None) -> RecordRun:
     """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。
 
     agents＝{座位: deckanvil.pilot 的 Backend}：那些座位改由 LLM 駕駛（決策寫到 out_dir/decisions.jsonl，
@@ -232,7 +259,12 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     程式被強制關掉的話，續跑會重打。
     forge_decks：雙方牌組已經裝進 forge-user（(名稱, .dck 檔名)），卡片載入方式也由呼叫端設好了
     （prepare_card_loading）；好幾組同時錄的時候，每組各自安裝會互相蓋掉。
+
+    human：play.PlaySession。我方由真人在網頁上打，只打一局，不能跟 agents 一起用；其他（牌表副本、
+    run.json、文字 log）都跟 AI 對打一樣。
     """
+    if human is not None and (agents or agent_factory or games != 1):
+        raise ValueError("人機對打一次打一局，對手是 Forge AI")
     if not (env.forge_dir / "forge.profile.properties").exists():
         env.write_profile()
     env.deck_dir("Constructed").mkdir(parents=True, exist_ok=True)
@@ -240,8 +272,14 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     games_dir = out_dir / "games"
     games_dir.mkdir(parents=True, exist_ok=True)
 
-    classes = (build_recorder(env, cache_dir / "forge-events", javac) if javac
-               else build_recorder(env, cache_dir / "forge-events"))
+    if human is not None:
+        classes = build_play(env, cache_dir / "forge-play", javac)
+        for old in classes.parent.iterdir():  # 一次只會有一局人機對打，舊版本的編譯檔用不到了
+            if old != classes:
+                shutil.rmtree(old, ignore_errors=True)
+    else:
+        classes = (build_recorder(env, cache_dir / "forge-events", javac) if javac
+                   else build_recorder(env, cache_dir / "forge-events"))
     if forge_decks:
         (name_a, file_a), (name_b, file_b) = forge_decks
     else:
@@ -294,6 +332,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                              bridges[k].java_args() if bridges else [],
                              first=first_game + first, step=len(plan), only=ranges[k])
             for k, (first, n) in enumerate(plan)]
+    if human is not None:
+        cmds = [play_command(env, classes, (file_a, file_b), games_dir, seed, human.java_args())]
     tags = [f"[Forge {i + 1}] " if len(plan) > 1 else "" for i in range(len(plan))]
     cancelled = threading.Event()
     lock = threading.Lock()  # 保護 run.games、texts、log 和回呼：每個行程各有一條讀輸出的執行緒
@@ -364,6 +404,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
             raise
         for b in bridges:
             b.start()
+        if human is not None:
+            human.start()
         if cancel is not None:
             def watch() -> None:
                 while any(p.poll() is None for p in procs):

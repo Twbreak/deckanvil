@@ -2,6 +2,7 @@
 
 const $ = (sel) => document.querySelector(sel);
 const LABELS = ["我方", "對手"];
+const HUMAN_LABEL = "我自己"; // 我方駕駛是真人（server.pilot_label）
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -147,6 +148,7 @@ async function reloadCardInfo() {
 // 翻譯好了或語言換了：重畫牌桌、詳細資料、結果列表
 function refreshCards() {
   renderBoard();
+  if (typeof Play !== "undefined") Play.refresh(); // play.js 比這個檔案晚載入
   refreshDetail();
   renderGallery();
   if (runId) renderRunHead();
@@ -1043,7 +1045,7 @@ function runTags(run) {
   ];
   const pilots = run.pilots || [];
   if (pilots.some((x) => x && x !== "Forge AI")) {
-    const short = pilots.map((x) => (x === "Forge AI" ? "Forge AI" : "LLM")).join(" 對 ");
+    const short = pilots.map((x) => (x === "Forge AI" ? "Forge AI" : x === HUMAN_LABEL ? "自己打" : "LLM")).join(" 對 ");
     tags.push(el("span", { class: "rc-tag llm", text: short, title: `我方駕駛：${pilots[0]}\n對手駕駛：${pilots[1]}` }));
   }
   if (run.pairings.length > 1) tags.push(el("span", { class: "rc-tag", text: `同一批 ${run.pairings.length} 組對戰` }));
@@ -1640,7 +1642,7 @@ function pileButton(p, zone, label) {
 // 有貼附、正在攻擊／阻擋的牌一律單獨放，才看得出是哪一張。key 回傳 null 表示不疊
 function battlefieldKey(c, attached, ctx) {
   if (attached.has(c.id) || c.attachedTo !== undefined || ctx.attackers?.has(c.id) || ctx.blockers?.has(c.id)) return null;
-  return [c.name, !!c.tapped, !!c.sick, !!c.token, !!c.faceDown, c.power, c.toughness, c.damage || 0,
+  return [c.name, ctx.marks?.get(c.id) || "", !!c.tapped, !!c.sick, !!c.token, !!c.faceDown, c.power, c.toughness, c.damage || 0,
     JSON.stringify(c.counters || null), c.controller ?? "", !!ctx.changed?.has(c.id)].join("|");
 }
 
@@ -1788,7 +1790,8 @@ function cardEl(c, seat, zone, ctx, extra = "") {
   if (ctx.changed?.has(c.id)) cls.push("changed");
   if (ctx.attackers?.has(c.id)) cls.push("attacking");
   if (ctx.blockers?.has(c.id)) cls.push("blocking");
-  if (selected && selected.card.id === c.id) cls.push("selected");
+  if (!ctx.onpick && selected && selected.card.id === c.id) cls.push("selected");
+  if (ctx.marks?.has(c.id)) cls.push(ctx.marks.get(c.id)); // 打牌畫面：能用的、可以選的、已經選的
   const art = opts.images.checked && opts.tableArt.checked && info && !c.faceDown && !c.token;
   if (art) cls.push("has-art");
   const pt = c.power !== undefined ? `${c.power}/${c.toughness}` : "";
@@ -1801,10 +1804,12 @@ function cardEl(c, seat, zone, ctx, extra = "") {
     {
       class: cls.join(" "),
       tabindex: 0,
+      "data-card": c.id,
       title: [name !== c.name && !c.faceDown ? `${name}（${c.name}）` : c.name, c.tapped ? "橫置" : "", ...flags].filter(Boolean).join("・"),
       style: art ? `--art: url("${imageUrl(info.name, "art_crop", faceOf(info, c.name))}")` : null,
       onclick: () => {
         hidePreview();
+        if (ctx.onpick) return ctx.onpick(c);
         selected = { card: c, seat, zone };
         showDetail(selected);
         renderBoard();
@@ -1820,6 +1825,7 @@ function cardEl(c, seat, zone, ctx, extra = "") {
     pt ? el("span", { class: "c-pt", text: pt }) : null,
   );
   if (info && !c.faceDown && !c.token) attachPreview(node, info, c.name);
+  if (ctx.onhover) node.addEventListener("mouseenter", () => ctx.onhover(c, seat, zone));
   return node;
 }
 
@@ -1879,7 +1885,7 @@ function middleStrip(st) {
 
 // 翻譯好了、換了語言時重畫詳細資料（不會把墳墓場清單換成別的牌）
 function refreshDetail() {
-  if (shownDetail?.card) showDetail(shownDetail.card);
+  if (shownDetail?.card) showDetail(shownDetail.card, shownDetail.box);
   else if (shownDetail?.pile) showPile(...shownDetail.pile);
 }
 
@@ -1916,11 +1922,11 @@ function translateNote(zh) {
   return null;
 }
 
-function showDetail(arg) {
-  shownDetail = { card: arg };
+function showDetail(arg, box = $("#detail")) {
+  shownDetail = { card: arg, box };
   const { card, zone } = arg;
   const info = cardInfo[card.name];
-  const d = $("#detail");
+  const d = box;
   const zh = info && card.name ? Translate.detail(info) : null;
   const name = card.name ? shownName(card.name, info) : "（牌面朝下）";
   const zhType = info ? Translate.type(info, card.name) : null;
@@ -2759,7 +2765,8 @@ function stopNote(profs) {
   return "";
 }
 const battleLlmProfiles = (ids) => ids.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
-const battleLlmIds = () => [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].filter((v) => v && v !== "forge");
+const battleLlmIds = () => [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].filter((v) => v && v !== "forge" && v !== "human");
+const battleHuman = () => $("#battle-mine-pilot").value === "human"; // 我方自己打
 
 // ---------- 雙方牌組：代表牌卡片，點一下開選牌視窗（這頁只是選牌組，不顯示卡圖預覽）
 
@@ -2916,7 +2923,7 @@ $("#bt-swap").addEventListener("click", () => {
   const [a, b] = [$("#battle-mine"), $("#battle-opp")];
   [a.value, b.value] = [b.value, a.value];
   const [pa, pb] = [$("#battle-mine-pilot"), $("#battle-opp-pilot")];
-  [pa.value, pb.value] = [pb.value, pa.value];
+  if (!battleHuman()) [pa.value, pb.value] = [pb.value, pa.value]; // 自己打的時候一定坐我方，只換牌組
   store("deckanvil.mine", a.value);
   store("deckanvil.opp", b.value);
   store("deckanvil.minePilot", pa.value);
@@ -3025,7 +3032,8 @@ function syncGames() {
   const llm = battleLlmIds();
   const k = Math.max(1, n || 0);
   let text = `${k} 局，Forge AI 每局約 1～3 秒`;
-  if (llm.length) {
+  if (battleHuman()) text = "一次打一局";
+  else if (llm.length) {
     // 同時跑 par 局，分成 rounds 輪，每輪 10～20 分鐘（一方 LLM、精簡停點；加強、完整照決策次數乘上去，
     // 兩邊都是 LLM 時決策多一倍、兩邊輪流問，時間再乘 2）
     const par = Math.min(llmParallel(llm), k);
@@ -3073,6 +3081,7 @@ async function loadPilotOptions() {
     const keep = sel.value || store(key) || "forge";
     sel.replaceChildren(
       el("option", { value: "forge", text: "Forge AI" }),
+      id === "#battle-mine-pilot" ? el("option", { value: "human", text: HUMAN_LABEL }) : "",
       ...pilotProfiles.map((p) => el("option", { value: p.id, text: `LLM：${p.name}（${p.model}）` })),
     );
     sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "forge";
@@ -3081,9 +3090,26 @@ async function loadPilotOptions() {
 }
 
 function updatePilotNote() {
+  const human = battleHuman();
+  const opp = $("#battle-opp-pilot");
+  for (const o of opp.options) o.disabled = human && o.value !== "forge";
+  if (human) opp.value = "forge";
   const llm = battleLlmIds();
   const note = $("#battle-pilot-note");
   const games = $("#battle-games");
+  if (human) {
+    if (games.max !== "1") games.dataset.before = games.value; // 換回 AI 時還原原本的局數
+    games.max = 1;
+    games.value = 1;
+    syncGames();
+    note.hidden = false;
+    note.textContent = "按「開始對打」就進牌桌，由你在網頁上打我方的牌，對手是 Forge AI。打完一樣會存成回放。";
+    return;
+  }
+  if (games.dataset.before) {
+    games.value = games.dataset.before;
+    delete games.dataset.before;
+  }
   const llmMax = llmMaxGames(llm);
   games.max = llm.length ? llmMax : bulkOn() ? 1000 : 50;
   if (Number(games.value) > Number(games.max)) games.value = games.max;
@@ -3205,18 +3231,21 @@ $("#battle-start").addEventListener("click", async () => {
     $("#battle-start").disabled = false;
     return;
   }
+  if (job.human) return Play.start(job);
   await followBattle(job);
 });
 
 // 重新整理頁面後，接回伺服器上還在跑的對打：不然 LLM 對局停不掉，再開新的也會被擋
 async function resumeBattle() {
-  if (battleJob) return;
+  if (battleJob || Play.active()) return;
   let running;
   try {
     running = (await api("/api/jobs")).filter((j) => j.status === "running");
   } catch {
     return; // 更新前啟動的伺服器沒有這個 API
   }
+  const mine = running.find((j) => j.human);
+  if (mine) return Play.start(mine);
   if (!running.length || battleJob) return;
   $("#battle-msg").classList.remove("muted");
   $("#battle-msg").textContent = "接回進行中的對打…";

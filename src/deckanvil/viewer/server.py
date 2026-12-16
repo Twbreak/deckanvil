@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -17,6 +18,7 @@ import uuid
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -41,6 +43,8 @@ from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
 from ..pilot.slots import LlmSlots
 from . import caches, prefetch, recorder, sysinfo, tourneyapi
+from .play import ACTIONS as PLAY_ACTIONS
+from .play import PlayError, PlaySession
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, cover_key, describe_cover
 from .deckgroups import DeckGroups, GroupProblem
@@ -50,6 +54,7 @@ from .runs import _safe as safe_run_dir
 STATIC = Path(__file__).parent / "static"
 DECK_DIR = "decks"  # 牌組都放這裡；對打時雙方各自挑，沒有分我方／對手資料夾
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
+HUMAN = "human"  # 我方駕駛選「我自己」：在網頁上自己打
 MAX_GAMES = 50
 MAX_BULK_GAMES = 1000  # 「設定 → 對打」打開大量對局後的上限（只限 Forge AI 對 Forge AI）
 MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘：每個同時名額（設定頁的「同時跑幾局」）最多 10 局
@@ -234,8 +239,19 @@ class BattleRequest(BaseModel):
     seed: int | None = None
     bulk: bool = False  # 設定頁打開了「大量對局」：局數上限提高到 MAX_BULK_GAMES，可以同時跑好幾個 Forge
     parallel: int = Field(1, ge=1, le=sysinfo.MAX_PARALLEL)  # 大量對局時最多同時開幾個 Forge
-    mine_pilot: str = "forge"  # "forge" 或 LLM 設定的 id（見 /api/pilot/profiles）
+    mine_pilot: str = "forge"  # "forge"、HUMAN（自己打）或 LLM 設定的 id（見 /api/pilot/profiles）
     opp_pilot: str = "forge"
+
+
+class PlayAction(BaseModel):
+    """玩家在牌桌上的一個動作，原樣轉給 Java（WebGui.receive）。"""
+
+    type: Literal[*sorted(PLAY_ACTIONS)]
+    id: int | None = None  # card：牌；stack：堆疊上的項目；answer：問題
+    ref: str | None = Field(None, pattern=r"^p[01]$")  # player
+    picks: list[int] | None = Field(None, max_length=1000)
+    amounts: list[int] | None = Field(None, max_length=1000)
+    text: str | None = Field(None, max_length=200)
 
 
 class GlossaryText(BaseModel):
@@ -276,6 +292,7 @@ class Job:
     analysis: str | None = None  # 打完自動跑的對局分析："ready"，或失敗原因
     processes: int = 1  # 同時跑幾個 Forge
     note: str | None = None  # 開始時的狀況，例如 LLM 名額不夠、這次同時跑比較少局
+    human: bool = False  # 我方是真人在網頁上打（畫面走 /api/jobs/{id}/play）
 
 
 def card_info(db: CardDB, name: str) -> dict | None:
@@ -327,6 +344,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     db = db or CardDB(root / "data" / "cache" / "cards.json")
     jobs: dict[str, Job] = {}
     cancels: dict[str, threading.Event] = {}
+    plays: dict[str, PlaySession] = {}  # 工作 id → 人機對打的那一局
     lock = threading.Lock()
     # LLM 名額：每台伺服器同時幾局，對打和店家賽共用（上限每次拿的時候從設定讀）
     slots = LlmSlots(lambda key: pilot_settings.server_parallel(root, key))
@@ -1024,6 +1042,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     def pilot_label(pilot_id: str) -> str:
         if pilot_id == "forge":
             return "Forge AI"
+        if pilot_id == HUMAN:
+            return "我自己"
         p = pilot_settings.find_profile(root, pilot_id)
         return f"{p['name']}（{p['model']}）"
     def run_analysis(run_dir: Path, refresh: bool = False) -> str:
@@ -1176,11 +1196,18 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             if problem:
                 raise HTTPException(400, f"{rel}：{problem}，請先到「牌組」頁修正")
         pilot_ids = {0: body.mine_pilot or "forge", 1: body.opp_pilot or "forge"}
+        human = pilot_ids[0] == HUMAN
+        if pilot_ids[1] == HUMAN:
+            raise HTTPException(400, "自己打的時候請坐我方")
+        if human and pilot_ids[1] != "forge":
+            raise HTTPException(400, "自己打的時候，對手目前只能選 Forge AI")
+        if human and body.games != 1:
+            raise HTTPException(400, "自己打的時候一次打一局")
         try:
             labels = [pilot_label(pilot_ids[0]), pilot_label(pilot_ids[1])]
         except pilot_settings.SettingsError as e:
             raise HTTPException(400, str(e)) from None
-        llm_seats = [s for s, pid in pilot_ids.items() if pid != "forge"]
+        llm_seats = [s for s, pid in pilot_ids.items() if pid not in ("forge", HUMAN)]
         profiles = {s: pilot_settings.find_profile(root, pilot_ids[s]) for s in llm_seats}
         keys = sorted({pilot_settings.server_key(p) for p in profiles.values()})  # 用到的 LLM 伺服器
         note = None
@@ -1213,12 +1240,18 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             parallel = body.parallel if body.bulk else 1
             processes = len(recorder.split_games(body.games, parallel))
         job = Job(uuid.uuid4().hex[:8], body.games, seed=body.seed if body.seed is not None else recorder.new_seed(),
-                  pilots=labels, llm=bool(llm_seats), processes=processes, note=note)
+                  pilots=labels, llm=bool(llm_seats), processes=processes, note=note, human=human)
         cancel = threading.Event()
         decision_lock = threading.Lock()  # 平行好幾局時，決策從好幾個 bridge 的執行緒來
-        with lock:
+        session = PlaySession() if human else None
+        with lock:  # 檢查和登記在同一段鎖裡，連按兩次「開始」只會開一局
+            if human and any(j.human and j.status == "running" for j in jobs.values()):
+                raise HTTPException(409, "還有一局沒打完：重新整理對打頁可以接回去，或先結束那一局")
             jobs[job.id] = job
             cancels[job.id] = cancel
+            if session:
+                plays.clear()  # 打完的那幾局不用再留著畫面
+                plays[job.id] = session
 
         def add_output(*lines: str) -> None:
             job.output = (job.output + list(lines))[-MAX_OUTPUT_LINES:]
@@ -1273,9 +1306,12 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                                             timeout=7200 if agents else 120,
                                             agents=agents or None, pilots=dict(enumerate(labels)),
                                             agent_factory=make_agents if agents else None,
-                                            on_decision=on_decision, cancel=cancel, parallel=parallel)
+                                            on_decision=on_decision, cancel=cancel, parallel=parallel,
+                                            **({"human": session} if session else {}))
                 free_slots()  # LLM 打完了，分析不需要名額
                 job.run_id = run.out_dir.name if run.games else None
+                if session and not run.games:  # 自己打到一半按「中止」：沒有東西可以看，空的結果資料夾不留
+                    shutil.rmtree(run.out_dir, ignore_errors=True)
                 if run.games:  # 打完就跑基本數據分析，分析畫面打開時直接讀快取
                     job.message = "分析對局…"
                     job.analysis = run_analysis(run.out_dir)
@@ -1290,6 +1326,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 add_output(*traceback.format_exc().splitlines())
             finally:
                 free_slots()
+                if session:
+                    session.close()
 
         try:
             threading.Thread(target=work, daemon=True).start()
@@ -1304,8 +1342,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         """工作清單（不含輸出和決策）：網頁重新整理後用來接回還在跑的對打。"""
         with lock:
             items = list(jobs.values())
-        return [{"id": j.id, "status": j.status, "total": j.total, "done": j.done, "llm": j.llm, "pilots": j.pilots}
-                for j in items]
+        return [{"id": j.id, "status": j.status, "total": j.total, "done": j.done, "llm": j.llm, "pilots": j.pilots,
+                 "human": j.human} for j in items]
 
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str) -> dict:
@@ -1313,6 +1351,25 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         if not job:
             raise HTTPException(404, "找不到這個工作")
         return asdict(job)
+
+    def play_session(job_id: str) -> PlaySession:
+        session = plays.get(job_id)
+        if session is None:
+            raise HTTPException(404, "找不到這一局")
+        return session
+
+    @app.get("/api/jobs/{job_id}/play")
+    def play_view(job_id: str, since: int = -1, log_from: int = Query(0, ge=0)) -> dict:
+        """人機對打的畫面。長輪詢：有比 since 新的才回，最多等 20 秒。"""
+        return play_session(job_id).view(since, log_from)
+
+    @app.post("/api/jobs/{job_id}/play")
+    def play_act(job_id: str, body: PlayAction) -> dict:
+        try:
+            play_session(job_id).act(body.model_dump(exclude_none=True))
+        except PlayError as e:
+            raise HTTPException(409, str(e)) from None
+        return {}
 
     # 店家賽分頁（tourneyapi.py）。trash／recycle_problem 用的時候才查：測試會換掉這兩個
     tourney_running = tourneyapi.register(app, root=root, env=env, db=db, covers=covers, deck_path=deck_path,

@@ -204,6 +204,36 @@
         </div>
       </div>
     </div>
+
+    <!-- 自己打：駕駛選「我自己」按開始之後，整頁換成牌桌（#tab-battle.playing） -->
+    <div id="play" class="play">
+      <div class="table-wrap">
+        <div id="play-board" class="board"></div>
+        <div id="play-mine" class="board player side-me"></div>
+        <div id="play-pile" class="play-panel" hidden></div>
+        <div id="play-ask" class="play-panel" role="dialog" aria-label="要你決定的事" hidden></div>
+        <div class="play-bar">
+          <div class="play-say">
+            <div id="play-about" class="muted small"></div>
+            <div id="play-prompt" role="status"></div>
+          </div>
+          <div class="play-buttons">
+            <button type="button" id="play-undo" title="收回上一個還沒生效的動作，例如為了付費橫置的地">復原</button>
+            <button type="button" id="play-cancel"></button>
+            <button type="button" id="play-ok" class="primary"></button>
+          </div>
+        </div>
+      </div>
+      <aside class="side">
+        <div id="play-detail" class="detail"><p class="muted small">滑鼠移到牌上看詳細資料。</p></div>
+        <div class="log-tools">
+          <span class="muted small">對局 log</span>
+          <button type="button" id="play-concede" class="small-btn" title="這一局算輸，會存成回放">投降</button>
+          <button type="button" id="play-quit" class="small-btn" title="直接結束，不留紀錄">中止</button>
+        </div>
+        <ol id="play-log" class="log"></ol>
+      </aside>
+    </div>
   </section>
 
   <!-- 店家賽：設定、進度和歷史（tn-home）；點一次店家賽進去看結果（tn-detail） -->
@@ -691,6 +721,7 @@ Sideboard
 <script src="/static/glossary.js"></script>
 <script src="/static/translate.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/play.js"></script>
 <script src="/static/analysis.js"></script>
 <script src="/static/goldfish.js"></script>
 </body>

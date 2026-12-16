@@ -545,6 +545,7 @@ def fake_forge_runs(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(forgecheck, "_version_line", lambda cmd: 'openjdk version "17.0.18"')
     monkeypatch.setattr(recorder, "_javac", lambda env: "javac")
     monkeypatch.setattr(recorder, "build_recorder", lambda env, root: tmp_path / "classes")
+    monkeypatch.setattr(recorder, "build_play", lambda env, root: tmp_path / "classes")
     monkeypatch.setattr(forgecheck, "MIN_CARDS", 1)
     monkeypatch.setattr(forgecheck, "_install_deck", lambda p, env, fmt, db, used, index: (p.stem, p.stem + ".dck"))
     # 店家賽的 --serve 換成 fake_serve.py（會連 bridge 的假 Java）

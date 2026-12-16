@@ -899,3 +899,51 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .tn-pie-name { font-size: 13px; font-weight: 600; fill: var(--text); }
 .tn-pie-value { font-size: 12px; fill: var(--muted); }
 .tn-pie-value .pct { font-size: 13px; font-weight: 700; fill: var(--text); }
+
+/* ---------------------------------------------------------------- 自己打（play.js） */
+#tab-battle:not(.playing) .play, #tab-battle.playing > .bt { display: none; }
+body:has(#tab-battle.playing.active) { display: flex; flex-direction: column; height: 100dvh; }
+body:has(#tab-battle.playing.active) > main { flex: 1; min-height: 0; }
+#tab-battle.playing { padding: 0; height: 100%; align-content: stretch; }
+.play { display: grid; grid-template-columns: minmax(0, 1fr) 320px; min-height: 0; }
+.play .table-wrap { height: auto; min-height: 0; }
+.play .side { height: auto; }
+.play .log li { cursor: default; }
+.play .log-tools #play-quit { margin-left: 0; }
+#play-board .player { flex: 1 0 auto; }
+.play .board.side-me { flex: none; overflow: visible; padding: 0 12px 8px; }
+.play .who.target, .play .pile.target, .play .stack-item.target { border: 2px solid var(--warn); cursor: pointer; }
+.play .who { border: 0; background: none; padding: 0 4px; font: inherit; }
+.play .pile.can { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
+.play .card.can { --ring: 0 0 0 2px var(--ok); }
+.play .card.target { --ring: 0 0 0 3px var(--warn); }
+.play .card.chosen { --ring: 0 0 0 3px var(--accent); }
+.play .card.chosen::after { content: "✓"; position: absolute; left: 3px; bottom: 2px; width: 16px; height: 16px; line-height: 16px; text-align: center; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; }
+.play-bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--surface); min-height: 62px; }
+.play-say { flex: 1; min-width: 0; max-height: 96px; overflow-y: auto; }
+#play-prompt { font-weight: 600; }
+#play-prompt.flash { color: var(--err); }
+.play-buttons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.play-buttons .primary { padding: 6px 20px; font-weight: 600; }
+.play-panel { flex: none; max-height: 46%; overflow-y: auto; padding: 10px 12px; border-top: 2px solid var(--accent); background: var(--surface); }
+.play-panel h3 { margin-bottom: 4px; }
+.play-opts { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.play-opts.lines { flex-direction: column; }
+.play-opts > button { text-align: left; white-space: pre-line; }
+.play-opts > button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
+.play-opts .opt-card { position: relative; }
+.play-opts .opt-n { position: absolute; top: -6px; right: -6px; z-index: 2; min-width: 18px; text-align: center; border-radius: 9px; background: var(--accent); color: var(--surface); font-size: 12px; font-weight: 700; }
+.play-opts label { display: flex; align-items: center; gap: 8px; }
+.play-opts input[type="number"] { width: 72px; }
+/* 矮的視窗：牌小一點，地跟其他永久物排同一列，雙方的戰場才放得下 */
+@media (max-height: 760px) {
+  .play, .play .board.art-mode { --card-w: 84px; --card-h: 60px; }
+  #play-board .player { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 4px 18px; }
+  #play-board .player.side-opp { align-content: flex-start; }
+  #play-board .player.side-me { align-content: flex-end; }
+  #play-board .pbar { flex-basis: 100%; }
+  #play-board .zone { min-height: 0; }
+  #play-board .row-hand { flex-basis: 100%; }
+}
+@media (max-width: 1100px) { .play { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) clamp(130px, 26%, 260px); } }
+@media (max-width: 700px) { .play-bar { flex-direction: column; align-items: stretch; gap: 6px; } }
