@@ -64,8 +64,8 @@ def test_viewer_starts_in_an_empty_folder(program: Path, tmp_path: Path):
         proc = subprocess.Popen([str(program), "viewer", "--no-browser", "--port", str(port)],
                                 cwd=here, env=env, stdout=log, stderr=log)
         try:
-            def get(path: str) -> bytes:
-                return urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5).read()
+            def get(path: str, timeout: float = 5) -> bytes:
+                return urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout).read()
 
             deadline = time.monotonic() + 60
             while True:
@@ -78,7 +78,8 @@ def test_viewer_starts_in_an_empty_folder(program: Path, tmp_path: Path):
                     time.sleep(0.3)
             assert b"DeckAnvil" in page and get("/static/forgesetup.js")
             assert len(json.loads(get("/api/decks"))) == 2
-            assert json.loads(get("/api/forge/setup"))["installed"] is False
+            # 會執行 java 和 javac（程式裡各最多等 30 秒）；剛開機的 GitHub 機器第一次啟動 Java 可能超過 5 秒
+            assert json.loads(get("/api/forge/setup", timeout=70))["installed"] is False
             # 命令列也能用
             check = subprocess.run([str(program), "forge-check", "--quick"], cwd=here, env=env, capture_output=True)
             # 看報告檔，不看輸出：打包好的執行檔不理會 PYTHONIOENCODING，英文 Windows 上導向檔案的中文會變成「?」
