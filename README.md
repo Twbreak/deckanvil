@@ -65,9 +65,9 @@ gh attestation verify .\DeckAnvil.exe --repo Twbreak/deckanvil
 
 ## 更新和移除
 
-- **exe**：下載新版換掉舊的；移除就刪掉 exe。
+- **exe**：到「設定 → 更新」按「檢查更新」，有新版就能直接更新；也可以自己下載新版換掉舊的。移除就刪掉 exe。
 - **uv**：`uv tool upgrade deckanvil` 更新，`uv tool uninstall deckanvil` 移除。
-- **Forge**：先結束對局，再執行 `deckanvil forge-update`。
+- **Forge**：先結束對局，再到「設定 → 更新」更新，或執行 `deckanvil forge-update`。
 
 牌組和結果會留在 `~/DeckAnvil`，不要的話再自己刪掉。
 

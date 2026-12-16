@@ -19,6 +19,7 @@ DeckAnvil 在自己的電腦上開一個網頁伺服器，會讀別人給的結�
 
 - `--host 0.0.0.0` 開給區域網路時沒有密碼，同一個網路的人都能用，包括刪除結果、用你設定的 LLM。只在信任的網路用。
 - 匯出的結果仍然有 LLM 駕駛的設定：模型、額外指示、伺服器位址（不含金鑰）。
+- 「設定 → 更新」只從 `Twbreak/deckanvil` 的 GitHub Releases 下載 DeckAnvil.exe，一定要有 SHA-256 而且核對通過才換；雜湊和檔案都來自 GitHub，所以帳號或 repo 被入侵時擋不住。建置來源證明不會自動核對。
 - Forge 從它的 GitHub Releases 下載。GitHub 有提供 SHA-256 就核對，沒有提供時只靠 HTTPS。
 - DeckAnvil.exe 沒有程式碼簽章，Windows SmartScreen 會警告。下載後可以照 README 核對。
 - Windows 的部分是在 macOS 上模擬測試的，發佈流程會在 Windows 上再跑一次全部測試。

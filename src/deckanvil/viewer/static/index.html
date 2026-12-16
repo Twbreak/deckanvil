@@ -319,6 +319,7 @@
         <button role="tab" data-sub="pilot" aria-selected="false">LLM 駕駛</button>
         <button role="tab" data-sub="battle" aria-selected="false">對打</button>
         <button role="tab" data-sub="cache" aria-selected="false">快取</button>
+        <button role="tab" data-sub="updates" aria-selected="false">更新</button>
         <button role="tab" data-sub="notice" aria-selected="false">聲明</button>
       </nav>
 
@@ -504,6 +505,16 @@
         <div id="cache-list" class="cache-list"></div>
       </div>
 
+      <!-- 更新（updates.js） -->
+      <div id="sub-updates" class="settings-pane" role="tabpanel">
+        <h2>更新</h2>
+        <p class="muted small">按「檢查更新」才會連到 GitHub 查版本，不會自己在背景檢查。牌組、結果和設定都不會動到。</p>
+        <h3>DeckAnvil</h3>
+        <div id="up-app" class="up-box"></div>
+        <h3>Forge（對局引擎）</h3>
+        <div id="up-forge" class="up-box"></div>
+      </div>
+
       <!-- 聲明：資料來源、要遵守的規定、資料會送到哪裡 -->
       <div id="sub-notice" class="settings-pane notice" role="tabpanel">
         <h2>聲明</h2>
@@ -534,7 +545,7 @@
         <h3>資料會送到哪裡</h3>
         <ul>
           <li><b>Scryfall</b>：要查的卡名（牌組、回放裡的牌）和要下載的卡圖。</li>
-          <li><b>GitHub</b>：在對打頁按「安裝 Forge」，或用 <code>forge-update</code> 檢查、下載新版時。</li>
+          <li><b>GitHub</b>：按「安裝 Forge」、在「設定 → 更新」檢查或下載新版，或用 <code>forge-update</code> 時。不帶個人資訊。</li>
           <li><b>LLM</b>：用 LLM 駕駛代打時，對局狀態和牌表會送到你設定的伺服器；產生 AI 報告時，對局統計、雙方牌表和關鍵局也會送過去。選 Claude 時送到 Anthropic 的 API。只用 Forge AI 對打、不產生 AI 報告時不會送出。</li>
           <li><b>機器翻譯</b>：用瀏覽器內建的翻譯，在這台電腦上處理。</li>
           <li>牌組、回放、對局結果和設定都存在這台電腦的專案資料夾裡。</li>
@@ -734,6 +745,7 @@ Sideboard
 <script src="/static/glossary.js"></script>
 <script src="/static/translate.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/updates.js"></script>
 <script src="/static/forgesetup.js"></script>
 <script src="/static/playfx.js"></script>
 <script src="/static/play.js"></script>

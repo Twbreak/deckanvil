@@ -31,7 +31,7 @@ def open_sub(page: Page, sub: str) -> None:
 def test_subtabs_remember_the_last_one(page: Page):
     open_tab(page, "settings")
     expect(page.locator("#sub-display")).to_have_class(re.compile(r"\bactive\b"))
-    for sub in ("language", "pilot", "battle", "cache", "notice", "display"):
+    for sub in ("language", "pilot", "battle", "cache", "updates", "notice", "display"):
         page.click(f'#tab-settings .subtabs button[data-sub="{sub}"]')
         expect(page.locator(f"#sub-{sub}")).to_have_class(re.compile(r"\bactive\b"))
         expect(page.locator(f'#tab-settings .subtabs button[data-sub="{sub}"]')).to_have_attribute("aria-selected", "true")

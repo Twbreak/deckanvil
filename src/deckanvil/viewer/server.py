@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -28,8 +29,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
-from .. import goldfish
-from ..cards import forge_name, load_sim_deck
+from .. import goldfish, selfupdate
+from ..cards import forge_name, load_sim_deck, without_tokens
 from ..deck import parse_deck, parse_deck_text
 from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index, index_cache_path
 from ..scryfall import API, HEADERS, CardDB, CardNotFound, image_artist, image_url, is_dfc, norm
@@ -43,7 +44,7 @@ from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
 from ..pilot.slots import LlmSlots
 from .tokens import TokenDB, token_info
-from . import caches, forgesetup, prefetch, recorder, sysinfo, tourneyapi
+from . import appupdate, caches, forgesetup, prefetch, recorder, sysinfo, tourneyapi
 from .play import ACTIONS as PLAY_ACTIONS
 from .play import PlayError, PlaySession
 from .runimport import ImportProblem, import_zip
@@ -397,6 +398,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     slots = LlmSlots(lambda key: pilot_settings.server_parallel(root, key))
 
     app = FastAPI(title="DeckAnvil viewer", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.restart = lambda: None  # serve() 換成真的重新啟動（更新 DeckAnvil 之後）
+    app.state.forge_busy = lambda: False  # 正在安裝、更新 Forge：不能開對局
     app.state.llm_slots = slots  # 測試用：模擬店家賽佔著名額
     if allowed_hosts:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
@@ -495,6 +498,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             unknown = [e.name for e in entries if e.name not in db]
             if not unknown:
                 raise HTTPException(502, f"連不上 Scryfall：{e}") from None
+        deck, deck_tokens = without_tokens(deck, db)  # 對打、抽牌模擬也會略過
         known = [e for e in deck.main + deck.commander if e.name not in unknown]
         idx = index()
         missing, weak = (check_deck([forge_name(db.get(e.name)) for e in known], idx) if idx is not None
@@ -516,6 +520,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             "main": deck.main_count,
             "side": sum(e.count for e in deck.sideboard),
             "unknown": unknown,
+            "tokens": deck_tokens,
             "problem": deck_size_problem(deck),
             "forge_checked": idx is not None,
             "forge_missing": missing,
@@ -1272,6 +1277,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:
+        if app.state.forge_busy():
+            raise HTTPException(409, "Forge 正在安裝或更新，等它完成再開始")
         mine, opp = deck_path(body.mine), deck_path(body.opponent)
         for rel, p in ((body.mine, mine), (body.opponent, opp)):
             problem = deck_size_problem(parse_deck(p))
@@ -1458,7 +1465,17 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                                           trash=lambda p: trash(p), recycle_problem=lambda p: recycle_problem(p),
                                           stamp=_stamp, slots=slots)
 
-    forgesetup.register(app, root=root, env=env, db=db)  # 還沒有 Forge 時，在網頁上安裝
+    def busy() -> str | None:
+        """有沒有不能被打斷的工作；有的話說是什麼。"""
+        if battling():
+            return "還有對打或店家賽在跑"
+        if any(j.get("status") == "running" for j in list(report_jobs.values())):
+            return "正在產生 AI 報告"
+        return None
+
+    setup = forgesetup.register(app, root=root, env=env, db=db, busy=busy)  # 在網頁上安裝、更新 Forge
+    app.state.forge_busy = setup.running
+    appupdate.register(app, root=root, busy=lambda: "正在安裝或更新 Forge" if setup.running() else busy())
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
@@ -1507,4 +1524,20 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
     print(f"DeckAnvil viewer：{url}（Ctrl+C 結束）")
     if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    # 按更新時網頁可能還有等待中的長請求，最多等 3 秒
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=3))
+    updated = threading.Event()
+
+    def restart() -> None:
+        updated.set()
+        server.should_exit = True
+
+    app.state.restart = restart
+    if selfupdate.install_kind() == "exe":
+        threading.Thread(target=selfupdate.clean_old, args=(Path(sys.executable),), daemon=True).start()
+    server.run()
+    if updated.is_set():  # 伺服器停了、連接埠放開了，才開新版。網頁會自己重新整理，不用再開瀏覽器
+        print("更新完成，重新啟動 DeckAnvil…")
+        selfupdate.relaunch(["--home", str(root.resolve()), "viewer", "--host", host, "--port", str(port), "--no-browser",
+                             "--forge-dir", str(env.forge_dir.absolute()), "--user-dir", str(env.user_dir.absolute()),
+                             "--java", env.java, "--xmx", env.xmx, *([] if env.lazy_cards else ["--no-lazy-cards"])])

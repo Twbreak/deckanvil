@@ -1024,6 +1024,11 @@ body:has(#tab-battle.playing.active) > main { flex: 1; min-height: 0; }
 .forge-setup .err { white-space: pre-wrap; }
 .fs-folder { display: block; width: 100%; margin: 4px 0 10px; }
 .fs-path { overflow-wrap: anywhere; }
+.forge-setup { position: relative; }
+.fs-close { float: right; border: 0; background: none; padding: 0 6px; font-size: 18px; line-height: 1.4; }
+.up-box { margin: 6px 0 20px; max-width: 620px; }
+.up-box p { margin: 6px 0; }
+.up-box .progress > div { height: 100%; background: var(--accent); transition: width 0.3s; }
 .welcome { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 24px; border: 0; background: var(--bg); color: var(--text); }
 .welcome-body { max-width: 620px; margin: 10vh auto 0; }
 .forge-setup .progress > div { height: 100%; background: var(--accent); transition: width 0.3s; }

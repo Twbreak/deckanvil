@@ -351,3 +351,23 @@ def test_pilot_warns_when_forge_drops_a_card(tmp_path: Path, monkeypatch, capsys
     runner.run_pilot(env, tmp_path / "a.txt", tmp_path / "b.txt", backend=ForgeBackend(), out_dir=tmp_path / "out",
                      db=CardDB(tmp_path / "cards.json"), verbose=False)
     assert "Forge 找不到 Goblin Bruiser" in capsys.readouterr().out
+
+
+def test_tokens_in_the_list_are_left_out(tmp_path: Path, capsys):
+    """有些網站匯出的牌表會帶進衍生物（「2 Hero」）：不能因此改用完整載入，也不能讓 Forge 說少了牌。"""
+    env = forge_with_editions(tmp_path)
+    db = CardDB(tmp_path / "cards.json")
+    db.cards = {"lightning bolt": {"name": "Lightning Bolt", "layout": "normal"}, "mountain": {"name": "Mountain", "layout": "normal"},
+                "hero": {"name": "Hero", "layout": "token", "type_line": "Token Creature — Hero"}}
+    env.deck_dir("Constructed").mkdir(parents=True)
+    deck = tmp_path / "heroes.txt"
+    deck.write_text("4 Lightning Bolt\n56 Mountain\n\n2 Hero\n", encoding="utf-8")
+    index = {"lightning bolt": [], "mountain": []}
+    _, file = forge._install_deck(deck, env, "Constructed", db, set(), index)
+    dck = env.deck_dir("Constructed") / file
+    assert dck_card_names(dck) == ["Lightning Bolt", "Mountain"]
+    assert "略過衍生物 Hero" in capsys.readouterr().out
+    assert prepare_card_loading(env, [dck]) is True
+    deck.write_text("10 Mountain\n50 Hero\n", encoding="utf-8")  # 拿掉衍生物之後張數不夠
+    with pytest.raises(ValueError, match="10 張"):
+        forge._install_deck(deck, env, "Constructed", db, set(), index)

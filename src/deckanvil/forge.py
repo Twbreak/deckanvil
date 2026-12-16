@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .programs import command
 from . import schemas
-from .cards import forge_name
+from .cards import forge_name, without_tokens
 from .deck import Deck, ascii_hash, parse_deck, to_dck_text
 from .fileio import write_atomic
 from .scryfall import CardDB, norm
@@ -487,9 +487,14 @@ def _install_deck(path: Path, env: ForgeEnv, fmt: str, db: CardDB, used: set[str
     """把牌表轉成 Forge 認得的卡名，寫進 forge-user/decks/；回傳（顯示名稱, 檔名）。"""
     deck = parse_deck(path)
     problem = deck_size_problem(deck)
+    if not problem:
+        db.ensure(e.name for e in deck.main + deck.sideboard + deck.commander)
+        deck, tokens = without_tokens(deck, db)
+        if tokens:
+            print(f"{path.name}：略過衍生物 {'、'.join(tokens)}（對局中會自己產生，不用放進牌表）")
+            problem = deck_size_problem(deck)
     if problem:
         raise ValueError(f"{path.name}：{problem}")
-    db.ensure(e.name for e in deck.main + deck.sideboard + deck.commander)
     missing, ai_weak = check_deck([forge_name(db.get(e.name)) for e in deck.main + deck.commander], index)
     if missing:
         raise ValueError(f"{path.name}：這個版本的 Forge 沒有這些牌，對打結果會失真：" + "、".join(missing))

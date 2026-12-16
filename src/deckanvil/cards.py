@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .deck import Deck
 from .mana import COLORS, Cost, parse_cost
-from .scryfall import CardDB, norm
+from .scryfall import CardDB, is_token, norm
 
 _SPELL_TYPES = ("Instant", "Sorcery")
 # 「{T}: Add …」或「{T}, Pay 1 life: Add …」這種能重複使用的法術力異能；
@@ -109,9 +109,22 @@ def build_card(data: dict, deck_colors: frozenset[str]) -> SimCard:
     )
 
 
+def without_tokens(deck: Deck, db: CardDB) -> tuple[Deck, list[str]]:
+    """拿掉牌表裡的衍生物，回傳（剩下的牌組, 拿掉的名字）。快取裡沒有資料的牌照留。
+
+    衍生物留在牌表裡，Forge 會說找不到牌，而且整個改用完整載入卡片腳本，每次啟動多約 9 秒。"""
+    def token(e) -> bool:
+        return e.name in db and is_token(db.get(e.name))
+
+    dropped = list(dict.fromkeys(e.name for e in deck.main + deck.sideboard + deck.commander if token(e)))
+    keep = {k: [e for e in getattr(deck, k) if not token(e)] for k in ("main", "sideboard", "commander")}
+    return (replace(deck, **keep) if dropped else deck), dropped
+
+
 def load_sim_deck(deck: Deck, db: CardDB) -> SimDeck:
     entries = deck.main + deck.commander
     db.ensure(e.name for e in entries)
+    deck, _ = without_tokens(deck, db)
 
     # 先建非地牌，算出牌組顏色，再建地（擷取地要知道牌組有哪些顏色）
     def merged(items):

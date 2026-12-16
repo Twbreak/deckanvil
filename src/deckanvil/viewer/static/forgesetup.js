@@ -8,6 +8,12 @@ let fsTimer = null;
 let fsFolder = null; // 使用者改過的安裝位置；沒改過就用伺服器給的
 let fsWatched = false; // 這個網頁按的安裝，或看著它裝的：裝完留一句「裝好了」，不然使用者不知道有沒有成功
 
+// 關掉「裝好了」的框（對打、店家賽頁同時消失）
+function fsDismiss() {
+  fsWatched = false;
+  document.querySelectorAll("[data-forge-setup]").forEach((h) => (h.hidden = true));
+}
+
 function fsJob(job) {
   const pct = job.percent;
   return [
@@ -20,7 +26,13 @@ function fsJob(job) {
 const fsWhere = (s) => el("p", { class: "small" }, "安裝位置：", el("code", { class: "fs-path", text: s.forge_dir }));
 
 function fsContent(s) {
-  if (s.installed) return fsWatched ? [el("p", { class: "fs-done", role: "status", text: `Forge ${s.version} 裝好了，可以開始對打。` }), fsWhere(s)] : null;
+  if (s.installed && !fsWatched) return null;
+  if (s.installed)
+    return [
+      el("button", { type: "button", class: "fs-close", "aria-label": "關閉", title: "關閉", text: "×", onclick: fsDismiss }),
+      el("p", { class: "fs-done", role: "status", text: `Forge ${s.version} 裝好了，可以開始對打。` }),
+      fsWhere(s),
+    ];
   const head = [
     el("h3", { text: "先安裝 Forge 才能對打" }),
     el("p", { class: "muted small", text: "對打由開源引擎 Forge 執行。牌組和抽牌模擬不需要它，現在就能用。" }),
@@ -70,8 +82,9 @@ function renderForgeSetup(s) {
   $("#welcome-enter").textContent = s.installed ? "進入主畫面" : s.job.status === "running" ? "先進主畫面，在背景繼續安裝" : "先不安裝，直接進主畫面";
   $("#welcome-enter").classList.toggle("primary", s.installed);
   clearTimeout(fsTimer);
+  renderForgeUpdate(s);
   if (s.job.status === "running") {
-    fsWatched = true;
+    if (s.job.kind === "install") fsWatched = true;
     fsTimer = setTimeout(loadForgeSetup, 1000);
   }
 }
@@ -80,7 +93,7 @@ async function loadForgeSetup() {
   try {
     renderForgeSetup(await api("/api/forge/setup"));
   } catch {
-    if (fsWatched) fsTimer = setTimeout(loadForgeSetup, 3000); // 安裝中一時連不上：等一下再問
+    if (fsWatched || updating) fsTimer = setTimeout(loadForgeSetup, 3000); // 安裝中一時連不上：等一下再問
   }
 }
 
@@ -102,6 +115,7 @@ async function installForge(ev) {
 $("#welcome-enter").addEventListener("click", () => {
   store("deckanvil.welcomeSeen", "1");
   $("#welcome").close();
+  if ($("#welcome .fs-done")) fsDismiss(); // 在這裡看過「裝好了」，對打頁不用再說一次
 });
 $("#welcome").addEventListener("cancel", () => store("deckanvil.welcomeSeen", "1"));
 async function showWelcome() {

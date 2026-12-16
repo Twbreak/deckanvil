@@ -429,6 +429,12 @@ def test_install_forge_from_the_page(page: Page, site: Site, monkeypatch):
     install.gate.set()
     expect(forge_panel(page, "tournament")).to_contain_text("Forge 2.0.16 裝好了")
     assert install.calls == 1
+    forge_panel(page, "tournament").get_by_role("button", name="關閉").click()
+    expect(forge_panel(page, "tournament")).to_be_hidden()
+    open_tab(page, "battle")  # 另一頁的框也一起關掉，切換分頁不會又出現
+    expect(page.locator("#battle-start")).to_be_visible()
+    open_tab(page, "tournament")
+    expect(forge_panel(page, "tournament")).to_be_hidden()
     page.reload()
     open_tab(page, "battle")
     expect(page.locator("#battle-start")).to_be_visible()

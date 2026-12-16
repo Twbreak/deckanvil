@@ -406,3 +406,13 @@ def test_goldfish_settings_are_remembered_and_validated(page: Page):
     open_deck(page, "Test Blue")
     page.click('#dd-tabs button[data-dd="goldfish"]')
     expect(page.locator("#gf-needs")).to_have_value("")
+
+
+@feature("decks.check")
+def test_tokens_in_the_list_are_explained(page: Page, site: Site):
+    site.db.cards["hero"] = {"name": "Hero", "layout": "token", "type_line": "Token Creature — Hero", "mana_cost": ""}
+    (site.root / "decks" / "red.txt").write_text(RED + "2 Hero\n", encoding="utf-8")
+    page.reload()
+    open_deck(page, "Test Red")
+    expect(page.locator("#dv-issues")).to_contain_text("已略過衍生物")
+    expect(page.locator("#dv-issues")).to_contain_text("主牌 60 張、備牌 2 張，可以使用")

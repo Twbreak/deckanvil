@@ -124,6 +124,11 @@ def fetch(req: urllib.request.Request, timeout: float = 30) -> bytes:
 DFC_LAYOUTS = {"transform", "modal_dfc", "reversible_card", "double_faced_token"}  # 兩面各有一張卡圖
 
 
+def is_token(card: dict) -> bool:
+    """衍生物、徽記：有些網站匯出的牌表會把牌組會產生的衍生物也列進來（例如「2 Hero」），它們不是牌組裡的牌。"""
+    return card.get("layout") in ("token", "double_faced_token", "emblem")
+
+
 def is_dfc(card: dict) -> bool:
     """雙面牌：正反面各有一張卡圖（分割牌、冒險牌雖然也有 card_faces，但只有一張圖）。"""
     return card.get("layout") in DFC_LAYOUTS and len(card.get("card_faces") or []) >= 2

@@ -82,6 +82,7 @@ function showSettings(sub) {
     Translate.availability().then(() => renderTrStatus());
   }
   if (sub === "cache") loadCaches();
+  if (sub === "updates") loadUpdates();
   if (sub === "display") pollPrefetch();
   if (sub === "battle") {
     loadForgeSetup();
@@ -2475,6 +2476,7 @@ async function checkDeck() {
         el("p", { class: ok ? "ok" : "warn", text: `${r.name || "（沒有牌組名稱）"}：主牌 ${r.main} 張、備牌 ${r.side} 張` + (ok ? "，可以使用" : "") }),
         r.problem ? el("p", { class: "err", text: `${r.problem}，不能用來對打` }) : r.main !== 60 && r.main !== 40 ? el("p", { class: "warn", text: `注意：主牌 ${r.main} 張` }) : null,
         resultList("Scryfall 找不到：", r.unknown, "err"),
+        r.tokens.length ? resultList("已略過衍生物（對局中會自己產生，不用放進牌表）：", r.tokens, "muted") : null,
         r.forge_checked ? resultList("Forge 沒有這些牌（對打會失真）：", r.forge_missing, "err") : el("p", { class: "muted", text: "找不到 Forge，略過 Forge 卡牌檢查" }),
         resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak, "warn"),
       ].filter(Boolean),
