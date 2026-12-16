@@ -1,6 +1,15 @@
+import platform
+
 import pytest
 
 from deckanvil import home, scryfall
+
+
+@pytest.fixture(autouse=True, scope="session")
+def os_name():
+    """Python 第一次查作業系統名稱時，在 macOS、Linux 上會執行 uname，之後就記住。先查好，
+    不然單獨跑錄製器的測試時，uname 會被換成假的 Forge 行程。"""
+    platform.platform(terse=True)
 
 
 @pytest.fixture(autouse=True)

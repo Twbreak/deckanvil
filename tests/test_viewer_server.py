@@ -344,8 +344,13 @@ def test_delete_runs_moves_folders_to_trash(client: TestClient, project: Path, m
     monkeypatch.setattr(server, "trash", fake_trash)
     monkeypatch.setattr(server, "recycle_problem", lambda path: None)
     # 格式不對、跑出 results/、跟資料夾名稱不完全一樣的：整批都不動
-    for bad in (["../decks"], [".."], ["../decks", REC], [REC + "."], [REC.upper()]):
+    for bad in (["../decks"], [".."], ["../decks", REC], [REC + "."]):
         assert client.post("/api/runs/delete", json={"ids": bad}).status_code == 404
+    r = client.post("/api/runs/delete", json={"ids": [REC.upper()]})
+    if (project / "results" / REC.upper()).exists():  # Windows、macOS 不分大小寫：開得到，但名稱不一樣
+        assert r.status_code == 404
+    else:  # Linux 分大小寫：沒有這個資料夾，當成已經不在了
+        assert r.json()["deleted"] == [] and r.json()["skipped"][0]["id"] == REC.upper()
     assert trashed == [] and (project / "results" / REC).is_dir()
     # 已經不在的（例如在別的分頁刪掉了）另外列出，其他的照刪
     r = client.post("/api/runs/delete", json={"ids": ["nope"]}).json()
