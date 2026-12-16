@@ -99,7 +99,7 @@ uv run deckanvil goldfish decks/combo.dck --need "Thassa's Oracle+Demonic Consul
 uv run deckanvil forge-update
 ```
 
-會從 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載最新的正式版（約 290 MB），解壓縮到專案內的 `forge/`，並寫好 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在專案內的 `forge-user/`，不會寫到 `%APPDATA%`。裝好之前會先跑一遍檢查（見下面「升級 Forge」），沒通過就不會裝上去。
+會從 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載最新的正式版（約 290 MB），解壓縮到專案內的 `forge/`，並寫好 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在專案內的 `forge-user/`，不會寫到 `%APPDATA%`。專案資料夾改名或搬家後不用重新設定，每次啟動 Forge 前會自動把路徑改對。裝好之前會先跑一遍檢查（見下面「升級 Forge」），沒通過就不會裝上去。
 
 也可以自己下載 `forge-installer-<版本>.tar.bz2` 解壓縮到 `forge/`，再執行 `uv run deckanvil forge-setup` 寫設定檔。
 
@@ -197,7 +197,7 @@ uv run deckanvil forge-check --quick  # 不試打，幾秒就好
 | Forge 安裝與設定檔 | jar 在不在、`forge.profile.properties` 有沒有指到 `forge-user/` | 全部 |
 | Java／JDK | Java 17 以上；有沒有 `javac` | 全部；沒有 `javac` 時錄製器和 LLM 駕駛不能用 |
 | 卡牌索引 | 讀得到多少張卡片腳本（含自己寫的） | 牌組檢查 |
-| 編譯錄製器與 LLM 駕駛 | `tools/forge-events`、`tools/agent-pilot` 用新版 Forge 編譯得過 | 網頁對打、回放、LLM 駕駛 |
+| 編譯錄製器與 LLM 駕駛 | `tools/forge-events`、`tools/agent-pilot`、`tools/human-play` 用新版 Forge 編譯得過 | 網頁對打、自己打、回放、LLM 駕駛 |
 | Forge sim 試打一局＋解析 log | `forge-sim` 的路徑，以及 `forgelog.py` 讀不讀得懂新版的 log | `forge-sim`、對局分析 |
 | 錄製器試打一局 | 錄得到回放、轉得出文字 log | 網頁對打、回放、分析 |
 | LLM 駕駛流程試打一局 | 不呼叫 LLM、全部交給 Forge AI，測 Java 控制器和 Python 之間的通訊 | LLM 駕駛 |
@@ -251,6 +251,7 @@ uv run deckanvil viewer --forge-dir D:\code\mtg-test\forge --user-dir D:\code\mt
   - **編輯**：按「編輯」才會出現牌表編輯區，右邊（窄視窗在下面）是組成圖，改完按「檢查」更新。「儲存修改」存回原本的檔案；「另存新牌組」原檔不動，另外存一個檔案（檔名先填好，放在同一個分組；牌表的 Name 沒改會提醒，不然結果頁分不出是哪一副）。有沒存的改動時，按「取消」「← 所有牌組」或關掉分頁都會先問。
   - **新增牌組**：按「＋ 新增牌組」（或分組標題的「＋ 牌組」），貼上牌表、選分組、按「儲存」存到 `decks/`。檔名沒填就用牌組名稱；同名的檔案已經存在會先問要不要覆蓋。
 - **對打**：雙方牌組各用一張代表牌卡片表示，點一下開選牌視窗更換（`decks/` 裡的牌組兩邊都能選，跟牌組頁一樣依分組列出、可以搜尋；「⇄ 交換」對調雙方）。每一方選 Forge AI 或 LLM 駕駛，局數用常用按鈕或自己填，一次最多 50 局（有 LLM 駕駛時是 10 × 同時局數，最多 100 局，見下面的「LLM 同時跑幾局」），亂數種子在「進階」裡。每一局都會錄下來，結果存到 `results/replay-<時間>/`。
+  - **自己打**：我方駕駛選「我自己」，按「開始對打」整頁就換成牌桌，由你打我方的牌，對手是 Forge AI，一次一局。綠框是現在能用的牌，橘框是可以選的目標，點牌就使用；下面一條寫著現在要你決定什麼。規則、付費、觸發都由 Forge 處理，對手的手牌和牌庫不會送到網頁。重新整理網頁可以接回去；「投降」算輸、會存成回放，「中止」不留紀錄。打完的回放和分析跟 AI 對打一樣存在 `results/`。
   - **大量對局**：在「設定 → 對打」打開「大量對局（進階）」後，Forge AI 對 Forge AI 一次最多 1000 局，局數多時會同時開好幾個 Forge 平行錄（每個至少分到 10 局，數量在同一頁設定）。按「依這台電腦的配置設定…」並同意後，會讀這台電腦的 CPU 和記憶體算出建議值：邏輯處理器的一半，和「可用記憶體扣掉 2 GB 再除以每個 Forge 的上限（`-Xmx`，預設 3 GB）」，取比較小的那個。讀到的資料只用來算建議值，不存檔也不上傳。
   - 大概的量：每局 1～3 秒，1000 局開 3 個 Forge 約 10～20 分鐘；回放加上分析檔每 1000 局約 60 MB。錄製中每 2 秒把進度寫進 `run.json`，viewer 中途被關掉時已經打完的局不會遺失；打完的分析只要幾秒（錄的時候就順便轉好文字 log）。
   - 上萬局的勝率統計請用 `deckanvil forge-sim`：它不錄回放，檔案小得多。
@@ -512,6 +513,7 @@ decks/          牌組（自己的和對手的都放這裡）
 tests/          uv run pytest（e2e/ 是瀏覽器測試）
 docs/features.md  功能清單（每個功能怎樣算正常、怎麼驗證）
 tools/forge-events/  Forge 對局錄製器（Java）
+tools/human-play/    自己打：把 Forge 的真人控制器接到網頁（Java），和實測用的機器人（stress.py）
 docs/replay-schema.md  回放 JSON 格式
 docs/formats.md  所有輸出檔的格式與版本紀錄
 docs/rollout.md  批次指令的任務檔與續跑規則

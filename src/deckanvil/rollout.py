@@ -400,8 +400,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
         + (f"；上次已經打完 {done_before} 局，這次打剩下的 {total_left} 局" if done_before else ""))
 
     # 準備一次：寫 Forge 設定、編譯錄製器、裝牌組、決定卡片載入方式。好幾組同時錄，不能讓每一組各自做
-    if not (env.forge_dir / "forge.profile.properties").exists():
-        env.write_profile()
+    env.ensure_profile()
     env.deck_dir("Constructed").mkdir(parents=True, exist_ok=True)
     if javac:
         recorder.build_recorder(env, cache_dir / "forge-events", javac)

@@ -106,6 +106,29 @@ class ForgeEnv:
                     return [a for a in args if "$" not in a and not a.startswith(("-Xmx", "-Dfile.encoding"))]
         return list(_FALLBACK_JVM_ARGS)
 
+    def ensure_profile(self) -> bool:
+        """每次啟動 Forge 前呼叫：讓設定檔指到現在的 forge-user，有改才寫，回傳有沒有寫。
+
+        設定檔裡是絕對路徑。專案改名、搬家，或同一份 Forge 換別的 --user-dir 用過之後，舊路徑會讓 Forge
+        在原來的位置另外建一個空的資料夾，讀不到牌組和偏好設定，也不會報錯。
+        只改這兩個路徑，使用者自己加的其他設定、另外指定的 cacheDir 都留著。"""
+        path = self.forge_dir / "forge.profile.properties"
+        if not path.exists():
+            self.write_profile()
+            return True
+        user = self.user_dir.resolve().as_posix().rstrip("/") + "/"
+        lines = path.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        now = {k.strip(): v.strip() for k, sep, v in (x.partition("=") for x in lines) if sep}
+        want = {"userDir": user}
+        if now.get("cacheDir") in (None, now.get("userDir", "").rstrip("/") + "/cache/"):
+            want["cacheDir"] = user + "cache/"
+        if all(now.get(k) == v for k, v in want.items()):
+            return False
+        kept = [x for x in lines if x.partition("=")[0].strip() not in want]
+        text = "\n".join([*kept, *(f"{k}={v}" for k, v in want.items())]) + "\n"
+        write_atomic(path, text.encode("utf-8", errors="surrogateescape"))  # 別的 Forge 可能正要讀
+        return True
+
     def write_profile(self) -> Path:
         user = self.user_dir.resolve().as_posix().rstrip("/") + "/"
         text = (

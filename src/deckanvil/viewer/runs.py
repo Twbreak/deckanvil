@@ -311,8 +311,16 @@ def read_run(results: Path, run: str, user_dir: Path | None = None) -> dict:
 
 
 def valid_run_id(run: str) -> bool:
-    """結果 id 的格式對不對（只看字串，不管資料夾在不在）。"""
-    return bool(_GAME_ID.match(run)) and not run.startswith(".")
+    """結果 id 的格式對不對（只看字串，不管資料夾在不在）。結尾是點的不行：Windows 會吃掉，開到別的資料夾。"""
+    return bool(_GAME_ID.match(run)) and not run.startswith(".") and not run.endswith(".")
+
+
+def has_dir(parent: Path, name: str) -> bool:
+    """parent 底下有沒有名稱「完全一樣」的資料夾。
+
+    Windows 和 macOS 的檔案系統不分大小寫，「REPLAY-X」也會開到 replay-x。resolve() 在 Windows 會換成
+    真正的名稱，在 macOS 不會，所以直接跟資料夾的清單比。"""
+    return _is_dir(_entries(parent).get(name))
 
 
 def nested_parts(run: str) -> tuple[str, str] | None:
@@ -327,15 +335,15 @@ def _safe(results: Path, run: str, nested: bool = False) -> Path:
     if nested and (parts := nested_parts(run)):
         base = (_safe(results, parts[0]) / "matches").resolve()
         d = (base / parts[1]).resolve()
-        if d.parent != base or d.name != parts[1] or not d.is_dir():
+        if d.parent != base or d.name != parts[1] or not has_dir(base, parts[1]):
             raise FileNotFoundError(run)
         return d
     if not valid_run_id(run):
         raise FileNotFoundError(run)
     d = (results / run).resolve()
-    # 名稱要跟資料夾完全一樣：Windows 會吃掉結尾的點、不分大小寫，「replay-x.」「REPLAY-X」都會開到 replay-x，
-    # 用網址的 id 當 key 的檢查（同一份 AI 報告只跑一次、產生中不能刪）就會被繞過
-    if d.parent != results.resolve() or d.name != run or not d.is_dir():
+    # 名稱要跟資料夾完全一樣：Windows 會吃掉結尾的點、Windows 和 macOS 不分大小寫，「replay-x.」「REPLAY-X」
+    # 都會開到 replay-x，用網址的 id 當 key 的檢查（同一份 AI 報告只跑一次、產生中不能刪）就會被繞過
+    if d.parent != results.resolve() or d.name != run or not has_dir(results, run):
         raise FileNotFoundError(run)
     return d
 

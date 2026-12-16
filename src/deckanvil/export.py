@@ -44,7 +44,7 @@ def _intro(has_llm: bool, approximate: bool) -> str:
         "",
         "說明：",
         "- 「回合」是雙方合計的回合數（第 1 回合是先手方、第 2 回合是後手方）。",
-        "- 「我方」是牌表第一副牌，「對手」是第二副。駕駛是 Forge AI（內建 AI）或 LLM。",
+        "- 「我方」是牌表第一副牌，「對手」是第二副。駕駛是 Forge AI（內建 AI）、LLM，或「我自己」（真人）。",
     ]
     if approximate:
         lines.append("- 有些局來自文字 log 的近似重建：看不到手牌，部分離場紀錄可能缺漏。")
@@ -190,7 +190,7 @@ def export_markdown(results: Path, run_id: str, games: list[str] | None = None,
             replays.append((g, load_replay(results, run_id, g["id"], type_of=type_of)))
         except FileNotFoundError:
             continue
-    has_llm = any(p != "Forge AI" for p in pilots)
+    has_llm = any(p not in ("Forge AI", "我自己") for p in pilots)
     approximate = any(r.get("approximate") for _, r in replays)
 
     out = [_intro(has_llm, approximate), "", "## 對局設定", ""]

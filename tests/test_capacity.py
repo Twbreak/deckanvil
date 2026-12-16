@@ -26,6 +26,11 @@ vllm:num_preemptions_total{engine="0",model_name="gemma-4-12b"} %(preempt)d
 """
 
 
+class FakeServer(ThreadingHTTPServer):
+    # 還沒接起來的連線可以排幾個。預設 5 個：好幾題同時連進來時，macOS 會把多的連線直接切斷
+    request_queue_size = 128
+
+
 class FakeVllm:
     """假的 vLLM：同時最多處理 slots 題，多的排隊；每題 delay 秒。fail_over：同時超過這麼多題就回 503。"""
 
@@ -100,7 +105,7 @@ class FakeVllm:
                         if over:
                             fake.waiting -= 1
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = FakeServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

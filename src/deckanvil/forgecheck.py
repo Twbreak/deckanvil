@@ -234,12 +234,8 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
         report.channel = inst.channel if inst else ""
         report.fingerprint = forge_fingerprint(env)
         # 設定檔已經指到這份 forge-user 就不動它（平常跑 forge-check 不該改到 Forge 資料夾裡的東西）
-        profile = env.forge_dir / "forge.profile.properties"
-        want = "userDir=" + env.user_dir.resolve().as_posix().rstrip("/") + "/"
         try:
-            text = profile.read_text(encoding="utf-8", errors="replace") if profile.exists() else ""
-            if want not in text.splitlines():
-                env.write_profile()
+            if env.ensure_profile():
                 return f"{jar.name}（已寫入 forge.profile.properties）"
         except OSError as e:
             raise CheckFailed(f"寫不進 forge.profile.properties：{e}", "env") from None
@@ -277,10 +273,11 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
             raise Skipped("找不到 javac")
         try:
             state["classes"] = recorder.build_recorder(env, cache_dir / "forge-events")
+            recorder.build_play(env, cache_dir / "forge-play")
         except RuntimeError as e:
-            raise CheckFailed("錄製器（tools/forge-events）或 LLM 駕駛（tools/agent-pilot）編譯不過：Forge 的內部 API 改了",
+            raise CheckFailed("錄製器（tools/forge-events）、LLM 駕駛（tools/agent-pilot）或人機對打（tools/human-play）編譯不過：Forge 的內部 API 改了",
                               "deckanvil", _tail(str(e))) from None
-        return "tools/forge-events、tools/agent-pilot"
+        return "tools/forge-events、tools/agent-pilot、tools/human-play"
 
     def check_decks(s: Step) -> str:
         if not decks:

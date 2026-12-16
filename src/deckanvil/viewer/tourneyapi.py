@@ -16,7 +16,7 @@ from ..pilot import settings as pilot_settings
 from ..scryfall import CardDB
 from ..tournament import structure_problem
 from . import recorder, tourneyrun
-from .runs import valid_run_id
+from .runs import has_dir, valid_run_id
 
 MAX_EVENTS = 100
 MAX_PARALLEL = 8  # 跟 sysinfo.MAX_PARALLEL 一樣
@@ -56,7 +56,7 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
     def tournament_dir(tid: str) -> Path:
         d = (results / tid).resolve()
         if (not valid_run_id(tid) or not tid.startswith(f"{tourneyrun.KIND}-") or d.parent != results.resolve()
-                or d.name != tid or tourneyrun.read_tournament(d) is None):
+                or d.name != tid or not has_dir(results, tid) or tourneyrun.read_tournament(d) is None):
             raise HTTPException(404, "找不到這次店家賽")
         return d
 

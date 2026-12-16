@@ -438,8 +438,7 @@ def _command(env: ForgeEnv, classes: Path) -> list[str]:
 def run_branch(job: BranchJob, env: ForgeEnv, *, db: CardDB, cache_dir: Path = recorder.DEFAULT_CACHE,
                javac: str | None = None, log: Callable[[str], None] = print) -> dict:
     """跑完整個任務，回傳 branch.json 的內容。再執行一次同一個任務會接著跑，打過的不會重打。"""
-    if not (env.forge_dir / "forge.profile.properties").exists():
-        env.write_profile()
+    env.ensure_profile()
     sources: dict[tuple[Path, int], SourceGame] = {}
     failed: dict[tuple[Path, int], str] = {}
     for q in job.questions:

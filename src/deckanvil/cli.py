@@ -516,8 +516,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
 def cmd_forge_sim(args: argparse.Namespace) -> int:
     env = _env(args)
     _ = env.jar
-    if not (env.forge_dir / "forge.profile.properties").exists():
-        env.write_profile()
+    env.ensure_profile()
     mine = _deck_files(args.decks)
     if args.vs:
         opponents = _deck_files(args.vs)
@@ -633,8 +632,7 @@ def cmd_pilot(args: argparse.Namespace) -> int:
 
     env = _env(args)
     _ = env.jar
-    if not (env.forge_dir / "forge.profile.properties").exists():
-        raise FileNotFoundError(f"{env.forge_dir} 沒有 forge.profile.properties，請先執行 deckanvil forge-setup")
+    env.ensure_profile()
     # 在建駕駛之前檢查：本機模型光載入就要等一陣子
     if args.out and args.out.exists() and (not args.out.is_dir() or any(args.out.iterdir())):
         raise ValueError(f"{args.out} 已經有別的東西，兩次的對局會混在一起，請換一個 --out")
