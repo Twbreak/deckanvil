@@ -345,17 +345,18 @@ public final class WebGui extends AbstractGuiGame {
     private record T2(int i, String text) {
     }
 
-    /** 把 total 點分給好幾個對象。 */
+    /** 標了 after_lethal 的，要排在前面的都分到致命傷害才能給（踐踏鵬洛客：阻擋者 → 鵬洛客 → 玩家）。 */
     private static boolean lethalFirst(List<JsonObject> rows, Map<Integer, Integer> out) {
-        boolean past = false, all = true;
+        boolean all = true;
         for (int i = 0; i < rows.size(); i++) {
             JsonObject r = rows.get(i);
-            if (r.has("after_lethal")) past |= out.get(i) > 0;
-            else if (r.has("lethal")) all &= out.get(i) >= r.get("lethal").getAsInt();
+            if (r.has("after_lethal") && out.get(i) > 0 && !all) return false;
+            if (r.has("lethal")) all &= out.get(i) >= r.get("lethal").getAsInt();
         }
-        return all || !past;
+        return true;
     }
 
+    /** 把 total 點分給好幾個對象。 */
     private Map<Integer, Integer> amounts(String title, List<JsonObject> rows, int total, int least) {
         while (true) {
             JsonObject m = new JsonObject();
@@ -492,10 +493,18 @@ public final class WebGui extends AbstractGuiGame {
         List<CardView> keys = new ArrayList<>(blockers);
         List<JsonObject> rows = new ArrayList<>();
         CardView.CardStateView st = attacker.getCurrentState();
+        Card source = game.findById(attacker.getId());
         for (CardView b : blockers) {
-            int lethal = Math.max(0, b.getLethalDamage());
             JsonObject o = option(b, null);
-            o.addProperty("lethal", st.hasDeathtouch() ? Math.min(1, lethal) : lethal);
+            Card c = game.findById(b.getId());
+            if (game.getCombat() != null && c != null && game.getCombat().getDefenderByAttacker(source) == c) {
+                // 踐踏鵬洛客（CR 702.19c）：Forge 把被攻擊的鵬洛客接在阻擋者後面。它要分到等於忠誠度的傷害，死觸不會減少
+                o.addProperty("lethal", Math.max(0, c.getCurrentLoyalty() - c.getTotalAssignedDamage()));
+                o.addProperty("after_lethal", true);
+            } else {
+                int lethal = Math.max(0, b.getLethalDamage());
+                o.addProperty("lethal", st.hasDeathtouch() ? Math.min(1, lethal) : lethal);
+            }
             rows.add(o);
         }
         // 跟 Forge 桌面版（VAssignCombatDamage）一樣：被擋住的攻擊者要有踐踏，或「任意分配傷害」的異能，才分得到後面的玩家或鵬洛客

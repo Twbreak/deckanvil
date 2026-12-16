@@ -549,6 +549,14 @@ def test_questions(page: Page, table: FakeTable):
     box.locator("input").press("Enter")
     assert table.action() == {"type": "answer", "id": 5, "text": "2"}
 
+    # 踐踏鵬洛客：阻擋者 → 鵬洛客（忠誠度）→ 玩家，前面的夠了才能給後面的
+    table.ask(6, "Assign damage", [{"text": "Tolarian Scholar (21)", "lethal": 3}, {"text": "Jace (22)", "lethal": 3, "after_lethal": True},
+                                   {"text": OPP, "after_lethal": True}], kind="amounts", total=7, least=0)
+    for amounts, allowed in (([2, 5, 0], False), ([3, 2, 2], False), ([5, 2, 0], True), ([3, 3, 1], True)):
+        for n, v in enumerate(amounts):
+            inputs.nth(n).fill(str(v))
+        expect(done).to_be_enabled() if allowed else expect(done).to_be_disabled()
+
 
 @feature("play.resume")
 def test_reload_returns_to_the_table(page: Page, table: FakeTable):
