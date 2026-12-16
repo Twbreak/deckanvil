@@ -836,6 +836,7 @@ const Play = (() => {
     recent = [];
     caption = "";
     known.clear();
+    forgetTokens();
     Fx.clear();
     names = [];
     base = new Map();

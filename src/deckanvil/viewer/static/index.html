@@ -476,6 +476,7 @@
       <!-- 對打：大量對局（進階） -->
       <div id="sub-battle" class="settings-pane" role="tabpanel">
         <h2>對打</h2>
+        <p id="forge-where" class="small"></p>
         <label class="opt-row"><input type="checkbox" id="opt-bulk">
           <span><b>大量對局（進階）</b><span class="hint">對打頁一次最多 1000 局（原本 50 局），而且可以同時跑好幾個 Forge。只限雙方都是 Forge AI；有 LLM 駕駛時看下面的「LLM 同時跑幾局」。每局都錄完整回放：1000 局約 10～30 分鐘，佔 60 MB 左右的硬碟。</span></span></label>
         <div id="bulk-opts" class="bulk-opts">
@@ -513,11 +514,11 @@
         <blockquote id="fcp-notice" lang="en">DeckAnvil is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.</blockquote>
         <p>卡名、規則敘述、卡圖和官方繁中譯名的權利都屬於 Wizards of the Coast。粉絲作品必須免費：不能收費，也不能要求付費、訂閱或註冊信箱才能使用。</p>
 
-        <h3>卡牌資料和卡圖：Scryfall</h3>
         <h3>DeckAnvil 的授權</h3>
         <p id="license-notice">Copyright (C) 2026 Andrew Lin。DeckAnvil 是自由軟體，以 <a href="/static/license.txt" target="_blank" rel="noopener">GNU GPL 第 3 版</a>（GPL-3.0-only）授權：可以使用、修改和散布，散布時要附上原始碼並用同樣的授權。程式不提供任何保證。原始碼在 <a href="https://github.com/Twbreak/deckanvil" target="_blank" rel="noopener">GitHub</a>。</p>
         <p>授權只包含 DeckAnvil 自己的程式碼，不包含卡名、規則敘述和卡圖；用到這些內容時，上面「必須免費」的規定還是適用。</p>
 
+        <h3>卡牌資料和卡圖：Scryfall</h3>
         <ul>
           <li>英文卡牌資料、官方繁中印刷和卡圖都來自 <a href="https://scryfall.com/docs/api" target="_blank" rel="noopener">Scryfall</a> 免費提供的 API。DeckAnvil 跟 Scryfall 沒有關係，也沒有經過 Scryfall 認可。</li>
           <li>資料由這台電腦直接向 Scryfall 下載，存在 <code>data/cache/</code>，DeckAnvil 不經手、不轉發。用到哪張牌才下載（或在「顯示」按「下載牌組卡圖」一次抓好），下載過的不再重抓。</li>
@@ -699,6 +700,16 @@ Sideboard
     <button type="button" id="cap-start" class="primary">開始偵測</button>
     <button type="button" id="cap-force" class="primary" hidden>還是要測</button>
     <button type="button" id="cap-apply" class="primary" hidden>套用</button>
+  </div>
+</dialog>
+
+<!-- 第一次打開、還沒有 Forge：安裝步驟（forgesetup.js） -->
+<dialog id="welcome" class="welcome" aria-labelledby="welcome-title">
+  <div class="welcome-body">
+    <h2 id="welcome-title">歡迎使用 DeckAnvil</h2>
+    <p>開始之前，先把對打用的 Forge 裝好。</p>
+    <div class="forge-setup" data-forge-setup><p class="muted">檢查這台電腦…</p></div>
+    <div class="row-buttons"><button type="button" id="welcome-enter">先不安裝，直接進主畫面</button></div>
   </div>
 </dialog>
 

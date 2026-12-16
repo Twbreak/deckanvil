@@ -195,6 +195,13 @@ def build_project(root: Path) -> Path:
     cache.mkdir(parents=True)
     zht = {norm(c["name"]): ZHT.get(norm(c["name"])) for c in CARD_LIST}
     (cache / "cards-zht.json").write_text(json.dumps(zht, ensure_ascii=False), encoding="utf-8")
+    def human(id, colors, maker):  # 衍生物也不連網：兩種 Human，只有一種是測試用的牌產生的
+        return {"id": id, "name": "Human", "type_line": "Token Creature — Human", "oracle_text": "", "colors": colors,
+                "images": {"normal": "https://cards.scryfall.io/x.jpg", "art_crop": "https://cards.scryfall.io/y.jpg"},
+                "makers": [maker]}
+
+    (cache / "tokens.json").write_text(json.dumps({"human": [human("wrong", ["R"], "other card"),
+                                                             human("right", ["W"], "soul-scar mage")]}), encoding="utf-8")
     return root
 
 
@@ -303,6 +310,8 @@ def errors() -> PageErrors:
 @pytest.fixture
 def page(browser: Browser, site: Site, errors: PageErrors) -> Page:
     ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="zh-TW")
+    # 第一次打開的安裝步驟會蓋住整頁：測試預設當作已經看過（只在開新分頁時設一次，測試可以刪掉再重新整理）
+    ctx.add_init_script("if (!sessionStorage.seeded) { sessionStorage.seeded = 1; localStorage.setItem('deckanvil.welcomeSeen', '1'); }")
     pg = ctx.new_page()
     pg.set_default_timeout(TIMEOUT_MS)
     pg.on("pageerror", lambda e: errors.seen.append(f"pageerror: {e}"))

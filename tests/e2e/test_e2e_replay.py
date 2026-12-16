@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from conftest import LOG_RUN, MULTI_RUN, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images
+from conftest import LOG_RUN, MULTI_RUN, PNG, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -321,6 +321,37 @@ def test_export_markdown(page: Page):
     with page.expect_download() as dl:
         page.click("#export-game")
     assert dl.value.suggested_filename.endswith(".md")
+
+
+@feature("replay.land_colors")
+def test_land_frame_matches_its_mana(page: Page):
+    fake_card_images(page)
+    turn_on_images(page, table_art=True)
+    open_game(page)
+    page.keyboard.press("End")
+    for side, name, cls, frame in (("me", "Mountain", "c-r", "rgb(196, 71, 47)"), ("opp", "Island", "c-u", "rgb(58, 118, 189)")):
+        land = board_card(page, side, name)
+        expect(land).to_have_class(re.compile(rf"\b{cls}\b"))
+        expect(land).to_have_css("background-color", frame)
+
+
+@feature("replay.tokens")
+def test_token_shows_its_own_art_and_text(page: Page):
+    """文字 log 的結果裡有 Human Token；假資料有兩種 Human，只有一種是這一局的牌產生的。"""
+    fake_card_images(page)
+    asked = []
+    page.route("**/api/token-image**", lambda r: (asked.append(r.request.url),
+                                                  r.fulfill(status=200, content_type="image/png", body=PNG)))
+    turn_on_images(page, table_art=True)
+    page.locator(f'#rg-list .rc[data-run="{LOG_RUN}"]').click()
+    page.locator("#log li", has_text="Human Token").first.click()
+    token = page.locator("#board .card", has=page.locator(".c-name", has_text="Human Token")).first
+    expect(token).to_have_class(re.compile(r"\bhas-art\b"))
+    expect(token).to_have_class(re.compile(r"\bc-w\b"))
+    token.click()
+    expect(page.locator("#detail")).to_contain_text("Token Creature — Human")
+    expect(page.locator("#detail .detail-frames .loaded")).to_have_count(1)
+    assert asked and all("id=right" in u for u in asked)
 
 
 @feature("replay.images")

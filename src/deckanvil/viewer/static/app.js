@@ -84,6 +84,7 @@ function showSettings(sub) {
   if (sub === "cache") loadCaches();
   if (sub === "display") pollPrefetch();
   if (sub === "battle") {
+    loadForgeSetup();
     renderBulkSettings();
     renderLlmSlots();
   }
@@ -138,7 +139,7 @@ autoTranslate.addEventListener("change", () => store("deckanvil.autoTranslate", 
 
 // 換了卡片語言：重新讀所有已經讀過的牌（帶 lang），再重畫用到卡名和卡圖的地方
 async function reloadCardInfo() {
-  const names = Object.keys(cardInfo);
+  const names = Object.keys(cardInfo).filter((n) => !isToken(n)); // 衍生物只有英文資料，不用重讀
   for (const n of names) delete cardInfo[n];
   await loadCardInfo(names).catch(() => {});
   refreshCards();
@@ -461,8 +462,21 @@ Translate.availability().then(() => {
 
 const cardInfo = {};
 
+// 衍生物：Forge 給的名字是「Hero Token」。同名的常有好幾種，伺服器用這一局出現過的牌來挑，所以換一局要重新問
+const isToken = (n) => / Token$/.test(n);
+async function loadTokens(tokens, names) {
+  if (!tokens.length) return;
+  const cards = [...new Set(names)].filter((n) => n && !isToken(n)).slice(0, 2000);
+  Object.assign(cardInfo, await api("/api/tokens", { method: "POST", body: { tokens: tokens.slice(0, 200), cards } }));
+}
+function forgetTokens() {
+  for (const n of Object.keys(cardInfo)) if (isToken(n)) delete cardInfo[n];
+}
+
 async function loadCardInfo(names) {
-  const need = [...new Set(names)].filter((n) => n && !(n in cardInfo));
+  const missing = [...new Set(names)].filter((n) => n && !(n in cardInfo));
+  const need = missing.filter((n) => !isToken(n));
+  await loadTokens(missing.filter(isToken), names);
   if (!need.length) return;
   const lang = cardLang();
   // 伺服器一次最多回 500 張：換卡片語言時會一次重讀所有看過的牌，要分批送
@@ -475,8 +489,9 @@ async function loadCardInfo(names) {
 
 function colorClass(info, card) {
   if (!info) return card.token ? "c-token" : "c-none";
+  if (info.token_id) return colorsClass(info.colors);
   const t = info.type_line || "";
-  if (/\bLand\b/.test(t) && !/Creature/.test(t)) return "c-land";
+  if (/\bLand\b/.test(t) && !/Creature/.test(t)) return info.land_colors ? colorsClass(info.land_colors) : "c-land";
   const colors = new Set((info.mana_cost || "").match(/[WUBRG]/g) || []);
   if (colors.size > 1) return "c-multi";
   if (colors.size === 1) return "c-" + [...colors][0].toLowerCase();
@@ -1398,6 +1413,7 @@ async function openGame(runId, gameId) {
   for (const s of replay.steps)
     for (const p of s.state.players)
       for (const z of Object.values(p.zones)) for (const c of z || []) names.push(c.name);
+  forgetTokens();
   await loadCardInfo(names).catch(() => {});
   if (seq !== openSeq) return;
   $("#approx-banner").hidden = !replay.approximate;
@@ -1685,6 +1701,8 @@ function cardStack(c, attached, seat, ctx) {
 
 // 卡片語言選繁中時帶 lang：有繁中印刷就給繁中卡圖（牌桌插畫也用同一個印刷），沒有就是英文卡圖
 function imageUrl(name, version = "normal", face = "front") {
+  const token = cardInfo[name]?.token_id;
+  if (token) return `/api/token-image?version=${version}&id=${encodeURIComponent(token)}`;
   const lang = cardLang() === "en" ? "" : `&lang=${cardLang()}`;
   return `/api/card-image?version=${version}&face=${face}${lang}&name=${encodeURIComponent(name)}`;
 }
@@ -1794,7 +1812,7 @@ function cardEl(c, seat, zone, ctx, extra = "") {
   if (ctx.blockers?.has(c.id)) cls.push("blocking");
   if (!ctx.onpick && selected && selected.card.id === c.id) cls.push("selected");
   if (ctx.marks?.has(c.id)) cls.push(ctx.marks.get(c.id)); // 打牌畫面：能用的、可以選的、已經選的
-  const art = opts.images.checked && opts.tableArt.checked && info && !c.faceDown && !c.token;
+  const art = opts.images.checked && opts.tableArt.checked && info && !c.faceDown;
   if (art) cls.push("has-art");
   const pt = c.power !== undefined ? `${c.power}/${c.toughness}` : "";
   const flags = [];
@@ -1826,7 +1844,7 @@ function cardEl(c, seat, zone, ctx, extra = "") {
     c.damage ? el("span", { class: "c-damage", title: "已受傷害", text: `-${c.damage}` }) : null,
     pt ? el("span", { class: "c-pt", text: pt }) : null,
   );
-  if (info && !c.faceDown && !c.token) attachPreview(node, info, c.name);
+  if (info && !c.faceDown) attachPreview(node, info, c.name);
   if (ctx.onhover) node.addEventListener("mouseenter", () => ctx.onhover(c, seat, zone));
   return node;
 }
@@ -1968,7 +1986,7 @@ function showDetail(arg, box = $("#detail")) {
   if (card.counters) facts.push("指示物：" + Object.entries(card.counters).map(([k, v]) => `${k} ×${v}`).join("、"));
   facts.push(`區域：${{ battlefield: "戰場", hand: "手牌", graveyard: "墳墓場", exile: "放逐區", command: "指揮區" }[zone] || zone}`);
   body.push(el("div", { class: "facts small", text: facts.join("・") }));
-  if (opts.images.checked && card.name && !card.token && info) {
+  if (opts.images.checked && card.name && info) {
     const faces = info.dfc ? ["front", "back"] : ["front"];
     const up = faceOf(info, card.name);
     const frames = faces.map((face, i) => {
@@ -1997,7 +2015,7 @@ function showPile(seat, zone, label) {
           { class: "pile-list" },
           cards.map((c) => {
             const li = el("li", { onclick: () => showDetail({ card: c, seat, zone }) }, el("span", { text: shownName(c.name) }), cardInfo[c.name] ? manaCost(cardInfo[c.name].mana_cost) : null);
-            if (cardInfo[c.name] && !c.token) attachPreview(li, cardInfo[c.name], c.name);
+            if (cardInfo[c.name]) attachPreview(li, cardInfo[c.name], c.name);
             return li;
           }),
         )

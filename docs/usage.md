@@ -310,6 +310,7 @@ deckanvil forge-record decks\example-mono-red.txt --vs decks\example-azorius-con
 |---|---|---|
 | 卡圖 | `data/cache/images/` | 全部清除；或只清「Scryfall 沒有這張卡圖」的紀錄，讓它重試 |
 | 官方繁中卡牌資料 | `data/cache/cards-zht.json` | 全部清除；或只重查沒有繁中版的牌 |
+| 衍生物資料 | `data/cache/tokens.json` | 不在頁面上；刪掉這個檔就會重新查 |
 | Scryfall 卡牌資料 | `data/cache/cards.json` | 只顯示：回放和分析靠它對卡名，清掉後舊回放會暫時看不到卡牌資料 |
 | Forge 卡牌索引 | `data/cache/forge_cards_*.json`（檔名是 jar 名稱加上 Forge 指紋） | 清除舊 Forge 版本的索引 |
 | 對打錄製器 | `data/cache/forge-events/` | 清除舊版本的編譯檔（對打進行中不能清） |

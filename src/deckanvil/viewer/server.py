@@ -42,6 +42,7 @@ from ..pilot import capacity as pilot_capacity
 from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
 from ..pilot.slots import LlmSlots
+from .tokens import TokenDB, token_info
 from . import caches, forgesetup, prefetch, recorder, sysinfo, tourneyapi
 from .play import ACTIONS as PLAY_ACTIONS
 from .play import PlayError, PlaySession
@@ -119,6 +120,11 @@ class CardImages:
                 return None
             write_atomic(target, data)  # 同一張圖同時被兩個請求下載時，各寫各的暫存檔
             return target
+
+
+class TokenQuery(BaseModel):
+    tokens: list[str] = Field(max_length=200)  # Forge 的名字，例如「Hero Token」
+    cards: list[str] = Field(default_factory=list, max_length=2000)  # 這一局出現過的牌：用來挑是哪一種
 
 
 class DeckText(BaseModel):
@@ -296,6 +302,18 @@ class Job:
     human: bool = False  # 我方是真人在網頁上打（畫面走 /api/jobs/{id}/play）
 
 
+def land_colors(data: dict, face: dict) -> str:
+    """地牌的這一面產哪些顏色的法術力（WUBRG 的子集）；不是地、只產無色或不產法術力（擷取地）時是空字串。"""
+    if "Land" not in (face.get("type_line") or data.get("type_line") or ""):
+        return ""
+    colors = [c for c in "WUBRG" if c in (data.get("produced_mana") or ())]
+    text = face.get("oracle_text") or ""
+    if is_dfc(data) and "any color" not in text:
+        # Scryfall 的 produced_mana 是兩面合在一起的，雙面地只留這一面寫到的顏色
+        colors = [c for c in colors if f"{{{c}}}" in text]
+    return "".join(colors)
+
+
 def card_info(db: CardDB, name: str) -> dict | None:
     """卡框需要的文字資料（不含卡圖）。"""
     if name not in db:
@@ -312,6 +330,7 @@ def card_info(db: CardDB, name: str) -> dict | None:
         "faces": [{"name": f.get("name"), "mana_cost": f.get("mana_cost", ""), "type_line": f.get("type_line", ""),
                    "oracle_text": f.get("oracle_text", "")} for f in faces],
         "dfc": is_dfc(data),
+        "land_colors": land_colors(data, face),
     }
 
 
@@ -650,6 +669,23 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(404, f"Scryfall 沒有這張牌的卡圖：{name}")
         # 繁中圖暫時抓不到而改給英文圖時只快取 5 分鐘，網路恢復後就會換成繁中圖
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": f"max-age={604800 if final else 300}"})
+
+    tokens = TokenDB(root / "data" / "cache" / "tokens.json")
+
+    @app.post("/api/tokens")
+    def token_cards(body: TokenQuery) -> dict:
+        """衍生物的文字資料，格式跟 /api/cards 一樣；查不到、分不出是哪一種的是 null。"""
+        seen = {norm(n) for n in body.cards}
+        picked = {n: tokens.pick(n, seen) for n in body.tokens}
+        return {n: token_info(n, t) if t else None for n, t in picked.items()}
+
+    @app.get("/api/token-image")
+    def token_image(id: str, version: str = "normal") -> FileResponse:
+        url = tokens.image(id, version)
+        path = images.fetch(images.path(f"token:{id}", version), url) if url else None
+        if path is None:
+            raise HTTPException(404, "沒有這個衍生物的卡圖")
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
 
     @app.post("/api/card-artists")
     def card_artists(names: list[str], lang: str = "en") -> dict:

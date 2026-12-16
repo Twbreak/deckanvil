@@ -870,6 +870,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         _enter_home(args)
+        if getattr(args, "forge_dir", None) == PATH_DEFAULTS["forge_dir"]:  # 沒有指定 --forge-dir：用在網頁上選的位置
+            args.forge_dir = home.saved_forge_dir(Path.cwd()) or args.forge_dir
         return args.func(args) or 0
     except (CardNotFound, FileNotFoundError, ValueError) as e:
         print(f"錯誤：{e}", file=sys.stderr)

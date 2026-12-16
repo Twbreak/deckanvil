@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from deckanvil import cli, home
 from deckanvil.forge import ForgeEnv
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer import forgesetup, recorder
@@ -59,3 +60,30 @@ def test_other_sites_cannot_start_an_install(client: TestClient):
     """別的網站的表單只能送 text/plain 之類的內容，不能讓它觸發下載。"""
     for headers in ({"Content-Type": "text/plain"}, {}):
         assert client.post("/api/forge/install", content='{"channel": "release"}', headers=headers).status_code == 422
+
+
+@feature("battle.forge_folder")
+def test_bad_folders_are_refused(client: TestClient, tmp_path: Path):
+    used = tmp_path / "used"
+    used.mkdir()
+    (used / "photo.jpg").write_bytes(b"x")
+    for folder, why in (("", "完整的路徑"), ("forge", "完整的路徑"), ("\\\\nas\\share", "網路資料夾"), (str(used), "已經有東西")):
+        r = client.post("/api/forge/install", json={"channel": "release", "folder": folder})
+        assert r.status_code == 400 and why in r.json()["detail"], folder
+    assert (used / "photo.jpg").exists()
+    assert client.get("/api/forge/setup").json()["forge_dir"] == str(tmp_path / "forge")  # 沒有被改掉
+
+
+@feature("battle.forge_folder")
+def test_command_line_uses_the_saved_folder(tmp_path: Path, monkeypatch):
+    (tmp_path / "decks").mkdir()
+    monkeypatch.chdir(tmp_path)
+    used = []
+    monkeypatch.setattr(cli, "cmd_forge_setup", lambda args: used.append(args.forge_dir))
+    cli.main(["forge-setup"])
+    home.save_forge_dir(tmp_path, tmp_path / "elsewhere")
+    cli.main(["forge-setup"])
+    cli.main(["forge-setup", "--forge-dir", "mine"])
+    home.save_forge_dir(tmp_path, tmp_path / "forge")  # 換回預設位置：不留絕對路徑
+    cli.main(["forge-setup"])
+    assert used == [Path("forge"), tmp_path / "elsewhere", Path("mine"), Path("forge")]

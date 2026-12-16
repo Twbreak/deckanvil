@@ -10,14 +10,18 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 from pathlib import Path
+
+from .fileio import write_atomic
 
 ENV_VAR = "DECKANVIL_HOME"
 DEFAULT_HOME = Path.home() / "DeckAnvil"
 EXAMPLES = Path(__file__).parent / "examples"  # 範例牌組，跟 repo 的 decks/example-* 一樣（tests/test_home.py 會比對）
 MARKERS = ("decks", "forge-user", "data/cache")
+FORGE_LOCATION = Path("data/forge-location.json")  # 在網頁上選的 Forge 安裝位置；沒有這個檔就是 forge/
 OUTPUT_ARGS = ("output", "out", "json")  # 輸出檔：還不存在，一律放在使用者執行指令的地方
 
 
@@ -49,6 +53,23 @@ def anchor_paths(args: argparse.Namespace, cwd: Path, defaults: dict[str, Path])
             setattr(args, key, fix(key, value))
         elif isinstance(value, list) and value and all(isinstance(v, Path) for v in value):
             setattr(args, key, [fix(key, v) for v in value])
+
+
+def saved_forge_dir(home: Path) -> Path | None:
+    """使用者在網頁上選的 Forge 安裝位置；沒選過是 None。"""
+    try:
+        return Path(json.loads((home / FORGE_LOCATION).read_text(encoding="utf-8"))["forge_dir"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_forge_dir(home: Path, forge_dir: Path) -> None:
+    path = home / FORGE_LOCATION
+    if forge_dir == (home / "forge").absolute():  # 預設位置不用記：記了絕對路徑，整個資料夾搬家後反而找不到
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, json.dumps({"forge_dir": str(forge_dir)}, ensure_ascii=False).encode("utf-8"))
 
 
 def prepare(home: Path) -> None:

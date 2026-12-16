@@ -53,13 +53,13 @@ gh attestation verify .\DeckAnvil.exe --repo Twbreak/deckanvil
 
 1. 到「牌組」貼上牌表。已經放了兩副範例牌組可以先試。
 2. 點進一副牌，切到「抽牌模擬」就能跑。
-3. 要對打時，到「對打」按「安裝 Forge」（下載約 290 MB，只要一次），裝好後按「開始對打」。
+3. 第一次打開時會先問要把對打用的 Forge 裝在哪裡（下載約 290 MB，只要一次）。先略過的話，之後到「對打」也能裝。裝好後在「對打」按「開始對打」。
 
 每個功能的細節和其他指令見[使用說明](docs/usage.md)。文件裡的 `deckanvil …` 指令，用 exe 的人換成 `.\DeckAnvil.exe …`。
 
 ## 資料放在哪裡
 
-牌組、對局結果、卡牌快取和 Forge 都在你的使用者資料夾裡的 `DeckAnvil`（`~/DeckAnvil`），不管在哪裡執行都一樣。要備份或換電腦，複製裡面的 `decks/`、`results/` 和 `data/` 就好。
+牌組、對局結果、卡牌快取和 Forge 都在你的使用者資料夾裡的 `DeckAnvil`（`~/DeckAnvil`），不管在哪裡執行都一樣。Forge 可以在安裝時改放別的位置。要備份或換電腦，複製裡面的 `decks/`、`results/` 和 `data/` 就好。
 
 想放別的地方，用 `deckanvil --home 資料夾 viewer`，或設定環境變數 `DECKANVIL_HOME`。
 

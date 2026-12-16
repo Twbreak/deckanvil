@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from conftest import REPLAY_RUN, Site, open_tab
+from conftest import REPLAY_RUN, Site, open_tab, wait_js
+from deckanvil.home import saved_forge_dir
 from deckanvil.viewer import forgesetup
 from deckanvil.viewer import server as viewer_server
 from deckanvil.viewer.recorder import RecordedGame, RecordRun
@@ -461,4 +462,62 @@ def test_install_forge_needs_a_jdk(page: Page, monkeypatch):
     java.update(ok=True, problem=None)  # 使用者裝好 JDK 了
     panel.get_by_role("button", name="重新檢查").click()
     expect(panel.get_by_role("button", name="安裝 Forge")).to_be_visible()
+    assert install.calls == 0
+
+
+@feature("battle.welcome", "battle.forge_folder")
+def test_first_visit_installs_forge_where_i_choose(page: Page, site: Site, monkeypatch):
+    install = FakeInstall(monkeypatch)
+    install.gate.set()
+    page.evaluate("localStorage.removeItem('deckanvil.welcomeSeen')")
+    page.reload()
+    welcome = page.locator("#welcome")
+    expect(welcome).to_be_visible()
+    box = welcome.get_by_label("安裝位置")
+    expect(box).to_have_value(str(site.root / "no-forge"))
+    target = site.root.parent / "my games" / "Forge"
+    target.mkdir(parents=True)  # 先建好的空資料夾也可以
+    box.fill(str(target))
+    welcome.get_by_role("button", name="安裝 Forge").click()
+    expect(welcome).to_contain_text("裝好了")
+    expect(welcome.locator(".fs-path")).to_have_text(str(target))
+    assert any(target.glob("forge-gui-desktop-*.jar"))
+    assert saved_forge_dir(site.root) == target
+    welcome.get_by_role("button", name="進入主畫面").click()
+    expect(welcome).to_be_hidden()
+    open_tab(page, "settings")
+    page.click('#tab-settings .subtabs button[data-sub="battle"]')
+    expect(page.locator("#forge-where")).to_contain_text(str(target))
+    page.evaluate("localStorage.removeItem('deckanvil.welcomeSeen')")
+    with page.expect_response("**/api/status"):  # 已經有 Forge：直接進主畫面
+        page.reload()
+    expect(welcome).to_be_hidden()
+
+
+@feature("battle.welcome")
+def test_first_visit_can_skip_the_install(page: Page):
+    page.evaluate("localStorage.removeItem('deckanvil.welcomeSeen')")
+    page.reload()
+    welcome = page.locator("#welcome")
+    welcome.get_by_role("button", name="先不安裝").click()
+    expect(welcome).to_be_hidden()
+    page.reload()
+    wait_js(page, "typeof showWelcome === 'function'")
+    expect(welcome).to_be_hidden()
+    open_tab(page, "settings")
+    page.click('#tab-settings .subtabs button[data-sub="battle"]')
+    page.get_by_role("button", name="開啟安裝步驟").click()
+    expect(welcome).to_be_visible()
+
+
+@feature("battle.forge_folder")
+def test_bad_folder_is_explained(page: Page, site: Site, monkeypatch, errors):
+    errors.allow("HTTP 400")
+    install = FakeInstall(monkeypatch)
+    open_tab(page, "battle")
+    panel = forge_panel(page)
+    panel.get_by_label("安裝位置").fill(str(site.root))
+    panel.get_by_role("button", name="安裝 Forge").click()
+    expect(panel.get_by_role("alert")).to_contain_text("已經有東西了")
+    expect(panel.get_by_label("安裝位置")).to_have_value(str(site.root))  # 打的字還在，可以接著改
     assert install.calls == 0
