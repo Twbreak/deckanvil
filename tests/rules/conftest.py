@@ -7,6 +7,7 @@ forge.profile.properties、使用者資料和編譯結果。
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -26,6 +27,14 @@ def pytest_collection_modifyitems(items):
         raise pytest.UsageError(f"規則情境要用 @scenario(...) 寫依據，見 docs/rules-scenarios.md：{missing}")
 
 
+def _link(src: Path, dst: Path) -> None:
+    """連結過去；Windows 沒開開發人員模式時不能建立符號連結，改成複製。"""
+    try:
+        dst.symlink_to(src, target_is_directory=src.is_dir())
+    except OSError:
+        (shutil.copytree if src.is_dir() else shutil.copy2)(src, dst)
+
+
 @pytest.fixture(scope="session")
 def forge(tmp_path_factory):
     real = os.environ.get("DECKANVIL_FORGE_DIR")
@@ -39,7 +48,7 @@ def forge(tmp_path_factory):
     home.mkdir()
     for f in Path(real).resolve().iterdir():
         if f.name != "forge.profile.properties":
-            (home / f.name).symlink_to(f, target_is_directory=f.is_dir())
+            _link(f, home / f.name)
     env = ForgeEnv(home, tmp / "forge-user")
     env.write_profile()
     write_card_loading(env, True)

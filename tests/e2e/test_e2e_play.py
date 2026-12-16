@@ -386,7 +386,8 @@ def test_creatures_that_die_together_leave_together(page: Page, table: FakeTable
     table.state(battlefield={"you": field["you"][:1], "opponent": field["opponent"][:1]}, opponent=grave,
                 you={**state()["you"], "graveyard": [MAGE]})
     table.input()
-    expect(page.locator("#play-prompt")).to_contain_text("輪到你")
+    wait_js(page, "flights.length >= 2")  # 提示一開始就是「輪到你」，等它不代表已經重畫
+    page.wait_for_timeout(300)  # 多飛的也要抓到
     flights = page.evaluate("flights")
     assert len(flights) == 2 and flights[0][1] == flights[1][1]
 

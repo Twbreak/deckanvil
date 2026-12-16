@@ -41,7 +41,7 @@ def program(request, tmp_path_factory) -> Path:
     venv = tmp_path_factory.mktemp("env") / "venv"
     subprocess.run(["uv", "venv", "--python", "3.14", str(venv)], check=True)
     scripts = venv / ("Scripts" if os.name == "nt" else "bin")
-    subprocess.run(["uv", "pip", "install", "--python", str(scripts / "python"), str(wheel)], check=True)
+    subprocess.run(["uv", "pip", "install", "--python", str(venv), str(wheel)], check=True)
     return scripts / "deckanvil"
 
 

@@ -96,8 +96,9 @@ def test_advanced_commands_and_explicit_forge_stay_here(elsewhere: Path, ran, mo
 @feature("cli.home")
 def test_packaged_examples_match_the_repo():
     """範例牌組在 repo 和套件裡各有一份，改了一邊要改另一邊。"""
-    repo = {p.name: p.read_bytes() for p in (ROOT / "decks").glob("example-*.txt")}
-    assert repo and {p.name: p.read_bytes() for p in home.EXAMPLES.glob("*.txt")} == repo
+    # 用文字比：Windows 的 git 可能把其中一份換成 CRLF
+    repo = {p.name: p.read_text("utf-8") for p in (ROOT / "decks").glob("example-*.txt")}
+    assert repo and {p.name: p.read_text("utf-8") for p in home.EXAMPLES.glob("*.txt")} == repo
 
 
 def test_runtime_files_live_inside_the_package():
