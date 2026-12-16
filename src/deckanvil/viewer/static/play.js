@@ -10,6 +10,8 @@ const Play = (() => {
   let net = null; // 伺服器給的最新一份
   let queue = []; // 還沒播的盤面
   let drawn = null; // 上一次畫出來的盤面：比對牌從哪裡來、去了哪裡
+  let held = null; // 宣告阻擋時拿起來、還沒決定要擋誰的生物
+  let declared = null, declaredAt = 0; // 現在在宣告攻擊還是阻擋、什麼時候開始的
   let caption = ""; // 播放中下面那一條寫的字
   let recent = []; // 最近用過的牌 [{seat, verb, name}]
   const known = new Map(); // 牌的 id → 最後看到的樣子（正在付費、選目標的牌暫時不在任何一區）
@@ -159,7 +161,13 @@ const Play = (() => {
       return { about, say: ["支付 ", ...withMana(pay[1]), "：點地產生法術力，或按「自動付費」"], ok: i.ok === "Auto" ? "自動付費" : ok, cancel };
     }
     if (/^Select creatures to attack/.test(text)) ok = st.combat?.length ? "確定攻擊" : "不攻擊";
-    if (/declare blockers for/.test(text)) ok = (st.combat || []).some((c) => c.blockers.length) ? "確定阻擋" : "不阻擋";
+    if (declaring() === "block") {
+      const n = new Set((st.combat || []).flatMap((c) => c.blockers)).size;
+      const say = held !== null
+        ? blocksOf(held).length ? `點攻擊者，讓${nameOf(held)}改擋它；再點一次${nameOf(held)}就收回` : `點${nameOf(held)}要擋的攻擊者`
+        : (st.combat || []).length === 1 ? "點要用來阻擋的生物，再點一次收回；按確定前都能改" : "點你的生物，再點它要擋的攻擊者；按確定前都能改";
+      return { about: `第 ${st.turn} 回合・宣告阻擋`, say, ok: n ? `確定阻擋（${n} 隻）` : "不阻擋", cancel: n ? "全部收回" : "", cancelOn: true };
+    }
     const parts = text.split(/\n\s*\n/);
     if (parts.length > 1 && !/going first|going 2nd|coin toss/.test(text)) about = tidy(plain(parts.shift()));
     return { about, say: zh(parts.join("\n")).replace(/\n/g, "　"), ok, cancel };
@@ -189,13 +197,50 @@ const Play = (() => {
     if (!i || v.ask || v.result) return marks;
     for (const [list, cls] of [[i.actionable, "can"], [i.targets, "target"], [i.cards, "target"], [i.chosen, "chosen"]])
       for (const x of list || []) if (x.card !== undefined) marks.set(x.card, cls);
+    if (declaring() === "block") {
+      for (const a of v.state.combat || []) {
+        marks.delete(a.attacker);
+        if (held !== null) marks.set(a.attacker, "target");
+        for (const b of a.blockers) if (known.get(b)) marks.set(b, "can"); // 已經在擋的也還能點
+      }
+      if (held !== null) marks.set(held, "chosen");
+    }
     return marks;
   }
   const refMarked = (i, ref) => !v.ask && [...(i?.targets || []), ...(i?.cards || [])].some((x) => x.player === ref);
 
+  // 宣告攻擊、阻擋：attack／block／null
+  const declaring = () => {
+    const text = (!v?.ask && !v?.result && v?.input?.prompt) || "";
+    return /^Select creatures to attack/.test(text) ? "attack" : /declare blockers for/.test(text) ? "block" : null;
+  };
+  const blocksOf = (id) => (v.state.combat || []).filter((a) => a.blockers.includes(id)); // 這隻現在擋著誰
+  const nameOf = (id) => `「${shownName(known.get(id)?.name || "")}」`;
+
+  // 阻擋：點自己的生物，再點要擋的攻擊者（只有一個攻擊者時點一下就擋）。按確定前都能改擋、收回
+  function pickBlock(c) {
+    const attackers = (v.state.combat || []).map((a) => a.attacker);
+    const no = (id) => `「${shownName(c.name)}」不能擋${nameOf(id)}`;
+    if (attackers.includes(c.id)) {
+      if (held === null) return say("先點你要用來阻擋的生物，再點攻擊者");
+      send({ type: "block", id: held, attacker: c.id }, `${nameOf(held)}不能擋「${shownName(c.name)}」`);
+      held = null;
+      return render();
+    }
+    const now = blocksOf(c.id).length;
+    if (!now && !(v.input.actionable || []).some((x) => x.card === c.id)) return say(`「${shownName(c.name)}」現在不能阻擋`);
+    if (attackers.length === 1) return send(now ? { type: "unblock", id: c.id } : { type: "block", id: c.id, attacker: attackers[0] }, no(attackers[0]));
+    if (held === c.id) { // 再點一次：已經在擋的收回，還沒擋的放下
+      held = null;
+      if (now) send({ type: "unblock", id: c.id });
+    } else held = c.id;
+    render();
+  }
+
   function pick(c) {
     const i = v.input;
     if (!i || v.ask || v.result) return;
+    if (declaring() === "block") return pickBlock(c);
     send({ type: "card", id: c.id }, c.name ? `現在不能這樣用「${shownName(c.name)}」` : "現在不能選這張牌");
   }
   function hover(c, seat, zone) {
@@ -353,6 +398,7 @@ const Play = (() => {
     for (const a of st.combat || [])
       if (open(a)) list.push({ key: `${a.attacker}>atk`, from: () => cardNode(a.attacker), to: () => (typeof a.defender === "string" ? avatar(a.defender) : cardNode(a.defender)), cls: "atk" });
     const src = v.input?.card ?? st.stack[0]?.source;
+    if (held !== null) return Fx.wire(list, { from: () => cardNode(held) }); // 拿著一隻要阻擋的生物
     Fx.wire(list, picking && src !== undefined ? { from: () => sourceNode(src) } : null);
   }
 
@@ -633,7 +679,7 @@ const Play = (() => {
     $("#play-about").textContent = d.about;
     if (flashing) say.textContent = flash.text;
     else say.replaceChildren(...[d.say].flat());
-    for (const [b, label, on] of [[ok, d.ok, i.ok_on], [cancel, d.cancel, i.cancel_on]]) {
+    for (const [b, label, on] of [[ok, d.ok, i.ok_on], [cancel, d.cancel, d.cancelOn || i.cancel_on]]) {
       b.textContent = label;
       b.disabled = !on;
       b.hidden = !label;
@@ -739,6 +785,10 @@ const Play = (() => {
   function render() {
     if (!job) return;
     hidePreview();
+    const kind = declaring();
+    if (kind !== declared) declaredAt = Date.now();
+    declared = kind;
+    if (kind !== "block" || !v.state.battlefield.you.some((c) => c.id === held)) held = null;
     renderAsk();
     renderTable();
     renderBar();
@@ -766,7 +816,14 @@ const Play = (() => {
   function button(type) {
     const now = Date.now();
     if (now - lastClick < 350) return; // 連點兩下只算一次，不然會多跳過一個階段
+    const kind = declaring();
+    if (kind && type === "ok" && now - declaredAt < 600) return; // 剛輪到宣告攻擊或阻擋：這一下多半是上一步多按的
+    if (kind === "block" && type === "ok" && held !== null && !blocksOf(held).length) return say(`${nameOf(held)}還沒選要擋誰：點攻擊者，或再點一次放下`);
     lastClick = now;
+    if (kind === "block" && type === "cancel") {
+      held = null;
+      return send({ type: "unblock" });
+    }
     send({ type });
   }
 

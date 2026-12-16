@@ -144,8 +144,9 @@ def play(browser: Browser, url: str, project: Path, spec: str, size: tuple[int, 
     bad = errors + [f"洩漏 {x}" for x in leaked]
     bad += [f"整頁可以捲 {bot['pageScroll']}px"] if bot["pageScroll"] > 0 else []
     bad += ["手牌跑出畫面"] if bot["handHidden"] else []
+    bad += [f"阻擋：{x}" for x in bot["blockBad"]]
     print(f"{'✗' if bad else '✓'} {size[0]}×{size[1]} {mine} 對 {opp}：{result}，{bot['steps']} 步、{time.time() - start:.0f} 秒，"
-          f"檢查 {len(views)} 份畫面，回放 {replay}", *bad, sep="\n    ", flush=True)
+          f"檢查 {len(views)} 份畫面，回放 {replay}，阻擋 {bot['blocks']}", *bad, sep="\n    ", flush=True)
     page.close()
     return not bad
 

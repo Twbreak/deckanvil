@@ -248,6 +248,7 @@ class PlayAction(BaseModel):
 
     type: Literal[*sorted(PLAY_ACTIONS)]
     id: int | None = None  # card：牌；stack：堆疊上的項目；answer：問題
+    attacker: int | None = None  # block：id 這張牌要擋的攻擊者
     ref: str | None = Field(None, pattern=r"^p[01]$")  # player
     picks: list[int] | None = Field(None, max_length=1000)
     amounts: list[int] | None = Field(None, max_length=1000)

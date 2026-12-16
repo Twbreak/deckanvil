@@ -447,6 +447,78 @@ def test_unfamiliar_card_waits_until_i_have_read_it(page: Page, table: FakeTable
     expect(page.locator("#play-prompt")).to_contain_text("輪到你")
 
 
+def blocks(table: FakeTable, *attackers: tuple[int, list[int]]) -> None:
+    """輪到我宣告阻擋；attackers：(攻擊者, 現在擋它的)。"""
+    field = {"you": [MAGE, {**MAGE, "id": 13, "name": "Viashino Pyromancer"}, {"id": 1, "name": "Mountain"}],
+             "opponent": [{**SCHOLAR, "id": a, "tapped": True} for a, _ in attackers]}
+    table.state(active="opponent", phase="COMBAT_DECLARE_BLOCKERS", battlefield=field,
+                combat=[{"attacker": a, "defender": "p0", "blockers": b, "blocked": bool(b)} for a, b in attackers])
+    used = {x for _, b in attackers for x in b}
+    table.input("Select another attacker to declare blockers for.", cancel="Cancel", cancel_on=False,
+                actionable=[{"card": c, "text": ""} for c in (10, 13) if c not in used])
+
+
+@feature("play.block")
+def test_blocks_can_change_until_confirmed(page: Page, table: FakeTable):
+    sit_down(page, table)
+    say, ok, cancel = page.locator("#play-prompt"), page.locator("#play-ok"), page.locator("#play-cancel")
+    blocks(table, (21, []), (23, []))
+    expect(page.locator("#play-about")).to_have_text("第 3 回合・宣告阻擋")
+    expect(ok).to_have_text("不阻擋")
+    expect(cancel).to_be_hidden()
+
+    mine(page, 21).click()  # 先點攻擊者：說明要先點自己的，不送出
+    expect(say).to_contain_text("先點你要用來阻擋的生物")
+    mine(page, 10).click()  # 拿起來，再點一次放下
+    expect(mine(page, 10)).to_have_class(re.compile(r"\bchosen\b"))
+    expect(mine(page, 23)).to_have_class(re.compile(r"\btarget\b"))
+    mine(page, 10).click()
+    expect(mine(page, 10)).not_to_have_class(re.compile(r"\bchosen\b"))
+    assert table.nothing()
+
+    mine(page, 10).click()
+    page.wait_for_timeout(700)
+    ok.click()  # 拿著一隻還沒選要擋誰：不會就這樣送出
+    expect(say).to_contain_text("還沒選要擋誰")
+    assert table.nothing()
+    mine(page, 23).click()
+    assert table.action() == {"type": "block", "id": 10, "attacker": 23}
+
+    blocks(table, (21, []), (23, [10]))
+    expect(ok).to_have_text("確定阻擋（1 隻）")
+    mine(page, 10).click()  # 改擋另一隻
+    mine(page, 21).click()
+    assert table.action() == {"type": "block", "id": 10, "attacker": 21}
+
+    blocks(table, (21, [10]), (23, [13]))
+    expect(ok).to_have_text("確定阻擋（2 隻）")
+    mine(page, 10).click()  # 已經在擋的點兩次：收回
+    mine(page, 10).click()
+    assert table.action() == {"type": "unblock", "id": 10}
+    cancel.click()
+    assert table.action() == {"type": "unblock"}
+    page.wait_for_timeout(400)
+    ok.click()
+    assert table.action() == {"type": "ok"}
+
+
+@feature("play.block")
+def test_one_attacker_needs_one_click(page: Page, table: FakeTable):
+    sit_down(page, table)
+    blocks(table, (21, []))
+    expect(page.locator("#play-prompt")).to_contain_text("再點一次收回")
+    page.click("#play-ok")  # 剛輪到阻擋，這一下是上一步多按的
+    mine(page, 1).click()
+    expect(page.locator("#play-prompt")).to_contain_text("現在不能阻擋")
+    assert table.nothing()
+    mine(page, 10).click()
+    assert table.action() == {"type": "block", "id": 10, "attacker": 21}
+    blocks(table, (21, [10]))
+    expect(page.locator("#play-ok")).to_have_text("確定阻擋（1 隻）")
+    mine(page, 10).click()
+    assert table.action() == {"type": "unblock", "id": 10}
+
+
 @feature("play.prompt")
 def test_prompts_and_buttons_are_translated(page: Page, table: FakeTable):
     sit_down(page, table)

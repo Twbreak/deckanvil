@@ -14,6 +14,8 @@ import forge.game.GameLogEntry;
 import forge.game.GameLogEntryType;
 import forge.game.card.Card;
 import forge.game.card.CardView;
+import forge.game.combat.Combat;
+import forge.game.combat.CombatUtil;
 import forge.game.phase.PhaseType;
 import forge.game.player.DelayedReveal;
 import forge.game.player.IHasIcon;
@@ -26,6 +28,7 @@ import forge.game.spellability.StackItemView;
 import forge.game.spellability.TargetChoices;
 import forge.gamemodes.match.AbstractGuiGame;
 import forge.gamemodes.match.Selection;
+import forge.gamemodes.match.input.InputBlock;
 import forge.gui.FThreads;
 import forge.item.PaperCard;
 import forge.localinstance.skin.FSkinProp;
@@ -61,7 +64,8 @@ import java.util.function.Function;
  * 堆疊補上 id、kind、targets，攻擊者補上 blocked）、input{prompt,ok,cancel,ok_on,cancel_on,undo,cards,targets,
  * chosen,actionable}、ask{id,kind,title,…}（kind：choose／amounts／text）、ask_done{id}、note{kind,title,text}、
  * game_over（PlayGame 送）。
- * 收到：answer{id,picks|amounts|text}、ok、cancel、undo、concede、card{id}、player{ref}、stack{id}。
+ * 收到：answer{id,picks|amounts|text}、ok、cancel、undo、concede、card{id}、player{ref}、stack{id}、
+ * block{id,attacker}、unblock{id}（沒有 id 就全部收回）。
  */
 public final class WebGui extends AbstractGuiGame {
     private static final EnumSet<PhaseType> OWN_STOPS = EnumSet.of(PhaseType.MAIN1, PhaseType.MAIN2,
@@ -124,6 +128,16 @@ public final class WebGui extends AbstractGuiGame {
                     if (c == null || !controller.selectCard(c.getView(), null, null)) flashIncorrectAction();
                 });
             }
+            case "block" -> {
+                int id = m.get("id").getAsInt(), attacker = m.get("attacker").getAsInt();
+                FThreads.invokeInEdtLater(() -> {
+                    if (!block(game.findById(id), game.findById(attacker))) flashIncorrectAction();
+                });
+            }
+            case "unblock" -> {
+                Integer id = m.has("id") && !m.get("id").isJsonNull() ? m.get("id").getAsInt() : null;
+                FThreads.invokeInEdtLater(() -> unblock(id));
+            }
             case "player" -> {
                 Player p = sb.playerByRef(m.get("ref").getAsString());
                 if (p != null) FThreads.invokeInEdtLater(() -> controller.selectPlayer(p.getView(), null));
@@ -142,6 +156,45 @@ public final class WebGui extends AbstractGuiGame {
             default -> System.err.println("[play] 不認得的動作：" + type);
         }
     }
+
+    // 宣告阻擋。Forge 原本要先選攻擊者，再點阻擋者，而且只有還選著同一個攻擊者時再點一次才會收回；
+    // 網頁直接說「誰擋誰」，按確定之前都能改。
+    private boolean blocking() {
+        return controller.getInputProxy().getInput() instanceof InputBlock && game.getCombat() != null;
+    }
+
+    private boolean block(Card c, Card attacker) {
+        if (c == null || attacker == null || !blocking() || !game.getCombat().isAttacking(attacker)) return false;
+        Combat combat = game.getCombat();
+        if (combat.isBlocking(c, attacker)) return true;
+        controller.selectCard(attacker.getView(), null, null);
+        controller.selectCard(c.getView(), null, null); // 能擋好幾隻的生物：加上去，原本擋的留著
+        if (combat.isBlocking(c, attacker)) return true;
+        if (!combat.isBlocking(c) || !CombatUtil.canBlock(attacker, c)) return false; // 擋不了新的：原本的不動
+        List<Card> before = new ArrayList<>(combat.getAttackersBlockedBy(c));
+        controller.selectCard(c.getView(), null, TAKE_BACK);
+        controller.selectCard(c.getView(), null, null);
+        if (combat.isBlocking(c, attacker)) return true;
+        for (Card a : before) { // 還是擋不了：放回原本的
+            controller.selectCard(a.getView(), null, null);
+            controller.selectCard(c.getView(), null, null);
+        }
+        return false;
+    }
+
+    private void unblock(Integer id) {
+        if (!blocking()) return;
+        for (Card c : new ArrayList<>(game.getCombat().getAllBlockers())) {
+            if (c.getController() == me && (id == null || c.getId() == id)) controller.selectCard(c.getView(), null, TAKE_BACK);
+        }
+    }
+
+    /** Forge 桌面版的右鍵：把這隻阻擋者收回來，不管它擋的是誰。 */
+    private static final ITriggerEvent TAKE_BACK = new ITriggerEvent() {
+        @Override public int getButton() { return 3; }
+        @Override public int getX() { return 0; }
+        @Override public int getY() { return 0; }
+    };
 
     /** 對局結束或斷線：等答案的地方都放行，不要讓對局執行緒卡住。 */
     public void releaseAsks() {

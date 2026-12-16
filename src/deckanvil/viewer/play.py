@@ -14,7 +14,7 @@ import json
 import socket
 import threading
 
-ACTIONS = {"answer", "ok", "cancel", "undo", "card", "player", "stack", "concede"}
+ACTIONS = {"answer", "ok", "cancel", "undo", "card", "player", "stack", "concede", "block", "unblock"}
 MAX_NOTES = 20
 MAX_FRAMES = 400  # 留著幾格盤面；網頁落後更多時中間的就不播了（log 不會少）
 
