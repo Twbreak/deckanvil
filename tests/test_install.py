@@ -81,7 +81,9 @@ def test_viewer_starts_in_an_empty_folder(program: Path, tmp_path: Path):
             assert json.loads(get("/api/forge/setup"))["installed"] is False
             # 命令列也能用
             check = subprocess.run([str(program), "forge-check", "--quick"], cwd=here, env=env, capture_output=True)
-            assert "找不到 forge-gui-desktop" in check.stdout.decode("utf-8", "replace")
+            # 看報告檔，不看輸出：打包好的執行檔不理會 PYTHONIOENCODING，英文 Windows 上導向檔案的中文會變成「?」
+            [report] = (home / "data" / "forge-check").glob("*.md")
+            assert check.returncode == 1 and "找不到 forge-gui-desktop" in report.read_text("utf-8")
         finally:
             proc.terminate()
             proc.wait(15)
