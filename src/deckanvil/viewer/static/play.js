@@ -754,9 +754,10 @@ const Play = (() => {
     const check = () => {
       const rest = a.total - inputs.reduce((t, x) => t + (Number(x.value) || 0), 0);
       left.textContent = `總共 ${a.total} 點` + (rest > 0 ? `，還有 ${rest} 點沒分` : rest < 0 ? `，多分了 ${-rest} 點` : "");
-      const past = a.options.some((o, n) => o.after_lethal && Number(inputs[n].value) > 0); // 踐踏過去的傷害
-      const short = past && a.options.some((o, n) => o.lethal !== undefined && Number(inputs[n].value) < o.lethal);
-      if (short) left.textContent += "。每個阻擋者都要先分到致命傷害，剩下的才能給玩家";
+      const low = (n) => a.options[n].lethal !== undefined && Number(inputs[n].value) < a.options[n].lethal;
+      const short = a.options.some((o, n) => o.after_lethal && Number(inputs[n].value) > 0 && inputs.slice(0, n).some((_, m) => low(m))); // 踐踏過去的傷害
+      const walker = a.options.some((o) => o.after_lethal && o.lethal !== undefined); // 踐踏鵬洛客：阻擋者 → 鵬洛客 → 玩家
+      if (short) left.textContent += walker ? "。排在前面的都要先分到致命傷害，剩下的才能給後面的" : "。每個阻擋者都要先分到致命傷害，剩下的才能給玩家";
       done.disabled = short || rest !== 0 || inputs.some((x) => x.value === "" || Number(x.value) < a.least || !Number.isInteger(Number(x.value)));
     };
     inputs.forEach((x) => (x.oninput = check));
