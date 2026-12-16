@@ -441,6 +441,9 @@ def test_notice_page(page: Page):
     for text in ("跟 Scryfall 沒有關係", "不經手、不轉發", "每秒最多 2 次", "HTTP 429", "不裁掉版權和畫家資訊", "畫家和版權列在同一個畫面", "聯名牌還有其他權利人",
                  "GPL-3.0", "資料會送到哪裡", "GitHub", "Anthropic", "AI 訓練", "不是法律意見"):
         expect(pane).to_contain_text(text)
+    expect(page.locator("#license-notice")).to_contain_text("GPL-3.0-only")
+    r = page.request.get(page.locator('#license-notice a[href="/static/license.txt"]').evaluate("a => a.href"))
+    assert r.ok and "GNU GENERAL PUBLIC LICENSE" in r.text()
     links = pane.locator("a")
     for href in ("https://company.wizards.com/en/legal/fancontentpolicy", "https://scryfall.com/docs/api",
                  "https://scryfall.com/docs/api/rate-limits", "https://github.com/Card-Forge/forge"):

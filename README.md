@@ -77,6 +77,14 @@ gh attestation verify .\DeckAnvil.exe --repo Twbreak/deckanvil
 - **說 Forge 沒有某張牌**：新系列的牌可能還沒做好，見[使用說明](docs/usage.md#新牌還沒有腳本怎麼辦)。
 - **勝率跟預期差很多**：Forge AI 不擅長控制和組合技，看兩個版本的相對差距比看絕對勝率可靠，見[怎麼看結果才準](docs/usage.md#怎麼看結果才準)。
 
+## 授權
+
+Copyright (C) 2026 Andrew Lin
+
+DeckAnvil 是自由軟體，以 [GNU GPL 第 3 版](LICENSE)（GPL-3.0-only）授權：可以使用、修改和散布，散布時要附上原始碼並用同樣的授權。程式不提供任何保證。
+
+授權只包含 DeckAnvil 自己的程式碼。卡名、規則敘述和卡圖屬於 Wizards of the Coast 等權利人，Forge 是另外下載的獨立專案。
+
 ## 其他
 
 - 要改程式：[開發](docs/development.md)。**名稱由來**：Anvil 是鐵砧，牌組放在上面讓 Forge（鍛造爐）反覆敲打，找出弱點再修改。
