@@ -363,6 +363,22 @@ def test_delete_runs_moves_folders_to_trash(client: TestClient, project: Path, m
     assert (project / "results" / "replay-locked").is_dir()
 
 
+def test_run_id_must_match_folder_case_when_resolve_keeps_case(client: TestClient, project: Path, monkeypatch):
+    # macOS 不分大小寫，但 resolve() 不會換成資料夾真正的名稱：「REPLAY-X」照樣開到 replay-x，
+    # AI 報告「只跑一份」、產生中不能刪的檢查就被繞過。這裡把 resolve 換成同樣的行為，在 Windows 上也測得到
+    import os
+
+    from deckanvil.viewer import server
+
+    monkeypatch.setattr(server, "trash", lambda path: pytest.fail("名稱不一樣的不該被刪"))
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: Path(os.path.abspath(self)))
+    assert client.get(f"/api/runs/{REC}").status_code == 200
+    for bad in (REC.upper(), REC + "."):
+        assert client.get(f"/api/runs/{bad}").status_code == 404
+        assert client.post(f"/api/analysis/{bad}/ai-report", json={"profile": "x"}).status_code == 404
+    assert client.post("/api/runs/delete", json={"ids": [REC + "."]}).status_code == 404
+
+
 def test_delete_skips_run_still_recording(client: TestClient, project: Path, monkeypatch):
     # 對打錄製中的結果資料夾（名稱結尾是工作 id）不能刪
     from deckanvil.viewer import recorder, server
@@ -487,13 +503,17 @@ def test_import_rejects_unsafe_and_invalid_zips(client: TestClient, project: Pat
         "../evil/games/game-000.json.gz": game,  # 結果資料夾名稱跑出去
         "replay-a/games/game-000.json.gz": game, "replay-a/../../evil.txt": "x",  # 裡面的檔案跑出去
         "replay-b/games/game-000.json.gz": game, "replay-b/NUL.txt": "x",  # Windows 裝置名稱
-        "replay-c/games/game-000.json.gz": game, "replay-c/a:b": "x",  # 檔案串流
+        "replay-c/games/game-000.json.gz": game, "replay-c/a:b": "x",  # 看起來像磁碟代號：會寫到 a 槽
+        "replay-d/games/game-000.json.gz": game, "replay-d/C:/evil.txt": "x",
+        "replay-e/games/game-000.json.gz": game, "replay-e/note.txt:b": "x",  # 檔案串流
         "CON/games/game-000.json.gz": game,
         "replay-ok/games/game-000.json.gz": game,
     })
     r = _import(client, data).json()
     assert r["imported"] == ["replay-ok"]
-    assert {s["id"] for s in r["skipped"]} == {"../evil", "replay-a", "replay-b", "replay-c", "CON"}
+    assert {s["id"] for s in r["skipped"]} == {"../evil", "replay-a", "replay-b", "replay-c", "replay-d", "replay-e", "CON"}
+    # 在解壓縮之前就擋掉，不是等寫檔失敗才發現
+    assert all("不能用" in s["reason"] or "不能當" in s["reason"] for s in r["skipped"]), r["skipped"]
     added = sorted(set(p.relative_to(project).as_posix() for p in project.rglob("*")) - set(outside))
     assert added == ["results/replay-ok", "results/replay-ok/games", "results/replay-ok/games/game-000.json.gz"]
     assert not (project / "evil.txt").exists() and not (project / "evil").exists()

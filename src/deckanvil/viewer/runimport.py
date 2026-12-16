@@ -34,8 +34,11 @@ class ImportProblem(ValueError):
 
 def _bad_part(part: str) -> bool:
     """路徑的一段不能用：空的、. 或 ..、Windows 不允許的字元或結尾、裝置名稱（NUL、COM1、CON.txt…）。
-    在 Windows 上寫進 NUL 這種名稱會開到裝置而不是檔案，所以不管在哪個系統都擋。"""
-    return part in ("", ".", "..") or ntpath.isreserved(part) or len(part) > 200
+    在 Windows 上寫進 NUL 這種名稱會開到裝置而不是檔案，所以不管在哪個系統都擋。
+    冒號和反斜線要另外擋：isreserved 把「C:x」開頭的「C:」當成磁碟代號，不算不合法字元，
+    但接在結果資料夾後面會跳到 C 槽，寫到 results/ 外面。"""
+    return (part in ("", ".", "..") or ":" in part or "\\" in part or ntpath.isreserved(part)
+            or len(part) > 200)
 
 
 def _run_root(parts: tuple[str, ...]) -> tuple[str, ...] | None:
@@ -119,8 +122,7 @@ def import_zip(zip_path: Path, results: Path, filename: str = "") -> dict:
 
 
 def _check(run: str, files: list[tuple[zipfile.ZipInfo, tuple[str, ...]]], results: Path) -> str | None:
-    # 結尾是點的名稱 Windows 會吃掉（replay-x. 會變成 replay-x），回放頁就打不開
-    if not valid_run_id(run) or run.endswith(".") or _bad_part(run):
+    if not valid_run_id(run) or _bad_part(run):
         return "資料夾名稱不能當結果名稱"
     if bad := next(("/".join(rel) for _, rel in files if any(_bad_part(p) for p in rel)), None):
         return f"裡面有不能用的檔名：{bad}"
