@@ -9,10 +9,10 @@ import forge.card.mana.ManaCostShard;
 import forge.ai.AiPlayDecision;
 import forge.ai.ComputerUtilAbility;
 import forge.ai.ComputerUtilCard;
-import forge.ai.ComputerUtilCost;
 import forge.ai.ComputerUtilMana;
 import forge.ai.PlayerControllerAi;
 import forge.game.Game;
+import forge.game.GameActionUtil;
 import forge.game.GameEntity;
 import forge.game.GameObject;
 import forge.game.card.Card;
@@ -28,6 +28,7 @@ import forge.game.player.DelayedReveal;
 import forge.game.player.Player;
 import forge.game.player.PlayerView;
 import forge.game.spellability.AbilitySub;
+import forge.game.spellability.OptionalCostValue;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
 import forge.util.collect.FCollectionView;
@@ -257,15 +258,42 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         return stops.shouldAsk(getGame(), getPlayer());
     }
 
-    /** 目前所有合法的非法術力動作（照 forge.ai.simulation.SpellAbilityPicker 的列法，但不問 AI 想不想打）。 */
-    private List<SpellAbility> legalActions() {
-        Game game = getGame();
-        Player me = getPlayer();
-        CardCollection cards = ComputerUtilCard.dedupeCards(ComputerUtilAbility.getAvailableCards(game, me));
-        List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, me);
-        List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(all, me);
+    /** 不用 AI 的 getOriginalAndAltCostAbilities，它會先問 chooseOptionalCosts 替玩家選好。
+     *  同時有兩種增幅等情況要保留都不付、各付一種、兩種都付。 */
+    private static void addCostChoices(SpellAbility base, List<OptionalCostValue> options,
+                                       int start, List<OptionalCostValue> selected, List<SpellAbility> out) {
+        out.add(selected.isEmpty() ? base : GameActionUtil.addOptionalCosts(base, selected));
+        for (int i = start; i < options.size(); i++) {
+            selected.add(options.get(i));
+            addCostChoices(base, options, i + 1, selected, out);
+            selected.remove(selected.size() - 1);
+        }
+    }
+
+    private static List<SpellAbility> costChoices(List<SpellAbility> abilities, Player me) {
         List<SpellAbility> out = new ArrayList<>();
-        for (SpellAbility sa : cands) {
+        for (SpellAbility original : abilities) {
+            original.setActivatingPlayer(me);
+            for (SpellAbility sa : GameActionUtil.getAdditionalCostSpell(original)) {
+                List<SpellAbility> variants = new ArrayList<>();
+                variants.add(sa);
+                variants.addAll(GameActionUtil.getAlternativeCosts(sa, me, false));
+                for (SpellAbility variant : variants) {
+                    variant.setActivatingPlayer(me);
+                    addCostChoices(variant, GameActionUtil.getOptionalCostValues(variant), 0, new ArrayList<>(), out);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 逐張列出非法術力動作。同名牌和先前施放失敗的牌也必須按目前盤面重新判定。 */
+    private List<SpellAbility> legalActions() {
+        Player me = getPlayer();
+        CardCollection cards = ComputerUtilAbility.getAvailableCards(getGame(), me);
+        List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, me);
+        List<SpellAbility> out = new ArrayList<>();
+        for (SpellAbility sa : costChoices(all, me)) {
             if (sa.isManaAbility()) {
                 continue;
             }
@@ -283,14 +311,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 if (!sa.isLegalAfterStack() || !sa.canPlay()) {
                     continue;
                 }
-                if (!ComputerUtilCost.canPayCost(sa, me, false)) {
+                if (!ActionDetails.affordable(sa, me)) {
                     continue;
                 }
                 // 目標要看 X 的（例如「法術力值為 X 的目標」）這裡還不知道 X，留給 ActionDetails 一個一個看
                 if (!ActionDetails.choosesX(sa) && !ComputerUtilAbility.isFullyTargetable(sa)) {
-                    continue;
-                }
-                if (getAi().hasFailedToCast(sa)) {
                     continue;
                 }
                 out.add(sa);
@@ -388,7 +413,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     /** 問 agent 要做什麼。空的清單是讓過；null 是交給 Forge AI 決定。 */
     private List<SpellAbility> askForAction() {
-        List<SpellAbility> legal = legalActions();
+        List<SpellAbility> legal = ActionDetails.withoutGameRandom(this::legalActions);
         if (legal.isEmpty() || !isStopPoint()) {
             return List.of(); // 沒事可做，或不是停點：讓過
         }
@@ -440,7 +465,13 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             a.addProperty("name", host.getName());
             a.addProperty("from", host.getZone() == null ? "?" : host.getZone().getZoneType().name());
             ActionDetails d = choices.get(sa);
-            a.addProperty("text", d == null ? describe(sa) : clean(d.label));
+            String label = d == null ? describe(sa) : clean(d.label);
+            List<String> extras = new ArrayList<>();
+            sa.getOptionalCosts().forEach(cost -> extras.add(cost.name()));
+            if (!extras.isEmpty()) {
+                label += "（選付：" + String.join("、", extras) + "）";
+            }
+            a.addProperty("text", label);
             if (sa.getPayCosts() != null && !sa.isLandAbility()) {
                 a.addProperty("cost", sa.getPayCosts().toSimpleString());
             }

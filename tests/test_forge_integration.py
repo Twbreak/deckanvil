@@ -323,3 +323,126 @@ def test_creatures_can_always_be_tapped_to_pay(tmp_path: Path):
     assert not [x for x in tapper.recent if "沒有成功執行" in x]
     waterbend = {r["phase"] for r in chosen if "Waterbend" in r["choice"]}
     assert "MAIN1" in waterbend and any(p.startswith("COMBAT") for p in waterbend), waterbend
+
+
+@pytest.fixture
+def forge_card_names(monkeypatch):
+    # 牌名都是 Forge 的正面名稱，不需要連 Scryfall。
+    from deckanvil.scryfall import CardDB, norm
+
+    def local_names(db, names):
+        for name in names:
+            db.cards[norm(name)] = {"name": name}
+
+    monkeypatch.setattr(CardDB, "ensure", local_names)
+
+
+@pytest.mark.parametrize("opponent", ["Plains", "Ornithopter"])
+def test_last_loyalty_and_distinct_cards(tmp_path, forge_card_names, opponent):
+    """Gideon 進場就能用完 4 點忠誠度，不能因對面空場或 AI 擲硬幣而藏掉。"""
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    walker = "Gideon, Ally of Zendikar"
+    mine, opp = tmp_path / "loyalty.txt", tmp_path / "other.txt"
+    mine.write_text(f"Deck\n40 Plains\n20 {walker}\n")
+    opp.write_text(f"Deck\n60 {opponent}\n")
+
+    class Picker(PassBackend):
+        cast = False
+        activated = False
+        lands = 0
+        checked = 0
+        saw_creature = False
+        activation = None
+
+        def decide(self, req):
+            if req["kind"] == "priority":
+                actions = req["actions"]
+                lands = [a for a in actions if a.get("kind") == "land"]
+                self.lands = max(self.lands, len({a["card"] for a in lands}))
+                abilities = [a for a in actions if a.get("kind") == "ability" and a["name"] == walker]
+                if abilities and not self.activated:
+                    self.checked += 1
+                    self.saw_creature = any(c["name"] == "Ornithopter" for c in req["state"]["battlefield"]["opponent"])
+                    ult = next((a for a in abilities if "emblem" in a["text"].lower()), None)
+                    if ult:
+                        self.activated = True
+                        self.activation = req["id"]
+                        return Decision({"action": ult["id"]})
+                if not self.cast:
+                    if lands:
+                        return Decision({"action": lands[0]["id"]})
+                    spell = next((a for a in actions if a.get("name") == walker and a["kind"] == "spell"), None)
+                    if spell:
+                        self.cast = True
+                        return Decision({"action": spell["id"]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    assert picker.cast and picker.checked == 1 and picker.activated, (picker.cast, picker.checked, picker.activated)
+    assert picker.lands > 1
+    assert picker.saw_creature == (opponent == "Ornithopter")
+    assert_played(tmp_path, picker.activation)
+
+
+def assert_played(tmp_path, decision_id):
+    import json
+
+    rows = [json.loads(x) for x in (tmp_path / "game/decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+    activation = [r for r in rows if r["id"] == decision_id]
+    assert len(activation) == 1 and activation[0]["status"] == "ok" and not activation[0].get("engine_error")
+
+
+@pytest.mark.parametrize("card, source, base, total, options", [
+    ("Goblin Bushwhacker", "Mountain", 1, 2, {"", "Kicker1"}),
+    ("Degavolver", "City of Brass", 2, 5, {"", "Kicker1", "Kicker2", "Kicker1、Kicker2"}),
+])
+def test_optional_kicker_is_a_separate_action(tmp_path, forge_card_names, card, source, base, total, options):
+    """只夠原費用時只能正常施放，費用充足時每種增幅組合都能選。"""
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "kicker.txt", tmp_path / "other.txt"
+    mine.write_text(f"Deck\n40 {source}\n20 {card}\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Picker(PassBackend):
+        def __init__(self):
+            self.costs = {}
+            self.kicked = None
+            self.power = None
+
+        def decide(self, req):
+            if req["kind"] != "priority":
+                return super().decide(req)
+            actions = req["actions"]
+            board = req["state"]["battlefield"]["you"]
+            mana = sum(c["name"] == source for c in board)
+            for c in board:
+                if c["name"] == card:
+                    self.power = c["power"]
+            spells = [a for a in actions if a.get("name") == card and a["kind"] == "spell"]
+            if spells and mana in (base, total) and mana not in self.costs:
+                variants = [a for a in spells if a["card"] == spells[0]["card"]]
+                self.costs[mana] = {a["text"].partition("選付：")[2].rstrip("）"): a["cost"] for a in variants}
+                if mana == total:
+                    both = max(variants, key=lambda a: a["text"].count("Kicker"))
+                    self.kicked = req["id"]
+                    return Decision({"action": both["id"]})
+            land = next((a for a in actions if a.get("kind") == "land"), None)
+            if land and mana < total:
+                return Decision({"action": land["id"]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    assert set(picker.costs[base]) == {""}
+    assert set(picker.costs[total]) == options
+    assert len(set(picker.costs[total].values())) == len(options)
+    assert_played(tmp_path, picker.kicked)
+    if card == "Degavolver":
+        assert picker.power == 4  # 1/1，兩種增幅分別加兩顆、一顆指示物

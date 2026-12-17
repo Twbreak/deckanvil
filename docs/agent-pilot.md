@@ -9,7 +9,7 @@
 
 | 時機 | 控制權與影響 |
 |---|---|
-| 列出動作前 | `legalActions` 用 `dedupeCards` 合併牌，略過法術力異能、`hasFailedToCast` 和檢查時拋例外的選項。先經過 `ComputerUtilCost.canPayCost`，之後才有 `ActionDetails.affordable`。前者含 AI 判斷，見下方旅法師案例。 |
+| 列出動作前 | `legalActions` 按卡片 ID 分開列出，付費版本由駕駛選。列舉和執行前共用 `ActionDetails.affordable`。法術力異能仍由支付流程處理，檢查時拋例外的動作可能漏列。 |
 | 優先權 | `StopPoints.shouldAsk` 沒開的窗口自動讓過。相同回合、階段與堆疊大小連續超過 15 次會轉交 AI。前者是設定，後者是防迴圈保護。 |
 | 選擇施放細節 | `ActionDetails.leftToForge` 的對手或隨機選擇，以及列選項拋例外的牌會走 `getAi().canPlaySa`。AI 判斷不是 WillPlay 就拒絕。規則指定的選擇者仍應保留，應拆開處理 AI 對施放意願的判斷。 |
 | 支付 | `super.playChosenSpellAbility` 走 Forge AI 支付。召集等先由 `super.chooseCardsForConvokeOrImprovise` 選，再由 `tapMore` 補足。即使成功，也不保證留下 LLM 想保留的地或阻擋者。 |
@@ -17,7 +17,7 @@
 | 繼承的決策 | 未覆寫的 `confirmTrigger`、`playTrigger`、`choosePermanentsToSacrifice`、`confirmPayment`、`chooseSingleReplacementEffect`、`assignCombatDamage` 等仍由父類別處理。宣告攻防不涵蓋傷害分配。 |
 | 接管 | 明確委派、後端錯誤、斷線或兩次無效答案走 AI。攻防沒有候選也會走父類別。分支重跑在指定動作後交給 AI，這是模擬策略，與實戰分開。 |
 
-**可在模型看見前被刪掉的選項**。以 JDK 17 的 `javap -c forge.ai.ComputerUtilCost` 檢查 2.0.16 桌面版，`legalActions` 傳入的 `false` 會進入四參數 `canPayCost` 的策略分支（位元碼 316–418）。旅法師異能的固定移除指示物費用剛好等於現有忠誠度時，若對手場上沒有生物就直接回傳 false，否則抽亂數，有一半機會回傳 false。這會影響能否用最後一點忠誠度換取關鍵效果，也可能消耗本局亂數。這是程式路徑分析，還沒有用特定牌組量測。建議建立空場及有生物兩個相同忠誠度的局面，確認合法選項每次都列出，並比對列舉前後的亂數序列。
+**已修正的旅法師案例**。Forge 2.0.16 的 `ComputerUtilCost.canPayCost(sa, me, false)` 會把用完忠誠度的固定費用視為策略選擇。對手沒有生物時一律拒絕，有生物時有一半機率拒絕。現在不經過這個判斷。`tests/test_forge_integration.py` 用 Gideon, Ally of Zendikar 驗證兩種盤面，確認進場就能用 4 點忠誠度換徽記。
 
 後續戰術推演應優先測試保留特定顏色的法術力、保留阻擋者、指定檢索目標與可選觸發。分支若用 AI 代選這些細節，評估結果可能偏離原本計畫。
 
@@ -98,21 +98,10 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 
 ### 3.3 主要動作的合法清單
 
-Forge 自己的模擬 AI（`forge.ai.simulation.SpellAbilityPicker`）已經有一套列出候選動作的方法，直接照抄：
-
-```java
-CardCollection cards = ComputerUtilAbility.getAvailableCards(game, player);   // 手牌、戰場、可施放的墳墓場／放逐區等
-List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, player);
-List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(all, player); // 含替代費用版本
-// 逐一過濾：
-//   跳過法術力異能（sa.isManaAbility()）——付費交給 Forge
-//   sa.setActivatingPlayer(player)
-//   sa.checkRestrictions(host, player) && sa.isLegalAfterStack() && sa.canPlay()
-//   ComputerUtilCost.canPayCost(sa, player, false)      // 付得起
-//   ComputerUtilAbility.isFullyTargetable(sa)            // 有合法目標
-```
-
-跟 Forge AI 的差別：Forge AI 會再問「這張牌我想不想打」（`canPlayAI`），LLM 駕駛不做這層篩選，只要合法就列出來。
+1. `ComputerUtilAbility.getAvailableCards` 與 `getSpellAbilities` 取得候選。保留同名牌各自的 ID。之前施放失敗的牌在每個新窗口重新檢查。
+2. `costChoices` 用 Forge 的 `GameActionUtil` 展開額外費用、替代費用與選付費用的組合。原本的 `getOriginalAndAltCostAbilities` 會呼叫 AI 的 `chooseOptionalCosts`，因此不再使用。每種打法都有獨立的 action ID。以 Goblin Bushwhacker 為例，能付兩點紅時，普通施放和增幅同時列出，後者的文字會註明 Kicker1。
+3. 檢查時機、區域、可否施放、費用和目標。細節依賴 X 值的目標交給 `ActionDetails` 逐一檢查。費用採用 `ComputerUtilMana.canPayManaCost` 與 `CostPayment.canPayAdditionalCosts`。列舉時隔離亂數，避免改變後續洗牌或 AI 的選擇。
+4. 仍然只問非法術力動作。清單保留所有通過初步檢查的版本，選好模式和目標後還要再檢查最終費用。舊局的動作數量、順序與 ID 可能不同，分支重播要用相同版本錄製。
 
 每個動作能選的細節由 `ActionDetails.java` 列出來，都由駕駛選：
 
@@ -139,7 +128,7 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 - 占卜、刺探（`arrangeForScry`、`arrangeForSurveil`）
 - 因手牌上限而棄牌（`chooseCardsToDiscardToMaximumHandSize`）、效果要求的棄牌
 - 搜尋牌庫（`chooseCardsForZoneChange`、`chooseSingleCardForZoneChange`）
-- 觸發式異能的模式（`chooseModeForAbility`）、額外費用（`chooseOptionalCosts`）
+- 觸發式異能的模式（`chooseModeForAbility`）
 - 「你可以……」類的確認（`confirmAction`）
 - 戰鬥傷害分配、阻擋順序、法術力支付細節
 
