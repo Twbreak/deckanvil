@@ -3,6 +3,30 @@
 > 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama`、`openai`（OpenAI 相容伺服器）四個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。`human` 後端與第二階段決策還沒做。Claude Code 不駕駛對局，只用來分析（見第 15 節）。
 > 依據：Forge 2.0.16 原始碼（tag `forge-2.0.16`）、`results/` 裡現有的 Forge 對局 log、Claude API 現行文件（2026-11 版）。
 
+## Forge AI 還會在哪裡介入（Forge 2.0.16）
+
+以下盤點以 `PlayerControllerAgent.java` 和安裝版的 `PlayerControllerAi` 為準。這些是可能走到的路徑，沒有量測出現頻率。
+
+| 時機 | 控制權與影響 |
+|---|---|
+| 列出動作前 | `legalActions` 用 `dedupeCards` 合併牌，略過法術力異能、`hasFailedToCast` 和檢查時拋例外的選項。先經過 `ComputerUtilCost.canPayCost`，之後才有 `ActionDetails.affordable`。前者含 AI 判斷，見下方旅法師案例。 |
+| 優先權 | `StopPoints.shouldAsk` 沒開的窗口自動讓過。相同回合、階段與堆疊大小連續超過 15 次會轉交 AI。前者是設定，後者是防迴圈保護。 |
+| 選擇施放細節 | `ActionDetails.leftToForge` 的對手或隨機選擇，以及列選項拋例外的牌會走 `getAi().canPlaySa`。AI 判斷不是 WillPlay 就拒絕。規則指定的選擇者仍應保留，應拆開處理 AI 對施放意願的判斷。 |
+| 支付 | `super.playChosenSpellAbility` 走 Forge AI 支付。召集等先由 `super.chooseCardsForConvokeOrImprovise` 選，再由 `tapMore` 補足。即使成功，也不保證留下 LLM 想保留的地或阻擋者。 |
+| 結算 | 占卜、刺探、牌頂牌底、檢索、效果選牌、棄牌等覆寫只追蹤看過的牌，選擇仍交給 super。非本次指定的模式也交給 AI。 |
+| 繼承的決策 | 未覆寫的 `confirmTrigger`、`playTrigger`、`choosePermanentsToSacrifice`、`confirmPayment`、`chooseSingleReplacementEffect`、`assignCombatDamage` 等仍由父類別處理。宣告攻防不涵蓋傷害分配。 |
+| 接管 | 明確委派、後端錯誤、斷線或兩次無效答案走 AI。攻防沒有候選也會走父類別。分支重跑在指定動作後交給 AI，這是模擬策略，與實戰分開。 |
+
+**可在模型看見前被刪掉的選項**。以 JDK 17 的 `javap -c forge.ai.ComputerUtilCost` 檢查 2.0.16 桌面版，`legalActions` 傳入的 `false` 會進入四參數 `canPayCost` 的策略分支（位元碼 316–418）。旅法師異能的固定移除指示物費用剛好等於現有忠誠度時，若對手場上沒有生物就直接回傳 false，否則抽亂數，有一半機會回傳 false。這會影響能否用最後一點忠誠度換取關鍵效果，也可能消耗本局亂數。這是程式路徑分析，還沒有用特定牌組量測。建議建立空場及有生物兩個相同忠誠度的局面，確認合法選項每次都列出，並比對列舉前後的亂數序列。
+
+後續戰術推演應優先測試保留特定顏色的法術力、保留阻擋者、指定檢索目標與可選觸發。分支若用 AI 代選這些細節，評估結果可能偏離原本計畫。
+
+### 筆記提交時機
+
+`decisions.jsonl` 的 notes 是模型提議。下次決策的 `memory.notes` 才是已採用的筆記。每次 retry、fallback、delegated 都丟掉該次提議，保留已公開的對手資訊。重試共用 id，但每次都有自己的 outcome。
+
+非讓過的 priority 回答通過驗證時，Java 送 `outcome(ok, await_play=true)`，讓 ReplayBridge 照原順序比對。Python 等同 id 的 `played` 才提交。沿用 Forge 退費偵測（堆疊大小與來源區域未變且 hasFailedToCast），偵測到失敗時保留舊筆記，紀錄為 status=ok 並附 engine_error。分析施放成功率時要同時檢查兩欄。這不是結算成功保證，咒語成功施放後被反擊仍算已施放。舊版 Java 沒有 await_play 時按原本的 outcome 判斷。
+
 ## 1. 目標與定位
 
 讓 LLM 實際在 Forge 裡替一方做出牌決策。規則、合法性、法術力支付、結算都交給 Forge，模型只負責選擇。

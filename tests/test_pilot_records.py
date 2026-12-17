@@ -38,8 +38,12 @@ REPLIES = [
 @pytest.fixture
 def fake_server(monkeypatch):
     """OpenAI 相容伺服器：依序回 REPLIES，記下每次收到的請求。"""
+    return fake_server_setup(monkeypatch, REPLIES)
+
+
+def fake_server_setup(monkeypatch, responses):
     sent: list[dict] = []
-    replies = iter(REPLIES)
+    replies = iter(responses)
     monkeypatch.setattr(openai_compat, "list_models", lambda url: {"ok": True, "models": [{"id": "m1"}]})
 
     def chat(url, body, timeout):
@@ -55,7 +59,7 @@ def fake_server(monkeypatch):
     return sent
 
 
-def play(bridge: PilotBridge, games: list[list[dict]]) -> list[dict]:
+def play(bridge: PilotBridge, games: list[list[dict]], *, outcomes=None) -> list[dict]:
     """假的 Java 端：每局送 hello、每個決策送請求並回報 outcome、最後 game_over。回傳收到的答案。"""
     bridge.start()
     answers = []
@@ -74,8 +78,15 @@ def play(bridge: PilotBridge, games: list[list[dict]]) -> list[dict]:
                 answers.append(json.loads(f.readline()))
                 ans = answers[-1]
                 status = "delegated" if ans.get("delegate") else "ok"
-                send({"type": "outcome", "id": next_id, "status": status})
-                next_id += 1
+                if outcomes is not None:
+                    status = next(outcomes)
+                if status in ("played", "failed"):
+                    send({"type": "outcome", "id": next_id, "status": "ok", "await_play": True})
+                    send({"type": "played", "id": next_id, "error": "退回費用" if status == "failed" else None})
+                else:
+                    send({"type": "outcome", "id": next_id, "status": status})
+                if status != "retry":
+                    next_id += 1
             send({"type": "game_over", "game": g, "winner": 0, "draw": False, "turns": 7, "ms": 1000})
         send({"type": "bye"})
     bridge.join(5)
@@ -512,3 +523,22 @@ def test_find_leaks_reads_replay_at_decision_time(tmp_path: Path):
     # 第一個決策（log_index 1）時對手手上還沒有 Counterspell；第二個（log_index 2）時有，而且被看到了
     assert [(x["id"], x["card"], x["where"]) for x in records.find_leaks(tmp_path)] == [
         (2, "Counterspell", "state.battlefield.opponent[4].id")]
+
+
+@feature("pilot.records")
+def test_notes_follow_execution_not_proposed_action(tmp_path, monkeypatch):
+    statuses = ["played", "retry", "fallback", "delegated", "failed", "ok", "played"]
+    replies = [(json.dumps({"action": "pass" if status == "ok" else "a2", "notes": str(i)}), None)
+               for i, status in enumerate(statuses)]
+    sent = fake_server_setup(monkeypatch, replies)
+    backend = OpenAICompatBackend("m1", base_url="http://127.0.0.1:1234/v1", keep_prompts=True)
+    bridge = PilotBridge({0: backend}, tmp_path, accept_timeout=5)
+    reqs = [dict(SAMPLE_REQUEST, attempt=2 if i == 2 else 1) for i in range(len(statuses))]
+    play(bridge, [reqs], outcomes=iter(statuses))
+    assert not bridge.error
+    ds = records.read_game(tmp_path / "games/game-000.pilot.jsonl.gz")["decisions"]
+    assert [d["memory"]["notes"] for d in ds] == ["", "0", "0", "0", "0", "0", "5"]
+    assert ds[1]["id"] == ds[2]["id"]
+    assert ds[4]["engine_error"] == "退回費用"
+    assert backend.notes == "6"
+    assert len(sent) == len(statuses)

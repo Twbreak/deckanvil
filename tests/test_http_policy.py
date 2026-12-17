@@ -450,3 +450,11 @@ def test_example_answers_every_kind(example):
     assert mod.choose({"request": {"kind": "tuck", "hand": hand, "count": 1}}) == {"cards": [1]}
     assert answer == {"action": "pass"}  # 被 Forge 拒絕過就讓過，不會一直送一樣的
     assert mod.SCHEMA == schemas.DECIDE
+
+
+def test_clear_notes_only_after_success(tmp_path, policy):
+    s = policy(decide=[{"action": "a2", "notes": n} for n in ("保留藍色", "", "", "新計畫")])
+    backend = HttpPolicyBackend(s.url, timeout=5)
+    play(PilotBridge({0: backend}, tmp_path), [[SAMPLE_REQUEST] * 4],
+         outcomes=iter(["played", "failed", "played", "played"]))
+    assert [r["memory"]["notes"] for r in s.bodies("/decide")] == ["", "保留藍色", "保留藍色", ""]

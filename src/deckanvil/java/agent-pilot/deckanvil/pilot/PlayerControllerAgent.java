@@ -64,6 +64,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     private ActionDetails details = null;
     /** agent 這次選的動作（null 是讓過或交給 Forge AI）；付費時要知道是誰選的。 */
     private SpellAbility agentChoice = null;
+    private int choiceId = -1;
     /** 正在列 agent 能選的動作、檢查它的選擇，或付它選的動作的費用：能橫置來付的都可以用。 */
     private boolean agentPays = false;
 
@@ -139,6 +140,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 err = "回答格式錯誤：" + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : "：" + e.getMessage());
             }
             if (err == null) {
+                if ("priority".equals(kind) && !"pass".equals(ans.get("action").getAsString())) {
+                    choiceId = id;
+                }
                 outcome(id, "ok", null);
                 return true;
             }
@@ -154,6 +158,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         o.addProperty("type", "outcome");
         o.addProperty("id", id);
         o.addProperty("status", status);
+        // 重跑仍然在驗證時比對 outcome，實戰的 bridge 等到 played 才提交筆記。
+        if ("ok".equals(status) && id == choiceId) {
+            o.addProperty("await_play", true);
+        }
         if (error != null) {
             o.addProperty("error", error);
         }
@@ -498,6 +506,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (!wired()) {  // 不看 handedOver：分支重跑時，候選打法就是在交給 Forge AI 之後才執行的
             return super.playChosenSpellAbility(sa);
         }
+        int playingId = sa == agentChoice ? choiceId : -1;
         int before = getGame().getStack().size();
         Card host = sa.getHostCard();
         ZoneType zoneBefore = host.getZone() == null ? null : host.getZone().getZoneType();
@@ -516,6 +525,15 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 && getAi().hasFailedToCast(sa)) {
             failed = "上一個動作（" + describe(sa) + "）沒有成功執行，Forge 已退回費用";
             lastFailure = failed;
+        }
+        if (playingId >= 0) {
+            JsonObject played = new JsonObject();
+            played.addProperty("type", "played");
+            played.addProperty("id", playingId);
+            if (failed != null) {
+                played.addProperty("error", failed);
+            }
+            bridge.send(played);
         }
         bridge.played(failed);
         return r;

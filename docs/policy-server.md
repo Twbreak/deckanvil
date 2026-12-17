@@ -133,7 +133,7 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | 欄位 | 說明 |
 |---|---|
 | `reason` | 給人看的理由，網頁回放會顯示 |
-| `notes` | 字串。DeckAnvil 保存，之後每一題放在 `memory.notes` 送回來，也可以拿來存伺服器自己的狀態。沒寫就保留原本的，空字串是清掉。最多 20,000 個字，超過算格式錯 |
+| `notes` | 字串。DeckAnvil 只在選擇通過且動作執行成功後保存。重試、交給 Forge AI 或施放失敗時保留舊筆記。之後每一題放在 `memory.notes` 送回來，也可以拿來存伺服器自己的狀態。沒寫就保留原本的，空字串是清掉。最多 20,000 個字，超過算格式錯 |
 | `meta` | 伺服器自己的資訊，隨意。`model` 會寫進 `decisions.jsonl` 的 `model`；`tokens`、`input_tokens`、`output_tokens` 會算進評測的 token 數 |
 | `delegate` | `true` 是這一題交給 Forge AI，不用寫其他回答欄位。評測算進「退回 Forge AI 的比例」 |
 

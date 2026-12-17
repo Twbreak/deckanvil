@@ -243,7 +243,7 @@ class PilotBridge:
         out_dir.mkdir(parents=True, exist_ok=True)
         self._own_decisions = decisions is None
         self._decisions = decisions or LineWriter(out_dir / "decisions.jsonl")
-        self._pending: dict[int, tuple[dict, DecisionEvent]] = {}
+        self._pending: dict[int, tuple[dict, DecisionEvent, str | None]] = {}
         self._train: dict[int, list[dict]] = {}  # 局號 → 這一局訓練檔的每一行（打完才寫出去）
         self._train_open: dict[int, dict] = {}  # 決策 id → 訓練檔裡那一行（等 outcome 回來補上結果）
         self._stats: dict[int, SeatStats] = {s: SeatStats() for s in backends}
@@ -328,7 +328,11 @@ class PilotBridge:
                     wf.write(json.dumps(ans, ensure_ascii=False, default=str) + "\n")
                     wf.flush()
                 elif t == "outcome":
-                    self._outcome(msg)
+                    if not msg.get("await_play"):
+                        self._outcome(msg)
+                elif t == "played":
+                    # ok 代表選擇合法。施放失敗仍保留 ok 供重播比對，另記 engine_error。
+                    self._outcome({**msg, "status": "ok"})
                 elif t == "game_over":
                     self._game_over(msg)
                 elif t == "bye":
@@ -342,12 +346,19 @@ class PilotBridge:
         self._seen[seat].update(dict.fromkeys(records.opponent_cards(req)))
         backend.opponent_cards = list(self._seen[seat])
         memory = backend.memory()  # 決策前的記憶：decide 會更新筆記
+        previous_notes = backend.notes
+        proposed_notes = None
         t0 = time.perf_counter()
         try:
             d = backend.decide(req)
+            # 沿用各後端自己的截斷、沿用與清空規則。公開過的牌則不隨動作撤銷。
+            if not d.answer.get("delegate") and not d.error and backend.notes != previous_notes:
+                proposed_notes = backend.notes
         except Exception as e:  # noqa: BLE001 — 後端沒接到的錯誤（例如 Ollama 回應中斷）只影響這一題，交給 Forge AI
             msg = f"{backend.name} 後端錯誤：{type(e).__name__}: {e}"
             d = Decision({"delegate": True, "reason": msg}, error=msg, seconds=time.perf_counter() - t0)
+        finally:
+            backend.notes = previous_notes
         st = self._stats[seat]
         if not d.answer.get("delegate"):
             st.decisions += 1
@@ -370,7 +381,7 @@ class PilotBridge:
             rec["prompt"] = d.prompt
         if d.reasked:
             rec["reasked"] = d.reasked
-        self._pending[req["id"]] = (rec, ev)
+        self._pending[req["id"]] = (rec, ev, proposed_notes)
         line = {"type": "decision", "game": self._game, "seat": seat, "id": req["id"], "attempt": req.get("attempt", 1),
                 "obs": req, "memory": memory, "response": d.response, "answer": d.answer, "error": d.error,
                 "status": None}
@@ -387,8 +398,10 @@ class PilotBridge:
         return ans
 
     def _outcome(self, msg: dict) -> None:
-        rec, ev = self._pending.pop(msg["id"], ({"id": msg["id"]}, None))
+        rec, ev, notes = self._pending.pop(msg["id"], ({"id": msg["id"]}, None, None))
         status = msg["status"]
+        if notes is not None and status == "ok" and not msg.get("error") and rec.get("game") == self._game:
+            self.backends[rec["seat"]].notes = notes
         rec["status"] = status
         if msg.get("error"):
             rec["engine_error"] = msg["error"]
@@ -418,6 +431,8 @@ class PilotBridge:
         res = GameResult(msg["game"], msg.get("winner"), bool(msg.get("draw")), int(msg.get("turns") or 0),
                          int(msg.get("ms") or 0), bool(msg.get("timed_out")), msg.get("error"),
                          {s: st.as_dict() for s, st in self._stats.items()}, msg.get("log") or [])
+        self._pending.clear()
+        self._train_open.clear()
         self.results.append(res)
         self._in_game = False
         lines = self._train.pop(res.game, None)
