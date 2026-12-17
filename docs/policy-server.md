@@ -153,3 +153,19 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 - `decisions.jsonl` 每一行的 `backend` 是 `http`，`model` 是實際回答的模型（`meta.model`，沒有就是設定或 `/info` 的 `model`）。
 - 訓練檔的 `start.pilot`、`run.json` 的 `pilot_config`：`backend`、`model`、`url`、`timeout`、`stops`、`server_model`。沒有 `prompt_version`，因為沒用到 `prompt.py`；`rebuild_prompt`、`rebuild_system` 遇到這種紀錄會丟 `ValueError`。
 - 只改 DeckAnvil 的 prompt 版本，不影響打到一半的外部策略批次，可以接著跑。
+
+## 指定法術力來源
+
+priority 請求會附上 `mana_sources`。例如你控制海島與山脈，想支付一點通用費用，接著用海島施放藍色咒語。
+
+```json
+{"mana_sources":[{"id":11,"name":"Island","colors":"U","tapped":false},{"id":12,"name":"Mountain","colors":"R","tapped":false}]}
+```
+
+| 回答 | 本次支付 |
+|---|---|
+| `{"action":"a2","pay_from":[12]}` | 只允許山脈當作戰場上的法術力來源。引擎按需要使用，不要求把列出的來源全用掉。 |
+| `{"action":"a2","reserve_colors":["U"]}` | 留下一個能產藍的未橫置來源。 |
+| `{"action":"a2","pay_from":[12],"reserve_colors":["U"]}` | 限用山脈，同時確認還有可保留的藍色來源。 |
+
+兩欄都可以省略或填空陣列，沿用自動支付。`pay_from` 是不重複的整數卡牌 ID。`reserve_colors` 用 W、U、B、R、G、C，最後一個表示無色。留兩藍寫 `["U","U"]`，需要兩個不同來源。不能拿同一個來源同時支付和保留。這些設定只對本次施放或起動生效，不限制池中已有的法術力。顏色是來源的可能產色，仍受牌面與費用限制。判定付不起時先重問，最後仍指定無效支付計畫就讓過。

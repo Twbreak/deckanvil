@@ -512,7 +512,11 @@ final class ActionDetails {
 
     private String choose(JsonObject ans) {
         if (xs == null && modes == null && slots.isEmpty()) {
-            return null; // 沒有東西要選
+            // 列選項時還不知道模型會保留哪些來源。
+            if (ManaPlan.requested(ans)) {
+                return affordable(sa, me) ? null : "付不起：指定的來源或保留的顏色讓剩餘法術力不足";
+            }
+            return null;
         }
         if (xs != null) {
             JsonElement x = ans.get("x");

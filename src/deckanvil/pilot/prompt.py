@@ -40,7 +40,7 @@ KINDS = {
 
 SYSTEM_PROMPT = """\
 你是一位很強的萬智牌（Magic: The Gathering）玩家，正在 Forge 規則引擎裡駕駛一副牌。
-規則、合法性、法術力支付、結算都由引擎處理；你只負責做選擇。
+你決定打法與法術力來源，引擎檢查規則、支付並結算。
 
 每次決策你會看到：
 - 目前盤面（只有你看得到的資訊：對手手牌只有張數）
@@ -53,7 +53,7 @@ SYSTEM_PROMPT = """\
 - 一次只做一個動作。做完之後如果你還有優先權，會再問你一次，所以想連續打好幾張牌就一張一張選。
 - 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
 - 動作要選模式、X 值或目標時，清單會列出能選的，都由你選。只有標示「Forge 決定細節」的少數動作由引擎替你選，引擎覺得不適合時會拒絕執行。
-- 法術力由引擎自動支付，你不用指定橫置哪些地；但要自己判斷打完這張之後還剩多少法術力。
+- 先想好本回合後續動作和要留的反制費用。每次支付都要重新指定來源或保留顏色。清單是可能產出的種類，仍須符合費用與使用限制。
 - 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
 - 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
 
@@ -67,6 +67,8 @@ SYSTEM_PROMPT = """\
 - reason：用繁體中文一兩句說明為什麼這樣選。
 - notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
 - action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
+- pay_from：本次施放或起動只允許使用這些法術力來源的卡牌 id，例如 [12,13]。已有的池中法術力仍可使用。不限制就給 []。
+- reserve_colors：本次要保留哪些未橫置來源，W/U/B/R/G/C 各代表白/藍/黑/紅/綠/無色。一個來源算一次，例如要留兩藍填 ["U","U"]。不可與 pay_from 使用同一個來源。無需保留就給 []。
 - modes：選的動作有列出「模式」時，填要選的模式編號，例如 [0] 或 [0, 2]；沒有就給 []。
 - x：選的動作有列出「X」時，填 X 的值。法術力越多 X 可以越大，選 0 通常等於白打。
 - targets：選的動作沒有目標組就給 []；有目標組時，每組一個陣列，依目標組的順序，元素是候選清單裡等號左邊的代號（字串），例如 [["p1"]]、[["45"]]，堆疊上的咒語或異能是 [["s1"]]。
@@ -84,6 +86,8 @@ ANSWER_SCHEMA: dict[str, Any] = {
         "reason": {"type": "string"},
         "notes": {"type": "string"},
         "action": {"type": "string"},
+        "pay_from": {"type": "array", "items": {"type": "integer"}},
+        "reserve_colors": {"type": "array", "items": {"type": "string", "enum": list("WUBRGC")}},
         "modes": {"type": "array", "items": {"type": "integer"}},
         "x": {"type": "integer"},
         "targets": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
@@ -108,7 +112,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["reason", "notes", "action", "modes", "x", "targets", "keep", "cards", "attacks", "blocks"],
+    "required": ["reason", "notes", "action", "pay_from", "reserve_colors", "modes", "x", "targets", "keep", "cards", "attacks", "blocks"],
     "additionalProperties": False,
 }
 
@@ -116,12 +120,12 @@ ANSWER_SCHEMA: dict[str, Any] = {
 ANSWER_FIELDS = {
     "mulligan": ("keep",),
     "tuck": ("cards",),
-    "priority": ("action", "modes", "x", "targets"),
+    "priority": ("action", "pay_from", "reserve_colors", "modes", "x", "targets"),
     "attack": ("attacks",),
     "block": ("blocks",),
 }
-# 動作有模式、X 值要選時才需要的欄位，回答裡沒寫就不送；真的需要時 Java 端會要求重答
-OPTIONAL_FIELDS = ("modes", "x")
+# 舊策略可以省略。模式和 X 在動作需要時由 Java 檢查，未指定支付計畫則自動支付。
+OPTIONAL_FIELDS = ("modes", "x", "pay_from", "reserve_colors")
 
 
 def recorded_version(data: dict | None) -> str:
@@ -149,6 +153,12 @@ def answer_problem(kind: str, data: dict) -> str | None:
     elif kind == "priority":
         if not isinstance(data.get("action"), str):
             return "action 要是字串，例如 \"a1\" 或 \"pass\""
+        sources = data.get("pay_from", [])
+        if not (isinstance(sources, list) and all(_is_int(i) for i in sources) and len(set(sources)) == len(sources)):
+            return "pay_from 要是不重複的卡牌 id 陣列"
+        colors = data.get("reserve_colors", [])
+        if not (isinstance(colors, list) and all(c in list("WUBRGC") for c in colors)):
+            return "reserve_colors 要是 W/U/B/R/G/C 的陣列"
         modes = data.get("modes")
         if modes is not None and not (isinstance(modes, list) and all(_is_int(m) for m in modes)):
             return "modes 要是整數陣列（模式的編號），例如 [0] 或 []"
@@ -344,6 +354,10 @@ def render_actions(req: dict) -> list[str]:
     kind = req["kind"]
     out: list[str] = []
     if kind == "priority":
+        if req.get("mana_sources"):
+            sources = [f"[{m['id']}] {m['name']} {m['colors'] or '?'}" + ("（已橫置）" if m["tapped"] else "")
+                       for m in req["mana_sources"]]
+            out.append("法術力來源（可產種類）：" + "、".join(sources))
         for a in req.get("actions", []):
             if a["id"] == "pass":
                 out.append(f"- pass：{a['text']}")

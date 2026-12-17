@@ -1,0 +1,132 @@
+package deckanvil.pilot;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import forge.ai.AiCardMemory;
+import forge.game.card.Card;
+import forge.game.card.CardCollection;
+import forge.game.card.CardCollectionView;
+import forge.game.player.Player;
+import forge.game.spellability.SpellAbility;
+import forge.game.zone.ZoneType;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+
+import static forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL;
+
+/** 一次優先權決策的來源清單。預檢和執行使用相同的保留集合，不改動戰場。 */
+final class ManaPlan {
+    private static final List<String> COLORS = List.of("W", "U", "B", "R", "G", "C");
+    private final Player player;
+    private final Map<Card, List<String>> sources = new LinkedHashMap<>();
+    private final Set<Card> held = new LinkedHashSet<>();
+
+    ManaPlan(Player player) {
+        this.player = player;
+        for (Card card : player.getCardsIn(ZoneType.Battlefield)) {
+            if (card.getManaAbilities().isEmpty()) continue;
+            List<String> colors = new ArrayList<>();
+            for (SpellAbility mana : card.getManaAbilities()) {
+                for (String color : COLORS) {
+                    if (!colors.contains(color) && mana.canProduce(color)) colors.add(color);
+                }
+            }
+            sources.put(card, colors);
+        }
+    }
+
+    JsonArray describe() {
+        JsonArray result = new JsonArray();
+        sources.forEach((card, colors) -> {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", card.getId());
+            o.addProperty("name", card.getName());
+            o.addProperty("colors", String.join("", colors));
+            o.addProperty("tapped", card.isTapped());
+            result.add(o);
+        });
+        return result;
+    }
+
+    // 一個來源只保留一次。若雙色地已被分配，嘗試把原來的顏色轉給另一個來源。
+    private boolean reserve(String color, List<Card> available, Map<Card, String> assigned, Set<Card> seen) {
+        for (Card card : available) {
+            if (!sources.get(card).contains(color) || !seen.add(card)) continue;
+            String other = assigned.get(card);
+            if (other == null || reserve(other, available, assigned, seen)) {
+                assigned.put(card, color);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean requested(JsonObject answer) {
+        return !PlayerControllerAgent.arr(answer, "pay_from").isEmpty()
+                || !PlayerControllerAgent.arr(answer, "reserve_colors").isEmpty();
+    }
+
+    void clear() {
+        held.clear();
+    }
+
+    String select(JsonObject answer, SpellAbility action) {
+        Set<Integer> allowed = new HashSet<>();
+        for (JsonElement value : PlayerControllerAgent.arr(answer, "pay_from")) {
+            int id = value.getAsInt();
+            if (!allowed.add(id) || sources.keySet().stream().noneMatch(c -> c.getId() == id)) {
+                return "pay_from 來源不存在或重複：" + id;
+            }
+        }
+        List<Card> available = new ArrayList<>();
+        for (Card c : sources.keySet()) {
+            if (!allowed.isEmpty() && !allowed.contains(c.getId())) held.add(c);
+            if (c.isTapped() || allowed.contains(c.getId()) || (c.isCreature() && c.isSick())) continue;
+            if (c == action.getHostCard() && action.getPayCosts() != null && action.getPayCosts().hasTapCost()) continue;
+            available.add(c);
+        }
+        available.sort(Comparator.comparingInt(c -> sources.get(c).size()));
+        Map<Card, String> assigned = new HashMap<>();
+        for (JsonElement value : PlayerControllerAgent.arr(answer, "reserve_colors")) {
+            String color = value.getAsString();
+            if (!COLORS.contains(color) || !reserve(color, available, assigned, new HashSet<>())) {
+                return "無法在指定支付來源以外保留 " + color + "，請檢查可用來源";
+            }
+        }
+        held.addAll(assigned.keySet());
+        return null;
+    }
+
+    CardCollection filter(CardCollectionView untapped) {
+        CardCollection filtered = new CardCollection(untapped);
+        filtered.removeIf(held::contains);
+        return filtered;
+    }
+
+    <T> T during(Supplier<T> action) {
+        List<Card> added = new ArrayList<>();
+        try {
+            for (Card card : held) {
+                if (!AiCardMemory.isRememberedCard(player, card, HELD_MANA_SOURCES_FOR_NEXT_SPELL)) {
+                    AiCardMemory.rememberCard(player, card, HELD_MANA_SOURCES_FOR_NEXT_SPELL);
+                    added.add(card);
+                }
+            }
+            return action.get();
+        } finally {
+            for (Card card : added) {
+                AiCardMemory.forgetCard(player, card, HELD_MANA_SOURCES_FOR_NEXT_SPELL);
+            }
+        }
+    }
+}

@@ -68,6 +68,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     private int choiceId = -1;
     /** 正在列 agent 能選的動作、檢查它的選擇，或付它選的動作的費用：能橫置來付的都可以用。 */
     private boolean agentPays = false;
+    private ManaPlan payment;
 
     public PlayerControllerAgent(Game game, Player p, LobbyPlayer lp, Bridge bridge, List<Player> seats, StopPoints stops) {
         super(game, p, lp);
@@ -398,6 +399,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             return super.chooseSpellAbilityToPlay();
         }
         agentChoice = null;
+        payment = null;
         agentPays = true;
         try {
             List<SpellAbility> chosen = askForAction();
@@ -483,11 +485,16 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             actions.add(a);
         }
         p.add("actions", actions);
+        ManaPlan plan = ActionDetails.withoutGameRandom(() -> new ManaPlan(getPlayer()));
+        p.add("mana_sources", plan.describe());
 
         final SpellAbility[] chosen = {null};
         final boolean[] passed = {false};
+        final boolean[] constrained = {false};
         details = null;
         boolean ok = ask("priority", p, ans -> {
+            payment = null;
+            plan.clear();
             String id = ans.has("action") ? ans.get("action").getAsString() : null;
             if (id == null) {
                 return "缺少 action";
@@ -504,25 +511,32 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 chosen[0] = sa;
                 return null;
             }
-            ActionDetails d = choices.get(sa);
-            if (d != null) {
-                String err = d.apply(ans);
-                if (err == null) {
-                    chosen[0] = sa;
-                    details = d;
-                }
-                return err;
+            constrained[0] = ManaPlan.requested(ans);
+            if (constrained[0]) {
+                String problem = plan.select(ans, sa);
+                if (problem != null) return problem;
+                payment = plan;
             }
-            AiPlayDecision can = getAi().canPlaySa(sa); // 會順便填對手或隨機決定的模式、目標
-            if (can != AiPlayDecision.WillPlay) {
+            ActionDetails d = choices.get(sa);
+            String err = plan.during(() -> {
+                if (d != null) return d.apply(ans);
+                AiPlayDecision can = getAi().canPlaySa(sa);
+                if (can == AiPlayDecision.WillPlay) return null;
                 sa.resetTargets();
                 return "這個動作的細節由 Forge 決定，但 Forge 判斷現在無法執行：" + can;
+            });
+            if (err != null) {
+                payment = null;
+                return err;
             }
             chosen[0] = sa;
+            details = d;
             return null;
         });
         if (!ok) {
-            return null;
+            payment = null;
+            // 支付計畫被退回後不能讓代打把駕駛要留的地用掉。
+            return constrained[0] ? List.of() : null;
         }
         if (passed[0] || chosen[0] == null) {
             return List.of();
@@ -545,9 +559,12 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         String failed = null;
         try {
             agentPays = sa == agentChoice;
-            r = super.playChosenSpellAbility(sa);
+            r = agentPays && payment != null
+                    ? payment.during(() -> super.playChosenSpellAbility(sa))
+                    : super.playChosenSpellAbility(sa);
         } finally {
             details = null;
+            payment = null;
             agentPays = false;
             agentChoice = null;
         }
@@ -590,11 +607,12 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     @Override
     public Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost cost, CardCollectionView untapped,
                                                                      boolean artifacts, boolean creatures, Integer max) {
-        Map<Card, ManaCostShard> picked = super.chooseCardsForConvokeOrImprovise(sa, cost, untapped, artifacts, creatures, max);
+        CardCollectionView candidates = agentPays && payment != null ? payment.filter(untapped) : untapped;
+        Map<Card, ManaCostShard> picked = super.chooseCardsForConvokeOrImprovise(sa, cost, candidates, artifacts, creatures, max);
         if (!agentPays) {
             return picked;
         }
-        return ActionDetails.withoutGameRandom(() -> tapMore(sa, cost, picked, untapped, artifacts, creatures, max));
+        return ActionDetails.withoutGameRandom(() -> tapMore(sa, cost, picked, candidates, artifacts, creatures, max));
     }
 
     private Map<Card, ManaCostShard> tapMore(SpellAbility sa, ManaCost cost, Map<Card, ManaCostShard> picked,

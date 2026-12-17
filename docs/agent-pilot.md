@@ -12,7 +12,7 @@
 | 列出動作前 | `legalActions` 按卡片 ID 分開列出，付費版本由駕駛選。列舉和執行前共用 `ActionDetails.affordable`。法術力異能仍由支付流程處理，檢查時拋例外的動作可能漏列。 |
 | 優先權 | `StopPoints.shouldAsk` 沒開的窗口自動讓過。相同回合、階段與堆疊大小連續超過 15 次會轉交 AI。前者是設定，後者是防迴圈保護。 |
 | 選擇施放細節 | `ActionDetails.leftToForge` 的對手或隨機選擇，以及列選項拋例外的牌會走 `getAi().canPlaySa`。AI 判斷不是 WillPlay 就拒絕。規則指定的選擇者仍應保留，應拆開處理 AI 對施放意願的判斷。 |
-| 支付 | `super.playChosenSpellAbility` 走 Forge AI 支付。召集等先由 `super.chooseCardsForConvokeOrImprovise` 選，再由 `tapMore` 補足。即使成功，也不保證留下 LLM 想保留的地或阻擋者。 |
+| 支付 | 駕駛可指定支付來源與保留顏色。Forge 在允許範圍內選實際產色、支付順序及法術力池裡的點數。召集等會排除保留的來源，其餘仍用 `chooseCardsForConvokeOrImprovise` 和 `tapMore`。 |
 | 結算 | 占卜、刺探、牌頂牌底、檢索、效果選牌、棄牌等覆寫只追蹤看過的牌，選擇仍交給 super。非本次指定的模式也交給 AI。 |
 | 繼承的決策 | 未覆寫的 `confirmTrigger`、`playTrigger`、`choosePermanentsToSacrifice`、`confirmPayment`、`chooseSingleReplacementEffect`、`assignCombatDamage` 等仍由父類別處理。宣告攻防不涵蓋傷害分配。 |
 | 接管 | 明確委派、後端錯誤、斷線或兩次無效答案走 AI。攻防沒有候選也會走父類別。分支重跑在指定動作後交給 AI，這是模擬策略，與實戰分開。 |
@@ -29,7 +29,7 @@
 
 ## 1. 目標與定位
 
-讓 LLM 實際在 Forge 裡替一方做出牌決策。規則、合法性、法術力支付、結算都交給 Forge，模型只負責選擇。
+讓 LLM 實際在 Forge 裡替一方做出牌決策。模型選擇動作、支付來源和要保留的顏色，Forge 檢查合法性、執行支付與結算。
 
 - **Forge 內建 AI**：跑幾百局做勝率統計（現有的 `forge-sim`）。
 - **LLM 駕駛**：跑少量局數做品質比較。同一個對局分別由 LLM 和 Forge AI 駕駛，看差多少；也能看 LLM 留下的理由，找出 Forge AI 不會打的牌。
@@ -118,7 +118,13 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 
 列選項時不能影響對局：檢查付費時 Forge 會抽亂數，所以先換上另外的亂數；Forge AI 留在牌上的模式、目標、X，看完要放回去。這樣每題都交還給 Forge AI 的駕駛（`backend` 是 `forge`），打出來的對局跟沒列過選項時一樣。
 
-執行時呼叫 `ComputerUtil.handlePlayingSpellAbility(player, sa, null)`。這是 Forge AI 自己施放咒語用的函式，會處理移到堆疊、付費（自動選要橫置哪些地）、觸發。所以 LLM 只要決定「打什麼、指定什麼」，不用管法術力怎麼付。
+### 3.3.1 指定法術力來源
+
+每個 priority 請求的 `mana_sources` 列出自己戰場上有法術力異能的卡牌 ID、名稱、可能產出的種類及橫置狀態。駕駛可以直接指定來源，也可以只要求保留某些顏色。欄位與範例見 [policy-server.md](policy-server.md#指定法術力來源)。
+
+`ManaPlan` 每次決策重新建立。指定顏色時優先留單色地，以配對演算法避免把一張雙色地算兩次。預檢和實際執行都在 `HELD_MANA_SOURCES_FOR_NEXT_SPELL` 暫時加入不能使用的來源。離開時只移除本次加進去的項目，包括重試和例外。召集、即興與水馭也從可橫置清單排除這些牌。連續兩次支付計畫不合法時，最後一次仍指定支付限制便讓過，沿用 fallback 紀錄，不交給 AI 自行花掉法術力。
+
+這只限制本次支付。法術力池裡已有的點數可以先用。保留顏色代表留下一張可能產出該色的來源，無法保證將來的使用條件、額外費用或對手的效果。若有多種符合的來源，預設配對可能使本次付不起，駕駛可重試指定 `pay_from`。咒語結算、犧牲費用或其他效果也可能改變被保留的牌。
 
 ### 3.4 第一階段先交給 Forge AI 的決策
 

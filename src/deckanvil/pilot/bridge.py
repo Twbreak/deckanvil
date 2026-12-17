@@ -157,6 +157,11 @@ def _describe(req: dict, a: dict) -> str:
             details += [texts.get(str(m), f"模式 {m}") for m in _items(a["modes"])]
         if act.get("x") is not None and a.get("x") is not None:
             details.append(f"X＝{a['x']}")
+        if a.get("pay_from"):
+            names = _names(req.get("mana_sources", []))
+            details.append("限用 " + "、".join(f"[{i}] {names.get(str(i), '?')}" for i in _items(a["pay_from"])))
+        if a.get("reserve_colors"):
+            details.append("保留 " + "".join(_items(a["reserve_colors"])))
         if details:
             s += "（" + "；".join(details) + "）"
         groups = [t for x in (act, *options) for t in x.get("targets") or []]

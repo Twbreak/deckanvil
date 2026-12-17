@@ -446,3 +446,77 @@ def test_optional_kicker_is_a_separate_action(tmp_path, forge_card_names, card, 
     assert_played(tmp_path, picker.kicked)
     if card == "Degavolver":
         assert picker.power == 4  # 1/1，兩種增幅分別加兩顆、一顆指示物
+
+
+@pytest.mark.parametrize("mode", ["reserve", "explicit", "refused", "double_blue"])
+def test_mana_plan_preserves_blue_for_next_spell(tmp_path, forge_card_names, mode):
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    blues = 2 if mode == "double_blue" else 1
+    follow_up = "Lord of Atlantis" if blues == 2 else "Merfolk of the Pearl Trident"
+    mine, opp = tmp_path / "mana.txt", tmp_path / "other.txt"
+    mine.write_text(f"Deck\n15 Island\n15 Mountain\n15 Bonesplitter\n15 {follow_up}\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Picker(PassBackend):
+        stage = 0
+        after = None
+        retry = None
+        first = second = None
+
+        def decide(self, req):
+            if req["kind"] != "priority" or self.stage == 2:
+                return super().decide(req)
+            actions = req["actions"]
+            sources = req["mana_sources"]
+            islands = [s["id"] for s in sources if s["name"] == "Island"]
+            mountains = [s["id"] for s in sources if s["name"] == "Mountain"]
+            if self.stage == 1:
+                self.after = self.after or sources
+                if mode == "refused":
+                    return super().decide(req)
+                if req["state"]["turn"] == self.turn:
+                    for a in actions:
+                        if a.get("name") == follow_up:
+                            self.second = req["id"]
+                            self.stage = 2
+                            return Decision({"action": a["id"], "pay_from": islands})
+                return super().decide(req)
+            for a in actions:
+                if a.get("kind") == "land" and ((a["name"] == "Mountain" and not mountains)
+                                                or (a["name"] == "Island" and len(islands) < blues)):
+                    return Decision({"action": a["id"]})
+            spells = {a["name"]: a for a in actions if a.get("kind") == "spell"}
+            if mountains and len(islands) == blues and len(spells) == 2:
+                artifact = spells["Bonesplitter"]["id"]
+                red = mountains[0]
+                if not req.get("error"):
+                    if mode == "refused":
+                        return Decision({"action": artifact, "reserve_colors": ["U", "U"]})
+                    return Decision({"action": spells[follow_up]["id"], "pay_from": [red]})
+                self.retry = req["error"]
+                self.stage = 1
+                self.first = req["id"]
+                self.turn = req["state"]["turn"]
+                if mode == "refused":
+                    return Decision({"action": artifact, "reserve_colors": ["U", "R"]})
+                plan = {"pay_from": [red]} if mode == "explicit" else {"reserve_colors": ["U"] * blues}
+                return Decision({"action": artifact, **plan})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    assert picker.retry and picker.after, (picker.retry, picker.stage)
+    if mode == "refused":
+        import json
+        rows = [json.loads(x) for x in (tmp_path / "game/decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+        attempts = [r for r in rows if r["id"] == picker.first]
+        assert [a["status"] for a in attempts] == ["retry", "fallback"]
+        assert "保留" in picker.retry and "付不起" in attempts[1]["engine_error"]
+        assert not any(s["tapped"] for s in picker.after)
+        return
+    assert [s["name"] for s in picker.after if s["tapped"]] == ["Mountain"], picker.after
+    assert picker.stage == 2
+    assert_played(tmp_path, picker.second)

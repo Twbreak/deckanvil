@@ -66,7 +66,7 @@ for row in branch.read_playouts(job.out):
 }
 ```
 
-候選的 `action`、`targets`、`modes`、`x` 跟模型的答案格式一樣（[policy-server.md](policy-server.md)），代號用那一題 `obs` 裡的。
+候選的 `action`、`targets`、`modes`、`x`、`pay_from`、`reserve_colors` 跟模型的答案格式一樣（[policy-server.md](policy-server.md)），代號用那一題 `obs` 裡的。
 
 - `recorded` 是那一題最後真的打出去的答案（重問過的話是最後一次）。模型答不出來、最後由 Forge AI 代打的，`recorded` 就等於 `forge`，`branch.json` 那一題會記 `"recorded_by_forge": true`。
 - 同一題可以有兩個內容一樣、名稱不同的候選，結果一定相同。可以拿來檢查。

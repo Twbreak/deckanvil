@@ -277,3 +277,11 @@ def test_cli(proj: Proj, monkeypatch, capsys):
     assert state["seed"] == 8 and state["deals"] == 2 and state["timing"][0]["parallel"] == 1
     (proj.root / "try.json").write_text("{}", encoding="utf-8")
     assert cli.main(args) == 2 and "schema" in capsys.readouterr().err
+
+
+def test_mana_payment_is_preserved_in_branch_candidates(proj):
+    job = proj.job()
+    plan = {"action": "a1", "pay_from": [4, 5], "reserve_colors": ["U", "U"]}
+    job["questions"][0]["candidates"].append({"name": "keep-blue", **plan})
+    state, _ = proj.run(job)
+    assert state["questions"][0]["candidates"]["keep-blue"] == plan
