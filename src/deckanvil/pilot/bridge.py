@@ -143,7 +143,11 @@ def _describe(req: dict, a: dict) -> str:
     if a.get("delegate"):
         return "交給 Forge AI"
     kind = req["kind"]
-    if kind in ("priority", "trigger_choices", "effect_options"):
+    if kind == "combat_damage":
+        amounts = _items(a.get("damage"))
+        return req["source"] + " → " + "、".join(
+            f"[{c['ref']}] {c['text']} {n} 點" for c, n in zip(req["recipients"], amounts))
+    if kind in ("priority", "trigger_choices", "effect_options", "trigger_order"):
         if kind != "priority":
             act = dict(req, name=req.get("source") or req.get("prompt") or "效果")
         else:
@@ -216,9 +220,11 @@ def _describe(req: dict, a: dict) -> str:
 
 def _options(req: dict) -> list:
     k = req["kind"]
+    if k == "combat_damage":
+        return [f"{c['ref']}:{c['text']}" for c in req["recipients"]]
     if k == "priority":
         return [f"{a['id']}:{a.get('name', a.get('text'))}" for a in req.get("actions", [])]
-    if k in ("trigger_choices", "effect_options"):
+    if k in ("trigger_choices", "effect_options", "trigger_order"):
         modes = (req.get("modes") or {}).get("options", [])
         return [f"{m['mode']}:{m['text']}" for m in modes] + [
             f"{c['ref']}:{c['text']}" for x in (req, *modes)

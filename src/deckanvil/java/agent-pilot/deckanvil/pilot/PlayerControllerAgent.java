@@ -13,6 +13,7 @@ import forge.ai.ComputerUtilCard;
 import forge.ai.ComputerUtilMana;
 import forge.ai.PlayerControllerAi;
 import forge.game.Game;
+import forge.game.keyword.Keyword;
 import forge.game.GameActionUtil;
 import forge.game.GameEntity;
 import forge.game.GameObject;
@@ -626,6 +627,146 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     }
 
     @Override
+    public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> abilities) {
+        if (!active() || abilities.size() < 2) return super.orderSimultaneousSa(abilities);
+        List<String> labels = new ArrayList<>();
+        List<Card> shown = new ArrayList<>();
+        for (SpellAbility sa : abilities) {
+            Card c = sa.getHostCard();
+            String text = clean(sa.getDescription());
+            if (text.isBlank()) text = describe(sa);
+            if (c != null) {
+                shown.add(c);
+                if (text.isBlank()) text = c.getCurrentState().getOracleText();
+                text = "[" + c.getId() + "] " + c.getName() + " " + text;
+            }
+            labels.add(text);
+        }
+        int n = labels.size();
+        List<Integer> order = numberedOptions("trigger_order", null, "依入堆疊順序排列，最後放入的最先結算",
+                labels, n, n, shown);
+        if (order == null) return super.orderSimultaneousSa(abilities);
+        List<SpellAbility> result = new ArrayList<>();
+        for (int i : order) result.add(abilities.get(i));
+        return result;
+    }
+
+    // 只有 Forge 開啟舊版戰鬥規則時才會呼叫這三個排序方法。
+    private CardCollection combatOrder(Card source, CardCollection cards) {
+        if (!active() || cards.size() < 2) return null;
+        return selectCards("order", null, source.getName() + " 的戰鬥傷害分配順序",
+                cards, cards.size(), cards.size(), null);
+    }
+
+    @Override
+    public CardCollection orderBlockers(Card attacker, CardCollection blockers) {
+        CardCollection order = combatOrder(attacker, blockers);
+        return order != null ? order : super.orderBlockers(attacker, blockers);
+    }
+
+    @Override
+    public CardCollection orderAttackers(Card blocker, CardCollection attackers) {
+        CardCollection order = combatOrder(blocker, attackers);
+        return order != null ? order : super.orderAttackers(blocker, attackers);
+    }
+
+    @Override
+    public CardCollection orderBlocker(Card attacker, Card extra, CardCollection blockers) {
+        if (active() && !blockers.isEmpty()) {
+            List<String> positions = new ArrayList<>();
+            for (Card c : blockers) positions.add("在 [" + c.getId() + "] " + c.getName() + " 前");
+            positions.add("最後");
+            List<Integer> pos = effectOptions(null, attacker.getName() + " 新增阻擋者 " + extra.getName(),
+                    positions, 1, 1, blockers);
+            if (pos != null) {
+                CardCollection result = new CardCollection(blockers);
+                result.add(pos.get(0), extra);
+                return result;
+            }
+        }
+        return super.orderBlocker(attacker, extra, blockers);
+    }
+
+    private static final String DIVIDE_FREELY = "You may assign CARDNAME's combat damage divided as you choose among defending player and/or any number of creatures they control.";
+    private Card freeAssignment;
+
+    @Override
+    public boolean confirmStaticApplication(Card card, PlayerActionConfirmMode mode, String message, String extra) {
+        if (!active() || mode != PlayerActionConfirmMode.AlternativeDamageAssignment)
+            return super.confirmStaticApplication(card, mode, message, extra);
+        List<Integer> choice = effectOptions(null, card.getName() + " " + message, List.of("是", "否"), 1, 1, List.of(card));
+        boolean use = choice == null ? super.confirmStaticApplication(card, mode, message, extra) : choice.get(0) == 0;
+        freeAssignment = use && card.hasKeyword(DIVIDE_FREELY) ? card : null;
+        return use;
+    }
+
+    @Override
+    public Map<Card, Integer> assignCombatDamage(Card source, CardCollectionView cards, CardCollectionView remaining,
+                                                 int total, GameEntity defender, boolean unordered) {
+        boolean free = source == freeAssignment;
+        freeAssignment = null;
+        boolean spill = defender != null && (free || source.hasKeyword(Keyword.TRAMPLE)
+                || source.hasKeyword("Trample:Planeswalker"));
+        int count = cards.size() + (spill ? 1 : 0);
+        if (!active() || count == 0 || total <= 0)
+            return super.assignCombatDamage(source, cards, remaining, total, defender, unordered);
+
+        if (count == 1) {
+            Map<Card, Integer> forced = new LinkedHashMap<>();
+            forced.put(cards.isEmpty() ? null : cards.get(0), total);
+            return forced;
+        }
+        JsonObject p = new JsonObject();
+        p.addProperty("source", "[" + source.getId() + "] " + source.getName());
+        p.addProperty("total", total);
+        p.addProperty("ordered", !unordered && !free);
+        JsonArray recipients = new JsonArray();
+        CardCollection shown = new CardCollection(cards);
+        shown.add(source);
+        for (Card c : cards) {
+            JsonObject item = entityRef(c);
+            int lethal = c.isPlaneswalker() ? c.getCurrentLoyalty() - c.getTotalAssignedDamage() : c.getLethalDamage();
+            if (c.isCreature() && source.hasKeyword(Keyword.DEATHTOUCH)) lethal = Math.min(1, lethal);
+            item.addProperty("lethal", Math.max(0, lethal));
+            if (!free && (!unordered || (c.isPlaneswalker() && !c.isCreature()))) {
+                item.addProperty("requires_lethal", true);
+            }
+            recipients.add(item);
+        }
+        if (spill) {
+            JsonObject item = entityRef(defender);
+            item.addProperty("defender", true);
+            item.addProperty("requires_lethal", !free);
+            recipients.add(item);
+            if (defender instanceof Card c) shown.add(c);
+        }
+        p.add("recipients", recipients);
+        Map<Card, Integer> allocation = new LinkedHashMap<>();
+        boolean ok = ask("combat_damage", p, answer -> {
+            allocation.clear();
+            JsonArray amounts = arr(answer, "damage");
+            if (amounts.size() != count) return "damage 必須依序列出每個對象的傷害，沒分到填 0";
+            int left = total;
+            boolean lethalSoFar = true;
+            for (int i = 0; i < count; i++) {
+                JsonElement e = amounts.get(i);
+                if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) return "傷害必須是整數";
+                int amount = e.getAsBigDecimal().intValueExact();
+                if (amount < 0 || amount > left) return "傷害不能是負數或超過剩餘點數";
+                JsonObject item = recipients.get(i).getAsJsonObject();
+                if (amount > 0 && !lethalSoFar && item.has("requires_lethal") && item.get("requires_lethal").getAsBoolean())
+                    return "必須先對前面所有對象分配致命傷害";
+                if (item.has("lethal") && amount < item.get("lethal").getAsInt()) lethalSoFar = false;
+                // Forge 以 null 代表被攻擊的玩家、旅法師或戰役。
+                if (amount > 0) allocation.put(i < cards.size() ? cards.get(i) : null, amount);
+                left -= amount;
+            }
+            return left == 0 ? null : "必須分配全部 " + total + " 點傷害";
+        }, shown);
+        return ok ? allocation : super.assignCombatDamage(source, cards, remaining, total, defender, unordered);
+    }
+
+    @Override
     public void orderAndPlaySimultaneousSa(List<SpellAbility> abilities) {
         if (!active()) {
             super.orderAndPlaySimultaneousSa(abilities);
@@ -971,6 +1112,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     /** 效果選項未必是卡牌（例如牌堆或堆疊上的異能）。編號只在當次詢問有效。 */
     private List<Integer> effectOptions(SpellAbility sa, String title, List<String> labels,
                                         int min, int max, Iterable<Card> shown) {
+        return numberedOptions("effect_options", sa, title, labels, min, max, shown);
+    }
+
+    private List<Integer> numberedOptions(String kind, SpellAbility sa, String title, List<String> labels,
+                                          int min, int max, Iterable<Card> shown) {
         if (!active() || labels.isEmpty()) return null;
         if (labels.size() == 1 && min == 1 && max == 1) return List.of(0);
         JsonObject p = new JsonObject();
@@ -989,7 +1135,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         modes.add("options", options);
         p.add("modes", modes);
         List<Integer> picked = new ArrayList<>();
-        boolean ok = ask("effect_options", p, answer -> {
+        boolean ok = ask(kind, p, answer -> {
             picked.clear();
             if (!answer.has("modes") || !answer.get("modes").isJsonArray()) return "缺少 modes";
             for (JsonElement e : arr(answer, "modes")) {

@@ -118,6 +118,11 @@ def _requests() -> list[tuple[str, dict, str]]:
         ("主要階段", SAMPLE_REQUEST, ""),
         ("觸發", {"kind": "trigger_choices", "state": opening, "source": "Example", "prompt": "Choose",
                   "modes": _choice_actions()[0]["modes"]}, ""),
+        ("觸發排序", {"kind": "trigger_order", "state": opening, "prompt": "Stack order",
+                      "modes": {"min": 2, "max": 2, "options": [{"mode": 0, "text": "A"}, {"mode": 1, "text": "B"}]}}, ""),
+        ("戰鬥傷害", {"kind": "combat_damage", "state": opening, "source": "Rhino", "total": 5,
+                      "recipients": [{"ref": 1, "text": "Cat", "lethal": 2},
+                                     {"ref": "p1", "text": "Opponent", "defender": True, "requires_lethal": True}]}, ""),
         ("效果選項", {"kind": "effect_options", "state": opening, "prompt": "Choose",
                       "modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "Top"}]}}, ""),
         *[(kind, {"kind": kind, "state": opening, "min": 1, "max": 2, "candidates": hand, "optional": True}, "")

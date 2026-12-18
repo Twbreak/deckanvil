@@ -14,7 +14,7 @@
 | 選擇施放細節 | `ActionDetails.leftToForge` 的對手或隨機選擇，以及列選項拋例外的牌會走 `getAi().canPlaySa`。AI 判斷不是 WillPlay 就拒絕。規則指定的選擇者仍應保留，應拆開處理 AI 對施放意願的判斷。 |
 | 支付 | 駕駛可指定支付來源與保留顏色。Forge 在允許範圍內選實際產色、支付順序及法術力池裡的點數。召集等會排除保留的來源，其餘仍用 `chooseCardsForConvokeOrImprovise` 和 `tapMore`。 |
 | 結算 | 駕駛決定檢索、棄牌、犧牲、占卜與可選觸發確認（見 3.4）。駕駛也決定觸發的模式和目標、刺探、效果選牌及移區排序。 |
-| 繼承的決策 | `playTrigger`、`confirmPayment`、`chooseSingleReplacementEffect`、`assignCombatDamage` 等仍由父類別處理。宣告攻防不涵蓋傷害分配。 |
+| 繼承的決策 | `confirmPayment`、`chooseSingleReplacementEffect` 等仍由父類別處理。 |
 | 接管 | 明確委派、後端錯誤、斷線或兩次無效答案走 AI。攻防沒有候選也會走父類別。分支重跑在指定動作後交給 AI，這是模擬策略，與實戰分開。 |
 
 **已修正的旅法師案例**。Forge 2.0.16 的 `ComputerUtilCost.canPayCost(sa, me, false)` 會把用完忠誠度的固定費用視為策略選擇。對手沒有生物時一律拒絕，有生物時有一半機率拒絕。現在不經過這個判斷。`tests/test_forge_integration.py` 用 Gideon, Ally of Zendikar 驗證兩種盤面，確認進場就能用 4 點忠誠度換徽記。
@@ -132,6 +132,8 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 - `discard` 處理手牌上限、效果、指定種類可改棄一張及一般棄牌費用。`sacrifice` 處理選擇犧牲永久物與一般犧牲費用。
 - `scry` 把本次看到的牌分成牌庫頂與底，兩組都由駕駛排序。整組驗證成功才交給 Forge 移動。
 - `trigger` 讓駕駛接受或拒絕 `confirmTrigger` 的非強制觸發，以及部分 `confirmAction` 的效果確認。是否接受與後續目標、模式是分開的決策。強制觸發不能因模型拒絕而取消。
+- `trigger_order` 只排列 Forge 交給這位玩家的同時觸發異能。按入堆疊順序列出所有編號，最後放入的先結算。模型接著依序選擇各異能的模式和目標。
+- `combat_damage` 按 Forge 的傷害來源逐一詢問。現行規則允許自由分配給阻擋者。踐踏到防守方之前須先分配致命傷害，計算時考慮已標記與已分配的傷害、死觸。舊規則另用 `order` 指定傷害順序。引擎負責實際造成傷害、預防和替代效應。
 - `trigger_choices` 在觸發進堆疊時提供合法模式及各自的目標組。通過檢查後直接使用這些目標，避免 Forge AI 重新選擇。
 - `surveil` 將看到的牌分成留頂與進墳墓場兩組。每張牌都要出現一次，留頂組第一張最先抽到。
 - `effect` 涵蓋一般效果的單選、多選和逐組選牌。`order` 指定整組牌的移區順序。`effect_options` 處理選牌堆、異能或混合類型等選項。面朝下的牌堆只顯示張數。
@@ -141,7 +143,7 @@ Forge 的 `ComputerUtil` 施放時直接建立 `AiCostDecision`。`AgentCosts` �
 
 ### 3.5 仍交給 Forge AI 的決策
 
-同時觸發的堆疊順序、複製異能的特殊處理、戰鬥傷害分配和部分特殊支付細節仍使用 Forge 原流程。
+複製異能的特殊處理和部分特殊支付細節仍使用 Forge 原流程。
 
 還有約 40 張牌（Forge 2.0.16 的牌庫裡）的模式或目標由對手或隨機決定，選單上標「Forge 決定細節」。駕駛只決定要不要打，細節由 Forge AI 用 `canPlaySa` 填，它覺得不值得打時還是會退回。
 

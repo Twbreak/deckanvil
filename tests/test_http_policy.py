@@ -500,3 +500,24 @@ def test_resolution_choices(tmp_path, policy, example):
     assert "Self" in rows[3]["choice"] and "Draw" in rows[4]["choice"]
     assert prompt.answer_problem("surveil", {"cards": [10]})
     assert prompt.answer_problem("effect_options", {"modes": [True]})
+
+
+@feature("pilot.stack_damage")
+def test_stack_damage_policy(tmp_path, policy, example):
+    modes = {"min": 2, "max": 2, "options": [{"mode": 0, "text": "Draw"}, {"mode": 1, "text": "Scry"}]}
+    recipients = [{"ref": 5, "text": "Bear", "lethal": 2},
+                  {"ref": "p1", "text": "Opponent", "defender": True, "requires_lethal": True}]
+    reqs = [dict(SAMPLE_REQUEST, kind="trigger_order", modes=modes, prompt="Stack"),
+            dict(SAMPLE_REQUEST, kind="combat_damage", recipients=recipients, total=5, source="Rhino")]
+    replies = [{"modes": [1, 0]}, {"damage": [4, 1]}]
+    server = policy(decide=list(replies))
+    answers = play(PilotBridge({0: HttpPolicyBackend(server.url)}, tmp_path), [reqs])
+    assert answers[0]["modes"] == [1, 0] and answers[1]["damage"] == [4, 1]
+    assert example[0].choose({"request": reqs[0]}) == {"modes": [0, 1]}
+    assert example[0].choose({"request": reqs[1]}) == {"damage": [5, 0]}
+    rows = lines(tmp_path / "decisions.jsonl")
+    assert rows[0]["choice"].index("Scry") < rows[0]["choice"].index("Draw")
+    assert "Bear 4 點" in rows[1]["choice"] and "Opponent 1 點" in rows[1]["choice"]
+    for bad in ([-1, 6], [True, 4], [2.5, 2.5]):
+        assert prompt.answer_problem("combat_damage", {"damage": bad})
+    assert prompt.answer_problem("trigger_order", {})

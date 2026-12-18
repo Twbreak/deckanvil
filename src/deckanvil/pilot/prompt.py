@@ -36,6 +36,8 @@ KINDS = {
     "discard": "棄牌",
     "sacrifice": "犧牲永久物",
     "scry": "占卜",
+    "trigger_order": "同時觸發的入堆疊順序",
+    "combat_damage": "戰鬥傷害分配",
     "surveil": "刺探",
     "trigger_choices": "指定觸發異能的模式與目標",
     "effect": "效果選牌",
@@ -87,6 +89,8 @@ SYSTEM_PROMPT = """\
 - keep：mulligan 決策，true 代表留下這手牌。
 - cards：tuck 放到底的牌；search、discard、sacrifice 填所選卡牌 id。只從候選選，不能重複。允許不選時可給 []。優先保留計畫要用的牌。
 - scry：cards 按接下來抽牌的順序排牌庫頂，bottom 按從上到下排牌庫底。每張候選牌都要分配一次。
+- trigger_order：modes 列出全部異能編號各一次，從堆疊底到頂，最後列的最先結算。
+- combat_damage：damage 依對象順序填非負整數，沒分到填 0，合計必須等於總傷害。標示須先致命的對象要等前面全部分到致命傷害才能分到。
 - surveil：cards 依抽牌順序列出留在牌庫頂的牌，graveyard 列出要放進墳墓場的牌。不得重複或遺漏。
 - trigger_choices：依照觸發異能填 modes、targets，規則同出牌。這時只選模式與目標，不決定是否接受。
 - effect：用 cards 選候選卡牌 id。order 用 cards 按順序列出全部 id。effect_options 用 modes 填本題選項編號。
@@ -106,6 +110,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
         "modes": {"type": "array", "items": {"type": "integer"}},
         "x": {"type": "integer"},
         "targets": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+        "damage": {"type": "array", "items": {"type": "integer"}},
         "graveyard": {"type": "array", "items": {"type": "integer"}},
         "bottom": {"type": "array", "items": {"type": "integer"}},
         "accept": {"type": "boolean"},
@@ -130,7 +135,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["reason", "notes", "action", "pay_from", "reserve_colors", "modes", "x", "targets", "keep", "cards", "bottom", "graveyard", "accept", "attacks", "blocks"],
+    "required": ["reason", "notes", "action", "pay_from", "reserve_colors", "modes", "x", "targets", "keep", "cards", "bottom", "graveyard", "damage", "accept", "attacks", "blocks"],
     "additionalProperties": False,
 }
 
@@ -142,6 +147,8 @@ ANSWER_FIELDS = {
     "discard": ("cards",),
     "sacrifice": ("cards",),
     "scry": ("cards", "bottom"),
+    "trigger_order": ("modes",),
+    "combat_damage": ("damage",),
     "surveil": ("cards", "graveyard"),
     "trigger_choices": ("modes", "targets"),
     "effect": ("cards",),
@@ -182,7 +189,11 @@ def answer_problem(kind: str, data: dict) -> str | None:
     elif kind == "trigger":
         if not isinstance(data.get("accept"), bool):
             return "accept 要是 true 或 false"
-    elif kind in ("priority", "trigger_choices", "effect_options"):
+    elif kind == "combat_damage":
+        damage = data.get("damage")
+        if not isinstance(damage, list) or not all(_is_int(i) and i >= 0 for i in damage):
+            return "damage 要是非負整數陣列"
+    elif kind in ("priority", "trigger_choices", "effect_options", "trigger_order"):
         if kind == "priority" and not isinstance(data.get("action"), str):
             return "action 要是字串，例如 \"a1\" 或 \"pass\""
         sources = data.get("pay_from", [])
@@ -192,7 +203,7 @@ def answer_problem(kind: str, data: dict) -> str | None:
         if not (isinstance(colors, list) and all(c in list("WUBRGC") for c in colors)):
             return "reserve_colors 要是 W/U/B/R/G/C 的陣列"
         modes = data.get("modes")
-        if kind == "effect_options" and modes is None:
+        if kind in ("effect_options", "trigger_order") and modes is None:
             return "缺少 modes"
         if modes is not None and not (isinstance(modes, list) and all(_is_int(m) for m in modes)):
             return "modes 要是整數陣列（模式的編號），例如 [0] 或 []"
@@ -411,7 +422,14 @@ def render_actions(req: dict) -> list[str]:
             if a.get("modes"):
                 out += _modes(a["modes"], a["name"])
             out += _targets(a.get("targets", []), a["name"], a["text"], "    ")
-    elif kind in ("trigger_choices", "effect_options"):
+    elif kind == "combat_damage":
+        out.append(f"{req['source']} 共 {req['total']} 點，依下列順序回答 damage。")
+        for c in req["recipients"]:
+            rule = "防守方" if c.get("defender") else f"致命 {c['lethal']}"
+            if c.get("requires_lethal"):
+                rule += "，前面須先致命"
+            out.append(f"  - [{c['ref']}] {c['text']}（{rule}）")
+    elif kind in ("trigger_choices", "effect_options", "trigger_order"):
         source = req.get("source") or ""
         text = req.get("prompt") or ""
         out.append(f"{source} {text}".strip())

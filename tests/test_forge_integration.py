@@ -715,3 +715,84 @@ def test_resolution_control(tmp_path, forge_card_names, card, kind, mode):
             assert order["answer"]["cards"] == [c["id"] for c in reversed(order["obs"]["candidates"])]
         if kind == "surveil":
             assert set(answer["graveyard"]) <= {c["id"] for c in after["graveyard"]}
+
+
+@pytest.mark.parametrize("creature,blocker,invalid,valid", [
+    ("Soul Warden", None, [0, 0], [1, 0]),
+    ("Colossal Dreadmaw", "Memnite", [0, 0, 6], [4, 1, 1]),
+    ("Memnite", "Palace Guard", [-1, 2], [0, 1]),
+    ("Craw Wurm", "Memnite", [0, 7], [0, 6]),
+    ("Thornweald Archer", "Ornithopter", [1, 0], [1, 1]),
+])
+def test_stack_and_damage(tmp_path, forge_card_names, creature, blocker, invalid, valid):
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    ordering = blocker is None
+    defending = blocker == "Palace Guard"
+    kind = "trigger_order" if ordering else "combat_damage"
+    mine, opp = tmp_path / f"attack-{creature}.txt", tmp_path / f"defend-{blocker}.txt"
+    if defending:
+        mine.write_text("Deck\n60 Memnite\n")
+        opp.write_text("Deck\n40 Plains\n20 Palace Guard\n")
+    else:
+        mine.write_text("Deck\n30 Plains\n20 Soul Warden\n10 Healing Salve\n" if ordering else
+                        f"Deck\n40 Forest\n20 {creature}\n")
+        opp.write_text("Deck\n60 Plains\n" if ordering else f"Deck\n60 {blocker}\n")
+
+    class Picker(PassBackend):
+        done = False
+        played = 0
+
+        def decide(self, req):
+            k = req["kind"]
+            if self.done:
+                return super().decide(req)
+            if k == "priority":
+                for a in req["actions"]:
+                    if a.get("kind") == "land":
+                        return Decision({"action": a["id"]})
+                    name = blocker if req["seat"] else creature
+                    limit = (3, 0) if ordering else (2, 1) if defending else (1, 2)
+                    if name and a.get("name") == name and self.played < limit[req["seat"]]:
+                        self.played += 1
+                        return Decision({"action": a["id"]})
+            if k == "trigger_order":
+                self.done = req["attempt"] == 2
+                return Decision({"modes": valid if self.done else invalid})
+            if k == "attack" and req["seat"] == 0 and not ordering:
+                if defending and not any(c["name"] == blocker for c in req["state"]["battlefield"]["opponent"]):
+                    return Decision({"attacks": []})
+                return Decision({"attacks": [{"attacker": c["id"], "defender": "p1"} for c in req["attackers"]]})
+            if k == "block":
+                return Decision({"blocks": [{"blocker": b["id"], "attacker": a["id"]}
+                                            for b in req["blockers"] for a in req["attackers"]]})
+            if k == "combat_damage":
+                self.done = req["attempt"] == 2
+                return Decision({"damage": valid if self.done else invalid})
+            return super().decide(req)
+
+    agents = {0: Picker(), 1: Picker()}
+    for agent in agents.values():
+        agent.stops = stop_points("standard") + ["stack:own"]
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents=agents)
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    attempts = [r for r in rows if r["obs"]["kind"] == kind]
+    assert [r["status"] for r in attempts] == ["retry", "ok"]
+    row = attempts[-1]
+    states = [r["obs"]["state"] for r in rows[rows.index(row) + 1:] if r["obs"]["seat"] == 0]
+    if ordering:
+        ids = [int(re.match(r"\[(\d+)\]", o["text"])[1]) for o in row["obs"]["modes"]["options"]]
+        stack = next(s["stack"] for s in states if len(s["stack"]) == 2)
+        assert [item["source"] for item in stack] == ids
+    else:
+        recipients = row["obs"]["recipients"]
+        assert [c.get("lethal") for c in recipients[:2]] == [1, 1]
+        assert len(recipients) == len(valid)
+        assert states[0]["opponent"]["life"] == (19 if len(valid) == 3 else 20)
+        assert row["obs"]["seat"] == int(defending)
+        side = "you" if defending else "opponent"
+        survivors = {c["id"] for c in states[0]["battlefield"][side]}
+        for c, damage in zip(recipients[:2], valid[:2]):
+            assert (c["ref"] in survivors) == (damage == 0)

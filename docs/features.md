@@ -228,6 +228,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局；跟網頁對打一樣錄完整回放，結果寫到 `results/pilot-*`（或 `--out` 指定的資料夾），出現在網頁的結果列表 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局，確認終端機印出每局結果和亂數種子、`results/pilot-*/games/` 有回放和 `.pilot.jsonl.gz` 訓練檔、`deckanvil viewer` 的結果列表看得到這批而且可以回放；再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio、llama-server 或 vLLM）跑 1 局 |
 | `cli.pilot_output` | `deckanvil pilot` 的結果資料夾和每局結果 | `--out` 指定結果資料夾（沒給是 `results/pilot-<日期時間>`），放在 `results/` 底下時網頁的結果列表看得到；資料夾裡已經有東西就拒絕並說明，不動裡面的檔案、也不先載入模型；每局結束印出花的時間，不到 1 分鐘印秒數 | 自動 |
 | `pilot.records` | LLM 駕駛的訓練檔 | 有 LLM 駕駛的對局（命令列和網頁都是），每局多一個 `games/game-XXX.pilot.jsonl.gz`：開局資料、每個決策的請求原文、決策前的筆記、對手這一局秀過的牌（`known_cards`，每種駕駛都有）、模型原始回應；只靠這個檔就能用 `pilot.records.rebuild_prompt` 重組出當時送給模型的 prompt，跟 `--keep-prompts` 存的逐字相同；`decisions.jsonl` 格式不變 | 自動 |
+| `pilot.stack_damage` | 觸發排序與戰鬥傷害 | 駕駛決定同時觸發的入堆疊順序和戰鬥傷害分配，檢查傷害總數、踐踏與死觸。 | 自動 |
 | `pilot.resolution` | 觸發與結算 | 駕駛指定觸發模式與目標、刺探、效果選牌、選項與排序。 | 自動 |
 | `pilot.effects` | 駕駛選擇結算和付款 | 檢索、棄牌、犧牲、占卜順序和可選觸發交由駕駛回答。拒絕重複、超出數量或不在候選的卡牌。另跑 tests/test_forge_integration.py 核對實際結果。 | 自動 |
 | `pilot.mana` | 駕駛指定法術力來源和保留顏色 | 每次施放或起動可用 pay_from 限制來源，reserve_colors 保留顏色；紀錄顯示指定來源和保留顏色。用真的 Forge 跑 tests/test_forge_integration.py，確認留下的海島能在同回合施放藍色咒語，兩次無法支付時讓過。 | 自動 |

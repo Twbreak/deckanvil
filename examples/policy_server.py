@@ -36,6 +36,10 @@ def choose(body: dict) -> dict:
         return {"cards": ids, "graveyard": []} if kind == "surveil" else {"cards": ids}
     if kind in ("effect", "search", "discard", "sacrifice"):
         return {"cards": [c["id"] for c in req["candidates"]][:req["min"]]}
+    if kind == "trigger_order":
+        return {"modes": [o["mode"] for o in req["modes"]["options"]]}
+    if kind == "combat_damage":
+        return {"damage": [req["total"]] + [0] * (len(req["recipients"]) - 1)}
     if kind == "attack":
         return {"attacks": [{"attacker": a["id"], "defender": a["can_attack"][0]} for a in req["attackers"]]}
     if kind == "block":
