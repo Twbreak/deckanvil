@@ -116,6 +116,12 @@ def _requests() -> list[tuple[str, dict, str]]:
     retry = dict(SAMPLE_REQUEST, attempt=2, error="這個動作現在不能用", previous={"action": "a9", "targets": []})
     out = [
         ("主要階段", SAMPLE_REQUEST, ""),
+        ("觸發", {"kind": "trigger_choices", "state": opening, "source": "Example", "prompt": "Choose",
+                  "modes": _choice_actions()[0]["modes"]}, ""),
+        ("效果選項", {"kind": "effect_options", "state": opening, "prompt": "Choose",
+                      "modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "Top"}]}}, ""),
+        *[(kind, {"kind": kind, "state": opening, "min": 1, "max": 2, "candidates": hand, "optional": True}, "")
+          for kind in ("surveil", "effect", "order")],
         *[(kind, {"kind": kind, "state": opening, "source": "Example", "prompt": "Choose", "min": 1,
                   "max": 2, "candidates": hand, "instead_one": [31] if kind == "discard" else []}, "")
           for kind in ("search", "discard", "sacrifice", "scry", "trigger")],

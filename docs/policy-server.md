@@ -105,6 +105,11 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | `search` | 檢索或移動牌，`source`、`prompt`、`candidates`、`min`、`max` | `{"cards":[23]}`，min 為零可以回空陣列 |
 | `discard` | 效果、費用或超過手牌上限。同上，有 `instead_one` 時可改選其中一張 | `{"cards":[12,17]}` |
 | `sacrifice` | 效果或費用，同上 | `{"cards":[42]}` |
+| `trigger_choices` | 頂層的 `modes` 和 `targets` 格式同出牌，無須回傳 action | `{"modes":[1],"targets":[["p0"]]}`，只回答選中模式需要的目標組 |
+| `effect` | 從 `candidates` 選 min 到 max 張。optional 允許取消 | `{"cards":[8]}` |
+| `effect_options` | 從 `modes.options` 選編號，包括選牌堆與異能 | `{"modes":[0]}` |
+| `order` | 排列移區的牌 | `{"cards":[8,2,6]}`，全部各一次 |
+| `surveil` | 刺探看到的牌 | `{"cards":[6,2],"graveyard":[8]}`，全部各一次，6 在牌庫頂 |
 | `scry` | `candidates` 是這次看到的牌 | `{"cards":[6,2],"bottom":[8]}`，兩組合計每張剛好一次，從上往下排，下一張抽 6 |
 | `trigger` | 可選觸發或效果確認，`source` 和 `prompt` | `{"accept":false}` 拒絕，true 接受 |
 | `priority` | `actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`），要選模式、X 的見下面 | `{"action": "a2", "targets": [[45], ["p1"]]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |

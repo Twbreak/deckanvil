@@ -36,6 +36,11 @@ KINDS = {
     "discard": "棄牌",
     "sacrifice": "犧牲永久物",
     "scry": "占卜",
+    "surveil": "刺探",
+    "trigger_choices": "指定觸發異能的模式與目標",
+    "effect": "效果選牌",
+    "effect_options": "選擇效果選項",
+    "order": "排列卡牌",
     "trigger": "可選觸發或效果確認",
     "tuck": "調度：選要放到牌庫底的牌",
     "priority": "你有優先權：選一個動作，或讓過",
@@ -82,6 +87,9 @@ SYSTEM_PROMPT = """\
 - keep：mulligan 決策，true 代表留下這手牌。
 - cards：tuck 放到底的牌；search、discard、sacrifice 填所選卡牌 id。只從候選選，不能重複。允許不選時可給 []。優先保留計畫要用的牌。
 - scry：cards 按接下來抽牌的順序排牌庫頂，bottom 按從上到下排牌庫底。每張候選牌都要分配一次。
+- surveil：cards 依抽牌順序列出留在牌庫頂的牌，graveyard 列出要放進墳墓場的牌。不得重複或遺漏。
+- trigger_choices：依照觸發異能填 modes、targets，規則同出牌。這時只選模式與目標，不決定是否接受。
+- effect：用 cards 選候選卡牌 id。order 用 cards 按順序列出全部 id。effect_options 用 modes 填本題選項編號。
 - accept：trigger 決策用 true 接受、false 拒絕，依照效果和長期計畫判斷。
 - attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
 - blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
@@ -98,6 +106,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
         "modes": {"type": "array", "items": {"type": "integer"}},
         "x": {"type": "integer"},
         "targets": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+        "graveyard": {"type": "array", "items": {"type": "integer"}},
         "bottom": {"type": "array", "items": {"type": "integer"}},
         "accept": {"type": "boolean"},
         "keep": {"type": "boolean"},
@@ -121,7 +130,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["reason", "notes", "action", "pay_from", "reserve_colors", "modes", "x", "targets", "keep", "cards", "bottom", "accept", "attacks", "blocks"],
+    "required": ["reason", "notes", "action", "pay_from", "reserve_colors", "modes", "x", "targets", "keep", "cards", "bottom", "graveyard", "accept", "attacks", "blocks"],
     "additionalProperties": False,
 }
 
@@ -133,6 +142,11 @@ ANSWER_FIELDS = {
     "discard": ("cards",),
     "sacrifice": ("cards",),
     "scry": ("cards", "bottom"),
+    "surveil": ("cards", "graveyard"),
+    "trigger_choices": ("modes", "targets"),
+    "effect": ("cards",),
+    "effect_options": ("modes",),
+    "order": ("cards",),
     "trigger": ("accept",),
     "priority": ("action", "pay_from", "reserve_colors", "modes", "x", "targets"),
     "attack": ("attacks",),
@@ -160,7 +174,7 @@ def answer_problem(kind: str, data: dict) -> str | None:
     if kind == "mulligan":
         if not isinstance(data.get("keep"), bool):
             return "keep 要是 true 或 false"
-    elif kind in ("tuck", "search", "discard", "sacrifice", "scry"):
+    elif kind in ("tuck", "search", "discard", "sacrifice", "scry", "surveil", "effect", "order"):
         for field in ANSWER_FIELDS[kind]:
             cards = data.get(field)
             if not isinstance(cards, list) or not all(_is_int(c) for c in cards):
@@ -168,8 +182,8 @@ def answer_problem(kind: str, data: dict) -> str | None:
     elif kind == "trigger":
         if not isinstance(data.get("accept"), bool):
             return "accept 要是 true 或 false"
-    elif kind == "priority":
-        if not isinstance(data.get("action"), str):
+    elif kind in ("priority", "trigger_choices", "effect_options"):
+        if kind == "priority" and not isinstance(data.get("action"), str):
             return "action 要是字串，例如 \"a1\" 或 \"pass\""
         sources = data.get("pay_from", [])
         if not (isinstance(sources, list) and all(_is_int(i) for i in sources) and len(set(sources)) == len(sources)):
@@ -178,6 +192,8 @@ def answer_problem(kind: str, data: dict) -> str | None:
         if not (isinstance(colors, list) and all(c in list("WUBRGC") for c in colors)):
             return "reserve_colors 要是 W/U/B/R/G/C 的陣列"
         modes = data.get("modes")
+        if kind == "effect_options" and modes is None:
+            return "缺少 modes"
         if modes is not None and not (isinstance(modes, list) and all(_is_int(m) for m in modes)):
             return "modes 要是整數陣列（模式的編號），例如 [0] 或 []"
         if data.get("x") is not None and not _is_int(data["x"]):
@@ -395,17 +411,30 @@ def render_actions(req: dict) -> list[str]:
             if a.get("modes"):
                 out += _modes(a["modes"], a["name"])
             out += _targets(a.get("targets", []), a["name"], a["text"], "    ")
-    elif kind in ("search", "discard", "sacrifice", "scry", "trigger"):
+    elif kind in ("trigger_choices", "effect_options"):
+        source = req.get("source") or ""
+        text = req.get("prompt") or ""
+        out.append(f"{source} {text}".strip())
+        if req.get("modes"):
+            out += _modes(req["modes"], source)
+        out += _targets(req.get("targets", []), source, text, "    ")
+    elif kind in ("search", "discard", "sacrifice", "scry", "trigger", "surveil", "effect", "order"):
         if req.get("source"):
             out.append(f"來源：{req['source']}")
         if req.get("prompt"):
             out.append(req["prompt"])
         if kind == "trigger":
             out.append("是否接受？回答 accept。")
+        elif kind == "surveil":
+            out.append("牌庫頂依抽牌順序填 cards，放進墳墓場的填 graveyard，每張恰好一次。")
+        elif kind == "order":
+            out.append("按順序將全部卡牌 id 填入 cards。")
         elif kind == "scry":
             out.append("牌庫頂依抽牌順序填 cards，牌庫底填 bottom，每張恰好一次。")
         else:
             out.append(f"從候選選 {req['min']}～{req['max']} 張，回答 cards。")
+            if req.get("optional"):
+                out.append("也可以取消，回答空陣列。")
             if req.get("instead_one"):
                 out.append(f"也可以只選其中一張：{req['instead_one']}")
         out += [f"  - {_brief(c)}" for c in req.get("candidates", [])]

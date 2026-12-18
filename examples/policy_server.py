@@ -31,24 +31,31 @@ def choose(body: dict) -> dict:
         return {"accept": True}
     if kind == "scry":
         return {"cards": [c["id"] for c in req["candidates"]], "bottom": []}
-    if kind in ("search", "discard", "sacrifice"):
+    if kind in ("surveil", "order"):
+        ids = [c["id"] for c in req["candidates"]]
+        return {"cards": ids, "graveyard": []} if kind == "surveil" else {"cards": ids}
+    if kind in ("effect", "search", "discard", "sacrifice"):
         return {"cards": [c["id"] for c in req["candidates"]][:req["min"]]}
     if kind == "attack":
         return {"attacks": [{"attacker": a["id"], "defender": a["can_attack"][0]} for a in req["attackers"]]}
     if kind == "block":
         return {"blocks": []}
-    first = next((a for a in req["actions"] if a["id"] != "pass"), None)
-    if first is None or req.get("error"):  # 有 error 是 Forge 不接受上一個回答、又問了一次
+    resolution = kind in ("trigger_choices", "effect_options")
+    first = req if resolution else next((a for a in req["actions"] if a["id"] != "pass"), None)
+    if first is None or (not resolution and req.get("error")):  # 有 error 是 Forge 不接受上一個回答、又問了一次
         return {"action": "pass"}
     x = max(first["x"]) if first.get("x") else None  # 選 X 的動作：選能選的最大值
-    answer = {"action": first["id"], "targets": pick_targets(first.get("targets", []), x)}
+    answer = {} if resolution else {"action": first["id"]}
+    if kind != "effect_options":
+        answer["targets"] = pick_targets(first.get("targets", []), x)
     if x is not None:
         answer["x"] = x
     if first.get("modes"):
         picked = pick_modes(first["modes"])
         answer["modes"] = [m["mode"] for m in picked]
         # 只寫選到的模式的目標組，照 modes 的順序接起來
-        answer["targets"] = [group for m in picked for group in pick_targets(m.get("targets", []), x)]
+        if kind != "effect_options":
+            answer["targets"] = [group for m in picked for group in pick_targets(m.get("targets", []), x)]
     return answer
 
 

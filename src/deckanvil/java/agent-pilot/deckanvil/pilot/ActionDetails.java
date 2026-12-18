@@ -152,7 +152,7 @@ final class ActionDetails {
         return false;
     }
 
-    private static List<SpellAbility> targetSlots(SpellAbility sa) {
+    static List<SpellAbility> targetSlots(SpellAbility sa) {
         List<SpellAbility> out = new ArrayList<>();
         for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
             if (s.usesTargeting()) {
@@ -495,10 +495,15 @@ final class ActionDetails {
 
     /** 套用 agent 的回答。成功回傳 null；失敗回傳原因，選過的東西都清掉。 */
     String apply(JsonObject ans) {
+        return apply(ans, true);
+    }
+
+    /** 觸發入堆疊只選模式和目標，不再收取來源牌的施放費用。 */
+    String apply(JsonObject ans, boolean checkPayment) {
         reset();
         String err = null;
         try {
-            err = withoutGameRandom(() -> choose(ans));
+            err = withoutGameRandom(() -> choose(ans, checkPayment));
             return err;
         } catch (RuntimeException e) {
             err = "錯誤";
@@ -510,7 +515,7 @@ final class ActionDetails {
         }
     }
 
-    private String choose(JsonObject ans) {
+    private String choose(JsonObject ans, boolean checkPayment) {
         if (xs == null && modes == null && slots.isEmpty()) {
             // 列選項時還不知道模型會保留哪些來源。
             if (ManaPlan.requested(ans)) {
@@ -539,7 +544,7 @@ final class ActionDetails {
         if (!StaticAbilityMustTarget.meetsMustTargetRestriction(sa)) {
             return "場上有效果規定一定要指定某個目標（例如旗手），這組目標沒有選它";
         }
-        return affordable(sa, me) ? null : "付不起：選這些模式、X 值和目標之後，費用超過你能付的（例如靠被指定的生物產生法術力時，Forge 可能不讓它付）";
+        return !checkPayment || affordable(sa, me) ? null : "付不起：選這些模式、X 值和目標之後，費用超過你能付的（例如靠被指定的生物產生法術力時，Forge 可能不讓它付）";
     }
 
     /** 只看付不付得起。ComputerUtilCost.canPayCost 還會加上 AI 自己的考量（例如不想付守護的費用），不能用。
@@ -582,7 +587,7 @@ final class ActionDetails {
             offset.add(total);
             total += modeSlots.get(picked.get(i)).size();
         }
-        if (total > 0 && groups.size() != total) {
+        if (groups.size() != total) {
             return "你選的模式總共有 " + total + " 組目標，targets 必須是 " + total + " 個陣列";
         }
         order.sort(Comparator.comparing(picked::get));

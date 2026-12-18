@@ -3177,7 +3177,7 @@ $("#battle-cancel").addEventListener("click", async () => {
   }
 });
 
-const KIND_LABELS = { priority: "動作", mulligan: "調度", tuck: "放牌庫底", attack: "攻擊", block: "阻擋", search: "檢索", discard: "棄牌", sacrifice: "犧牲", scry: "占卜", trigger: "可選效果" };
+const KIND_LABELS = { priority: "動作", mulligan: "調度", tuck: "放牌庫底", attack: "攻擊", block: "阻擋", search: "檢索", discard: "棄牌", sacrifice: "犧牲", scry: "占卜", trigger: "可選效果", "surveil": "刺探", "trigger_choices": "觸發模式與目標", "effect": "效果選牌", "order": "排序", "effect_options": "效果選項" };
 const STATUS_LABELS = { retry: "引擎拒絕，重問", fallback: "兩次都不合法，交給 Forge AI", delegated: "交給 Forge AI" };
 
 function renderDecisions(list, pilots = ["", ""]) {

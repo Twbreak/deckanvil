@@ -477,3 +477,26 @@ def test_effect_choices_reach_forge(tmp_path, policy, example):
     assert prompt.answer_problem("trigger", {"accept": 1})
     assert prompt.answer_problem("scry", {"cards": [10]})
     assert prompt.answer_problem("discard", {"cards": [True]})
+
+
+@feature("pilot.resolution")
+def test_resolution_choices(tmp_path, policy, example):
+    cards = [{"id": 10, "name": "Forest"}, {"id": 11, "name": "Island"}]
+    modes = {"min": 1, "max": 1, "options": [{"mode": 0, "text": "Draw"}]}
+    slots = [{"min": 1, "max": 1, "candidates": [{"ref": "p0", "text": "Self"}]}]
+    reqs = [dict(SAMPLE_REQUEST, kind=k, candidates=cards, min=1, max=2)
+            for k in ("surveil", "order", "effect")]
+    reqs += [dict(SAMPLE_REQUEST, kind="trigger_choices", targets=slots, source="Test"),
+             dict(SAMPLE_REQUEST, kind="effect_options", modes=modes)]
+    replies = [{"cards": [10], "graveyard": [11]}, {"cards": [11, 10]}, {"cards": [11]},
+               {"targets": [["p0"]]}, {"modes": [0]}]
+    server = policy(decide=list(replies))
+    answers = play(PilotBridge({0: HttpPolicyBackend(server.url)}, tmp_path), [reqs])
+    for req, reply, answer in zip(reqs, replies, answers, strict=True):
+        assert {k: v for k, v in answer.items() if k not in ("id", "type")} == reply
+        assert not prompt.answer_problem(req["kind"], example[0].choose({"request": req}))
+    rows = lines(tmp_path / "decisions.jsonl")
+    assert "墳墓場：[11] Island" in rows[0]["choice"]
+    assert "Self" in rows[3]["choice"] and "Draw" in rows[4]["choice"]
+    assert prompt.answer_problem("surveil", {"cards": [10]})
+    assert prompt.answer_problem("effect_options", {"modes": [True]})

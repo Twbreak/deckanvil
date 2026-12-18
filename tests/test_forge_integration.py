@@ -620,3 +620,98 @@ def test_agent_effect_choices(tmp_path, forge_card_names, deck, expected):
             if "Putrid Imp" in deck or "Thrill of Possibility" in deck:
                 assert "支付費用" in row["obs"]["prompt"]
             assert chosen <= {c["id"] for c in after["you"]["graveyard"]}
+
+
+@pytest.mark.parametrize("card,kind,mode", [
+    ("Sparkmage Apprentice", "trigger_choices", None),
+    ("Aether Channeler", "trigger_choices", 1),
+    ("Aether Channeler", "trigger_choices", 0),
+    ("Curate", "surveil", None),
+    ("Impulse", "effect", None),
+    ("Fortune's Favor", "effect_options", None),
+])
+def test_resolution_control(tmp_path, forge_card_names, card, kind, mode):
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    land = "Mountain" if card == "Sparkmage Apprentice" else "Island"
+    mine, opp = tmp_path / "resolve.txt", tmp_path / "other.txt"
+    mine.write_text(f"Deck\n30 {land}\n15 Memnite\n15 {card}\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Picker(PassBackend):
+        cast = False
+        memnite = None
+
+        def decide(self, req):
+            if req["kind"] == "priority" and not self.cast:
+                for a in req["actions"]:
+                    if a.get("name") == "Memnite" and self.memnite is None:
+                        self.memnite = a["card"]
+                        return Decision({"action": a["id"]})
+                    if a.get("kind") == "land":
+                        return Decision({"action": a["id"]})
+                    if a.get("name") == card and (card != "Aether Channeler" or self.memnite is not None):
+                        self.cast = True
+                        if kind == "effect_options":
+                            return Decision({"action": a["id"], "targets": [["p1"]]})
+                        return Decision({"action": a["id"]})
+            if req["kind"] == "effect_options":
+                return Decision({"modes": [99 if req["attempt"] == 1 else 1]})
+            if req["kind"] == kind and req["attempt"] == 1:
+                if kind == "trigger_choices":
+                    return Decision({"targets": [["p999"]]} if card == "Sparkmage Apprentice" else {"modes": [99]})
+                if kind == "surveil":
+                    first = req["candidates"][0]["id"]
+                    return Decision({"cards": [first], "graveyard": [first]})
+                return Decision({"cards": [99999]})
+            if req["kind"] == "trigger_choices":
+                if card == "Sparkmage Apprentice":
+                    return Decision({"targets": [["p0"]]})
+                return Decision({"modes": [mode], "targets": [[str(self.memnite)]] if mode else []})
+            if req["kind"] in ("effect", "surveil", "order"):
+                ids = [c["id"] for c in req["candidates"]]
+                if req["kind"] == "surveil":
+                    return Decision({"cards": ids[1:], "graveyard": ids[:1]})
+                if req["kind"] == "order":
+                    return Decision({"cards": ids[::-1]})
+                return Decision({"cards": ids[-1:]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    choices = [r for r in rows if r["obs"]["kind"] == kind]
+    assert [r["status"] for r in choices] == ["retry", "ok"], (
+        picker.cast, picker.memnite, len(rows), choices[:2], [r["answer"] for r in rows[:6]])
+    if kind == "trigger_choices":
+        assert choices[-1]["obs"]["prompt"]
+    answer = choices[-1]["answer"]
+    state = next(r["obs"]["state"] for r in rows[rows.index(choices[-1]) + 1:]
+                 if r["obs"]["kind"] == "priority" and not r["obs"]["state"]["stack"])
+    after = state["you"]
+    hand = {c["id"] for c in after["hand"]}
+    if card == "Sparkmage Apprentice":
+        assert after["life"] == 19
+    elif card == "Aether Channeler":
+        if mode == 1:
+            assert picker.memnite in hand
+        else:
+            board = state["battlefield"]["you"]
+            assert any(c["name"] == "Bird Token" and c["token"] for c in board)
+            assert any(c["id"] == picker.memnite for c in board)
+    elif kind == "effect_options":
+        hidden, visible = choices[-1]["obs"]["modes"]["options"]
+        assert re.fullmatch(r"牌面朝下，共 [0-4] 張", hidden["text"])
+        ids = {int(i) for i in re.findall(r"\[(\d+)\]", visible["text"])}
+        assert ids and ids <= hand
+    else:
+        assert set(answer["cards"]) <= hand
+        if kind == "effect":
+            order = next(r for r in rows if r["obs"]["kind"] == "order")
+            assert order["status"] == "ok"
+            assert order["answer"]["cards"] == [c["id"] for c in reversed(order["obs"]["candidates"])]
+        if kind == "surveil":
+            assert set(answer["graveyard"]) <= {c["id"] for c in after["graveyard"]}

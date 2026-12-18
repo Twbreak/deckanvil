@@ -74,3 +74,4 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-prompt/3` | 2026-12-13 | 模式、X 值、分配點數、堆疊上的目標改由模型選：選項列出能選的模式（各有自己的目標組）、X、點數，答案格式多 `modes`、`x`，系統提示多了怎麼填的說明。「Forge 決定細節」只剩少數由對手或隨機決定的牌 |
 | `deckanvil-prompt/4` | 2026-12-18 | priority 列出 mana_sources，回答增加 pay_from 和 reserve_colors。 |
 | `deckanvil-prompt/5` | 2026-12-18 | 新增 search、discard、sacrifice、scry 和 trigger 決策，回答新增 bottom、accept。 |
+| `deckanvil-prompt/6` | 2026-12-18 | 新增 trigger_choices、effect、effect_options、order、surveil，刺探用 graveyard 指定放入墳墓場的牌。 |

@@ -143,8 +143,11 @@ def _describe(req: dict, a: dict) -> str:
     if a.get("delegate"):
         return "交給 Forge AI"
     kind = req["kind"]
-    if kind == "priority":
-        act = next((x for x in req.get("actions", []) if x["id"] == a.get("action")), None)
+    if kind in ("priority", "trigger_choices", "effect_options"):
+        if kind != "priority":
+            act = dict(req, name=req.get("source") or req.get("prompt") or "效果")
+        else:
+            act = next((x for x in req.get("actions", []) if x["id"] == a.get("action")), None)
         if act is None:
             return f"（不在清單裡的動作 {a.get('action')}）"
         if act["id"] == "pass":
@@ -179,7 +182,7 @@ def _describe(req: dict, a: dict) -> str:
         return "留下起手" if a.get("keep") is True else "重洗"
     if kind == "trigger":
         return ("接受" if a.get("accept") else "拒絕") + "：" + (req.get("source") or req.get("prompt") or "效果")
-    if kind in ("search", "discard", "sacrifice", "scry"):
+    if kind in ("search", "discard", "sacrifice", "scry", "surveil", "effect", "order"):
         names = _names(req["candidates"])
 
         def selected(field):
@@ -187,7 +190,9 @@ def _describe(req: dict, a: dict) -> str:
 
         if kind == "scry":
             return f"牌庫頂：{selected('cards')}，牌庫底：{selected('bottom')}"
-        return {"search": "檢索", "discard": "棄牌", "sacrifice": "犧牲"}[kind] + "：" + selected("cards")
+        if kind == "surveil":
+            return f"牌庫頂：{selected('cards')}，墳墓場：{selected('graveyard')}"
+        return {"effect": "選牌", "order": "排序", "search": "檢索", "discard": "棄牌", "sacrifice": "犧牲"}[kind] + "：" + selected("cards")
     if kind == "tuck":
         hand = _names(req.get("hand", []))
         return "放到牌庫底：" + "、".join(hand.get(str(i), str(i)) for i in _items(a.get("cards")))
@@ -213,9 +218,14 @@ def _options(req: dict) -> list:
     k = req["kind"]
     if k == "priority":
         return [f"{a['id']}:{a.get('name', a.get('text'))}" for a in req.get("actions", [])]
+    if k in ("trigger_choices", "effect_options"):
+        modes = (req.get("modes") or {}).get("options", [])
+        return [f"{m['mode']}:{m['text']}" for m in modes] + [
+            f"{c['ref']}:{c['text']}" for x in (req, *modes)
+            for t in x.get("targets", []) for c in t["candidates"]]
     if k == "trigger":
         return [req.get("prompt") or req.get("source", "")]
-    if k in ("search", "discard", "sacrifice", "scry"):
+    if k in ("search", "discard", "sacrifice", "scry", "surveil", "effect", "order"):
         return [f"{c['id']}:{c['name']}" for c in req["candidates"]]
     if k in ("mulligan", "tuck"):
         return [f"{c['id']}:{c['name']}" for c in req.get("hand", [])]

@@ -7,6 +7,7 @@ import forge.LobbyPlayer;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
 import forge.ai.AiPlayDecision;
+import forge.ai.ComputerUtil;
 import forge.ai.ComputerUtilAbility;
 import forge.ai.ComputerUtilCard;
 import forge.ai.ComputerUtilMana;
@@ -604,7 +605,63 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         return r;
     }
 
-    /** 施放選模式的咒語時，Forge 問要選哪些：agent 已經選好了就照它的，其他（例如觸發）照舊由 Forge AI 選。 */
+    /** prepareSingleSa 是 Forge AI 的 private 方法，直接呼叫 doTrigger，會蓋掉已選目標。
+     *  只有普通、非複製、由這個座位選擇的觸發走這裡。ActionDetails 已照牌面順序接好模式。 */
+    private boolean prepareTrigger(SpellAbility trigger) {
+        if (!active() || trigger.isCopied() || trigger.getHostCard() == null) return false;
+        if (ActionDetails.leftToForge(trigger)) return false;
+        if (!ActionDetails.isModal(trigger) && ActionDetails.targetSlots(trigger).isEmpty()) return false;
+        ActionDetails choice = ActionDetails.of(trigger, getPlayer(), sb(), this::entityRef);
+        if (choice == null) return false;
+        JsonObject p = new JsonObject();
+        p.addProperty("source", trigger.getHostCard().getName());
+        String text = trigger.getDescription();
+        if (text == null || text.isBlank()) text = trigger.getHostCard().getCurrentState().getOracleText();
+        p.addProperty("prompt", text);
+        choice.describe(p);
+        return ask("trigger_choices", p, answer -> {
+            if (!p.has("modes") && !arr(answer, "modes").isEmpty()) return "這個觸發沒有模式";
+            return choice.apply(answer, false);
+        }, List.of(trigger.getHostCard()));
+    }
+
+    @Override
+    public void orderAndPlaySimultaneousSa(List<SpellAbility> abilities) {
+        if (!active()) {
+            super.orderAndPlaySimultaneousSa(abilities);
+            return;
+        }
+        for (SpellAbility sa : orderSimultaneousSa(abilities)) {
+            if (playedByTeammate(sa)) continue;
+            if (sa.isTrigger() && prepareTrigger(sa)) {
+                ComputerUtil.playStack(sa, getPlayer(), getGame());
+            } else {
+                super.orderAndPlaySimultaneousSa(new ArrayList<>(List.of(sa)));
+            }
+        }
+    }
+
+    @Override
+    public boolean playTrigger(Card card, WrappedAbility sa, boolean mandatory) {
+        if (prepareTrigger(sa)) return ComputerUtil.playNoStack(sa.getActivatingPlayer(), sa, getGame(), true);
+        return super.playTrigger(card, sa, mandatory);
+    }
+
+    @Override
+    public boolean chooseTargetsFor(SpellAbility sa) {
+        return (sa.isTrigger() && prepareTrigger(sa)) || super.chooseTargetsFor(sa);
+    }
+
+    @Override
+    public void playSpellAbilityNoStack(SpellAbility sa, boolean choose) {
+        if (choose && sa.isTrigger() && prepareTrigger(sa)) {
+            super.playSpellAbilityNoStack(sa, false);
+            return;
+        }
+        super.playSpellAbilityNoStack(sa, choose);
+    }
+
+    /** 施放時直接使用已選的模式。 */
     @Override
     public List<AbilitySub> chooseModeForAbility(SpellAbility sa, List<AbilitySub> possible, int min, int num, boolean allowRepeat) {
         if (details != null && sa.getHostCard().getId() == details.sa.getHostCard().getId()) {
@@ -740,10 +797,16 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     /** null 表示委派；空集合表示駕駛刻意不選。 */
     CardCollection selectCards(String kind, SpellAbility sa, String prompt, CardCollectionView options,
                                int min, int max, CardCollectionView singleAlternative) {
+        return selectCards(kind, sa, prompt, options, min, max, singleAlternative, false);
+    }
+
+    private CardCollection selectCards(String kind, SpellAbility sa, String prompt, CardCollectionView options,
+                                       int min, int max, CardCollectionView singleAlternative, boolean optional) {
         if (!active() || options == null || options.isEmpty() || max <= 0) return null;
         int hi = Math.min(max, options.size());
         int lo = Math.min(min, hi);
         JsonObject p = selection(sa, prompt, options, lo, hi);
+        if (optional) p.addProperty("optional", true);
         if (singleAlternative != null) {
             JsonArray ids = new JsonArray();
             for (Card c : singleAlternative) ids.add(c.getId());
@@ -753,6 +816,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         boolean ok = ask(kind, p, answer -> {
             String err = readCards(answer, "cards", new CardCollection(options), picked);
             if (err != null) return err;
+            if (optional && picked.isEmpty()) return null;
             if (picked.size() == 1 && singleAlternative != null && singleAlternative.contains(picked.get(0))) return null;
             return picked.size() < lo || picked.size() > hi ? "要選 " + lo + "～" + hi + " 張" : null;
         }, options);
@@ -841,40 +905,200 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         return super.chooseCardsToDiscardUnlessType(count, valid, types, sa);
     }
 
-    @Override
-    public ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection topN) {
+    private ImmutablePair<CardCollection, CardCollection> arrange(CardCollection topN, boolean surveil) {
         saw(topN);
         if (active() && !topN.isEmpty()) {
-            JsonObject p = selection(null, "占卜", topN, 0, topN.size());
-            CardCollection top = new CardCollection(), bottom = new CardCollection();
-            boolean ok = ask("scry", p, answer -> {
+            JsonObject p = selection(null, surveil ? "刺探" : "占卜", topN, 0, topN.size());
+            CardCollection top = new CardCollection(), other = new CardCollection();
+            boolean ok = ask(surveil ? "surveil" : "scry", p, answer -> {
                 CardCollection remaining = new CardCollection(topN);
                 String err = readCards(answer, "cards", remaining, top);
-                if (err == null) err = readCards(answer, "bottom", remaining, bottom);
+                if (err == null) err = readCards(answer, surveil ? "graveyard" : "bottom", remaining, other);
                 if (err != null) return err;
-                return remaining.isEmpty() ? null : "每張牌都要放在牌庫頂或底，恰好一次";
+                return remaining.isEmpty() ? null : "每張牌都要分配恰好一次";
             }, topN);
-            if (ok) return ImmutablePair.of(top, bottom);
+            if (ok) return ImmutablePair.of(top, other);
         }
-        return super.arrangeForScry(topN);
+        return surveil ? super.arrangeForSurveil(topN) : super.arrangeForScry(topN);
+    }
+
+    @Override
+    public ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection topN) {
+        return arrange(topN, false);
     }
 
     @Override
     public ImmutablePair<CardCollection, CardCollection> arrangeForSurveil(CardCollection topN) {
-        saw(topN);
-        return super.arrangeForSurveil(topN);
+        return arrange(topN, true);
+    }
+
+    @Override
+    public CardCollectionView chooseCardsForEffect(CardCollectionView options, SpellAbility sa, String title,
+                                                   int min, int max, boolean optional, Map<String, Object> params) {
+        saw(options);
+        CardCollection picked = selectCards("effect", sa, title, options, min, max, null, optional);
+        return picked != null ? picked : super.chooseCardsForEffect(options, sa, title, min, max, optional, params);
+    }
+
+    @Override
+    public CardCollection chooseCardsForEffectMultiple(Map<String, CardCollection> groups, SpellAbility sa,
+                                                       String title, boolean optional) {
+        if (!active()) return super.chooseCardsForEffectMultiple(groups, sa, title, optional);
+        CardCollection picked = new CardCollection();
+        for (Map.Entry<String, CardCollection> group : groups.entrySet()) {
+            CardCollection available = new CardCollection(group.getValue());
+            available.removeAll(picked);
+            if (!available.isEmpty()) {
+                picked.addAll(chooseCardsForEffect(available, sa, title + " " + group.getKey(), 0, 1, optional, null));
+            }
+        }
+        return picked;
+    }
+
+    @Override
+    public CardCollectionView choosePermanentsToDestroy(SpellAbility sa, int min, int max,
+                                                       CardCollectionView valid, String title) {
+        CardCollection picked = selectCards("effect", sa, "消滅：" + title, valid, min, max, null);
+        return picked != null ? picked : super.choosePermanentsToDestroy(sa, min, max, valid, title);
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToRevealFromHand(int min, int max, CardCollectionView valid) {
+        CardCollection picked = selectCards("effect", null, "展示手牌", valid, min, max, null);
+        return picked != null ? picked : super.chooseCardsToRevealFromHand(min, max, valid);
+    }
+
+    /** 效果選項未必是卡牌（例如牌堆或堆疊上的異能）。編號只在當次詢問有效。 */
+    private List<Integer> effectOptions(SpellAbility sa, String title, List<String> labels,
+                                        int min, int max, Iterable<Card> shown) {
+        if (!active() || labels.isEmpty()) return null;
+        if (labels.size() == 1 && min == 1 && max == 1) return List.of(0);
+        JsonObject p = new JsonObject();
+        if (sa != null && sa.getHostCard() != null) p.addProperty("source", sa.getHostCard().getName());
+        p.addProperty("prompt", title);
+        JsonObject modes = new JsonObject();
+        modes.addProperty("min", min);
+        modes.addProperty("max", max);
+        JsonArray options = new JsonArray();
+        for (int i = 0; i < labels.size(); i++) {
+            JsonObject option = new JsonObject();
+            option.addProperty("mode", i);
+            option.addProperty("text", labels.get(i));
+            options.add(option);
+        }
+        modes.add("options", options);
+        p.add("modes", modes);
+        List<Integer> picked = new ArrayList<>();
+        boolean ok = ask("effect_options", p, answer -> {
+            picked.clear();
+            if (!answer.has("modes") || !answer.get("modes").isJsonArray()) return "缺少 modes";
+            for (JsonElement e : arr(answer, "modes")) {
+                if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) return "選項編號要是整數";
+                int index = e.getAsBigDecimal().intValueExact();
+                if (index < 0 || index >= labels.size() || picked.contains(index)) return "選項重複或不存在";
+                picked.add(index);
+            }
+            return picked.size() < min || picked.size() > max ? "要選 " + min + "～" + max + " 個" : null;
+        }, shown);
+        return ok ? picked : null;
+    }
+
+    private String pileLabel(CardCollectionView pile, boolean hidden, CardCollection shown) {
+        if (hidden) return "牌面朝下，共 " + pile.size() + " 張";
+        saw(pile);
+        shown.addAll(pile);
+        List<String> names = new ArrayList<>();
+        for (Card c : pile) names.add("[" + c.getId() + "] " + c.getName());
+        return names.isEmpty() ? "空牌堆" : String.join("、", names);
+    }
+
+    @Override
+    public boolean chooseCardsPile(SpellAbility sa, CardCollectionView first, CardCollectionView second, String faceDown) {
+        if (active()) {
+            CardCollection shown = new CardCollection();
+            // 比照 Forge 人類介面：False 兩堆可見，True 兩堆隱藏，其餘只看第二堆。
+            List<String> labels = List.of(pileLabel(first, !"False".equals(faceDown), shown),
+                    pileLabel(second, "True".equals(faceDown), shown));
+            List<Integer> picked = effectOptions(sa, "選一堆牌", labels, 1, 1, shown);
+            if (picked != null) return picked.get(0) == 0;
+        }
+        return super.chooseCardsPile(sa, first, second, faceDown);
+    }
+
+    @Override
+    public List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> options, SpellAbility sa, String title,
+                                                           int count, Map<String, Object> params) {
+        if (active() && count > 0 && count <= options.size()) {
+            List<String> labels = new ArrayList<>();
+            for (SpellAbility option : options) labels.add(describe(option));
+            List<Integer> picked = effectOptions(sa, title, labels, count, count, List.of());
+            if (picked != null) {
+                List<SpellAbility> result = new ArrayList<>();
+                for (int index : picked) result.add(options.get(index));
+                return result;
+            }
+        }
+        return super.chooseSpellAbilitiesForEffect(options, sa, title, count, params);
+    }
+
+    @Override
+    public SpellAbility chooseSingleSpellForEffect(List<SpellAbility> options, SpellAbility sa, String title,
+                                                  Map<String, Object> params) {
+        if (active() && !options.isEmpty()) {
+            List<String> labels = new ArrayList<>();
+            for (SpellAbility option : options) labels.add(describe(option));
+            List<Integer> picked = effectOptions(sa, title, labels, 1, 1, List.of());
+            if (picked != null) return options.get(picked.get(0));
+        }
+        return super.chooseSingleSpellForEffect(options, sa, title, params);
     }
 
     @Override
     public boolean willPutCardOnTop(Card c) {
         saw(List.of(c));
-        return super.willPutCardOnTop(c);
+        List<Integer> picked = effectOptions(null, c.getName(), List.of("放牌庫頂", "放牌庫底"), 1, 1, List.of(c));
+        return picked != null ? picked.get(0) == 0 : super.willPutCardOnTop(c);
     }
 
     @Override
     public CardCollectionView orderMoveToZoneList(CardCollectionView cards, ZoneType destinationZone, SpellAbility source) {
         saw(cards);
+        if (cards.size() > 1) {
+            CardCollection order = selectCards("order", source, "排列移往 " + destinationZone + " 的牌",
+                    cards, cards.size(), cards.size(), null);
+            if (order != null) return order;
+        }
         return super.orderMoveToZoneList(cards, destinationZone, source);
+    }
+
+    /** 有些效果經過通用的 GameEntity 介面。保留引擎給的原物件，不用名稱反查。 */
+    private <T extends GameEntity> List<T> selectEntities(FCollectionView<T> options, SpellAbility sa,
+                                                          String title, int min, int max) {
+        if (!active() || options.isEmpty()) return null;
+        CardCollection cards = new CardCollection();
+        Map<Integer, T> byId = new LinkedHashMap<>();
+        for (T option : options) {
+            if (!(option instanceof Card c)) {
+                List<String> labels = new ArrayList<>();
+                List<Card> shown = new ArrayList<>();
+                for (T candidate : options) {
+                    labels.add(entityRef(candidate).get("text").getAsString());
+                    if (candidate instanceof Card card) shown.add(card);
+                }
+                List<Integer> picks = effectOptions(sa, title, labels, min, max, shown);
+                if (picks == null) return null;
+                List<T> selected = new ArrayList<>();
+                for (int index : picks) selected.add(options.get(index));
+                return selected;
+            }
+            cards.add(c);
+            byId.put(c.getId(), option);
+        }
+        CardCollection picked = selectCards("effect", sa, title, cards, min, max, null);
+        if (picked == null) return null;
+        List<T> result = new ArrayList<>();
+        for (Card c : picked) result.add(byId.get(c.getId()));
+        return result;
     }
 
     @Override
@@ -882,6 +1106,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             SpellAbility sa, String title, boolean isOptional, Player targetedPlayer, Map<String, Object> params) {
         saw(options);
         saw(delayedReveal);
+        List<T> picked = selectEntities(options, sa, title, isOptional ? 0 : 1, 1);
+        if (picked != null) return picked.isEmpty() ? null : picked.get(0);
         return super.chooseSingleEntityForEffect(options, delayedReveal, sa, title, isOptional, targetedPlayer, params);
     }
 
@@ -890,6 +1116,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             DelayedReveal delayedReveal, SpellAbility sa, String title, Player targetedPlayer, Map<String, Object> params) {
         saw(options);
         saw(delayedReveal);
+        List<T> picked = selectEntities(options, sa, title, min, max);
+        if (picked != null) return picked;
         return super.chooseEntitiesForEffect(options, min, max, delayedReveal, sa, title, targetedPlayer, params);
     }
 
