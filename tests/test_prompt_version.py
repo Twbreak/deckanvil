@@ -52,7 +52,7 @@ def _busy_state() -> dict:
     """什麼都有的盤面：毒性、法術力池、放逐區、公開的手牌、堆疊、戰鬥，以及牌的每一種狀態。"""
     return {
         "turn": 9, "active": "opponent", "phase": "COMBAT_DECLARE_BLOCKERS",
-        "you": {"ref": "p0", "life": 5, "poison": 3, "library": 30, "lands_played_this_turn": 0, "mana_pool": "{R}{R}",
+        "you": {"ref": "p0", "life": 5, "poison": 3, "library": 30, "lands_played_this_turn": 0, "mana_pool": 2, "mana_pool_colors": "RR",
                 "hand": [], "graveyard": [{"id": 21, "name": "Shock"}], "exile": [{"id": 22, "name": "Opt"}]},
         "opponent": {"ref": "p1", "life": 8, "poison": 2, "hand_count": 2, "library": 31,
                      "revealed_hand": [{"id": 61, "name": "Counterspell"}],
@@ -131,6 +131,10 @@ def _requests() -> list[tuple[str, dict, str]]:
                     "seen": ["Prodigal Sorcerer", "Shock"]}, ""),
         ("效果選項", {"kind": "effect_options", "state": opening, "prompt": "Choose",
                       "modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "Top"}]}}, ""),
+        ("除非支付", {"kind": "effect_options", "state": opening, "source": "Mana Leak",
+                      "prompt": "Counter target spell unless its controller pays {3}——要不要支付 {3}？",
+                      "modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "支付"}, {"mode": 1, "text": "不支付"}]},
+                      "pay_cost": "{3}", "mana_sources": [{"id": 11, "name": "Forest", "colors": "G", "tapped": False}]}, ""),
         *[(kind, {"kind": kind, "state": opening, "min": 1, "max": 2, "candidates": hand, "optional": True}, "")
           for kind in ("surveil", "effect", "order")],
         *[(kind, {"kind": kind, "state": opening, "source": "Example", "prompt": "Choose", "min": 1,

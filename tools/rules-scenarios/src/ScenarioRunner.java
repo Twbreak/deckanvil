@@ -66,9 +66,8 @@ public class ScenarioRunner {
     /** PlayerControllerAgent 會問駕駛的。沒有東西可以選時它才不問。 */
     private static final Set<String> ASKED = Set.of("chooseSpellAbilityToPlay", "playChosenSpellAbility",
             "mulliganKeepHand", "tuckCardsViaMulligan", "declareAttackers", "declareBlockers");
-    /** 付費照設計就是交給 Forge（docs/agent-pilot.md 3.3 節），情境用盤面檢查橫置了什麼。 */
-    private static final Set<String> PAYMENT = Set.of("payManaCost", "applyManaToCost", "chooseManaFromPool",
-            "chooseCardsForConvokeOrImprovise", "orderCosts", "getCostDecisionMaker");
+    /** getCostDecisionMaker 只是建立付費用的物件，不是選擇。怎麼付法術力（payManaCost、召集……）由駕駛的 pay 決定，照樣把關。 */
+    private static final Set<String> PAYMENT = Set.of("getCostDecisionMaker");
 
     private static Link link;
     private static Constructor<?> strictAgent;

@@ -164,7 +164,15 @@ def _describe(req: dict, a: dict) -> str:
             details += [texts.get(str(m), f"模式 {m}") for m in _items(a["modes"])]
         if act.get("x") is not None and a.get("x") is not None:
             details.append(f"X＝{a['x']}")
-        if a.get("pay_from"):
+        if a.get("pay"):
+            names = _names(req.get("mana_sources", []))
+            paid = []
+            for item in _items(a["pay"]):
+                source, _, color = str(item).partition(":")
+                paid.append("生命" if item == "life" else f"池 {color}" if source == "pool"
+                            else f"[{source}] {names.get(source, '?')} {color}")
+            details.append("付 " + "、".join(paid))
+        if a.get("pay_from"):  # prompt 第 14 版以前的紀錄
             names = _names(req.get("mana_sources", []))
             details.append("限用 " + "、".join(f"[{i}] {names.get(str(i), '?')}" for i in _items(a["pay_from"])))
         if a.get("reserve_colors"):

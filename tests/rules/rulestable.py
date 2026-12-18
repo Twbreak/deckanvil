@@ -19,6 +19,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from manapay import with_pay
+
 ZONES = ("battlefield", "hand", "graveyard", "exile", "library")
 WAIT = 60  # 秒：等 Forge 停下來問下一題的上限
 
@@ -151,6 +153,9 @@ class Pilot(Seat):
         return q
 
     def _answer(self, ans: dict, refuses: str | None) -> None:
+        question = self.table.question
+        if question and question.get("kind") == "priority":
+            ans = with_pay(question, ans)  # 沒寫 pay 就用測試的貪婪法補上；Forge 只照明細付
         self.table.answer(ans)
         outcome = self.table.outcome
         if refuses is None and outcome["status"] != "ok":
@@ -175,7 +180,7 @@ class Pilot(Seat):
 
     def play(self, name: str, *, kind: str | None = None, text: str | None = None, x: int | None = None,
              modes: list[int] | None = None, targets: list | None = None, pay: list[str] | None = None,
-             refuses: str | None = None) -> None:
+             mana: list[str] | None = None, refuses: str | None = None) -> None:
         """打牌或起動異能。牌有 X、模式、目標就都要寫，沒有的不能寫。targets 每組一項：名稱、名稱的清單，或分配時的
         {名稱: 點數}。pay 是費用要犧牲或棄掉的牌，有得選時才要寫。做完後停在自己的下一個優先權，咒語還在堆疊上，
         用 table.resolve() 結算。"""
@@ -190,6 +195,7 @@ class Pilot(Seat):
                 raise ScenarioError(f"{name} 的{what}：清單是 {offered}，情境寫 {given}")
         ans: dict = {"action": a["id"], **self._details(name, a, modes, targets)}
         ans |= {} if x is None else {"x": x}
+        ans |= {} if mana is None else {"pay": self._mana(mana)}
         before = self.table.board
         self._answer(ans, refuses)
         if refuses is not None:
@@ -205,6 +211,22 @@ class Pilot(Seat):
             done = len(after.stack) > len(before.stack) and name in after.stack
         if not done:
             raise ScenarioError(f"{name} 執行後不在該在的地方：堆疊 {after.stack}，戰場 {after.names(self.index)}")
+
+    def _mana(self, mana: list[str]) -> list[str]:
+        """付款明細用牌名寫：「Forest:G」「Grizzly Bears:G」（同名的依序用不同張）、「pool:U」「life」。"""
+        left = [c for c in self.table.board.raw["players"][self.index]["battlefield"] if not c["tapped"]]
+        out = []
+        for item in mana:
+            name, _, color = item.rpartition(":")
+            if item == "life" or name == "pool":
+                out.append(item)
+                continue
+            card = next((c for c in left if c["name"] == name), None)
+            if card is None:
+                raise ScenarioError(f"付款明細的 {name} 不在我方戰場（或已經用過）：{self.battlefield}")
+            left.remove(card)
+            out.append(f"{card['id']}:{color}")
+        return out
 
     def _details(self, name: str, a: dict, modes: list[int] | None, targets: list | None) -> dict:
         options = {o["mode"]: o for o in a["modes"]["options"]} if modes is not None else {}
@@ -267,9 +289,9 @@ class Pilot(Seat):
         """現在問的編號選項（effect_options、trigger_order）的文字。"""
         return [o["text"] for o in self._question("effect_options", "trigger_order")["modes"]["options"]]
 
-    def pick(self, *texts: str, refuses: str | None = None) -> None:
+    def pick(self, *texts: str, mana: list[str] | None = None, refuses: str | None = None) -> None:
         """從編號選項選（effect_options）；排序題（trigger_order）照順序全部寫出來。每項寫選項文字的一段，
-        要剛好對到一個選項。"""
+        要剛好對到一個選項。要付法術力的（例如「除非支付」選支付）用 mana 寫付款明細，寫法同 play()。"""
         q = self._question("effect_options", "trigger_order")
         opts = q["modes"]["options"]
         modes = []
@@ -278,7 +300,7 @@ class Pilot(Seat):
             if len(hits) != 1:
                 raise ScenarioError(f"「{s}」要剛好對到一個選項：{[o['text'] for o in opts]}")
             modes.append(hits[0])
-        self._answer({"modes": modes}, refuses)
+        self._answer({"modes": modes} | ({} if mana is None else {"pay": self._mana(mana)}), refuses)
 
     def number(self, n: int, *, refuses: str | None = None) -> None:
         """選一個數字（number）。"""

@@ -1,0 +1,67 @@
+"""法術力怎麼付由駕駛寫在 pay 裡，Forge 只照著付（docs/agent-pilot.md 3.3 節）。
+
+每個情境都由 StrictAgent 把關：橫置哪張地、產什麼顏色、用池裡哪一點、付不付生命，只要是 Forge AI 挑的就失敗。
+"""
+
+import pytest
+from featuremark import feature
+from rulestable import ScenarioError, scenario
+
+
+@scenario("CR 601.2g", "CR 601.2h")
+@feature("pilot.mana")
+def test_pay_keeps_the_island_untapped(table):
+    """Lightning Bolt 用山脈付，Island 留著；Island 產不出紅色要退回。"""
+    t = table(me={"battlefield": ["Island", "Mountain", "Mountain"], "hand": ["Lightning Bolt"]}, opp={})
+    t.me.play("Lightning Bolt", targets=["opp"], mana=["Island:R"], refuses="不能產生 R")
+    t.me.play("Lightning Bolt", targets=["opp"], mana=["Mountain:R"])
+    assert t.me.tapped == ["Mountain"]
+    t.resolve()
+    assert t.opp.life == 17
+
+
+@scenario("CR 605.1a", "Karplusan Forest 的規則敘述")
+@feature("pilot.mana")
+def test_pain_land_ability_follows_the_color(table):
+    """Karplusan Forest 產 {C} 不痛、產 {G} 受 1 點傷害：駕駛寫 G 就是選了會痛的那個異能。"""
+    t = table(me={"battlefield": ["Karplusan Forest", "Karplusan Forest"], "hand": ["Llanowar Elves", "Ornithopter", "Memnite"]}, opp={})
+    t.me.play("Llanowar Elves", mana=["Karplusan Forest:G"])
+    t.resolve()
+    assert t.me.life == 19
+
+
+@scenario("CR 106.4", "Dark Ritual 的規則敘述")
+@feature("pilot.mana")
+def test_pool_mana_is_spent_as_written(table):
+    """Dark Ritual 產的 {B}{B}{B} 留在池裡；Hypnotic Specter 用池裡的三點付，地都不動。"""
+    t = table(me={"battlefield": ["Swamp", "Swamp"], "hand": ["Dark Ritual", "Hypnotic Specter"]}, opp={})
+    t.me.play("Dark Ritual", mana=["Swamp:B"])
+    t.resolve()
+    assert t.question["state"]["you"]["mana_pool_colors"] == "BBB"
+    t.me.play("Hypnotic Specter", mana=["pool:B", "pool:B", "pool:B"])
+    assert t.me.tapped == ["Swamp"]
+    t.resolve()
+    assert "Hypnotic Specter" in t.me.battlefield
+
+
+@scenario("CR 107.4f", "Gitaxian Probe 的規則敘述")
+@feature("pilot.mana")
+def test_phyrexian_mana_paid_with_life(table):
+    """Gitaxian Probe 的 {U/P} 用 2 點生命付，手上的 Island 不用上。"""
+    t = table(me={"battlefield": ["Island"], "hand": ["Gitaxian Probe"]}, opp={})
+    t.me.play("Gitaxian Probe", targets=["opp"], mana=["life"])
+    assert t.me.life == 18 and not t.me.tapped
+
+
+@scenario("CR 601.2h")
+@feature("pilot.mana")
+def test_wrong_payment_is_rolled_back(table):
+    """多列一張地、或少付，Forge 都把施放退回，地也不會被橫置；改對了再打一次。"""
+    t = table(me={"battlefield": ["Forest", "Forest", "Forest"], "hand": ["Grizzly Bears"]}, opp={})
+    with pytest.raises(ScenarioError, match="多列"):
+        t.me.play("Grizzly Bears", mana=["Forest:G", "Forest:G", "Forest:G"])
+    with pytest.raises(ScenarioError, match="不夠付"):
+        t.me.play("Grizzly Bears", mana=["Forest:G"])
+    assert not t.me.tapped and t.me.hand == ["Grizzly Bears"]
+    t.me.play("Grizzly Bears", mana=["Forest:G", "Forest:G"])
+    assert len(t.me.tapped) == 2

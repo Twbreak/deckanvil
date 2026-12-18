@@ -59,16 +59,18 @@ def test_any_card_name_can_be_named(table):
 @scenario("CR 118.12", "Mana Leak 的規則敘述")
 @feature("pilot.player_choices")
 def test_unless_cost_is_asked(table):
-    """對手用 Mana Leak 反擊：問要不要付 {3}，付了 Grizzly Bears 照樣結算。"""
+    """對手用 Mana Leak 反擊：問要不要付 {3}，付款明細也由駕駛寫；少付會退回，付了 Grizzly Bears 照樣結算。"""
     t = table(me={"battlefield": ["Forest"] * 5, "hand": ["Grizzly Bears"]},
               opp={"battlefield": ["Island"] * 2, "hand": ["Mana Leak"]})
     t.me.play("Grizzly Bears")
     t.me.pass_()
     t.opp.play("Mana Leak", targets=["stack:Grizzly Bears"])
     t.resolve()
-    t.me.pick("支付")
+    assert t.question["pay_cost"] == "{3}"
+    t.me.pick("支付", mana=["Forest:G", "Forest:G"], refuses="不夠付")
+    t.me.pick("支付", mana=["Forest:G", "Forest:G", "Forest:G"])
     t.resolve()
-    assert "Grizzly Bears" in t.me.battlefield
+    assert "Grizzly Bears" in t.me.battlefield and len(t.me.tapped) == 5
 
 
 @scenario("CR 705.2", "Stitch in Time 的規則敘述")

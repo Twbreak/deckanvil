@@ -38,6 +38,22 @@ def _replay(run_dir: Path, game: int) -> dict:
         return json.load(f)
 
 
+def _autopay(agent) -> None:
+    """測試駕駛的 priority 答案沒寫 pay 時，用 tests/manapay.py 補上（真的駕駛要自己寫）。"""
+    decide = agent.decide
+    if getattr(decide, "autopay", False):
+        return
+
+    def wrapped(req):
+        from manapay import with_pay
+        d = decide(req)
+        if isinstance(getattr(d, "answer", None), dict):
+            d.answer = with_pay(req, d.answer)
+        return d
+    wrapped.autopay = True
+    agent.decide = wrapped
+
+
 def _record(tmp_path: Path, name: str, decks: tuple[Path, Path] | None = None, **kw):
     from deckanvil.forgecheck import SMOKE_DECKS
     from deckanvil.scryfall import CardDB
@@ -47,6 +63,8 @@ def _record(tmp_path: Path, name: str, decks: tuple[Path, Path] | None = None, *
     user_dir = Path(os.environ.get("DECKANVIL_FORGE_USER_DIR") or forge_dir.parent / "forge-user")
     cache = Path(os.environ.get("DECKANVIL_CACHE_DIR", "data/cache"))
     mine, opp = decks or SMOKE_DECKS
+    for agent in (kw.get("agents") or {}).values():
+        _autopay(agent)
     return record_games(ForgeEnv(forge_dir, user_dir), mine, opp, db=CardDB(cache / "cards.json"),
                         out_dir=tmp_path / name, timeout=300, cache_dir=cache, **{"seed": 20261211, **kw})
 
@@ -249,7 +267,8 @@ def test_branch_replays_redeals_and_is_repeatable(tmp_path: Path):
         assert ds, "這一局沒有可以用的題目，測不到東西"
         for d in {x["id"]: x for x in (ds[0], ds[len(ds) // 2])}.values():
             questions.append({"run": "source", "game": g, "seat": 0, "id": d["id"], "candidates": [
-                "recorded", {"name": "same", "action": d["answer"]["action"]}, {"name": "wait", "action": "pass"}]})
+                "recorded", {"name": "same", **{k: d["answer"][k] for k in ("action", "pay") if k in d["answer"]}},
+                {"name": "wait", "action": "pass"}]})
     forge_dir = Path(FORGE_DIR)
     user_dir = Path(os.environ.get("DECKANVIL_FORGE_USER_DIR") or forge_dir.parent / "forge-user")
     cache = Path(os.environ.get("DECKANVIL_CACHE_DIR", "data/cache"))
@@ -448,77 +467,56 @@ def test_optional_kicker_is_a_separate_action(tmp_path, forge_card_names, card, 
         assert picker.power == 4  # 1/1，兩種增幅分別加兩顆、一顆指示物
 
 
-@pytest.mark.parametrize("mode", ["reserve", "explicit", "refused", "double_blue"])
-def test_mana_plan_preserves_blue_for_next_spell(tmp_path, forge_card_names, mode):
+@pytest.mark.parametrize("mode", ["explicit", "refused"])
+def test_pay_keeps_blue_for_next_spell(tmp_path, forge_card_names, mode):
+    """駕駛用 pay 指定山脈付 Bonesplitter，Island 留著，同一回合再用 Island 付 Merfolk of the Pearl Trident。
+    refused：第一次寫 Island 產紅色，要被退回重問。"""
     from deckanvil.pilot.backends import PassBackend, Decision
     from deckanvil.pilot.settings import stop_points
 
-    blues = 2 if mode == "double_blue" else 1
-    follow_up = "Lord of Atlantis" if blues == 2 else "Merfolk of the Pearl Trident"
     mine, opp = tmp_path / "mana.txt", tmp_path / "other.txt"
-    mine.write_text(f"Deck\n15 Island\n15 Mountain\n15 Bonesplitter\n15 {follow_up}\n")
+    mine.write_text("Deck\n15 Island\n15 Mountain\n15 Bonesplitter\n15 Merfolk of the Pearl Trident\n")
     opp.write_text("Deck\n60 Plains\n")
 
     class Picker(PassBackend):
         stage = 0
-        after = None
         retry = None
-        first = second = None
+        after = None
+        second = None
 
         def decide(self, req):
             if req["kind"] != "priority" or self.stage == 2:
                 return super().decide(req)
             actions = req["actions"]
-            sources = req["mana_sources"]
-            islands = [s["id"] for s in sources if s["name"] == "Island"]
-            mountains = [s["id"] for s in sources if s["name"] == "Mountain"]
+            sources = {s["name"]: s for s in req["mana_sources"] if not s["tapped"]}
+            spells = {a["name"]: a for a in actions if a.get("kind") == "spell"}
             if self.stage == 1:
-                self.after = self.after or sources
-                if mode == "refused":
-                    return super().decide(req)
-                if req["state"]["turn"] == self.turn:
-                    for a in actions:
-                        if a.get("name") == follow_up:
-                            self.second = req["id"]
-                            self.stage = 2
-                            return Decision({"action": a["id"], "pay_from": islands})
+                if "Merfolk of the Pearl Trident" in spells and "Island" in sources:
+                    self.after = req["mana_sources"]
+                    self.second = req["id"]
+                    self.stage = 2
+                    return Decision({"action": spells["Merfolk of the Pearl Trident"]["id"],
+                                     "pay": [f"{sources['Island']['id']}:U"]})
                 return super().decide(req)
             for a in actions:
-                if a.get("kind") == "land" and ((a["name"] == "Mountain" and not mountains)
-                                                or (a["name"] == "Island" and len(islands) < blues)):
+                if a.get("kind") == "land" and a["name"] not in sources:
                     return Decision({"action": a["id"]})
-            spells = {a["name"]: a for a in actions if a.get("kind") == "spell"}
-            if mountains and len(islands) == blues and len(spells) == 2:
+            if len(sources) == 2 and len(spells) == 2:
                 artifact = spells["Bonesplitter"]["id"]
-                red = mountains[0]
-                if not req.get("error"):
-                    if mode == "refused":
-                        return Decision({"action": artifact, "reserve_colors": ["U", "U"]})
-                    return Decision({"action": spells[follow_up]["id"], "pay_from": [red]})
-                self.retry = req["error"]
+                if mode == "refused" and not req.get("error"):
+                    return Decision({"action": artifact, "pay": [f"{sources['Island']['id']}:R"]})
+                self.retry = req.get("error")
                 self.stage = 1
-                self.first = req["id"]
-                self.turn = req["state"]["turn"]
-                if mode == "refused":
-                    return Decision({"action": artifact, "reserve_colors": ["U", "R"]})
-                plan = {"pay_from": [red]} if mode == "explicit" else {"reserve_colors": ["U"] * blues}
-                return Decision({"action": artifact, **plan})
+                return Decision({"action": artifact, "pay": [f"{sources['Mountain']['id']}:R"]})
             return super().decide(req)
 
     picker = Picker()
     picker.stops = stop_points("standard")
     _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
-    assert picker.retry and picker.after, (picker.retry, picker.stage)
-    if mode == "refused":
-        import json
-        rows = [json.loads(x) for x in (tmp_path / "game/decisions.jsonl").read_text(encoding="utf-8").splitlines()]
-        attempts = [r for r in rows if r["id"] == picker.first]
-        assert [a["status"] for a in attempts] == ["retry", "fallback"]
-        assert "保留" in picker.retry and "付不起" in attempts[1]["engine_error"]
-        assert not any(s["tapped"] for s in picker.after)
-        return
+    assert picker.stage == 2, (picker.stage, picker.retry)
     assert [s["name"] for s in picker.after if s["tapped"]] == ["Mountain"], picker.after
-    assert picker.stage == 2
+    if mode == "refused":
+        assert "不能產生 R" in picker.retry
     assert_played(tmp_path, picker.second)
 
 

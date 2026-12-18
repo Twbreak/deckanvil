@@ -4,6 +4,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import forge.LobbyPlayer;
+import forge.game.mana.ManaConversionMatrix;
+import forge.game.cost.CostPartMana;
 import forge.util.ITriggerEvent;
 import forge.StaticData;
 import forge.card.ColorSet;
@@ -109,6 +111,12 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     /** 正在列 agent 能選的動作、檢查它的選擇，或付它選的動作的費用：能橫置來付的都可以用。 */
     private boolean agentPays = false;
     private ManaPlan payment;
+    /** 駕駛這次出牌寫的付款明細；施放時 payManaCost 照它付。 */
+    private ManaPayment explicitPay;
+    private String payFailure;
+    private boolean paying;
+    /** 正在列出能做的動作：這時算「付不付得起」只是試算，不是選擇。 */
+    private boolean listing;
 
     public PlayerControllerAgent(Game game, Player p, LobbyPlayer lp, Bridge bridge, List<Player> seats, StopPoints stops) {
         super(game, p, lp);
@@ -245,6 +253,63 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (p != null) return p.get(0) == 0;
         requireLiveChoice();
         return super.chooseFlipResult(sa, flipper, call);
+    }
+
+    /**
+     * 問要不要付一筆費用；費用有法術力時，選「支付」要在 pay 寫明細（跟出牌一樣），引擎照著付。
+     * 回傳 null 是沒問成（交給 Forge AI），plan[0] 放解析好的明細。
+     */
+    private Boolean payOrNot(SpellAbility sa, String question, Cost cost, Iterable<Card> shown, ManaPayment[] plan) {
+        if (!active()) return null;
+        JsonObject p = new JsonObject();
+        if (sa != null && sa.getHostCard() != null) p.addProperty("source", sa.getHostCard().getName());
+        p.addProperty("prompt", question);
+        JsonObject modes = new JsonObject();
+        modes.addProperty("min", 1);
+        modes.addProperty("max", 1);
+        JsonArray options = new JsonArray();
+        String[] labels = {"支付", "不支付"};
+        for (int i = 0; i < 2; i++) {
+            JsonObject option = new JsonObject();
+            option.addProperty("mode", i);
+            option.addProperty("text", labels[i]);
+            options.add(option);
+        }
+        modes.add("options", options);
+        p.add("modes", modes);
+        boolean mana = cost.hasManaCost() && !cost.getTotalMana().isZero();
+        if (mana) {
+            p.addProperty("pay_cost", cost.getTotalMana().getSimpleString());
+            p.add("mana_sources", new ManaPlan(getPlayer()).describe());
+        }
+        boolean[] yes = {false};
+        boolean ok = ask("effect_options", p, answer -> {
+            JsonArray picked = arr(answer, "modes");
+            if (picked.size() != 1 || !picked.get(0).isJsonPrimitive()) return "modes 要選一個：[0] 支付或 [1] 不支付";
+            int i = picked.get(0).getAsInt();
+            if (i != 0 && i != 1) return "選項不存在";
+            yes[0] = i == 0;
+            plan[0] = null;
+            if (!yes[0] || !mana) return null;
+            String problem = ManaPayment.parse(answer, getPlayer(), plan);
+            if (problem != null) return problem;
+            return plan[0].covers(cost.getTotalMana(), getPlayer());
+        }, shown);
+        return ok ? yes[0] : null;
+    }
+
+    /** 照駕駛的明細付一筆費用（法術力以外的部分照 Forge 的付費流程）。 */
+    private boolean payWithPlan(Cost cost, SpellAbility sa, ManaPayment plan) {
+        boolean wasPaying = agentPays;
+        ManaPayment was = explicitPay;
+        agentPays = plan != null;
+        explicitPay = plan;
+        try {
+            return new CostPayment(cost, sa).payComputerCosts(new AiCostDecision(getPlayer(), sa, true));
+        } finally {
+            agentPays = wasPaying;
+            explicitPay = was;
+        }
     }
 
     private Boolean yesNo(SpellAbility sa, String question, String yes, String no) {
@@ -563,11 +628,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 can = true;  // 判斷不了就照樣問，付不出來 Forge 會回報
             }
             if (!can) return forced(false);
-            Boolean yes = yesNo(sa, describe(sa) + "——要不要支付 " + cost.toSimpleString() + "？", "支付", "不支付",
-                    sa == null || sa.getHostCard() == null ? List.of() : List.of(sa.getHostCard()));
+            ManaPayment[] plan = {null};
+            Boolean yes = payOrNot(sa, describe(sa) + "——要不要支付 " + cost.toSimpleString() + "？", cost,
+                    sa == null || sa.getHostCard() == null ? List.of() : List.of(sa.getHostCard()), plan);
             if (yes != null) {
-                if (!yes) return false;
-                return new CostPayment(cost, sa).payComputerCosts(new AiCostDecision(getPlayer(), sa, true));
+                return yes && payWithPlan(cost, sa, plan[0]);
             }
         }
         requireLiveChoice();
@@ -579,11 +644,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     public boolean payCombatCost(Card card, Cost cost, SpellAbility sa, String prompt) {
         if (active()) {
             String text = "[" + card.getId() + "] " + card.getName() + "：" + clean(prompt) + "（" + cost.toSimpleString() + "）";
-            Boolean yes = yesNo(sa, text.replace("CARDNAME", card.getName()),
-                    "支付", "不支付", List.of(card));
+            ManaPayment[] plan = {null};
+            Boolean yes = payOrNot(sa, text.replace("CARDNAME", card.getName()), cost, List.of(card), plan);
             if (yes != null) {
-                if (!yes) return false;
-                return new CostPayment(cost, sa).payComputerCosts(new AiCostDecision(getPlayer(), sa, true));
+                return yes && payWithPlan(cost, sa, plan[0]);
             }
         }
         requireLiveChoice();
@@ -983,7 +1047,13 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     /** 問 agent 要做什麼。空的清單是讓過；null 是交給 Forge AI 決定。 */
     private List<SpellAbility> askForAction() {
-        List<SpellAbility> legal = ActionDetails.withoutGameRandom(this::legalActions);
+        listing = true;
+        List<SpellAbility> legal;
+        try {
+            legal = ActionDetails.withoutGameRandom(this::legalActions);
+        } finally {
+            listing = false;
+        }
         if (bridge instanceof ReplayBridge r && r.opponent(getPlayer()) && !r.responsePending()) return List.of();
         if (!previewing() && (legal.isEmpty() || !isStopPoint())) {
             return List.of(); // 沒事可做，或不是停點：讓過
@@ -1061,10 +1131,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
         final SpellAbility[] chosen = {null};
         final boolean[] passed = {false};
-        final boolean[] constrained = {false};
         details = null;
+        explicitPay = null;
         boolean ok = ask("priority", p, ans -> {
             payment = null;
+            explicitPay = null;
             plan.clear();
             String id = ans.has("action") ? ans.get("action").getAsString() : null;
             if (id == null) {
@@ -1082,12 +1153,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 chosen[0] = sa;
                 return null;
             }
-            constrained[0] = ManaPlan.requested(ans);
-            if (constrained[0]) {
-                String problem = plan.select(ans, sa);
-                if (problem != null) return problem;
-                payment = plan;
-            }
+            ManaPayment[] parsed = {null};
+            String payProblem = ManaPayment.parse(ans, getPlayer(), parsed);
+            if (payProblem != null) return payProblem;
             ActionDetails d = choices.get(sa);
             String err = plan.during(() -> {
                 if (d != null) return d.apply(ans);
@@ -1103,12 +1171,14 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
             chosen[0] = sa;
             details = d;
+            // 推演（Forge 當計算機）裡假設的動作沒寫 pay 時照 Forge 的試算付；實戰一定照駕駛的明細
+            explicitPay = previewing() && !ans.has("pay") ? null : parsed[0];
             return null;
         });
         if (!ok) {
             payment = null;
-            // 支付計畫被退回後不能讓代打把駕駛要留的地用掉。
-            return constrained[0] ? List.of() : null;
+            explicitPay = null;
+            return null;
         }
         if (passed[0] || chosen[0] == null) {
             return List.of();
@@ -1124,6 +1194,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             return super.playChosenSpellAbility(sa);
         }
         int playingId = sa == agentChoice ? choiceId : -1;
+        payFailure = null;
         int before = getGame().getStack().size();
         Card host = sa.getHostCard();
         ZoneType zoneBefore = host.getZone() == null ? null : host.getZone().getZoneType();
@@ -1141,15 +1212,20 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         } finally {
             details = null;
             payment = null;
+            explicitPay = null;
             agentPays = false;
             agentChoice = null;
         }
+        boolean failedNow = playingId >= 0 && getAi().hasFailedToCast(sa);
         ZoneType zoneAfter = host.getZone() == null ? null : host.getZone().getZoneType();
-        if (!sa.isLandAbility() && getGame().getStack().size() == before && zoneBefore == zoneAfter
-                && getAi().hasFailedToCast(sa)) {
-            failed = "上一個動作（" + describe(sa) + "）沒有成功執行，Forge 已退回費用";
+        if ((playingId >= 0 && payFailure != null) || (!sa.isLandAbility() && getGame().getStack().size() == before
+                && zoneBefore == zoneAfter && getAi().hasFailedToCast(sa))) {
+            failed = "上一個動作（" + describe(sa) + "）沒有成功執行，Forge 已退回費用"
+                    + (payFailure == null ? "" : "：" + payFailure);
             lastFailure = failed;
         }
+        // 駕駛可以改了付款或目標再打同一張，不能被 Forge AI 的「失敗過就別再試」擋掉
+        if (failedNow) forgetFailedCast(sa);
         if (playingId >= 0) {
             JsonObject played = new JsonObject();
             played.addProperty("type", "played");
@@ -1437,6 +1513,40 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         return super.getAbilityToPlay(hostCard, abilities, triggerEvent);
     }
 
+    @SuppressWarnings("unchecked")
+    private void forgetFailedCast(SpellAbility sa) {
+        try {
+            java.lang.reflect.Field f = forge.ai.AiController.class.getDeclaredField("failedCasts");
+            f.setAccessible(true);
+            ((Map<String, Integer>) f.get(getAi())).remove(forge.ai.AiController.castKey(sa));
+        } catch (ReflectiveOperationException e) {
+            System.err.println("清不掉 Forge AI 的施放失敗紀錄：" + e);
+        }
+    }
+
+    /** 駕駛選的動作照它寫的 pay 付法術力，不用 Forge AI 的付款程式。 */
+    @Override
+    public boolean payManaCost(ManaCost toPay, CostPartMana costPart, SpellAbility sa, String prompt,
+                               ManaConversionMatrix matrix, boolean effect) {
+        if (agentPays && explicitPay != null) {
+            if (paying) { // 啟動法術力異能時付它自己的費用：{T} 之類沒有法術力的直接過
+                if (toPay.isZero()) return forced(true);
+                payFailure = "付款途中又要付法術力（例如過濾地），目前不支援";
+                return false;
+            }
+            paying = true;
+            try {
+                ManaCostBeingPaid cost = ComputerUtilMana.calculateManaCost(new Cost(toPay, effect), sa, getPlayer(), false, 0, effect);
+                payFailure = explicitPay.pay(cost, sa, getPlayer(), effect);
+                return forced(payFailure == null); // 照駕駛的明細付，不是 Forge AI 選的
+            } finally {
+                paying = false;
+            }
+        }
+        if (toPay.isZero()) return forced(super.payManaCost(toPay, costPart, sa, prompt, matrix, effect)); // 不用付：沒有選擇
+        return super.payManaCost(toPay, costPart, sa, prompt, matrix, effect);
+    }
+
     /** 施放時直接使用已選的模式。 */
     @Override
     public List<AbilitySub> chooseModeForAbility(SpellAbility sa, List<AbilitySub> possible, int min, int num, boolean allowRepeat) {
@@ -1457,12 +1567,21 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     @Override
     public Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost cost, CardCollectionView untapped,
                                                                      boolean artifacts, boolean creatures, Integer max) {
+        if (agentPays && explicitPay != null) {
+            Map<Card, ManaCostShard> chosen = explicitPay.tapToPay(cost, untapped, artifacts, creatures);
+            if (max != null && chosen.size() > max) {
+                payFailure = "pay 裡用來召集或即興的牌最多 " + max + " 張";
+                return forced(Map.of());
+            }
+            return forced(chosen);
+        }
         CardCollectionView candidates = agentPays && payment != null ? payment.filter(untapped) : untapped;
         Map<Card, ManaCostShard> picked = super.chooseCardsForConvokeOrImprovise(sa, cost, candidates, artifacts, creatures, max);
         if (!agentPays) {
-            return picked;
+            return listing ? forced(tapMore(sa, cost, picked, candidates, artifacts, creatures, max)) : picked;
         }
-        return ActionDetails.withoutGameRandom(() -> tapMore(sa, cost, picked, candidates, artifacts, creatures, max));
+        // 駕駛還沒選好動作（列選項、檢查答案）：只是試算付不付得起，真的付時照 pay
+        return forced(ActionDetails.withoutGameRandom(() -> tapMore(sa, cost, picked, candidates, artifacts, creatures, max)));
     }
 
     private Map<Card, ManaCostShard> tapMore(SpellAbility sa, ManaCost cost, Map<Card, ManaCostShard> picked,

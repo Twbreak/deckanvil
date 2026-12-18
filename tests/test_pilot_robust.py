@@ -200,12 +200,13 @@ def test_one_broken_profile_does_not_break_the_settings_page(tmp_path):
 def test_mana_plan_answer():
     from deckanvil.pilot.backends import parse_answer
 
-    raw = '{"action":"a2","pay_from":[11,12],"reserve_colors":["U","U"]}'
+    raw = '{"action":"a2","pay":["11:R","12:G","pool:U","life"]}'
     answer, _, problem = parse_answer(raw, "priority")
-    assert not problem and answer == {"action": "a2", "targets": None, "pay_from": [11, 12], "reserve_colors": ["U", "U"]}
+    assert not problem and answer == {"action": "a2", "targets": None, "pay": ["11:R", "12:G", "pool:U", "life"]}
     req = dict(SAMPLE_REQUEST, mana_sources=[{"id": 11, "name": "Mountain"}, {"id": 12, "name": "Forest"}])
     choice = describe_choice(req, Decision(answer))
-    assert "限用 [11] Mountain、[12] Forest" in choice and "保留 UU" in choice
-    for invalid in ({"pay_from": [True]}, {"pay_from": [1, 1]}, {"reserve_colors": ["UU"]},
-                    {"reserve_colors": "G"}, {"pay_from": ["11"]}):
+    assert "付 [11] Mountain R、[12] Forest G、池 U、生命" in choice
+    for invalid in ({"pay": [11]}, {"pay": ["11"]}, {"pay": ["11:X"]}, {"pay": "11:R"}, {"pay": ["pool"]},
+                    {"pay": ["lifes"]}):
         assert answer_problem("priority", {"action": "a1", **invalid})
+    assert not answer_problem("effect_options", {"modes": [0], "pay": ["11:R"]})

@@ -37,7 +37,7 @@ def summarize(root, arm, pairs):
             stats.update(decision.get("usage") or {})
             if decision.get("status") == "fallback":
                 reason = decision.get("rejected") or ""
-                stats["payment_fallbacks"] += reason.startswith(("pay_from", "付不起", "無法在指定支付來源"))
+                stats["payment_fallbacks"] += reason.startswith(("pay", "pay_from", "付不起", "無法在指定支付來源"))
         for game in run["games"]:
             key = seat, game["index"]
             if key in outcomes or game.get("error") or game.get("timedOut") or not game["turns"]:

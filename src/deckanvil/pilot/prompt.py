@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import json
 from typing import Any
 
@@ -81,8 +83,12 @@ SYSTEM_PROMPT = """\
 - reason：用繁體中文一兩句說明為什麼這樣選。
 - notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
 - action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
-- pay_from：本次施放或起動只允許使用這些法術力來源的卡牌 id，例如 [12,13]。已有的池中法術力仍可使用。不限制就給 []。
-- reserve_colors：本次要保留哪些未橫置來源，W/U/B/R/G/C 各代表白/藍/黑/紅/綠/無色。一個來源算一次，例如要留兩藍填 ["U","U"]。不可與 pay_from 使用同一個來源。無需保留就給 []。
+- pay：選的動作（或 effect_options 選「支付」）要付法術力時，寫出怎麼付，引擎照你寫的付，不會替你挑。每一項是一個字串：
+  - "牌的 id:顏色"：橫置（或啟動）這個法術力來源，產生這個顏色，例如 "12:U"。顏色用 W/U/B/R/G/C（白/藍/黑/紅/綠/無色）。每個來源只能寫一次。
+  - "pool:顏色"：用法術力池裡已有的一點這個顏色。
+  - "life"：用 2 點生命付一個非瑞克西亞法術力。
+  - 召集、即興、水馭：寫要橫置的生物或神器，例如 "45:G"（綠色生物付 {G}）、"46:C"（付無色）。
+  要剛好付清：少了或多列了都會被退回。沒寫進 pay 的來源都不會被動到，想留給對手回合的地就不要寫。不用付法術力（上地、讓過、免費）就給 []。
 - modes：選的動作有列出「模式」時，填要選的模式編號，例如 [0] 或 [0, 2]；沒有就給 []。
 - x：選的動作有列出「X」時，填 X 的值。法術力越多 X 可以越大，選 0 通常等於白打。
 - targets：選的動作沒有目標組就給 []；有目標組時，每組一個陣列，依目標組的順序，元素是候選清單裡等號左邊的代號（字串），例如 [["p1"]]、[["45"]]，堆疊上的咒語或異能是 [["s1"]]。
@@ -103,14 +109,15 @@ SYSTEM_PROMPT = """\
 - blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
 """
 
+PAY_ITEM = re.compile(r"(\d+|pool):[WUBRGC]|life")
+
 ANSWER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "reason": {"type": "string"},
         "notes": {"type": "string"},
         "action": {"type": "string"},
-        "pay_from": {"type": "array", "items": {"type": "integer"}},
-        "reserve_colors": {"type": "array", "items": {"type": "string", "enum": list("WUBRGC")}},
+        "pay": {"type": "array", "items": {"type": "string"}},
         "modes": {"type": "array", "items": {"type": "integer"}},
         "x": {"type": "integer"},
         "targets": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
@@ -139,7 +146,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["reason", "notes", "action", "pay_from", "reserve_colors", "modes", "x", "targets", "keep", "cards", "bottom", "graveyard", "damage", "accept", "attacks", "blocks"],
+    "required": ["reason", "notes", "action", "pay", "modes", "x", "targets", "keep", "cards", "bottom", "graveyard", "damage", "accept", "attacks", "blocks"],
     "additionalProperties": False,
 }
 
@@ -156,17 +163,17 @@ ANSWER_FIELDS = {
     "surveil": ("cards", "graveyard"),
     "trigger_choices": ("modes", "targets"),
     "effect": ("cards",),
-    "effect_options": ("modes",),
+    "effect_options": ("modes", "pay"),
     "order": ("cards",),
     "trigger": ("accept",),
     "number": ("x",),
     "name": ("action",),
-    "priority": ("action", "pay_from", "reserve_colors", "modes", "x", "targets"),
+    "priority": ("action", "pay", "modes", "x", "targets"),
     "attack": ("attacks",),
     "block": ("blocks",),
 }
-# 舊策略可以省略。模式和 X 在動作需要時由 Java 檢查，未指定支付計畫則自動支付。
-OPTIONAL_FIELDS = ("modes", "x", "pay_from", "reserve_colors")
+# 舊策略可以省略。模式、X、付款明細在動作需要時由 Java 檢查：該付卻沒寫 pay 會被退回。
+OPTIONAL_FIELDS = ("modes", "x", "pay")
 
 
 TACTICAL_RULES = """
@@ -246,12 +253,9 @@ def answer_problem(kind: str, data: dict) -> str | None:
     elif kind in ("priority", "trigger_choices", "effect_options", "trigger_order"):
         if kind == "priority" and not isinstance(data.get("action"), str):
             return "action 要是字串，例如 \"a1\" 或 \"pass\""
-        sources = data.get("pay_from", [])
-        if not (isinstance(sources, list) and all(_is_int(i) for i in sources) and len(set(sources)) == len(sources)):
-            return "pay_from 要是不重複的卡牌 id 陣列"
-        colors = data.get("reserve_colors", [])
-        if not (isinstance(colors, list) and all(c in list("WUBRGC") for c in colors)):
-            return "reserve_colors 要是 W/U/B/R/G/C 的陣列"
+        pay = data.get("pay", [])
+        if not (isinstance(pay, list) and all(isinstance(i, str) and PAY_ITEM.fullmatch(i.strip()) for i in pay)):
+            return "pay 的每一項要寫成「牌的 id:顏色」「pool:顏色」或「life」，例如 [\"12:U\", \"13:R\"]"
         modes = data.get("modes")
         if kind in ("effect_options", "trigger_order") and modes is None:
             return "缺少 modes"
@@ -370,7 +374,7 @@ def render_state(state: dict) -> list[str]:
     out.append(f"你（{you.get('ref')}）：生命 {you.get('life')}"
                + (f"，毒性 {you['poison']}" if you.get("poison") else "")
                + f"，牌庫 {you.get('library')} 張，本回合已上地 {you.get('lands_played_this_turn', 0)} 次"
-               + (f"，法術力池 {you['mana_pool']}" if you.get("mana_pool") else ""))
+               + (f"，法術力池 {you.get('mana_pool_colors') or you['mana_pool']}" if you.get("mana_pool") else ""))
     out += _cards("你的手牌", you.get("hand", []))
     out += _cards("你的戰場", state.get("battlefield", {}).get("you", []))
     out += _cards("你的墳墓場", you.get("graveyard", []))
@@ -402,6 +406,14 @@ def render_state(state: dict) -> list[str]:
             bl = "、".join(f"[{b}]" for b in a.get("blockers", [])) or "沒有被阻擋"
             out.append(f"  - [{a['attacker']}] 攻擊 {a.get('defender')}，阻擋者：{bl}")
     return out
+
+
+def _mana_sources(req: dict) -> list[str]:
+    if not req.get("mana_sources"):
+        return []
+    sources = [f"[{m['id']}] {m['name']} {m['colors'] or '?'}" + ("（已橫置）" if m["tapped"] else "")
+               for m in req["mana_sources"]]
+    return ["法術力來源（id、可產顏色）：" + "、".join(sources)]
 
 
 def _span(low: int, high: int) -> str:
@@ -449,10 +461,7 @@ def render_actions(req: dict) -> list[str]:
     kind = req["kind"]
     out: list[str] = []
     if kind == "priority":
-        if req.get("mana_sources"):
-            sources = [f"[{m['id']}] {m['name']} {m['colors'] or '?'}" + ("（已橫置）" if m["tapped"] else "")
-                       for m in req["mana_sources"]]
-            out.append("法術力來源（可產種類）：" + "、".join(sources))
+        out += _mana_sources(req)
         for a in req.get("actions", []):
             if a["id"] == "pass":
                 out.append(f"- pass：{a['text']}")
@@ -490,6 +499,9 @@ def render_actions(req: dict) -> list[str]:
         if req.get("modes"):
             out += _modes(req["modes"], source)
         out += _targets(req.get("targets", []), source, text, "    ")
+        if req.get("pay_cost"):
+            out += _mana_sources(req)
+            out.append(f"選「支付」就在 pay 寫怎麼付 {req['pay_cost']}，寫法跟出牌一樣。")
     elif kind in ("search", "discard", "sacrifice", "scry", "trigger", "surveil", "effect", "order"):
         if req.get("source"):
             out.append(f"來源：{req['source']}")

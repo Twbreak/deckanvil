@@ -47,7 +47,7 @@ MAX_CRASHES = 2  # 同一次打到一半 Forge 當掉這麼多次，就記成失
 SAVE_SECONDS = 10.0  # branch.json 最多每幾秒更新一次（playouts.jsonl 是每打完一次就寫）
 SPECIAL = ("recorded", "forge")
 FORGE_ANSWER = {"delegate": True}
-ANSWER_KEYS = {"action", "pay_from", "reserve_colors", "targets", "modes", "x"}
+ANSWER_KEYS = {"action", "pay", "targets", "modes", "x"}
 _JOB_KEYS = {"schema", "seed", "deals", "parallel", "timeout", "out", "questions"}
 _QUESTION_KEYS = {"key", "run", "game", "seat", "id", "candidates"}
 

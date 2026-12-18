@@ -157,6 +157,11 @@ public final class StateBuilder {
             int pool = p.getManaPool().totalMana();
             if (pool > 0) {
                 m.addProperty("mana_pool", pool);
+                StringBuilder colors = new StringBuilder();
+                for (String c : List.of("W", "U", "B", "R", "G", "C")) {
+                    colors.append(c.repeat(p.getManaPool().getAmountOfColor(ManaPayment.colorByte(c))));
+                }
+                m.addProperty("mana_pool_colors", colors.toString());
             }
         } else {
             m.addProperty("hand_count", p.getCardsIn(ZoneType.Hand).size());

@@ -18,7 +18,7 @@ def test_convoke_can_tap_creatures_wanted_for_blocking(table, phase):
         t.pass_until("attack")
         t.me.attack()
         t.pass_until("MAIN2")
-    t.me.play("Siege Wurm")
+    t.me.play("Siege Wurm", mana=["Forest:G", "Grizzly Bears:G", "Grizzly Bears:C", "Elite Vanguard:C", "Elite Vanguard:C", "Memnite:C", "Memnite:C"])  # 生物不用留著阻擋：駕駛自己決定
     assert t.board.stack == ["Siege Wurm"] and len(t.me.tapped) == 7
     t.resolve()
     assert "Siege Wurm" in t.me.battlefield
@@ -33,7 +33,7 @@ def test_convoke_one_short_is_not_offered(table):
     assert [a["name"] for a in t.me.actions()] == ["Memnite"]
     t.me.play("Memnite")
     t.resolve()  # 補上第 6 隻；召喚失調只限制攻擊和 {T} 費用，不限制召集
-    t.me.play("Siege Wurm")
+    t.me.play("Siege Wurm", mana=["Forest:G", "Grizzly Bears:G", "Grizzly Bears:C", "Elite Vanguard:C", "Elite Vanguard:C", "Memnite:C", "Memnite:C"])
     assert len(t.me.tapped) == 7
 
 
@@ -42,8 +42,9 @@ def test_waterbend_before_attacking_taps_creatures(table):
     """Waterbender Ascension「水馭 {4}」：沒有地，四隻還能攻擊的生物在戰鬥前也可以全部橫置來付。"""
     t = table(me={"battlefield": ["Waterbender Ascension", "Grizzly Bears", "Elite Vanguard", "Memnite", "Ornithopter", "Craw Wurm"]},
               opp={"battlefield": ["Colossal Dreadmaw"]})
-    t.me.play("Waterbender Ascension", kind="ability", targets=["Craw Wurm"])
-    assert t.me.tapped == ["Elite Vanguard", "Grizzly Bears", "Memnite", "Ornithopter"]  # 要攻擊的 Craw Wurm 留著
+    t.me.play("Waterbender Ascension", kind="ability", targets=["Craw Wurm"],
+              mana=["Grizzly Bears:C", "Elite Vanguard:C", "Memnite:C", "Ornithopter:C"])  # 要攻擊的 Craw Wurm 留著
+    assert t.me.tapped == ["Elite Vanguard", "Grizzly Bears", "Memnite", "Ornithopter"]
     t.resolve()
     t.pass_until("attack")
     t.me.attack("Craw Wurm")
