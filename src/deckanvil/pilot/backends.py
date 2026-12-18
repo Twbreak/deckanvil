@@ -60,6 +60,8 @@ def parse_answer(raw: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, 
 
 
 class Backend:
+    tactics = False
+    mcp = None
     name = "base"
     model: str | None = None
     # 停點：什麼時候拿到優先權要問這個後端（見 settings.STOP_LEVELS）；None 用 Java 端的預設（精簡）
@@ -87,10 +89,75 @@ class Backend:
         self.hidden_name = opponent_name(hello) if self.hide_opponent else None
 
     def _render(self, req: dict) -> str:
-        return render_request(req, self.notes or "", self.known, self.hidden_name)
+        return render_request(req, self.notes or "", self.known, self.hidden_name) + self._suffix
 
     def decide(self, req: dict) -> Decision:
         raise NotImplementedError
+
+    _suffix = ""
+    _schema = ANSWER_SCHEMA
+
+    def decide_with_tools(self, req: dict, rpc) -> Decision:
+        """各模型共用結構化工具請求。只有最後一次回答能修改筆記或送入實戰。"""
+        from .prompt import TACTICAL_FINAL, TACTICAL_RESULT, TACTICAL_RULES, TACTICAL_SCHEMA
+
+        notes = self.notes
+        usage = {}
+        cost = 0.0
+        start = time.perf_counter()
+        history = []
+        self.mcp = rpc
+        try:
+            for turn in range(3):
+                self._schema = TACTICAL_SCHEMA if turn < 2 else ANSWER_SCHEMA
+                self._suffix = TACTICAL_RULES if turn < 2 else "\n" + TACTICAL_FINAL
+                if history:
+                    self._suffix += "\n" + TACTICAL_RESULT + "\n" + json.dumps(history, ensure_ascii=False)
+                d = self.decide(req)
+                for k, v in d.usage.items():
+                    usage[k] = usage.get(k, 0) + v
+                cost += d.cost
+                raw = (d.response or {}).get("content")
+                data = parse_answer(raw, "priority")[1] if raw else {}
+                lines = data.get("simulate") if isinstance(data, dict) else None
+                if lines and turn == 2:
+                    # 不支援嚴格 schema 的伺服器可能仍送推演。禁止誤執行假設動作。
+                    self.notes = notes
+                    d.answer = {"action": "pass"}
+                    d.notes = None
+                    d.error = "模型未在推演上限內提交實戰動作，讓過"
+                if not lines or turn == 2:
+                    d.usage, d.cost, d.seconds = usage, cost, time.perf_counter() - start
+                    if d.response is not None:
+                        d.response["tactical_prompt"] = self._suffix
+                    return d
+                self.notes = notes
+                try:
+                    if not isinstance(lines, list) or len(lines) > 4:
+                        raise ValueError("最多四條路線")
+                    plans = []
+                    for line in lines:
+                        plan = []
+                        for step in line:
+                            kind = step["kind"]
+                            plan.append({"kind": kind, **{k: step[k] for k in ANSWER_FIELDS[kind] if k in step}})
+                        plans.append(plan)
+                    result = rpc("tools/call", {"name": "forge_simulate", "arguments": {"lines": plans}})
+                    if result["isError"]:
+                        history.append({"error": result["content"][0]["text"]})
+                        continue
+                    for plan, row in zip(plans, result["structuredContent"]["results"], strict=True):
+                        obs = row.pop("decision", None)
+                        if obs:
+                            row["kind"] = obs["kind"]
+                            row["view"] = render_request(obs, "", self.known, self.hidden_name)
+                        history.append({"line": plan, **row})
+                except (KeyError, TypeError, ValueError, OSError):
+                    history.append({"error": "推演失敗，請檢查步驟或直接決定"})
+        finally:
+            self.mcp = None
+            self._suffix = ""
+            self._schema = ANSWER_SCHEMA
 
     def memory(self) -> dict[str, Any]:
         """這一題的記憶，會隨對局改變：之前留下的筆記、對手到這一題為止秀過的牌（prompt.py 只用筆記）。
@@ -103,7 +170,8 @@ class Backend:
         prompt_version 是組 prompt 的 prompt.py 版本，重組時靠它發現 prompt 改過。"""
         return {"backend": self.name, "model": self.model, "effort": getattr(self, "effort", None),
                 "instructions": getattr(self, "instructions", "") or "", "stops": self.stops,
-                "prompt_version": VERSION, **({"hide_opponent": True} if self.hide_opponent else {})}
+                "prompt_version": VERSION, **({"hide_opponent": True} if self.hide_opponent else {}),
+                **({"tactics": True} if self.tactics else {})}
 
     def sent_system(self) -> str | None:
         """這一局送給模型的系統提示全文；不呼叫模型的後端是 None。Claude 分兩段送，這裡接成一段，
@@ -203,7 +271,7 @@ class ClaudeBackend(Backend):
             max_tokens=16000,
             system=self.system,
             messages=[{"role": "user", "content": text}],
-            output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}},
+            output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": self._schema}},
         )
         if self.fallbacks and self.model in ("claude-opus-5-5", "claude-sonnet-5-5"):
             return self.client.beta.messages.create(
@@ -324,7 +392,7 @@ class OllamaBackend(Backend):
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
-            "format": ANSWER_SCHEMA,
+            "format": self._schema,
             "stream": False,
             "keep_alive": "30m",
             "options": {"num_ctx": self.num_ctx},
@@ -425,7 +493,7 @@ class OpenAICompatBackend(Backend):
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
-            "response_format": self.oc.response_format(ANSWER_SCHEMA),
+            "response_format": self.oc.response_format(self._schema),
             **self.sampling,
         }
         if self.reasoning:

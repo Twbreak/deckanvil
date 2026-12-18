@@ -99,6 +99,8 @@ public class BranchRunner {
         }
         long t0 = System.nanoTime();
         ReplayBridge bridge = new ReplayBridge(job.getAsJsonArray("records"), branch);
+        boolean preview = task != null && task.has("steps");
+        if (preview) bridge.preview(task.getAsJsonArray("steps"));
         Throwable[] error = {null};
         Game[] game = {null};
         List<Player> seats = new ArrayList<>();
@@ -151,7 +153,10 @@ public class BranchRunner {
             }
         }
         KnownCards.Report r = bridge.report();
-        if (r != null) {
+        if (preview) {
+            if (!timedOut && bridge.snapshot() != null && ("resolved".equals(status) || "needs_choice".equals(status)))
+                out.put("observation", bridge.snapshot());
+        } else if (r != null) {
             out.put("kept", r.kept().stream().map(k -> {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("seat", k.seat());

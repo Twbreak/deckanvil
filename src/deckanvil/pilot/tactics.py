@@ -1,0 +1,196 @@
+"""每個優先權決策獨享的 MCP Streamable HTTP 工具，沒有寫入實戰的操作。"""
+from __future__ import annotations
+
+import http.client
+import json
+import secrets
+import subprocess
+import threading
+from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from ..programs import command
+
+TOOL = {
+    "name": "forge_simulate",
+    "description": ("從目前優先權推演 1 到 4 條路線。lines 每條是依序的決策陣列，每步填 kind 和正常回答欄位。"
+                    '例如 {"lines":[[{"kind":"priority","action":"a1"}],[{"kind":"priority","action":"pass"}]]}。'
+                    "雙方不回應堆疊，對手讓過。未知手牌與牌庫用同一份假設重發，不代表實戰抽牌。"
+                    "needs_choice 時補上指定 kind 的決策再送整條路線。只在實戰題目選最後的實戰動作。"),
+    "inputSchema": {"type": "object", "required": ["lines"], "additionalProperties": False, "properties": {
+        "lines": {"type": "array", "minItems": 1, "maxItems": 4, "items": {
+            "type": "array", "minItems": 1, "maxItems": 12, "items": {
+                "type": "object", "required": ["kind"], "properties": {"kind": {"type": "string"}},
+                "additionalProperties": True}}}}},
+}
+
+
+class Preview:
+    def __init__(self, env, classes, job, hidden_name=None):
+        self.env, self.classes, self.job = env, classes, job
+        self.hidden_name = hidden_name
+        self.seed = secrets.randbits(62)
+        self.calls = 0
+
+    def run(self, lines):
+        from ..branch import _command
+        from .prompt import ANSWER_FIELDS, answer_problem
+
+        if self.calls >= 2:
+            raise ValueError("這題已推演兩次")
+        if not isinstance(lines, list) or not 1 <= len(lines) <= 4:
+            raise ValueError("需提供 1 至 4 條路線")
+        tasks = []
+        for i, steps in enumerate(lines):
+            if not isinstance(steps, list) or not 1 <= len(steps) <= 12:
+                raise ValueError("每條路線限 1 至 12 個決策")
+            for step in steps:
+                kind = step.get("kind") if isinstance(step, dict) else None
+                if not isinstance(kind, str) or kind not in ANSWER_FIELDS or set(step) - {"kind", *ANSWER_FIELDS[kind]}:
+                    raise ValueError("步驟只能填 kind 和該決策的回答欄位")
+                if problem := answer_problem(kind, step):
+                    raise ValueError(problem)
+            if steps[0]["kind"] != "priority":
+                raise ValueError("第一步要是 priority")
+            tasks.append(dict(candidate=str(i), seed=self.seed, deal=0, steps=steps, answer=steps[0]))
+        self.calls += 1
+        data = dict(self.job, id="preview", tasks=tasks, timeout=10)
+        proc = subprocess.run(command(_command(self.env, self.classes)), cwd=self.env.forge_dir,
+                              input=json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8",
+                              errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=55)
+        results = [{"status": "unavailable"} for _ in tasks]
+        for line in proc.stdout.splitlines():
+            if not line.startswith("DECKANVIL "):
+                continue
+            row = json.loads(line.removeprefix("DECKANVIL "))
+            if row.get("type") != "playout":
+                continue
+            # 不回傳重播差異、亂數、對手紀錄、已知牌位置或 Java 例外。
+            status = row["status"]
+            out = {"status": status}
+            if status in ("resolved", "needs_choice"):
+                obs = row["observation"]
+                out["decision"] = {k: v for k, v in obs.items()
+                                   if k not in ("id", "attempt", "log_index", "recent", "previous", "error", "type")}
+            elif status == "ok":
+                out.update(status="game_over", winner=row.get("winner"), life=row.get("life"))
+            results[int(row["candidate"])] = out
+        if self.hidden_name:
+            def mask(x):
+                if isinstance(x, str):
+                    return x.replace(self.hidden_name, "對手")
+                if isinstance(x, list):
+                    return [mask(i) for i in x]
+                return {k: mask(v) for k, v in x.items()} if isinstance(x, dict) else x
+            results = mask(results)
+        return {"results": results}
+
+
+def dispatch(preview, msg):
+    base = {"jsonrpc": "2.0", "id": msg.get("id")}
+    method, args = msg.get("method"), msg.get("params", {})
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "deckanvil-tactics", "version": "1"}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [TOOL]}
+    elif method == "tools/call" and args.get("name") == TOOL["name"]:
+        try:
+            data = preview.run(**args["arguments"])
+            result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                      "structuredContent": data, "isError": False}
+        except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as exc:
+            text = str(exc) if type(exc) is ValueError else "無法完成推演"
+            result = {"isError": True, "content": [{"type": "text", "text": text}]}
+    else:
+        return dict(base, error={"code": -32601, "message": "Unknown method or tool"})
+    return dict(base, result=result)
+
+
+@contextmanager
+def connect(preview):
+    """模型直接作答時，無須開 socket 或啟動伺服器。"""
+    with ExitStack() as stack:
+        rpc = None
+
+        def invoke(method, params=None):
+            nonlocal rpc
+            if rpc is None:
+                rpc = stack.enter_context(_serve(preview))
+            return rpc(method, params)
+
+        yield invoke
+
+
+@contextmanager
+def _serve(preview):
+    path = "/mcp/" + secrets.token_urlsafe(24)
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(5)
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_error(405)
+
+        def do_POST(self):
+            if self.path != path or "Origin" in self.headers:
+                return self.send_error(403)
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= 65536:
+                    return self.send_error(413)
+                msg = json.loads(self.rfile.read(size))
+                if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+                    return self.send_error(400)
+                if "id" not in msg:
+                    self.send_response(202)
+                    self.end_headers()
+                    return
+                body = json.dumps(dispatch(preview, msg)).encode()
+            except (ValueError, AttributeError, TypeError):
+                return self.send_error(400)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+
+        def rpc(method, params=None):
+            msg = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+            if not method.startswith("notifications/"):
+                msg["id"] = secrets.token_hex(8)
+            conn = http.client.HTTPConnection(*server.server_address, timeout=60)
+            try:
+                conn.request("POST", path, json.dumps(msg), {"Content-Type": "application/json",
+                             "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
+                res = conn.getresponse()
+                if res.status == 202:
+                    return None
+                if res.status != 200:
+                    raise ValueError("MCP 請求失敗")
+                reply = json.loads(res.read())
+                if "error" in reply:
+                    raise ValueError(reply["error"]["message"])
+                return reply["result"]
+            finally:
+                conn.close()
+
+        try:
+            rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                               "clientInfo": {"name": "deckanvil", "version": "1"}})
+            rpc("notifications/initialized")
+            yield rpc
+        finally:
+            server.shutdown()
+            thread.join()

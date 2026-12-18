@@ -329,6 +329,9 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         for k in range(len(plan)):
             bridges.append(PilotBridge(agents if k == 0 else agent_factory(), out_dir, on_decision=on_decision,
                                        on_outcome=on_outcome, on_game=on_pilot_game, decisions=shared_decisions))
+            if any(b.tactics for b in bridges[-1].backends.values()):
+                files = [str((env.deck_dir("Constructed") / f).resolve()) for f in (file_a, file_b)]
+                bridges[-1].preview = (env, classes, files, seed)
     bridge = bridges[0] if bridges else None
     cmds = [recorder_command(env, classes, (file_a, file_b), games_dir, n, seed, timeout,
                              bridges[k].java_args() if bridges else [],

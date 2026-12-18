@@ -22,6 +22,10 @@ import forge.game.card.CardLists;
 import forge.ai.AiCostDecision;
 import forge.game.cost.CostDecisionMakerBase;
 import forge.game.cost.CostDiscard;
+import forge.game.cost.CostPart;
+import forge.game.replacement.ReplacementEffect;
+import forge.game.spellability.TargetChoices;
+import java.util.function.Predicate;
 import forge.game.cost.CostSacrifice;
 import forge.game.cost.PaymentDecision;
 import forge.game.player.PlayerActionConfirmMode;
@@ -85,6 +89,52 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         this.bridge = bridge;
         this.seats = seats;
         this.stops = stops == null ? StopPoints.defaults() : stops;
+    }
+
+    private boolean previewing() {
+        return bridge instanceof ReplayBridge r && r.previewing();
+    }
+
+    // 尚未接到駕駛的選擇不能拿 Forge AI 的答案冒充模型的推演。
+    private void requireLiveChoice() {
+        if (previewing()) ((ReplayBridge) bridge).unsupported();
+    }
+
+    @Override
+    public boolean confirmPayment(CostPart cost, String prompt, SpellAbility sa) {
+        requireLiveChoice();
+        return super.confirmPayment(cost, prompt, sa);
+    }
+
+    @Override
+    public boolean confirmReplacementEffect(ReplacementEffect effect, SpellAbility sa, GameEntity affected, String question) {
+        requireLiveChoice();
+        return super.confirmReplacementEffect(effect, sa, affected, question);
+    }
+
+    @Override
+    public ReplacementEffect chooseSingleReplacementEffect(List<ReplacementEffect> choices) {
+        if (previewing() && choices.size() == 1) return choices.get(0);
+        requireLiveChoice();
+        return super.chooseSingleReplacementEffect(choices);
+    }
+
+    @Override
+    public TargetChoices chooseNewTargetsFor(SpellAbility sa, Predicate<GameObject> filter, boolean optional) {
+        requireLiveChoice();
+        return super.chooseNewTargetsFor(sa, filter, optional);
+    }
+
+    @Override
+    public boolean chooseBinary(SpellAbility sa, String question, BinaryChoiceType type, Boolean defaultChoice) {
+        requireLiveChoice();
+        return super.chooseBinary(sa, question, type, defaultChoice);
+    }
+
+    @Override
+    public boolean chooseBinary(SpellAbility sa, String question, BinaryChoiceType type, Map<String, Object> params) {
+        requireLiveChoice();
+        return super.chooseBinary(sa, question, type, params);
     }
 
     private boolean active() {
@@ -431,7 +481,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     /** 問 agent 要做什麼。空的清單是讓過；null 是交給 Forge AI 決定。 */
     private List<SpellAbility> askForAction() {
         List<SpellAbility> legal = ActionDetails.withoutGameRandom(this::legalActions);
-        if (legal.isEmpty() || !isStopPoint()) {
+        if (!previewing() && (legal.isEmpty() || !isStopPoint())) {
             return List.of(); // 沒事可做，或不是停點：讓過
         }
         Map<SpellAbility, ActionDetails> choices = new IdentityHashMap<>();
@@ -448,7 +498,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 return false;
             }
         });
-        if (legal.isEmpty()) {
+        if (!previewing() && legal.isEmpty()) {
             return List.of();
         }
         PhaseHandler ph = getGame().getPhaseHandler();
@@ -457,7 +507,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             windowKey = key;
             windowCount = 0;
         }
-        if (++windowCount > MAX_PER_WINDOW) {
+        if (++windowCount > MAX_PER_WINDOW && !previewing()) {
             return null;
         }
 
@@ -610,10 +660,16 @@ public class PlayerControllerAgent extends PlayerControllerAi {
      *  只有普通、非複製、由這個座位選擇的觸發走這裡。ActionDetails 已照牌面順序接好模式。 */
     private boolean prepareTrigger(SpellAbility trigger) {
         if (!active() || trigger.isCopied() || trigger.getHostCard() == null) return false;
-        if (ActionDetails.leftToForge(trigger)) return false;
+        if (ActionDetails.leftToForge(trigger)) {
+            requireLiveChoice();
+            return false;
+        }
         if (!ActionDetails.isModal(trigger) && ActionDetails.targetSlots(trigger).isEmpty()) return false;
         ActionDetails choice = ActionDetails.of(trigger, getPlayer(), sb(), this::entityRef);
-        if (choice == null) return false;
+        if (choice == null) {
+            requireLiveChoice();
+            return false;
+        }
         JsonObject p = new JsonObject();
         p.addProperty("source", trigger.getHostCard().getName());
         String text = trigger.getDescription();
@@ -776,7 +832,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             if (playedByTeammate(sa)) continue;
             if (sa.isTrigger() && prepareTrigger(sa)) {
                 ComputerUtil.playStack(sa, getPlayer(), getGame());
+            } else if (previewing() && sa.isTrigger() && !sa.isCopied()) {
+                ComputerUtil.playStack(sa, getPlayer(), getGame());
             } else {
+                requireLiveChoice();
                 super.orderAndPlaySimultaneousSa(new ArrayList<>(List.of(sa)));
             }
         }
@@ -1007,6 +1066,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             Boolean answer = confirm(sa, sa.getStackDescription());
             if (answer != null) return answer;
         }
+        if (previewing() && sa.isMandatory()) return true;
         return super.confirmTrigger(sa);
     }
 
@@ -1018,6 +1078,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             Boolean answer = confirm(sa, message);
             if (answer != null) return answer;
         }
+        requireLiveChoice();
         return super.confirmAction(sa, mode, message, choices, card, params);
     }
 

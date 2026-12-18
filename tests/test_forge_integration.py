@@ -796,3 +796,70 @@ def test_stack_and_damage(tmp_path, forge_card_names, creature, blocker, invalid
         survivors = {c["id"] for c in states[0]["battlefield"][side]}
         for c, damage in zip(recipients[:2], valid[:2]):
             assert (c["ref"] in survivors) == (damage == 0)
+
+
+@pytest.mark.parametrize("spell,land", [("Sparkmage Apprentice", "Mountain"), ("Curate", "Island")])
+def test_live_tactics(tmp_path, forge_card_names, spell, land):
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+    from deckanvil.pilot import records
+
+    mine, opp = tmp_path / f"tactics-{spell}.txt", tmp_path / "tactics-opp.txt"
+    mine.write_text(f"Deck\n30 {land}\n30 {spell}\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Planner(PassBackend):
+        tactics = True
+        report = None
+
+        def decide(self, req):
+            if req["kind"] == "priority" and self.report is None:
+                for a in req["actions"]:
+                    if a.get("kind") == "land":
+                        return Decision({"action": a["id"]})
+                    if a.get("name") == spell:
+                        start = {"kind": "priority", "action": a["id"]}
+                        if spell == "Curate":
+                            self.report = self.mcp("tools/call", {"name": "forge_simulate",
+                                                                 "arguments": {"lines": [[start], [start]]}})
+                            obs = self.report["structuredContent"]["results"][0]["decision"]
+                            ids = [c["id"] for c in obs["candidates"]]
+                            plans = [[start, {"kind": "surveil", "cards": order, "graveyard": []}]
+                                     for order in (ids, ids[::-1])]
+                            self.second = self.mcp("tools/call", {"name": "forge_simulate",
+                                                                  "arguments": {"lines": plans}})
+                            return Decision({"action": "pass"})
+                        lines = [[start], [start, {"kind": "trigger_choices", "targets": [["p0"]]}],
+                                 [start, {"kind": "trigger_choices", "targets": [["p1"]]}],
+                                 [{"kind": "priority", "action": "a9999"}]]
+                        self.report = self.mcp("tools/call", {"name": "forge_simulate", "arguments": {"lines": lines}})
+                        return Decision({"action": a["id"]})
+            if req["kind"] == "trigger_choices":
+                return Decision({"targets": [["p1"]]})
+            return super().decide(req)
+
+    planner = Planner()
+    planner.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: planner})
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    assert planner.report and not planner.report["isError"], planner.report
+    results = planner.report["structuredContent"]["results"]
+    if spell == "Curate":
+        assert results[0] == results[1]
+        assert results[0]["status"] == "needs_choice"
+        assert results[0]["decision"]["kind"] == "surveil"
+        next_results = planner.second["structuredContent"]["results"]
+        for card, row in zip(results[0]["decision"]["candidates"], next_results, strict=True):
+            assert row["status"] == "resolved"
+            assert card["id"] in {c["id"] for c in row["decision"]["state"]["you"]["hand"]}
+        assert not any(r["obs"]["kind"] == "surveil" for r in rows)
+        return
+    assert [r["status"] for r in results] == ["needs_choice", "resolved", "resolved", "illegal"]
+    assert results[0]["decision"]["kind"] == "trigger_choices"
+    for r, life in zip(results[1:3], [(19, 20), (20, 19)]):
+        state = r["decision"]["state"]
+        assert (state["you"]["life"], state["opponent"]["life"]) == life
+        assert not state["stack"]
+    assert sum(r["obs"]["kind"] == "trigger_choices" for r in rows) == 1
+    assert any(r["obs"]["state"]["opponent"]["life"] == 19 for r in rows)
+    assert all(r["obs"]["state"]["you"]["life"] == 20 for r in rows)

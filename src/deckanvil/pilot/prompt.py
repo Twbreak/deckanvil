@@ -163,6 +163,23 @@ ANSWER_FIELDS = {
 OPTIONAL_FIELDS = ("modes", "x", "pay_from", "reserve_colors")
 
 
+TACTICAL_RULES = """
+可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步，最多兩輪。
+每步填 kind 和該種決策的回答欄位，其他欄位填空值。第一步用 priority，例 [[{"kind":"priority","action":"a1"}],[{"kind":"priority","action":"pass"}]]。
+推演時外層的 action、notes 不會生效。雙方讓過堆疊上的回應，對手不主動出牌。未知手牌和牌庫重新假設，不能當作實戰資訊。
+resolved 表示到達下一個空堆疊優先權。needs_choice 表示要補選，請將該決策附加到原路線後重新推演。其他未完成狀態不能當作成功。
+不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
+"""
+TACTICAL_FINAL = "推演次數已用完。現在只回答原本的實戰決策。"
+TACTICAL_RESULT = "以下為假設推演，請比較各條路線，不要將假設當成已發生的事。"
+_STEP_FIELDS = {"kind": {"type": "string"}, **{
+    k: v for k, v in ANSWER_SCHEMA["properties"].items() if k not in ("notes", "reason", "keep")}}
+_SIMULATE = {"type": "array", "items": {"type": "array", "items": {
+    "type": "object", "properties": _STEP_FIELDS, "required": list(_STEP_FIELDS), "additionalProperties": False}}}
+TACTICAL_SCHEMA = {**ANSWER_SCHEMA, "properties": {**ANSWER_SCHEMA["properties"], "simulate": _SIMULATE},
+                   "required": [*ANSWER_SCHEMA["required"], "simulate"]}
+
+
 def recorded_version(data: dict | None) -> str:
     """紀錄（駕駛設定、rollout.json）裡的 prompt 格式版本；沒有這個欄位的舊紀錄是第 1 版。"""
     return (data or {}).get("prompt_version") or FIRST_VERSION

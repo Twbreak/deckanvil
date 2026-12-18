@@ -76,3 +76,4 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-prompt/5` | 2026-12-18 | 新增 search、discard、sacrifice、scry 和 trigger 決策，回答新增 bottom、accept。 |
 | `deckanvil-prompt/6` | 2026-12-18 | 新增 trigger_choices、effect、effect_options、order、surveil，刺探用 graveyard 指定放入墳墓場的牌。 |
 | `deckanvil-prompt/7` | 2026-12-18 | 新增 trigger_order、combat_damage。回答用 modes 指定觸發順序，damage 指定各對象分到的傷害。 |
+| `deckanvil-prompt/8` | 2026-12-18 | 可選的 MCP 推演在 priority 增加 simulate 與假設盤面。response.tactical_prompt 記錄附加的提示。 |

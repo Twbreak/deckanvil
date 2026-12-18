@@ -68,7 +68,7 @@ STOP_POINT_LABELS = {
 
 # 選填的開關，打開才會出現在設定和紀錄裡：keep_prompts 把送出的 prompt 原文存進訓練檔，
 # hide_opponent 讓模型看不到對手的牌組名稱、身分、玩家名稱。網頁的設定表單沒有，從網頁存檔時會留著
-SWITCHES = ("keep_prompts", "hide_opponent")
+SWITCHES = ("keep_prompts", "hide_opponent", "tactics")
 
 
 def switches(x: dict, name: str) -> dict:
@@ -332,6 +332,7 @@ def make_backend(profile: dict, keep_prompts: bool = False, unload: bool = True)
     設定裡的 keep_prompts 是把送出的 prompt 存進訓練檔，不寫進 decisions.jsonl。"""
     backend = _make_backend(profile, keep_prompts or bool(profile.get("keep_prompts")))
     backend.prompts_in_decisions = keep_prompts
+    backend.tactics = bool(profile.get("tactics"))
     backend.hide_opponent = bool(profile.get("hide_opponent"))
     backend.stops = stop_points(profile.get("stops") or DEFAULT_STOPS)
     if not unload and isinstance(backend, OllamaBackend):

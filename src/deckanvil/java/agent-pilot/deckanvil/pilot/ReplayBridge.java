@@ -53,6 +53,43 @@ public final class ReplayBridge extends Bridge {
     private String castProblem = null;
     private KnownCards.Report report = null;
     private Stop stop = null;
+    private JsonArray plan;
+    private int step, viewerSeat;
+    private JsonObject snapshot;
+
+    public void preview(JsonArray steps) { plan = steps; }
+    public boolean previewing() { return chosen && plan != null; }
+    void unsupported() { throw fail("unsupported", "尚未支援的選擇"); }
+    public JsonObject snapshot() { return snapshot; }
+
+    private JsonObject simulate(JsonObject req) {
+        boolean priority = "priority".equals(req.get("kind").getAsString());
+        boolean mine = req.get("seat").getAsInt() == viewerSeat;
+        if (!mine && !priority) throw fail("opponent_choice", "需要對手選擇");
+        JsonObject out = new JsonObject();
+        if (!mine || (priority && step > 0 && !req.getAsJsonObject("state").getAsJsonArray("stack").isEmpty())) {
+            out.addProperty("action", "pass");
+        } else {
+            snapshot = req.deepCopy();
+            if (step == plan.size()) throw fail(priority ? "resolved" : "needs_choice", "");
+            JsonObject answer = plan.get(step++).getAsJsonObject();
+            if (!req.get("kind").getAsString().equals(answer.get("kind").getAsString()) || answer.has("delegate"))
+                throw fail("illegal", "推演步驟與當前決策不符");
+            if (priority) {
+                for (JsonElement a : req.getAsJsonArray("actions")) {
+                    JsonObject action = a.getAsJsonObject();
+                    if (action.has("forge_decides_details") && action.get("id").equals(answer.get("action")))
+                        throw fail("unsupported", "此動作仍需引擎代選細節");
+                }
+            }
+            out = answer.deepCopy();
+            snapshot = null;
+        }
+        out.addProperty("type", "answer");
+        out.add("id", req.get("id"));
+        return out;
+    }
+
     private long branchedAt = 0;
 
     /** records：每筆是 {"obs": 請求原文, "answer": 答案, "status": 引擎的結果}，照發生的順序。 */
@@ -112,6 +149,7 @@ public final class ReplayBridge extends Bridge {
 
     @Override
     public void played(String problem) {
+        if (previewing() && problem != null) throw fail("not_played", problem);
         if (chosen && !played) {
             played = true;
             castProblem = problem;
@@ -123,6 +161,7 @@ public final class ReplayBridge extends Bridge {
         if (stop != null) {
             throw stop;
         }
+        if (previewing()) return simulate(req);
         if (next >= records.size()) {
             throw fail("diverged", "紀錄只有 " + records.size() + " 題，重打時多問了一題");
         }
@@ -139,6 +178,15 @@ public final class ReplayBridge extends Bridge {
             MyRandom.setRandom(branch.rng());
             branchedAt = System.nanoTime();
             chosen = true;
+            if (plan != null) {
+                viewerSeat = seats.indexOf(viewer);
+                // 只更換獨立 JVM 中的對手，先前的歷史仍按原控制器重播。
+                for (Player p : seats) {
+                    if (p != viewer && !(p.getController() instanceof PlayerControllerAgent))
+                        p.dangerouslySetController(new PlayerControllerAgent(p.getGame(), p, p.getLobbyPlayer(), this, seats, null));
+                }
+                return simulate(req);
+            }
             answer = branch.answer();
             // 讓過就沒有東西要執行：後面第一個動作是 Forge AI 自己的，打不出來不算候選的問題
             played = answer.has("action") && "pass".equals(answer.get("action").getAsString());
@@ -159,6 +207,10 @@ public final class ReplayBridge extends Bridge {
         }
         String status = msg.get("status").getAsString();
         String error = msg.has("error") && !msg.get("error").isJsonNull() ? msg.get("error").getAsString() : null;
+        if (previewing()) {
+            if (!status.equals("ok")) throw fail("illegal", error == null ? status : error);
+            return;
+        }
         if (chosen) {
             if (!status.equals("ok") && !status.equals("delegated")) {
                 throw fail("illegal", error == null ? status : error);

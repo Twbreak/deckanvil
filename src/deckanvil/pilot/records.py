@@ -146,7 +146,8 @@ def rebuild_prompt(decision: dict, start: dict | None = None) -> str:
     start = start or decision["start"]
     _check_version(start)
     hidden = opponent_name(start["hello"]) if _hides_opponent(start) else None
-    return render_request(decision["obs"], (decision.get("memory") or {}).get("notes") or "", known_cards(start), hidden)
+    base = render_request(decision["obs"], (decision.get("memory") or {}).get("notes") or "", known_cards(start), hidden)
+    return base + (decision.get("response") or {}).get("tactical_prompt", "")
 
 
 def _game_results(run_dir: Path) -> dict[int, dict]:

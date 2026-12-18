@@ -269,6 +269,8 @@ class PilotBridge:
                  on_game: Callable[[GameResult], None] | None = None,
                  accept_timeout: float = 300.0, decisions: LineWriter | None = None):
         """decisions：共用的 decisions.jsonl 寫入端（平行好幾個 bridge 時），由呼叫端關閉；沒給就自己開一個。"""
+        self.preview = None
+        self.history = []
         self.backends = backends
         self.out_dir = out_dir
         self.on_decision = on_decision
@@ -347,6 +349,7 @@ class PilotBridge:
                     self._game = msg["game"]
                     seat = msg.get("seat", 0)
                     if seat == min(self.backends):
+                        self.history.clear()
                         self._stats = {s: SeatStats() for s in self.backends}
                         self._in_game = True
                     backend = self.backends[seat]
@@ -362,9 +365,13 @@ class PilotBridge:
                     except Exception as e:  # noqa: BLE001 — Java 在等這一題的回答，一定要回，不能讓整條連線斷掉
                         ans = {"type": "answer", "id": msg.get("id"), "delegate": True,
                                "reason": f"bridge 錯誤：{type(e).__name__}: {e}"}
+                    if self.preview:
+                        self.history.append({"obs": msg, "answer": ans})
                     wf.write(json.dumps(ans, ensure_ascii=False, default=str) + "\n")
                     wf.flush()
                 elif t == "outcome":
+                    if self.preview and self.history:
+                        self.history[-1]["status"] = msg["status"]
                     if msg.get("await_play") and msg["id"] in self._pending:
                         parent = self._pending[msg["id"]][0]
                         self._paying[parent["seat"]] = msg["id"]
@@ -396,7 +403,16 @@ class PilotBridge:
                 backend.notes = self._pending[parent][2]
                 memory = backend.memory()
             previous_notes = backend.notes
-            d = backend.decide(req)
+            if self.preview and backend.tactics and req["kind"] == "priority":
+                from .tactics import Preview, connect
+                env, classes, decks, seed = self.preview
+                agents = [{"seat": s, "stops": ",".join(b.stops or [])} for s, b in self.backends.items()]
+                job = dict(game=self._game, seed=seed, decks=decks, agents=agents,
+                           records=[*self.history, {"obs": req}], target=len(self.history))
+                with connect(Preview(env, classes, job, getattr(backend, "hidden_name", None))) as rpc:
+                    d = backend.decide_with_tools(req, rpc)
+            else:
+                d = backend.decide(req)
             # 沿用各後端自己的截斷、沿用與清空規則。公開過的牌則不隨動作撤銷。
             if not d.answer.get("delegate") and not d.error and backend.notes != previous_notes:
                 proposed_notes = backend.notes

@@ -231,3 +231,95 @@ def test_report_refuses_ollama_address(server):
     s = server(ollama=True)
     with pytest.raises(report.ReportError, match="Ollama"):
         report._run_openai({"backend": "openai", "model": "m1", "base_url": s.base_url}, "s", "u", lambda *a: None)
+
+
+@feature("pilot.tactics")
+def test_mcp_before_real_choice(server):
+    from deckanvil.pilot import tactics, records
+
+    lines = [[{"kind": "priority", "action": "pass"}], [{"kind": "priority", "action": "a1"}]]
+    s = server(content=json.dumps(dict(ANSWER, simulate=lines, notes="hypothetical")))
+    profile = settings.normalize(dict(backend="openai", name="T", model="m1", base_url=s.base_url, tactics=True))
+    be = settings.make_backend(profile, keep_prompts=True)
+    be.start_game(SAMPLE_HELLO)
+    assert be.tactics and be.config()["tactics"]
+
+    class Simulation:
+        def run(self, lines):
+            assert [line[0]["action"] for line in lines] == ["pass", "a1"]
+            assert not be.notes
+            s.content = json.dumps(dict(ANSWER, notes="committed", simulate=[]))
+            return {"results": [{"status": "resolved", "decision": SAMPLE_REQUEST}, {"status": "illegal"}]}
+
+    with tactics.connect(Simulation()) as rpc:
+        assert rpc("tools/list")["tools"][0]["name"] == "forge_simulate"
+        d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert len(s.requests) == 2
+    assert "simulate" in s.requests[0]["response_format"]["json_schema"]["schema"]["required"]
+    assert "resolved" in d.prompt and "illegal" in d.prompt and "hypothetical" not in d.prompt
+    assert d.answer == {"action": "a1", "targets": [["p1"]]}
+    assert d.usage == {"input_tokens": 7800, "output_tokens": 280}
+    assert be.notes == "committed" and be.mcp is None
+    start = {"hello": SAMPLE_HELLO, "pilot": be.config()}
+    assert records.rebuild_prompt({"obs": SAMPLE_REQUEST, "response": d.response}, start) == d.prompt
+    ask(be)
+    assert "simulate" not in s.requests[-1]["response_format"]["json_schema"]["schema"]["properties"]
+
+
+def test_tactics_rejects_delegation_and_untrusted_job_fields():
+    from deckanvil.pilot.tactics import Preview, connect
+
+    preview = Preview(None, None, {})
+    with connect(preview) as rpc:
+        for lines in ([], [[]], [[{"kind": "priority", "delegate": True}]],
+                      [[{"kind": "priority", "action": "pass", "decks": ["other"]}]],
+                      [[{"kind": "attack", "attacks": []}]], [[{"kind": "priority", "action": "pass"}]] * 5):
+            assert rpc("tools/call", {"name": "forge_simulate", "arguments": {"lines": lines}})["isError"]
+    assert preview.calls == 0
+
+
+def test_tactics_round_limit_does_not_play_hypothetical_action(server):
+    lines = [[{"kind": "priority", "action": "a1"}]]
+    s = server(content=json.dumps(dict(ANSWER, simulate=lines, notes="only a plan")))
+    be = OpenAICompatBackend("m1", base_url=s.base_url)
+    be.start_game(SAMPLE_HELLO)
+    be.notes = "unchanged"
+    calls = []
+
+    def rpc(method, args):
+        calls.append(method)
+        return {"isError": True, "content": [{"text": "timeout"}]}
+
+    d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert calls == ["tools/call", "tools/call"]
+    assert d.answer == {"action": "pass"} and d.error
+    assert be.notes == "unchanged" and d.notes is None
+    assert len(s.requests) == 3
+    assert "simulate" not in s.requests[-1]["response_format"]["json_schema"]["schema"]["properties"]
+
+
+def test_tactics_sanitizes_replay_and_reuses_deal(monkeypatch):
+    from types import SimpleNamespace
+    from deckanvil import branch
+    from deckanvil.pilot import tactics
+
+    seeds = []
+
+    def run(cmd, **kwargs):
+        job = json.loads(kwargs["input"])
+        seeds.append(job["tasks"][0]["seed"])
+        row = {"type": "playout", "candidate": "0", "status": "resolved", "kept": ["secret"],
+               "reason": "secret", "deal_id": "secret",
+               "observation": {"kind": "priority", "state": {"name": "opponent-private"},
+                               "recent": ["secret"], "previous": {"notes": "secret"}}}
+        return SimpleNamespace(stdout="DECKANVIL " + json.dumps(row))
+
+    monkeypatch.setattr(branch, "_command", lambda *args: ["java"])
+    monkeypatch.setattr(tactics.subprocess, "run", run)
+    preview = tactics.Preview(SimpleNamespace(forge_dir="."), None, {}, "opponent-private")
+    for _ in range(2):
+        output = preview.run([[{"kind": "priority", "action": "pass"}]])
+        assert "secret" not in str(output) and "opponent-private" not in str(output)
+    assert seeds[0] == seeds[1]
+    with pytest.raises(ValueError):
+        preview.run([[{"kind": "priority", "action": "pass"}]])

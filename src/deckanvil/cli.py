@@ -644,6 +644,7 @@ def cmd_pilot(args: argparse.Namespace) -> int:
     except RuntimeError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 1
+    backend.tactics = args.tactics and args.pilot in ("openai", "ollama", "claude")
     backend.stops = stop_points(args.stops)
     run_pilot(env, args.deck, args.opponent, backend, games=args.games, seed=args.seed,
               seat=args.seat, timeout=args.timeout, out_dir=args.out, javac=args.javac)
@@ -764,6 +765,7 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--timeout", type=int, default=7200, help="每局上限秒數（預設 7200）")
     pl.add_argument("--xmx", default="3g", help="Java 記憶體上限（預設 3g）")
     pl.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
+    pl.add_argument("--tactics", action="store_true", help="允許 LLM 用 MCP 比較出牌路線，每個優先權決策最多推演兩輪")
     pl.add_argument("--keep-prompts", action="store_true",
                     help="把每次送給模型的完整 prompt 寫進 decisions.jsonl 和訓練檔（訓練檔另外存系統提示；"
                          "請求原文和筆記不管有沒有加都會存）")

@@ -4532,6 +4532,7 @@ function fillPilotForm() {
     $("#pf-effort-hint").textContent = p.backend === "claude" ? "想得越多越慢、越貴，通常也打得越好。"
       : p.backend === "openai" ? "會思考的模型（例如 gpt-oss）才有差別；不會思考的模型自動略過這個設定。" : "思考會慢一些，通常打得比較好。";
   }
+  $("#pf-tactics").checked = !!p.tactics;
   showStops(p.stops || "minimal");
   $("#pf-name").value = p.name;
   $("#pf-instructions").value = p.instructions || "";
@@ -4624,6 +4625,8 @@ function readPilotForm() {
     instructions: $("#pf-instructions").value,
     stops: stopLevels()[Number($("#pf-stops").value)]?.id || "minimal",
   });
+  if ($("#pf-tactics").checked) p.tactics = true;
+  else delete p.tactics;
   if (p._autoName) p.name = uniqueName(autoName(p), p);
   if (JSON.stringify(p) !== before) p._dirty = true;
   // 同時跑幾局：換了伺服器位址時選單還是舊伺服器的值，等 fillPilotForm 重填，不要算到新伺服器上
