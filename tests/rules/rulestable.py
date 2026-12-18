@@ -166,6 +166,13 @@ class Pilot(Seat):
         return [a for a in self._question("priority")["actions"] if a["id"] != "pass"
                 and (name is None or a["name"] == name) and (kind is None or a["kind"] == kind)]
 
+    def cast_for_opponent_targets(self, name: str) -> None:
+        """打出目標由對手選的牌（例如 Evangelize）：施放到一半會停下來問對手，接著用對手的 trigger() 選目標。"""
+        found = self.actions(name)
+        if len(found) != 1 or not found[0].get("targets_chosen_by_opponent"):
+            raise ScenarioError(f"{name} 要剛好有一個「目標由對手選」的動作：{found}")
+        self._answer({"action": found[0]["id"]}, None)
+
     def play(self, name: str, *, kind: str | None = None, text: str | None = None, x: int | None = None,
              modes: list[int] | None = None, targets: list | None = None, pay: list[str] | None = None,
              refuses: str | None = None) -> None:

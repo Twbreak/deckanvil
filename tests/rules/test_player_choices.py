@@ -127,3 +127,16 @@ def test_new_target_is_asked(table):
     t.resolve()
     assert "Grizzly Bears" in t.me.graveyard
     assert t.opp.life == 20
+
+
+@scenario("Evangelize 的規則敘述")
+@feature("pilot.player_choices")
+def test_opponent_picks_target_for_my_spell(table):
+    """Evangelize 的目標由對手選：駕駛決定施放、Forge AI 不能否決；對手座位的駕駛被問，選 Memnite 給我。"""
+    t = table(me={"battlefield": ["Plains"] * 5, "hand": ["Evangelize"]},
+              opp={"battlefield": ["Grizzly Bears", "Memnite"]})
+    t.me.cast_for_opponent_targets("Evangelize")
+    assert "Evangelize" in t.question["prompt"]
+    t.opp.trigger("Evangelize", targets=["Memnite"])
+    t.resolve()
+    assert "Memnite" in t.me.battlefield and t.opp.battlefield == ["Grizzly Bears"]

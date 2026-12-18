@@ -82,3 +82,4 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-prompt/10` | 2026-12-18 | 啟用推演時加入公開資訊牌型線索、持牌機率估計與回應風險排序。 |
 | `deckanvil-prompt/12` | 2026-12-18 | 新增 number（回答 x）和 name（回答 action，英文完整牌名）決策。選顏色、類別、指示物種類、投票、二選一、猜硬幣、「除非支付」、取代效應的順序與確認等改用 effect_options 問模型，不再由 Forge AI 代選 |
 | `deckanvil-prompt/13` | 2026-12-18 | trigger_choices 也用在從效果施放的咒語（瀑布等），可以帶 x。 |
+| `deckanvil-prompt/14` | 2026-12-18 | 目標由對手選的牌（Evangelize 等）不再標「Forge 決定細節」，改標「目標由對手選」（`targets_chosen_by_opponent`），Forge AI 不能否決；被要求替別人的咒語選目標時用 trigger_choices 問。 |

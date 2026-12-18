@@ -142,6 +142,62 @@ final class ActionDetails {
         return chosenByOthers(sa);
     }
 
+    /**
+     * 只因「由某位玩家替我選目標」才交給 Forge 的動作：替每組目標定下選的人（選得出來的第一位），
+     * 施放時 Forge 會清掉目標、交給那位玩家的控制器選。隨機的目標或模式不算，回傳 false。
+     */
+    /** 交給 Forge 只是因為目標由別的玩家選（不是隨機、不是別人選模式），駕駛自己沒有細節要選。 */
+    static boolean othersPickTargets(SpellAbility sa) {
+        if (!leftToForge(sa) || (isModal(sa) && (sa.hasParam("Random") || sa.hasParam("Chooser")))) return false;
+        if (isModal(sa)) return false; // 模式還是駕駛要選的，目前沒辦法跟別人選的目標一起問
+        for (SpellAbility s : targetSlots(sa)) {
+            TargetRestrictions tr = s.getTargetRestrictions();
+            if (tr == null || tr.isRandomTarget()) return false;
+            if (!s.hasParam("TargetingPlayer")) return false; // 跟別人選的目標混在一起的自己的目標，也還沒辦法一起問
+        }
+        return true;
+    }
+
+    static boolean deferTargets(SpellAbility sa) {
+        if (!othersPickTargets(sa)) return false;
+        for (SpellAbility s : targetSlots(sa)) {
+            if (!s.hasParam("TargetingPlayer")) continue;
+            Player pick = null;
+            for (Player p : AbilityUtils.getDefinedPlayers(s.getHostCard(), s.getParam("TargetingPlayer"), s)) {
+                s.setTargetingPlayer(p);
+                if (s.getTargetRestrictions().hasCandidates(s)) {
+                    pick = p;
+                    break;
+                }
+            }
+            if (pick == null) return false;
+            s.setTargetingPlayer(pick);
+        }
+        return true;
+    }
+
+    /** 每一組要指定的目標都至少有一個合法對象。 */
+    static boolean hasTargets(SpellAbility sa) {
+        for (SpellAbility s : targetSlots(sa)) {
+            TargetRestrictions tr = s.getTargetRestrictions();
+            if (tr == null || tr.getMinTargets(s.getHostCard(), s) == 0) continue;
+            if (s.hasParam("TargetingPlayer")) {
+                // 由某位玩家替我選目標：選的人還沒定，看可能選的玩家裡有沒有人選得出來
+                Player before = s.getTargetingPlayer();
+                boolean any = false;
+                for (Player p : AbilityUtils.getDefinedPlayers(s.getHostCard(), s.getParam("TargetingPlayer"), s)) {
+                    s.setTargetingPlayer(p);
+                    any |= tr.hasCandidates(s);
+                }
+                s.setTargetingPlayer(before);
+                if (!any) return false;
+            } else if (!tr.hasCandidates(s)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean chosenByOthers(SpellAbility sa) {
         for (SpellAbility s : targetSlots(sa)) {
             TargetRestrictions tr = s.getTargetRestrictions();

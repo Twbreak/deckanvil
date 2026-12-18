@@ -879,7 +879,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                     continue;
                 }
                 // 目標要看 X 的（例如「法術力值為 X 的目標」）這裡還不知道 X，留給 ActionDetails 一個一個看
-                if (!ActionDetails.choosesX(sa) && !ComputerUtilAbility.isFullyTargetable(sa)) {
+                // 由對手或隨機選目標的牌：Forge AI 的 isFullyTargetable 會當成自己要選而擋掉，只看有沒有合法目標
+                if (ActionDetails.leftToForge(sa)) {
+                    if (!ActionDetails.hasTargets(sa)) continue;
+                } else if (!ActionDetails.choosesX(sa) && !ComputerUtilAbility.isFullyTargetable(sa)) {
                     continue;
                 }
                 out.add(sa);
@@ -1045,6 +1048,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
             if (d != null) {
                 d.describe(a);
+            } else if (ActionDetails.othersPickTargets(sa)) {
+                a.addProperty("targets_chosen_by_opponent", true);
             } else if (!sa.isLandAbility()) {
                 a.addProperty("forge_decides_details", true);
             }
@@ -1086,6 +1091,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             ActionDetails d = choices.get(sa);
             String err = plan.during(() -> {
                 if (d != null) return d.apply(ans);
+                if (ActionDetails.leftToForge(sa) && ActionDetails.deferTargets(sa)) return null; // 目標由別的玩家在施放時選
                 AiPlayDecision can = getAi().canPlaySa(sa);
                 if (can == AiPlayDecision.WillPlay) return null;
                 sa.resetTargets();
@@ -1357,6 +1363,21 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     @Override
     public boolean chooseTargetsFor(SpellAbility sa) {
+        if (!sa.isTrigger() && active() && sa.getTargetingPlayer() == getPlayer() && sa.getActivatingPlayer() != getPlayer()) {
+            // 別人的咒語，規則要我替它選目標（例如 Evangelize）
+            ActionDetails choice = ActionDetails.of(sa, getPlayer(), sb(), this::entityRef);
+            if (choice != null) {
+                JsonObject p = new JsonObject();
+                p.addProperty("source", sa.getHostCard().getName());
+                p.addProperty("prompt", "替 " + sa.getActivatingPlayer().getName() + " 的 " + sa.getHostCard().getName()
+                        + " 選目標：" + describe(sa));
+                choice.describe(p);
+                if (ask("trigger_choices", p, answer -> choice.apply(answer, false), List.of(sa.getHostCard()))) {
+                    return true;
+                }
+            }
+            requireLiveChoice();
+        }
         return (sa.isTrigger() && prepareTrigger(sa)) || super.chooseTargetsFor(sa);
     }
 

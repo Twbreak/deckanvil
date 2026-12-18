@@ -106,6 +106,8 @@ def _requests() -> list[tuple[str, dict, str]]:
         {"id": "a1", "kind": "land", "card": 33, "name": "Mountain", "from": "Hand", "text": "Mountain"},
         {"id": "a2", "kind": "spell", "card": 34, "name": "Fireblast", "cost": "{4}{R}{R}", "from": "Graveyard",
          "text": "X damage", "forge_decides_details": True},
+        {"id": "a4", "kind": "spell", "card": 35, "name": "Evangelize", "cost": "{4}{W}", "from": "Hand",
+         "text": "Gain control of target creature of an opponent's choice they control.", "targets_chosen_by_opponent": True},
         {"id": "a3", "kind": "ability", "card": 13, "name": "Chandra", "cost": "{0}", "from": "Battlefield",
          "text": "Deal damage",
          "targets": [{"slot": 0, "min": 1, "max": 1, "for": "CARDNAME 的第一個目標",
