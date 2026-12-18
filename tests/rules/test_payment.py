@@ -65,3 +65,19 @@ def test_wrong_payment_is_rolled_back(table):
     assert not t.me.tapped and t.me.hand == ["Grizzly Bears"]
     t.me.play("Grizzly Bears", mana=["Forest:G", "Forest:G"])
     assert len(t.me.tapped) == 2
+
+
+@scenario("CR 601.2h", "Light Up the Stage 的規則敘述")
+@feature("pilot.mana")
+def test_card_cast_from_exile_is_paid_once(table):
+    """Light Up the Stage 放逐的 Play with Fire 用一座山脈付：付完後 Forge 另外結算的 {0} 不能再拿明細去付，
+    也不能誤報「沒有成功執行」。"""
+    t = table(me={"battlefield": ["Mountain"] * 4, "hand": ["Light Up the Stage"],
+                  "library": ["Play with Fire"] + ["Plains"] * 6}, opp={})
+    t.me.play("Light Up the Stage", text=r"\{2\}\{R\}", mana=["Mountain:R"] * 3)
+    t.resolve()
+    t.me.play("Play with Fire", text=r"scry 1\. by Light Up the Stage \(\d+\) \{R\}", targets=["opp"], mana=["Mountain:R"])
+    assert t.me.tapped == ["Mountain"] * 4
+    t.resolve()
+    assert t.opp.life == 18
+    assert not [x for x in t.question.get("recent", []) if "沒有成功執行" in x]

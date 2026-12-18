@@ -1529,8 +1529,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     public boolean payManaCost(ManaCost toPay, CostPartMana costPart, SpellAbility sa, String prompt,
                                ManaConversionMatrix matrix, boolean effect) {
         if (agentPays && explicitPay != null) {
-            if (paying) { // 啟動法術力異能時付它自己的費用：{T} 之類沒有法術力的直接過
-                if (toPay.isZero()) return forced(true);
+            // {0} 沒有東西可選：啟動法術力異能時它自己的 {T}、付完咒語後 Forge 另外結算的免費部分（例如從 Light Up the Stage 放逐的牌）
+            if (toPay.isZero()) return forced(true);
+            if (paying) {
                 payFailure = "付款途中又要付法術力（例如過濾地），目前不支援";
                 return false;
             }
