@@ -178,8 +178,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             req.addProperty("seat", seats.indexOf(getPlayer()));
             req.addProperty("attempt", attempt);
             req.addProperty("log_index", s.logSize());
-            req.add("state", s.state());
-            JsonArray recent = s.recent();
+            boolean hypotheticalOpponent = bridge instanceof ReplayBridge r && r.opponent(getPlayer());
+            if (!hypotheticalOpponent) req.add("state", s.state());
+            JsonArray recent = hypotheticalOpponent ? new JsonArray() : s.recent();
             if (lastFailure != null) {
                 recent.add("（系統）" + lastFailure);
                 lastFailure = null;
@@ -356,7 +357,15 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     /** 逐張列出非法術力動作。同名牌和先前施放失敗的牌也必須按目前盤面重新判定。 */
     private List<SpellAbility> legalActions() {
         Player me = getPlayer();
-        CardCollection cards = ComputerUtilAbility.getAvailableCards(getGame(), me);
+        CardCollection cards;
+        if (bridge instanceof ReplayBridge r && r.opponent(me)) {
+            Card response = r.responseCard(me);
+            if (response == null) return List.of();
+            cards = new CardCollection();
+            cards.add(response);
+        } else {
+            cards = ComputerUtilAbility.getAvailableCards(getGame(), me);
+        }
         List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, me);
         List<SpellAbility> out = new ArrayList<>();
         for (SpellAbility sa : costChoices(all, me)) {
@@ -481,6 +490,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     /** 問 agent 要做什麼。空的清單是讓過；null 是交給 Forge AI 決定。 */
     private List<SpellAbility> askForAction() {
         List<SpellAbility> legal = ActionDetails.withoutGameRandom(this::legalActions);
+        if (bridge instanceof ReplayBridge r && r.opponent(getPlayer()) && !r.responsePending()) return List.of();
         if (!previewing() && (legal.isEmpty() || !isStopPoint())) {
             return List.of(); // 沒事可做，或不是停點：讓過
         }

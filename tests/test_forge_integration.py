@@ -863,3 +863,80 @@ def test_live_tactics(tmp_path, forge_card_names, spell, land):
     assert sum(r["obs"]["kind"] == "trigger_choices" for r in rows) == 1
     assert any(r["obs"]["state"]["opponent"]["life"] == 19 for r in rows)
     assert all(r["obs"]["state"]["you"]["life"] == 20 for r in rows)
+
+
+@pytest.mark.parametrize("land,spell", [("Island", "Counterspell"), ("Mountain", "Lightning Bolt"),
+                                        ("Forest", "Giant Growth"), ("Memnite", "Shock")])
+def test_response_preview(tmp_path, forge_card_names, land, spell):
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+    from deckanvil.pilot import records
+
+    trick = spell == "Giant Growth"
+    mine, opp = tmp_path / f"risk-{land}.txt", tmp_path / f"basic-{land}.txt"
+    mine.write_text("Deck\n30 Mountain\n30 Lightning Bolt\n" if trick else "Deck\n60 Memnite\n")
+    opp.write_text("Deck\n30 Forest\n30 Memnite\n" if trick else f"Deck\n60 {land}\n")
+
+    class Picker(PassBackend):
+        report = None
+        played = False
+
+        def decide(self, req):
+            if req["kind"] == "attack" and req["seat"]:
+                return Decision({"attacks": [{"attacker": req["attackers"][0]["id"], "defender": "p0"}]})
+            if req["kind"] != "priority" or self.report:
+                return super().decide(req)
+            state = req["state"]
+            board = state["battlefield"]
+            for a in req["actions"]:
+                if a.get("kind") == "land":
+                    return Decision({"action": a["id"]})
+                if a.get("name") == "Memnite" and (not self.played or (req["seat"] and land == "Memnite")):
+                    self.played = True
+                    return Decision({"action": a["id"]})
+                if req["seat"]:
+                    continue
+                if trick and a.get("name") == "Lightning Bolt" and state.get("combat"):
+                    ref = str(state["combat"][0]["attacker"])
+                    move = {"kind": "priority", "action": a["id"], "targets": [[ref]]}
+                elif not trick and a.get("name") == "Memnite" and len(board["opponent"]) >= 2 and board["you"]:
+                    ref = "s1" if land == "Island" else str(board["you"][0]["id"])
+                    move = {"kind": "priority", "action": a["id"]}
+                else:
+                    continue
+                response = {"kind": "response", "action": spell, "targets": [[ref]]}
+                self.cast_id = a["card"]
+                wrong = dict(response, action="Lightning Bolt" if land == "Island" else "Counterspell",
+                             targets=[["p0" if land == "Island" else "s1"]])
+                self.report = self.mcp("tools/call", {"name": "forge_simulate",
+                    "arguments": {"lines": [[move], [move, response], [move, wrong]]}})
+                return Decision({"action": "pass"})
+            return super().decide(req)
+
+    planner = Picker()
+    planner.tactics = True
+    planner.stops = stop_points("full")
+    # 也覆蓋平常對手由 Forge AI 駕駛，分岔後才換成假設回應的路徑。
+    agents = {0: planner} if land == "Island" else {0: planner, 1: Picker()}
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents=agents)
+    assert planner.report and not planner.report["isError"], planner.report
+    results = planner.report["structuredContent"]["results"]
+    if land == "Memnite":
+        assert results[0]["decision"]["state"]["opponent"]["hand_count"] == 0
+        assert [r["status"] for r in results] == ["resolved", "no_slot", "no_slot"]
+        return
+    assert [r["status"] for r in results] == ["resolved", "resolved", "response_unavailable"]
+    baseline, risk = [r["decision"]["state"] for r in results[:2]]
+    assert not risk["stack"] and "hand" not in risk["opponent"]
+    assert risk["opponent"]["hand_count"] == baseline["opponent"]["hand_count"] - 1
+    assert spell in [c["name"] for c in risk["opponent"]["graveyard"]]
+    if trick:
+        assert not any(c["name"] == "Memnite" for c in baseline["battlefield"]["opponent"])
+        assert any(c["power"] == 4 for c in risk["battlefield"]["opponent"] if c["name"] == "Memnite")
+    else:
+        assert len(baseline["battlefield"]["you"]) == 2
+        assert len(risk["battlefield"]["you"]) == 1
+        # 反擊打掉新施放的生物，移除則打掉原本在場上的那一隻。
+        assert (risk["battlefield"]["you"][0]["id"] == planner.cast_id) == (spell == "Lightning Bolt")
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    assert all(spell not in records.opponent_cards(r["obs"]) for r in rows if r["obs"]["seat"] == 0)

@@ -6,7 +6,11 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import forge.StaticData;
 import forge.game.Game;
+import forge.game.card.Card;
+import forge.game.zone.Zone;
+import forge.game.zone.ZoneType;
 import forge.game.player.Player;
 import forge.util.MyRandom;
 
@@ -62,12 +66,62 @@ public final class ReplayBridge extends Bridge {
     void unsupported() { throw fail("unsupported", "尚未支援的選擇"); }
     public JsonObject snapshot() { return snapshot; }
 
+    boolean opponent(Player player) {
+        return previewing() && player != seats.get(viewerSeat);
+    }
+
+    boolean responsePending() {
+        return step < plan.size() && "response".equals(plan.get(step).getAsJsonObject().get("kind").getAsString());
+    }
+
+    /** 只在重播 JVM 中建立假設。未公開的牌只占一個位置，不讀牌名，也不從對手牌表搜尋。 */
+    Card responseCard(Player player) {
+        if (!responsePending()) return null;
+        String name = plan.get(step).getAsJsonObject().get("action").getAsString();
+        KnownCards seen = known.get(seats.get(viewerSeat));
+        Zone hand = player.getZone(ZoneType.Hand);
+        List<Card> cards = new ArrayList<>();
+        int unknown = -1;
+        for (Card c : hand.getCards()) {
+            if (seen.isKnown(c)) {
+                if (name.equals(c.getName())) return c;
+            } else if (unknown < 0) {
+                unknown = cards.size();
+            }
+            cards.add(c);
+        }
+        if (unknown < 0) throw fail("no_slot", "沒有未知手牌位置");
+        var paper = StaticData.instance().getCommonCards().getCard(name);
+        if (paper == null) throw fail("unsupported", "無法建立假設牌");
+        Card assumed = Card.fromPaperCard(paper, player);
+        assumed.setGameTimestamp(player.getGame().getNextTimestamp());
+        cards.set(unknown, assumed);
+        hand.setCards(cards);
+        return assumed;
+    }
+
+    private JsonObject response(JsonObject req) {
+        JsonArray actions = req.getAsJsonArray("actions");
+        if (!responsePending() || actions.size() != 2)
+            throw fail("response_unavailable", "無法在這個時機施放假設牌");
+        JsonObject action = actions.get(1).getAsJsonObject();
+        JsonObject spec = plan.get(step++).getAsJsonObject();
+        if (action.has("forge_decides_details") || !spec.get("action").equals(action.get("name")))
+            throw fail("unsupported", "假設回應不能委派");
+        JsonObject out = new JsonObject();
+        out.add("action", action.get("id"));
+        out.add("targets", spec.get("targets"));
+        return out;
+    }
+
     private JsonObject simulate(JsonObject req) {
         boolean priority = "priority".equals(req.get("kind").getAsString());
         boolean mine = req.get("seat").getAsInt() == viewerSeat;
         if (!mine && !priority) throw fail("opponent_choice", "需要對手選擇");
         JsonObject out = new JsonObject();
-        if (!mine || (priority && step > 0 && !req.getAsJsonObject("state").getAsJsonArray("stack").isEmpty())) {
+        if (!mine) {
+            out = response(req);
+        } else if (priority && step > 0 && !req.getAsJsonObject("state").getAsJsonArray("stack").isEmpty()) {
             out.addProperty("action", "pass");
         } else {
             snapshot = req.deepCopy();

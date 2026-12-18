@@ -186,6 +186,7 @@ def render_samples() -> str:
         parts.append((title, prompt.render_request(req, f"{hidden} 可能有反制", known)))
         parts.append((f"{title}，隱藏對手資訊", prompt.render_request(req, f"{hidden} 可能有反制", known, hidden)))
     parts.append(("推演", prompt.TACTICAL_RULES + prompt.TACTICAL_RESULT + prompt.TACTICAL_FINAL))
+    parts.append(("對手假設", prompt.response_context(SAMPLE_REQUEST, ["Island", "Negate"])))
     parts.append(("推演格式", json.dumps(prompt.TACTICAL_SCHEMA, ensure_ascii=False, indent=2)))
     parts.append(("答案格式", json.dumps(prompt.ANSWER_SCHEMA, ensure_ascii=False, indent=2)))
     return "".join(f"======== {title}\n{text}\n\n" for title, text in parts)

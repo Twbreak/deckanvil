@@ -166,10 +166,29 @@ OPTIONAL_FIELDS = ("modes", "x", "pay_from", "reserve_colors")
 TACTICAL_RULES = """
 可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步，最多兩輪。
 每步填 kind 和該種決策的回答欄位，其他欄位填空值。第一步用 priority，例 [[{"kind":"priority","action":"a1"}],[{"kind":"priority","action":"pass"}]]。
-推演時外層的 action、notes 不會生效。雙方讓過堆疊上的回應，對手不主動出牌。未知手牌和牌庫重新假設，不能當作實戰資訊。
+推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
 resolved 表示到達下一個空堆疊優先權。needs_choice 表示要補選，請將該決策附加到原路線後重新推演。其他未完成狀態不能當作成功。
 不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
 """
+
+
+def response_context(req: dict, seen: list[str]) -> str:
+    from .tactics import RESPONSES
+
+    state = req["state"]
+    opp = state.get("opponent", {})
+    untapped = [c.get("name") or "未知" for c in state.get("battlefield", {}).get("opponent", []) if not c.get("tapped")]
+    catalog = "；".join(f"{group}：{'、'.join(cards)}" for group, cards in RESPONSES.items())
+    return f"""
+先從公開資訊推估回應風險，再決定要不要用 simulate 比較。對手手牌 {opp.get('hand_count', '未知')} 張。
+對手曾公開的牌（不表示還在手上）：{'、'.join(seen) or '無'}。未橫置的永久物（不一定能產費）：{'、'.join(untapped) or '無'}。
+根據可用顏色、費用、戰鬥和目標，挑合理的假設。重要動作可同時測對手讓過、回應，以及另一種打法。理由中區分證據和猜測，不要虛構機率。
+在 priority 後面緊接一步 kind=response，action 填下列英文牌名，targets 填一組一個目標。反擊堆疊頂用 [["s1"]]，移除或強化生物填戰場 id。對手在下一個優先權嘗試，之後雙方讓過。
+可假設的牌（工具清單，不代表對手持有）：{catalog}。
+response_unavailable 表示假設在該時機無法施放，no_slot 表示沒有未知手牌位置。成功或失敗都不能推論對手實際持牌。推演中出現的牌不要當成實戰觀察寫進筆記。
+"""
+
+
 TACTICAL_FINAL = "推演次數已用完。現在只回答原本的實戰決策。"
 TACTICAL_RESULT = "以下為假設推演，請比較各條路線，不要將假設當成已發生的事。"
 _STEP_FIELDS = {"kind": {"type": "string"}, **{

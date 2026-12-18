@@ -11,11 +11,21 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from ..programs import command
 
+# 目前只提供不需要額外選擇的一般單目標瞬間。這份清單與雙方牌表無關。
+RESPONSES = {
+    "反擊": ("Counterspell", "Negate", "Essence Scatter"),
+    "移除": ("Lightning Bolt", "Shock", "Doom Blade", "Murder", "Swords to Plowshares"),
+    "戰鬥詭計": ("Giant Growth", "Titanic Growth", "Disfigure"),
+}
+RESPONSE_NAMES = {name for names in RESPONSES.values() for name in names}
+RESPONSE_FIELDS = ("action", "targets")
+
 TOOL = {
     "name": "forge_simulate",
     "description": ("從目前優先權推演 1 到 4 條路線。lines 每條是依序的決策陣列，每步填 kind 和正常回答欄位。"
                     '例如 {"lines":[[{"kind":"priority","action":"a1"}],[{"kind":"priority","action":"pass"}]]}。'
-                    "雙方不回應堆疊，對手讓過。未知手牌與牌庫用同一份假設重發，不代表實戰抽牌。"
+                    "在 priority 後接 response，action 填假設牌名，targets 填目標。不指定時對手讓過。"
+                    "可用假設：" + "、".join(sorted(RESPONSE_NAMES)) + "。未知手牌與牌庫用同一份假設重發，不代表實戰抽牌。"
                     "needs_choice 時補上指定 kind 的決策再送整條路線。只在實戰題目選最後的實戰動作。"),
     "inputSchema": {"type": "object", "required": ["lines"], "additionalProperties": False, "properties": {
         "lines": {"type": "array", "minItems": 1, "maxItems": 4, "items": {
@@ -44,8 +54,19 @@ class Preview:
         for i, steps in enumerate(lines):
             if not isinstance(steps, list) or not 1 <= len(steps) <= 12:
                 raise ValueError("每條路線限 1 至 12 個決策")
-            for step in steps:
+            for index, step in enumerate(steps):
                 kind = step.get("kind") if isinstance(step, dict) else None
+                if kind == "response":
+                    if not index or steps[index - 1]["kind"] != "priority":
+                        raise ValueError("response 必須緊接 priority")
+                    if (set(step) != {"kind", *RESPONSE_FIELDS} or not isinstance(step["action"], str)
+                            or step["action"] not in RESPONSE_NAMES):
+                        raise ValueError("不支援這種假設回應")
+                    targets = step["targets"]
+                    if (answer_problem("priority", step) or not isinstance(targets, list)
+                            or len(targets) != 1 or not isinstance(targets[0], list) or len(targets[0]) != 1):
+                        raise ValueError("假設回應需要指定一個目標")
+                    continue
                 if not isinstance(kind, str) or kind not in ANSWER_FIELDS or set(step) - {"kind", *ANSWER_FIELDS[kind]}:
                     raise ValueError("步驟只能填 kind 和該決策的回答欄位")
                 if problem := answer_problem(kind, step):

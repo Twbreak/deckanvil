@@ -323,3 +323,44 @@ def test_tactics_sanitizes_replay_and_reuses_deal(monkeypatch):
     assert seeds[0] == seeds[1]
     with pytest.raises(ValueError):
         preview.run([[{"kind": "priority", "action": "pass"}]])
+
+
+@feature("pilot.responses")
+def test_opponent_response_uses_public_evidence(server):
+    from deckanvil.pilot import tactics
+    move = {"kind": "priority", "action": "a1", "targets": [["p1"]]}
+    response = {"kind": "response", "action": "Counterspell", "targets": [["s1"]]}
+    lines = [[move], [move, response]]
+    s = server(content=json.dumps(dict(ANSWER, simulate=lines)))
+    be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
+    be.tactics = True
+    be.start_game(SAMPLE_HELLO)
+    be.opponent_cards = ["Mana Leak", "Island"]
+
+    class Scenario:
+        def run(self, lines):
+            assert lines == [[move], [move, response]]
+            s.content = json.dumps(dict(ANSWER, simulate=[], action="pass", targets=[]))
+            return {"results": [{"status": "game_over", "winner": 0},
+                                {"status": "resolved", "decision": SAMPLE_REQUEST}]}
+
+    with tactics.connect(Scenario()) as rpc:
+        result = be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert len(s.requests) == 2 and result.answer["action"] == "pass"
+    assert "Mana Leak、Island" in result.prompt
+    assert "Azorius Control" not in json.dumps(s.requests)
+    assert "game_over" in result.prompt and "resolved" in result.prompt
+    assert be.opponent_cards == ["Mana Leak", "Island"]
+
+
+def test_invalid_response_cannot_select_opponent_cards_or_delegate():
+    from deckanvil.pilot.tactics import Preview
+    move = {"kind": "priority", "action": "a1"}
+    response = {"kind": "response", "action": "Counterspell", "targets": [["s1"]]}
+    preview = Preview(None, None, {})
+    for line in ([response], [move, response, response], [move, dict(response, action="a1")],
+                 [move, dict(response, delegate=True)], [move, dict(response, card=12)],
+                 [move, dict(response, targets=[])], [move, dict(response, targets=[["s1", "s2"]])]):
+        with pytest.raises(ValueError):
+            preview.run([line])
+    assert preview.calls == 0

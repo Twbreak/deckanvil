@@ -86,6 +86,8 @@ class Backend:
         """會組 prompt 的後端開局時共用：清掉筆記、記下自己的牌和要藏的名稱。"""
         self.notes = ""
         self.known = {c["name"] for c in hello.get("deck", [])}
+        if self.tactics:
+            self.hide_opponent = True
         self.hidden_name = opponent_name(hello) if self.hide_opponent else None
 
     def _render(self, req: dict) -> str:
@@ -99,18 +101,20 @@ class Backend:
 
     def decide_with_tools(self, req: dict, rpc) -> Decision:
         """各模型共用結構化工具請求。只有最後一次回答能修改筆記或送入實戰。"""
-        from .prompt import TACTICAL_FINAL, TACTICAL_RESULT, TACTICAL_RULES, TACTICAL_SCHEMA
+        from .prompt import TACTICAL_FINAL, TACTICAL_RESULT, TACTICAL_RULES, TACTICAL_SCHEMA, response_context
+        from .tactics import RESPONSE_FIELDS
 
         notes = self.notes
         usage = {}
         cost = 0.0
         start = time.perf_counter()
         history = []
+        context = response_context(req, self.opponent_cards)
         self.mcp = rpc
         try:
             for turn in range(3):
                 self._schema = TACTICAL_SCHEMA if turn < 2 else ANSWER_SCHEMA
-                self._suffix = TACTICAL_RULES if turn < 2 else "\n" + TACTICAL_FINAL
+                self._suffix = TACTICAL_RULES + context if turn < 2 else "\n" + TACTICAL_FINAL
                 if history:
                     self._suffix += "\n" + TACTICAL_RESULT + "\n" + json.dumps(history, ensure_ascii=False)
                 d = self.decide(req)
@@ -140,7 +144,8 @@ class Backend:
                         plan = []
                         for step in line:
                             kind = step["kind"]
-                            plan.append({"kind": kind, **{k: step[k] for k in ANSWER_FIELDS[kind] if k in step}})
+                            fields = RESPONSE_FIELDS if kind == "response" else ANSWER_FIELDS[kind]
+                            plan.append({"kind": kind, **{k: step[k] for k in fields if k in step}})
                         plans.append(plan)
                     result = rpc("tools/call", {"name": "forge_simulate", "arguments": {"lines": plans}})
                     if result["isError"]:
