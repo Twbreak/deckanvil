@@ -594,3 +594,21 @@ Claude 不實測（會花錢），只算記憶體，提示上限看 API 用量�
 
 精簡的實際數字（2026-12-12，30 局 gemma-4-12b、medium，紅快攻對藍白控制）：每局平均 23.9 個決策、15.3 分鐘（P90 22.9 分），一回合 1.5～1.8 個決策，比上面不呼叫 LLM 量的少，倍數會跟著牌組變。**加強、完整還沒用真的 LLM 對局量過**，倍數是推估，之後要補：各跑一個小評測組，量每局決策數、每局分鐘數、每題 token 的 P90、等 LLM 的比例。
 
+## 離線持牌校準與配對評測
+
+在專案根目錄用已安裝 DeckAnvil 的 Python、JDK 17 和本機 Ollama 執行。請把 Forge 和使用者目錄換成實際路徑。每次使用新的輸出目錄。
+
+```powershell
+python -m deckanvil.pilot.calibration_pool --forge ./forge --user ./forge-user --out data/pool
+python -m deckanvil.pilot.calibrate data/pool data/calibration.json
+python -m deckanvil.pilot.study --forge ./forge --user ./forge-user --out data/paired --calibration data/calibration.json --model gemma4:e4b --games 1 --seed 20261218
+python -m deckanvil.pilot.compare data/paired
+```
+
+可直接用 `benches/response-calibration.json` 略過前兩步。也可以把第二步輸入改成獨立的已結束 Forge 回放目錄。校準集、留出集和勝率評測必須分開，勿把評測輸出放進校準目錄或用同一批對局調參。工具不會自動判斷不同目錄是否來自同一場比賽。
+
+- `calibration_pool` 讓 Forge AI 互打五組單色範例，每組 24 局。校準器按批次種子和局號去重，以 SHA-256 對兩者的組合取模 5，餘 0 留出。相同組合即使牌組不同也只保留一局。
+- 每回合首次 MAIN1 估計非主動玩家的持牌率。僅使用手牌與牌庫張數、公開戰場和墓地及先前階段見過的公開牌。先預測，才讀賽後手牌名稱作二元標籤。離線視角少了實戰可能有的亮牌、牌面文字和放逐資訊。全知回放及牌表快照留在本機，請勿傳給模型。
+- 每張牌的係數為（命中數 + 20）除以（預測機率總和 + 20）。只擬合介於 0 和 1 的機率，無正例的牌保留原估計，整批無正例時拒絕擬合。未知持牌率乘上係數後最高 99.9%，確定值不變。報表列出校準前後的平均平方誤差及校準後每 10 個百分點區間的平均預測和命中率。一般遊戲仍使用原先驗。
+- `study` 可用 `--deck`、`--opponent` 換牌組。預設三組各跑兩個座位，每個座位跑 `--games` 局。固定 minimal 停點、溫度 0、模型種子及 16384 上下文。off 關閉推演，mcp 提供工具和公開線索，risk 再加入校準後機率與風險排序。模型自行決定是否使用。中斷後可用 `--arms risk` 等選項分組執行，既有座位目錄不會覆寫。
+- `compare` 賽後核對設定、牌組快照摘要與局號。勝率為勝局除以總局數，和局不算勝。delta_pp 為前組減後組的勝率百分點，gained 和 lost 計成對的勝負變化。Wilson 區間只作單組參考。tool_prompts 含重問，simulation_decisions 計有推演回傳紀錄的回答次數，lines_returned 計回傳路線，可能包含無效步驟。seconds 為決策總秒數，game_ms 為整局總毫秒數。

@@ -61,6 +61,8 @@ def parse_answer(raw: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, 
 
 class Backend:
     tactics = False
+    risk = True
+    calibration = None
     mcp = None
     name = "base"
     model: str | None = None
@@ -110,13 +112,13 @@ class Backend:
         cost = 0.0
         start = time.perf_counter()
         history = []
-        context = response_context(req, self.opponent_cards)
+        context = response_context(req, self.opponent_cards, risk=self.risk, factors=self.calibration)
         self.mcp = rpc
         try:
             for turn in range(3):
                 self._schema = TACTICAL_SCHEMA if turn < 2 else ANSWER_SCHEMA
                 self._suffix = (TACTICAL_RULES + context if turn < 2 else
-                                "\n" + TACTICAL_FINAL + "\n" + advice(req, self.opponent_cards))
+                                "\n" + TACTICAL_FINAL + "\n" + (advice(req, self.opponent_cards, self.calibration) if self.risk else ''))
                 if history:
                     self._suffix += "\n" + TACTICAL_RESULT + "\n" + json.dumps(history, ensure_ascii=False)
                 d = self.decide(req)

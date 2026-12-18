@@ -80,7 +80,13 @@ def _sources(name, info):
     return colors
 
 
-def estimate(req: dict, seen: list[str]):
+def adjust(p, factor):
+    if p in (0, 1):
+        return p
+    return min(.999, p * factor)
+
+
+def estimate(req: dict, seen: list[str], factors=None):
     state = req["state"]
     opp = state.get("opponent", {})
     board = state.get("battlefield", {})
@@ -150,17 +156,19 @@ def estimate(req: dict, seen: list[str]):
                 relevant = creatures and (bool(state.get("combat")) or bool(spells))
             else:
                 relevant = creatures or family == "直傷"
-            risks.append(Risk(name, chance, name in known, spent[name], mana, relevant))
+            risks.append(Risk(name, adjust(chance, (factors or {}).get(name, 1)), name in known, spent[name], mana, relevant))
     return scores, sorted(risks, key=lambda r: (r.relevant and r.mana, r.probability), reverse=True)
 
 
-def advice(req, seen):
-    scores, risks = estimate(req, seen)
+def advice(req, seen, factors=None):
+    scores, risks = estimate(req, seen, factors)
     ranked = sorted(scores, key=scores.get, reverse=True)
     style = "線索不足" if scores[ranked[0]] == 1 else "、".join(
         f"{s} {scores[s] - 1} 分" for s in ranked if scores[s] > 1)
     lines = [f"牌型線索：{style}（分數只表示相對支持度）。",
              "持有至少一張的粗估，採人工先驗與均勻抽樣，未經校準。各牌機率不能相加。"]
+    if factors:
+        lines[1] = '依歷史對局校準的持牌粗估，牌組分布可能不同。各牌機率不能相加。'
     candidates = []
     for r in risks:
         if not r.probability:

@@ -1,0 +1,146 @@
+{
+  "games": {
+    "files": 120,
+    "fit": 103,
+    "test": 17
+  },
+  "factors": {
+    "Counterspell": 3.4269159437890724,
+    "Negate": 3.5727845013948003,
+    "Essence Scatter": 3.059703226613755,
+    "Lightning Bolt": 1.2659723991938214,
+    "Shock": 1.4450055445922134,
+    "Doom Blade": 2.7548553607037514,
+    "Murder": 2.140627413060095,
+    "Swords to Plowshares": 0.8576708380194146,
+    "Giant Growth": 2.4365043299994626,
+    "Titanic Growth": 1.7286728353328338,
+    "Disfigure": 0.990736431614796
+  },
+  "fit": {
+    "positions": 1707,
+    "predictions": 18777,
+    "hits": {
+      "Lightning Bolt": 36,
+      "Shock": 44,
+      "Doom Blade": 90,
+      "Murder": 62,
+      "Swords to Plowshares": 14,
+      "Disfigure": 20,
+      "Counterspell": 131,
+      "Negate": 131,
+      "Essence Scatter": 118,
+      "Giant Growth": 64,
+      "Titanic Growth": 41
+    },
+    "brier": 0.03649419263835849,
+    "adjusted": 0.03224722370643422,
+    "bins": [
+      {
+        "low": 0.0,
+        "n": 17639,
+        "mean": 0.01623107172892887,
+        "rate": 0.018198310561823233
+      },
+      {
+        "low": 0.1,
+        "n": 776,
+        "mean": 0.13927666357274385,
+        "rate": 0.3556701030927835
+      },
+      {
+        "low": 0.2,
+        "n": 264,
+        "mean": 0.24452063321060266,
+        "rate": 0.4318181818181818
+      },
+      {
+        "low": 0.3,
+        "n": 60,
+        "mean": 0.33686153832682464,
+        "rate": 0.5
+      },
+      {
+        "low": 0.4,
+        "n": 28,
+        "mean": 0.45544080599947223,
+        "rate": 0.21428571428571427
+      },
+      {
+        "low": 0.5,
+        "n": 8,
+        "mean": 0.5317023310060851,
+        "rate": 0.375
+      },
+      {
+        "low": 0.6,
+        "n": 2,
+        "mean": 0.6306788357259845,
+        "rate": 0.5
+      }
+    ]
+  },
+  "test": {
+    "positions": 278,
+    "predictions": 3058,
+    "hits": {
+      "Lightning Bolt": 3,
+      "Shock": 2,
+      "Doom Blade": 8,
+      "Murder": 17,
+      "Swords to Plowshares": 7,
+      "Disfigure": 5,
+      "Counterspell": 15,
+      "Negate": 32,
+      "Essence Scatter": 7,
+      "Giant Growth": 0,
+      "Titanic Growth": 10
+    },
+    "brier": 0.03122464757733746,
+    "adjusted": 0.02667643509195726,
+    "bins": [
+      {
+        "low": 0.0,
+        "n": 2921,
+        "mean": 0.015697429557000625,
+        "rate": 0.01437863745292708
+      },
+      {
+        "low": 0.1,
+        "n": 79,
+        "mean": 0.14395669468204325,
+        "rate": 0.34177215189873417
+      },
+      {
+        "low": 0.2,
+        "n": 51,
+        "mean": 0.24009945850078354,
+        "rate": 0.6470588235294118
+      },
+      {
+        "low": 0.3,
+        "n": 4,
+        "mean": 0.33339379691717574,
+        "rate": 0.75
+      },
+      {
+        "low": 0.4,
+        "n": 1,
+        "mean": 0.4863593761646998,
+        "rate": 1.0
+      },
+      {
+        "low": 0.5,
+        "n": 1,
+        "mean": 0.5042063295395722,
+        "rate": 0.0
+      },
+      {
+        "low": 0.6,
+        "n": 1,
+        "mean": 0.6322858756951842,
+        "rate": 0.0
+      }
+    ]
+  }
+}
