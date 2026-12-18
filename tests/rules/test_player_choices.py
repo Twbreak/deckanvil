@@ -96,3 +96,34 @@ def test_exert_is_asked(table):
     t.me.trigger("Glorybringer", targets=["Grizzly Bears"])
     t.resolve()
     assert t.opp.graveyard == ["Grizzly Bears"]
+
+
+@scenario("CR 702.85a", "Bloodbraid Elf 的規則敘述")
+@feature("pilot.player_choices")
+def test_cast_from_cascade_targets_are_asked(table):
+    """Bloodbraid Elf 瀑布翻到 Lightning Bolt：要不要施放、目標指誰都由駕駛決定，打對手的 Grizzly Bears。"""
+    t = table(me={"battlefield": ["Mountain"] * 2 + ["Forest"] * 2, "hand": ["Bloodbraid Elf"],
+                  "library": ["Lightning Bolt", "Mountain", "Mountain"]}, opp={"battlefield": ["Grizzly Bears"]})
+    t.me.play("Bloodbraid Elf")
+    t.resolve()
+    t.me.choose("Lightning Bolt", kind="effect")
+    t.me.accept(True)
+    t.me.trigger("Lightning Bolt", targets=["Grizzly Bears"])
+    t.resolve()
+    assert t.opp.graveyard == ["Grizzly Bears"]
+
+
+@scenario("CR 115.7", "Misdirection 的規則敘述")
+@feature("pilot.player_choices")
+def test_new_target_is_asked(table):
+    """對手用 Misdirection 改變我的 Lightning Bolt 的目標：新目標由對手座位的駕駛選，改成打我的 Grizzly Bears。"""
+    t = table(me={"battlefield": ["Mountain", "Grizzly Bears"], "hand": ["Lightning Bolt"]},
+              opp={"battlefield": ["Island"] * 5, "hand": ["Misdirection"]})
+    t.me.play("Lightning Bolt", targets=["opp"])
+    t.me.pass_()
+    t.opp.play("Misdirection", targets=["stack:Lightning Bolt"])
+    t.resolve()
+    t.opp.pick("Grizzly Bears")
+    t.resolve()
+    assert "Grizzly Bears" in t.me.graveyard
+    assert t.opp.life == 20

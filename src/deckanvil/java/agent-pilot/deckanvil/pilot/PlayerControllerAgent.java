@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import forge.LobbyPlayer;
+import forge.util.ITriggerEvent;
 import forge.StaticData;
 import forge.card.ColorSet;
 import forge.card.ICardFace;
@@ -164,10 +165,41 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         return super.chooseSingleReplacementEffect(choices);
     }
 
+    /** 改變咒語或異能的目標（例如 Misdirection）：從合法的新目標選，數量跟原本一樣；optional 時可以不改。 */
     @Override
-    public TargetChoices chooseNewTargetsFor(SpellAbility sa, Predicate<GameObject> filter, boolean optional) {
+    public TargetChoices chooseNewTargetsFor(SpellAbility ability, Predicate<GameObject> filter, boolean optional) {
+        SpellAbility sa = ability instanceof WrappedAbility w ? w.getWrappedAbility() : ability;
+        if (active() && sa.usesTargeting() && sa.getTargetRestrictions() != null && !sa.isDividedAsYouChoose()) {
+            int count = Math.max(1, sa.getTargets().size());
+            List<GameObject> candidates = new ArrayList<>();
+            List<String> labels = new ArrayList<>();
+            List<Card> shown = new ArrayList<>();
+            List<GameEntity> all = new ArrayList<>(getGame().getPlayers());
+            all.addAll(getGame().getCardsIn(ZoneType.Battlefield));
+            for (ZoneType z : List.of(ZoneType.Graveyard, ZoneType.Exile)) all.addAll(getGame().getCardsIn(z));
+            for (GameEntity e : all) {
+                if (!sa.canTarget(e) || (filter != null && !filter.test(e))) continue;
+                if (e instanceof Card c && !sb().visible(c)) continue;
+                candidates.add(e);
+                labels.add(entityRef(e).get("text").getAsString());
+                if (e instanceof Card c) shown.add(c);
+            }
+            Card host = sa.getHostCard();
+            String old = sa.getTargets().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining("、"));
+            List<Integer> p = candidates.isEmpty() ? null : effectOptions(sa,
+                    "改變 " + (host == null ? "" : host.getName()) + " 的目標（原本：" + old + "）"
+                            + (optional ? "，不選就不改" : ""),
+                    labels, optional ? 0 : Math.min(count, candidates.size()), Math.min(count, candidates.size()), shown);
+            if (p != null) {
+                if (p.isEmpty()) return null;
+                TargetChoices fresh = new TargetChoices();
+                for (int i : p) fresh.add(candidates.get(i));
+                sa.setTargets(fresh); // Forge 不看回傳值，直接讀咒語身上的目標
+                return fresh;
+            }
+        }
         requireLiveChoice();
-        return super.chooseNewTargetsFor(sa, filter, optional);
+        return super.chooseNewTargetsFor(ability, filter, optional);
     }
 
     /** Forge 的二選一，第一個選項代表 true（照 PlayerControllerHuman）。 */
@@ -1335,6 +1367,53 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             return;
         }
         super.playSpellAbilityNoStack(sa, choose);
+    }
+
+    /**
+     * 從效果施放（瀑布、「你可以施放它」……）：要不要施放已經在前一題問過；這裡由駕駛選模式、目標、X，
+     * 再照 Forge AI 自己放上堆疊的方式（ComputerUtil.playStack）施放，不經過 AI 的 canPlayFromEffectAI。
+     */
+    @Override
+    public boolean playSaFromPlayEffect(SpellAbility sa) {
+        if (active() && sa.getHostCard() != null && !ActionDetails.leftToForge(sa)) {
+            ActionDetails choice = ActionDetails.of(sa, getPlayer(), sb(), this::entityRef);
+            if (choice != null) {
+                JsonObject p = new JsonObject();
+                p.addProperty("source", sa.getHostCard().getName());
+                p.addProperty("prompt", "從效果施放：" + describe(sa));
+                choice.describe(p);
+                boolean ok;
+                if (p.has("modes") || p.has("x") || (p.has("targets") && !p.getAsJsonArray("targets").isEmpty())) {
+                    ok = ask("trigger_choices", p, answer -> choice.apply(answer, false), List.of(sa.getHostCard()));
+                } else {
+                    ok = forced(true);
+                }
+                if (ok) {
+                    details = choice;
+                    try {
+                        return ComputerUtil.playStack(sa, getPlayer(), getGame());
+                    } finally {
+                        details = null;
+                    }
+                }
+            }
+        }
+        requireLiveChoice();
+        return super.playSaFromPlayEffect(sa);
+    }
+
+    /** 一張牌有好幾個異能都能用時選哪一個。 */
+    @Override
+    public SpellAbility getAbilityToPlay(Card hostCard, List<SpellAbility> abilities, ITriggerEvent triggerEvent) {
+        if (active() && !abilities.isEmpty()) {
+            List<String> labels = new ArrayList<>();
+            abilities.forEach(a -> labels.add(describe(a)));
+            List<Integer> p = effectOptions(null, "[" + hostCard.getId() + "] " + hostCard.getName() + "：選要用哪一個",
+                    labels, 1, 1, List.of(hostCard));
+            if (p != null) return abilities.get(p.get(0));
+        }
+        requireLiveChoice();
+        return super.getAbilityToPlay(hostCard, abilities, triggerEvent);
     }
 
     /** 施放時直接使用已選的模式。 */

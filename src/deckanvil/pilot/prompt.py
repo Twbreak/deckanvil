@@ -39,7 +39,7 @@ KINDS = {
     "trigger_order": "同時觸發的入堆疊順序",
     "combat_damage": "戰鬥傷害分配",
     "surveil": "刺探",
-    "trigger_choices": "指定觸發異能的模式與目標",
+    "trigger_choices": "指定模式、目標與 X（觸發異能，或從效果施放的咒語）",
     "effect": "效果選牌",
     "effect_options": "選擇效果選項",
     "order": "排列卡牌",
@@ -94,7 +94,7 @@ SYSTEM_PROMPT = """\
 - trigger_order：modes 列出全部異能編號各一次，從堆疊底到頂，最後列的最先結算。
 - combat_damage：damage 依對象順序填非負整數，沒分到填 0，合計必須等於總傷害。標示須先致命的對象要等前面全部分到致命傷害才能分到。
 - surveil：cards 依抽牌順序列出留在牌庫頂的牌，graveyard 列出要放進墳墓場的牌。不得重複或遺漏。
-- trigger_choices：依照觸發異能填 modes、targets，規則同出牌。這時只選模式與目標，不決定是否接受。
+- trigger_choices：觸發異能或從效果施放的咒語，填 modes、targets、x，規則同出牌。這時只選模式、目標和 X，不決定是否接受或施放。
 - effect：用 cards 選候選卡牌 id。order 用 cards 按順序列出全部 id。effect_options 用 modes 填本題選項編號。
 - accept：trigger 決策用 true 接受、false 拒絕，依照效果和長期計畫判斷。
 - number：x 填範圍內的整數。
@@ -483,6 +483,8 @@ def render_actions(req: dict) -> list[str]:
         source = req.get("source") or ""
         text = req.get("prompt") or ""
         out.append(f"{source} {text}".strip())
+        if req.get("x") is not None:
+            out.append(f"    X 可以選：{_values(req['x'])}")
         if req.get("modes"):
             out += _modes(req["modes"], source)
         out += _targets(req.get("targets", []), source, text, "    ")
