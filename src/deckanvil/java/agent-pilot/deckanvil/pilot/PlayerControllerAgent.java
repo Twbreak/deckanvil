@@ -16,6 +16,14 @@ import forge.game.GameActionUtil;
 import forge.game.GameEntity;
 import forge.game.GameObject;
 import forge.game.card.Card;
+import forge.game.card.CardLists;
+import forge.ai.AiCostDecision;
+import forge.game.cost.CostDecisionMakerBase;
+import forge.game.cost.CostDiscard;
+import forge.game.cost.CostSacrifice;
+import forge.game.cost.PaymentDecision;
+import forge.game.player.PlayerActionConfirmMode;
+import forge.game.trigger.WrappedAbility;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
 import forge.game.card.CardView;
@@ -100,12 +108,17 @@ public class PlayerControllerAgent extends PlayerControllerAi {
      * 回傳 true 代表 agent 的決策已套用；false 代表要交給 Forge AI。
      */
     private boolean ask(String kind, JsonObject payload, Function<JsonObject, String> apply) {
+        return ask(kind, payload, apply, List.of());
+    }
+
+    private boolean ask(String kind, JsonObject payload, Function<JsonObject, String> apply, Iterable<Card> shown) {
         int id = bridge.nextId();
         String error = null;
         JsonObject previous = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             StateBuilder s = sb();
             s.begin();
+            shown.forEach(s::noteText);
             JsonObject req = payload.deepCopy();
             req.addProperty("type", "decide");
             req.addProperty("id", id);
@@ -559,9 +572,13 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         String failed = null;
         try {
             agentPays = sa == agentChoice;
-            r = agentPays && payment != null
-                    ? payment.during(() -> super.playChosenSpellAbility(sa))
-                    : super.playChosenSpellAbility(sa);
+            if (agentPays) {
+                AgentCosts costs = new AgentCosts(this, sa);
+                r = costs.play(() -> payment != null ? payment.during(() -> super.playChosenSpellAbility(sa))
+                        : super.playChosenSpellAbility(sa));
+            } else {
+                r = super.playChosenSpellAbility(sa);
+            }
         } finally {
             details = null;
             payment = null;
@@ -693,9 +710,152 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         super.reveal(cards, zone, owner, message, addSuffix);
     }
 
+    // 只把引擎交給這個座位的候選送出去。檢索不附牌庫位置。
+    private JsonObject selection(SpellAbility sa, String prompt, CardCollectionView options, int min, int max) {
+        JsonObject p = new JsonObject();
+        if (sa != null && sa.getHostCard() != null) p.addProperty("source", sa.getHostCard().getName());
+        p.addProperty("prompt", prompt);
+        p.addProperty("min", min);
+        p.addProperty("max", max);
+        JsonArray candidates = new JsonArray();
+        for (Card card : options) candidates.add(cardBrief(card));
+        p.add("candidates", candidates);
+        return p;
+    }
+
+    private static String readCards(JsonObject answer, String field, CardCollection remaining, CardCollection picked) {
+        picked.clear();
+        if (!answer.has(field) || !answer.get(field).isJsonArray()) return "缺少陣列 " + field;
+        for (JsonElement e : arr(answer, field)) {
+            if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) return "卡牌 id 要是整數";
+            int id = e.getAsBigDecimal().intValueExact();
+            Card c = remaining.stream().filter(x -> x.getId() == id).findFirst().orElse(null);
+            if (c == null) return "卡牌 id 重複或不在清單裡：" + id;
+            remaining.remove(c);
+            picked.add(c);
+        }
+        return null;
+    }
+
+    /** null 表示委派；空集合表示駕駛刻意不選。 */
+    CardCollection selectCards(String kind, SpellAbility sa, String prompt, CardCollectionView options,
+                               int min, int max, CardCollectionView singleAlternative) {
+        if (!active() || options == null || options.isEmpty() || max <= 0) return null;
+        int hi = Math.min(max, options.size());
+        int lo = Math.min(min, hi);
+        JsonObject p = selection(sa, prompt, options, lo, hi);
+        if (singleAlternative != null) {
+            JsonArray ids = new JsonArray();
+            for (Card c : singleAlternative) ids.add(c.getId());
+            p.add("instead_one", ids);
+        }
+        CardCollection picked = new CardCollection();
+        boolean ok = ask(kind, p, answer -> {
+            String err = readCards(answer, "cards", new CardCollection(options), picked);
+            if (err != null) return err;
+            if (picked.size() == 1 && singleAlternative != null && singleAlternative.contains(picked.get(0))) return null;
+            return picked.size() < lo || picked.size() > hi ? "要選 " + lo + "～" + hi + " 張" : null;
+        }, options);
+        return ok ? picked : null;
+    }
+
+    @Override
+    public CostDecisionMakerBase getCostDecisionMaker(Player payer, SpellAbility sa, boolean effect, String prompt) {
+        if (!active() || payer != getPlayer() || sa == null) {
+            return super.getCostDecisionMaker(payer, sa, effect, prompt);
+        }
+        AgentCosts decisions = new AgentCosts(this, sa);
+        return new AiCostDecision(payer, sa, effect) {
+            @Override
+            public PaymentDecision visit(CostDiscard part) {
+                PaymentDecision answer = decisions.choose(part, this);
+                return answer != null ? answer : super.visit(part);
+            }
+
+            @Override
+            public PaymentDecision visit(CostSacrifice part) {
+                PaymentDecision answer = decisions.choose(part, this);
+                return answer != null ? answer : super.visit(part);
+            }
+        };
+    }
+
+    private Boolean confirm(SpellAbility sa, String text) {
+        JsonObject p = new JsonObject();
+        p.addProperty("source", sa.getHostCard().getName());
+        if (text == null || text.isBlank()) text = sa.getDescription();
+        if (text == null || text.isBlank()) text = sa.getHostCard().getCurrentState().getOracleText();
+        p.addProperty("prompt", text);
+        boolean[] accept = {false};
+        boolean ok = ask("trigger", p, answer -> {
+            JsonElement e = answer.get("accept");
+            if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isBoolean()) return "accept 要是布林值";
+            accept[0] = e.getAsBoolean();
+            return null;
+        }, List.of(sa.getHostCard()));
+        return ok ? accept[0] : null;
+    }
+
+    @Override
+    public boolean confirmTrigger(WrappedAbility sa) {
+        if (active() && !sa.isMandatory()) {
+            Boolean answer = confirm(sa, sa.getStackDescription());
+            if (answer != null) return answer;
+        }
+        return super.confirmTrigger(sa);
+    }
+
+    @Override
+    public boolean confirmAction(SpellAbility sa, PlayerActionConfirmMode mode, String message,
+                                 List<String> choices, Card card, Map<String, Object> params) {
+        if (active() && sa != null && mode != PlayerActionConfirmMode.Random
+                && (sa.getRootAbility().isTrigger() || mode == PlayerActionConfirmMode.ChangeZoneGeneral)) {
+            Boolean answer = confirm(sa, message);
+            if (answer != null) return answer;
+        }
+        return super.confirmAction(sa, mode, message, choices, card, params);
+    }
+
+    @Override
+    public CardCollectionView choosePermanentsToSacrifice(SpellAbility sa, int min, int max,
+                                                         CardCollectionView valid, String message) {
+        CardCollection picked = selectCards("sacrifice", sa, message, valid, min, max, null);
+        return picked != null ? picked : super.choosePermanentsToSacrifice(sa, min, max, valid, message);
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDiscardToMaximumHandSize(int count) {
+        CardCollection picked = selectCards("discard", null, "回合結束，棄到手牌上限",
+                getPlayer().getCardsIn(ZoneType.Hand), count, count, null);
+        return picked != null ? picked : super.chooseCardsToDiscardToMaximumHandSize(count);
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDiscardUnlessType(int count, CardCollectionView valid,
+                                                            String[] types, SpellAbility sa) {
+        if (active()) {
+            CardCollection single = CardLists.getValidCards(valid, types, sa.getActivatingPlayer(), sa.getHostCard(), sa);
+            CardCollection picked = selectCards("discard", sa, describe(sa), valid, count, count, single);
+            if (picked != null) return picked;
+        }
+        return super.chooseCardsToDiscardUnlessType(count, valid, types, sa);
+    }
+
     @Override
     public ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection topN) {
         saw(topN);
+        if (active() && !topN.isEmpty()) {
+            JsonObject p = selection(null, "占卜", topN, 0, topN.size());
+            CardCollection top = new CardCollection(), bottom = new CardCollection();
+            boolean ok = ask("scry", p, answer -> {
+                CardCollection remaining = new CardCollection(topN);
+                String err = readCards(answer, "cards", remaining, top);
+                if (err == null) err = readCards(answer, "bottom", remaining, bottom);
+                if (err != null) return err;
+                return remaining.isEmpty() ? null : "每張牌都要放在牌庫頂或底，恰好一次";
+            }, topN);
+            if (ok) return ImmutablePair.of(top, bottom);
+        }
         return super.arrangeForScry(topN);
     }
 
@@ -738,6 +898,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             CardCollection fetchList, DelayedReveal delayedReveal, String selectPrompt, boolean isOptional, Player decider) {
         saw(fetchList);
         saw(delayedReveal);
+        CardCollection picked = selectCards("search", sa, selectPrompt + " → " + destination, fetchList,
+                isOptional ? 0 : 1, 1, null);
+        if (picked != null) return picked.isEmpty() ? null : picked.get(0);
         return super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                 isOptional, decider);
     }
@@ -747,6 +910,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             CardCollection fetchList, int min, int max, DelayedReveal delayedReveal, String selectPrompt, Player decider) {
         saw(fetchList);
         saw(delayedReveal);
+        CardCollection picked = selectCards("search", sa, selectPrompt + " → " + destination, fetchList, min, max, null);
+        if (picked != null) return picked;
         return super.chooseCardsForZoneChange(destination, origin, sa, fetchList, min, max, delayedReveal, selectPrompt, decider);
     }
 
@@ -755,6 +920,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             CardCollectionView visibleCards) {
         saw(validCards);
         saw(visibleCards);
+        CardCollection picked = selectCards("discard", sa, "棄牌：" + p.getName(), validCards, min, max, null);
+        if (picked != null) return picked;
         return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, visibleCards);
     }
 

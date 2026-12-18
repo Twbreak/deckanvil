@@ -96,15 +96,22 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 - `known_cards` 只看每一題的盤面（戰場、墳墓場、放逐區、秀出來的手牌、堆疊），衍生物不算。兩題之間出現又回到手牌或牌庫的牌不會在裡面，要看 `recent`。
 - `request` 是只有那個座位看得到的資訊，但有對手的玩家名稱、牌組名稱（`hello.players`）。訓練時不想讓模型看到，就要在組 prompt 時拿掉。
 
-`request.kind` 有五種，跟該回答的欄位：
+依 `request.kind` 選擇回答欄位。選牌用候選的整數 `id`，每張只能選一次。
 
 | `kind` | 請求裡的選項 | 回答 |
 |---|---|---|
 | `mulligan` | `hand`、`on_play`、`cards_to_bottom_if_keep` | `{"keep": true}` |
 | `tuck` | `hand`、`count`（要放幾張到牌庫底） | `{"cards": [12, 15]}`，剛好 `count` 張 |
+| `search` | 檢索或移動牌，`source`、`prompt`、`candidates`、`min`、`max` | `{"cards":[23]}`，min 為零可以回空陣列 |
+| `discard` | 效果、費用或超過手牌上限。同上，有 `instead_one` 時可改選其中一張 | `{"cards":[12,17]}` |
+| `sacrifice` | 效果或費用，同上 | `{"cards":[42]}` |
+| `scry` | `candidates` 是這次看到的牌 | `{"cards":[6,2],"bottom":[8]}`，兩組合計每張剛好一次，從上往下排，下一張抽 6 |
+| `trigger` | 可選觸發或效果確認，`source` 和 `prompt` | `{"accept":false}` 拒絕，true 接受 |
 | `priority` | `actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`），要選模式、X 的見下面 | `{"action": "a2", "targets": [[45], ["p1"]]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |
 | `attack` | `attackers`（每個有 `can_attack`）、`defenders` | `{"attacks": [{"attacker": 12, "defender": "p1"}]}`，不攻擊是 `[]` |
 | `block` | `attackers`、`blockers`（每個有 `can_block`） | `{"blocks": [{"blocker": 20, "attacker": 12}]}`，不阻擋是 `[]` |
+
+付款期間可能收到棄牌或犧牲問題。策略會看到剛才出牌時提議的筆記，付款成功才正式採用最新筆記。舊策略遇到未支援的種類可回 `{"delegate":true}`。卡牌 id 不屬於候選、重複或數量不符時，Forge 會重問。
 
 **模式、X、分配點數**（2026-12-13 加的）。`priority` 的動作有這些欄位時，回答要跟著寫：
 

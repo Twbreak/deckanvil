@@ -177,6 +177,17 @@ def _describe(req: dict, a: dict) -> str:
         return s
     if kind == "mulligan":
         return "留下起手" if a.get("keep") is True else "重洗"
+    if kind == "trigger":
+        return ("接受" if a.get("accept") else "拒絕") + "：" + (req.get("source") or req.get("prompt") or "效果")
+    if kind in ("search", "discard", "sacrifice", "scry"):
+        names = _names(req["candidates"])
+
+        def selected(field):
+            return "、".join(f"[{i}] {names.get(str(i), '?')}" for i in _items(a.get(field))) or "無"
+
+        if kind == "scry":
+            return f"牌庫頂：{selected('cards')}，牌庫底：{selected('bottom')}"
+        return {"search": "檢索", "discard": "棄牌", "sacrifice": "犧牲"}[kind] + "：" + selected("cards")
     if kind == "tuck":
         hand = _names(req.get("hand", []))
         return "放到牌庫底：" + "、".join(hand.get(str(i), str(i)) for i in _items(a.get("cards")))
@@ -202,6 +213,10 @@ def _options(req: dict) -> list:
     k = req["kind"]
     if k == "priority":
         return [f"{a['id']}:{a.get('name', a.get('text'))}" for a in req.get("actions", [])]
+    if k == "trigger":
+        return [req.get("prompt") or req.get("source", "")]
+    if k in ("search", "discard", "sacrifice", "scry"):
+        return [f"{c['id']}:{c['name']}" for c in req["candidates"]]
     if k in ("mulligan", "tuck"):
         return [f"{c['id']}:{c['name']}" for c in req.get("hand", [])]
     if k == "attack":
@@ -249,6 +264,7 @@ class PilotBridge:
         self._own_decisions = decisions is None
         self._decisions = decisions or LineWriter(out_dir / "decisions.jsonl")
         self._pending: dict[int, tuple[dict, DecisionEvent, str | None]] = {}
+        self._paying: dict[int, int] = {}  # 座位 → 尚未完成的施放，期間可能再問棄牌或犧牲
         self._train: dict[int, list[dict]] = {}  # 局號 → 這一局訓練檔的每一行（打完才寫出去）
         self._train_open: dict[int, dict] = {}  # 決策 id → 訓練檔裡那一行（等 outcome 回來補上結果）
         self._stats: dict[int, SeatStats] = {s: SeatStats() for s in backends}
@@ -333,7 +349,10 @@ class PilotBridge:
                     wf.write(json.dumps(ans, ensure_ascii=False, default=str) + "\n")
                     wf.flush()
                 elif t == "outcome":
-                    if not msg.get("await_play"):
+                    if msg.get("await_play") and msg["id"] in self._pending:
+                        parent = self._pending[msg["id"]][0]
+                        self._paying[parent["seat"]] = msg["id"]
+                    else:
                         self._outcome(msg)
                 elif t == "played":
                     # ok 代表選擇合法。施放失敗仍保留 ok 供重播比對，另記 engine_error。
@@ -350,11 +369,17 @@ class PilotBridge:
             return {"type": "answer", "id": req["id"], "delegate": True}
         self._seen[seat].update(dict.fromkeys(records.opponent_cards(req)))
         backend.opponent_cards = list(self._seen[seat])
-        memory = backend.memory()  # 決策前的記憶：decide 會更新筆記
-        previous_notes = backend.notes
+        memory = backend.memory()
+        committed_notes = backend.notes
+        parent = self._paying.get(seat)
         proposed_notes = None
         t0 = time.perf_counter()
         try:
+            # 付款問題沿用這次出牌的暫存計畫，失敗不會污染下一次決策。
+            if parent is not None and self._pending[parent][2] is not None:
+                backend.notes = self._pending[parent][2]
+                memory = backend.memory()
+            previous_notes = backend.notes
             d = backend.decide(req)
             # 沿用各後端自己的截斷、沿用與清空規則。公開過的牌則不隨動作撤銷。
             if not d.answer.get("delegate") and not d.error and backend.notes != previous_notes:
@@ -363,7 +388,7 @@ class PilotBridge:
             msg = f"{backend.name} 後端錯誤：{type(e).__name__}: {e}"
             d = Decision({"delegate": True, "reason": msg}, error=msg, seconds=time.perf_counter() - t0)
         finally:
-            backend.notes = previous_notes
+            backend.notes = committed_notes
         st = self._stats[seat]
         if not d.answer.get("delegate"):
             st.decisions += 1
@@ -405,8 +430,17 @@ class PilotBridge:
     def _outcome(self, msg: dict) -> None:
         rec, ev, notes = self._pending.pop(msg["id"], ({"id": msg["id"]}, None, None))
         status = msg["status"]
+        seat = rec.get("seat")
+        if self._paying.get(seat) == msg["id"]:
+            del self._paying[seat]
         if notes is not None and status == "ok" and not msg.get("error") and rec.get("game") == self._game:
-            self.backends[rec["seat"]].notes = notes
+            parent = self._paying.get(seat)
+            if parent is not None:
+                # 付款子決策的筆記覆蓋較早的提議，跟整筆支付一起提交或撤銷。
+                outer, event, _ = self._pending[parent]
+                self._pending[parent] = (outer, event, notes)
+            else:
+                self.backends[seat].notes = notes
         rec["status"] = status
         if msg.get("error"):
             rec["engine_error"] = msg["error"]
@@ -436,6 +470,7 @@ class PilotBridge:
         res = GameResult(msg["game"], msg.get("winner"), bool(msg.get("draw")), int(msg.get("turns") or 0),
                          int(msg.get("ms") or 0), bool(msg.get("timed_out")), msg.get("error"),
                          {s: st.as_dict() for s, st in self._stats.items()}, msg.get("log") or [])
+        self._paying.clear()
         self._pending.clear()
         self._train_open.clear()
         self.results.append(res)

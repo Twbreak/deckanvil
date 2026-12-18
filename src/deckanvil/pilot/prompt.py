@@ -32,6 +32,11 @@ PHASES = {
 
 KINDS = {
     "mulligan": "調度：要不要留這手牌",
+    "search": "檢索或移動牌",
+    "discard": "棄牌",
+    "sacrifice": "犧牲永久物",
+    "scry": "占卜",
+    "trigger": "可選觸發或效果確認",
     "tuck": "調度：選要放到牌庫底的牌",
     "priority": "你有優先權：選一個動作，或讓過",
     "attack": "宣告攻擊",
@@ -75,7 +80,9 @@ SYSTEM_PROMPT = """\
   - 有模式的動作：只寫你選的模式的目標組，照 modes 的順序接起來。例如 modes 是 [0, 2]，兩個模式各有一組目標，就寫 [["45"], ["p1"]]。
   - 標示「分配 N 點」的目標組：同一個目標寫幾次就是分到幾點，總共寫 N 個。例如 3 點分成 2 和 1，寫 [["p1", "p1", "45"]]。
 - keep：mulligan 決策，true 代表留下這手牌。
-- cards：tuck 決策，要放到牌庫底的卡牌 id。
+- cards：tuck 放到底的牌；search、discard、sacrifice 填所選卡牌 id。只從候選選，不能重複。允許不選時可給 []。優先保留計畫要用的牌。
+- scry：cards 按接下來抽牌的順序排牌庫頂，bottom 按從上到下排牌庫底。每張候選牌都要分配一次。
+- accept：trigger 決策用 true 接受、false 拒絕，依照效果和長期計畫判斷。
 - attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
 - blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
 """
@@ -91,6 +98,8 @@ ANSWER_SCHEMA: dict[str, Any] = {
         "modes": {"type": "array", "items": {"type": "integer"}},
         "x": {"type": "integer"},
         "targets": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+        "bottom": {"type": "array", "items": {"type": "integer"}},
+        "accept": {"type": "boolean"},
         "keep": {"type": "boolean"},
         "cards": {"type": "array", "items": {"type": "integer"}},
         "attacks": {
@@ -112,7 +121,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["reason", "notes", "action", "pay_from", "reserve_colors", "modes", "x", "targets", "keep", "cards", "attacks", "blocks"],
+    "required": ["reason", "notes", "action", "pay_from", "reserve_colors", "modes", "x", "targets", "keep", "cards", "bottom", "accept", "attacks", "blocks"],
     "additionalProperties": False,
 }
 
@@ -120,6 +129,11 @@ ANSWER_SCHEMA: dict[str, Any] = {
 ANSWER_FIELDS = {
     "mulligan": ("keep",),
     "tuck": ("cards",),
+    "search": ("cards",),
+    "discard": ("cards",),
+    "sacrifice": ("cards",),
+    "scry": ("cards", "bottom"),
+    "trigger": ("accept",),
     "priority": ("action", "pay_from", "reserve_colors", "modes", "x", "targets"),
     "attack": ("attacks",),
     "block": ("blocks",),
@@ -146,10 +160,14 @@ def answer_problem(kind: str, data: dict) -> str | None:
     if kind == "mulligan":
         if not isinstance(data.get("keep"), bool):
             return "keep 要是 true 或 false"
-    elif kind == "tuck":
-        cards = data.get("cards")
-        if not isinstance(cards, list) or not all(_is_int(c) for c in cards):
-            return "cards 要是整數陣列，例如 [12, 15]"
+    elif kind in ("tuck", "search", "discard", "sacrifice", "scry"):
+        for field in ANSWER_FIELDS[kind]:
+            cards = data.get(field)
+            if not isinstance(cards, list) or not all(_is_int(c) for c in cards):
+                return f"{field} 要是整數陣列，例如 [12, 15]"
+    elif kind == "trigger":
+        if not isinstance(data.get("accept"), bool):
+            return "accept 要是 true 或 false"
     elif kind == "priority":
         if not isinstance(data.get("action"), str):
             return "action 要是字串，例如 \"a1\" 或 \"pass\""
@@ -377,6 +395,20 @@ def render_actions(req: dict) -> list[str]:
             if a.get("modes"):
                 out += _modes(a["modes"], a["name"])
             out += _targets(a.get("targets", []), a["name"], a["text"], "    ")
+    elif kind in ("search", "discard", "sacrifice", "scry", "trigger"):
+        if req.get("source"):
+            out.append(f"來源：{req['source']}")
+        if req.get("prompt"):
+            out.append(req["prompt"])
+        if kind == "trigger":
+            out.append("是否接受？回答 accept。")
+        elif kind == "scry":
+            out.append("牌庫頂依抽牌順序填 cards，牌庫底填 bottom，每張恰好一次。")
+        else:
+            out.append(f"從候選選 {req['min']}～{req['max']} 張，回答 cards。")
+            if req.get("instead_one"):
+                out.append(f"也可以只選其中一張：{req['instead_one']}")
+        out += [f"  - {_brief(c)}" for c in req.get("candidates", [])]
     elif kind == "mulligan":
         play = "先手" if req.get("on_play") else "後手"
         out.append(f"你是{play}。手牌：")

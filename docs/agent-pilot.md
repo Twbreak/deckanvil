@@ -1,6 +1,6 @@
 # Agent 駕駛（agent-pilot）設計
 
-> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama`、`openai`（OpenAI 相容伺服器）四個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。`human` 後端與第二階段決策還沒做。Claude Code 不駕駛對局，只用來分析（見第 15 節）。
+> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama`、`openai`（OpenAI 相容伺服器）四個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。檢索、棄牌、犧牲、占卜與可選觸發確認已接入（見 3.4）。Claude Code 不駕駛對局，只用來分析（見第 15 節）。
 > 依據：Forge 2.0.16 原始碼（tag `forge-2.0.16`）、`results/` 裡現有的 Forge 對局 log、Claude API 現行文件（2026-11 版）。
 
 ## Forge AI 還會在哪裡介入（Forge 2.0.16）
@@ -13,8 +13,8 @@
 | 優先權 | `StopPoints.shouldAsk` 沒開的窗口自動讓過。相同回合、階段與堆疊大小連續超過 15 次會轉交 AI。前者是設定，後者是防迴圈保護。 |
 | 選擇施放細節 | `ActionDetails.leftToForge` 的對手或隨機選擇，以及列選項拋例外的牌會走 `getAi().canPlaySa`。AI 判斷不是 WillPlay 就拒絕。規則指定的選擇者仍應保留，應拆開處理 AI 對施放意願的判斷。 |
 | 支付 | 駕駛可指定支付來源與保留顏色。Forge 在允許範圍內選實際產色、支付順序及法術力池裡的點數。召集等會排除保留的來源，其餘仍用 `chooseCardsForConvokeOrImprovise` 和 `tapMore`。 |
-| 結算 | 占卜、刺探、牌頂牌底、檢索、效果選牌、棄牌等覆寫只追蹤看過的牌，選擇仍交給 super。非本次指定的模式也交給 AI。 |
-| 繼承的決策 | 未覆寫的 `confirmTrigger`、`playTrigger`、`choosePermanentsToSacrifice`、`confirmPayment`、`chooseSingleReplacementEffect`、`assignCombatDamage` 等仍由父類別處理。宣告攻防不涵蓋傷害分配。 |
+| 結算 | 駕駛決定檢索、棄牌、犧牲、占卜與可選觸發確認（見 3.4）。刺探、其他效果的通用選牌、非占卜的牌庫排序及觸發模式仍可能由 AI 決定。 |
+| 繼承的決策 | `playTrigger`、`confirmPayment`、`chooseSingleReplacementEffect`、`assignCombatDamage` 等仍由父類別處理。宣告攻防不涵蓋傷害分配。 |
 | 接管 | 明確委派、後端錯誤、斷線或兩次無效答案走 AI。攻防沒有候選也會走父類別。分支重跑在指定動作後交給 AI，這是模擬策略，與實戰分開。 |
 
 **已修正的旅法師案例**。Forge 2.0.16 的 `ComputerUtilCost.canPayCost(sa, me, false)` 會把用完忠誠度的固定費用視為策略選擇。對手沒有生物時一律拒絕，有生物時有一半機率拒絕。現在不經過這個判斷。`tests/test_forge_integration.py` 用 Gideon, Ally of Zendikar 驗證兩種盤面，確認進場就能用 4 點忠誠度換徽記。
@@ -126,21 +126,21 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 
 這只限制本次支付。法術力池裡已有的點數可以先用。保留顏色代表留下一張可能產出該色的來源，無法保證將來的使用條件、額外費用或對手的效果。若有多種符合的來源，預設配對可能使本次付不起，駕駛可重試指定 `pay_from`。咒語結算、犧牲費用或其他效果也可能改變被保留的牌。
 
-### 3.4 第一階段先交給 Forge AI 的決策
+### 3.4 付款和結算時的選擇
 
-這些都繼承 `PlayerControllerAi`，不用寫任何程式。第二階段再依需要接管：
+- `search` 接收單張和多張區域移動的候選，最少可選零張時允許找不到。只送該玩家能選的牌，不附上整個牌庫的次序。
+- `discard` 處理手牌上限、效果、指定種類可改棄一張及一般棄牌費用。`sacrifice` 處理選擇犧牲永久物與一般犧牲費用。
+- `scry` 把本次看到的牌分成牌庫頂與底，兩組都由駕駛排序。整組驗證成功才交給 Forge 移動。
+- `trigger` 讓駕駛接受或拒絕 `confirmTrigger` 的非強制觸發，以及部分 `confirmAction` 的效果確認。是否接受與後續目標、模式是分開的決策。強制觸發不能因模型拒絕而取消。
+- 所有回答由 Java 檢查，無效會重問。只有明確委派、重試仍失敗或斷線等情況才回到既有備援。範例見 [外部策略格式](policy-server.md)。
 
-- 觸發式異能的目標（`chooseTargetsFor`）、可選觸發（`confirmTrigger`）
-- 占卜、刺探（`arrangeForScry`、`arrangeForSurveil`）
-- 因手牌上限而棄牌（`chooseCardsToDiscardToMaximumHandSize`）、效果要求的棄牌
-- 搜尋牌庫（`chooseCardsForZoneChange`、`chooseSingleCardForZoneChange`）
-- 觸發式異能的模式（`chooseModeForAbility`）
-- 「你可以……」類的確認（`confirmAction`）
-- 戰鬥傷害分配、阻擋順序、法術力支付細節
+Forge 的 `ComputerUtil` 施放時直接建立 `AiCostDecision`。`AgentCosts` 暫時使用費用複本，只替換選牌的步驟。一般效果費用則用 `getCostDecisionMaker`。引擎仍執行實際棄牌、犧牲與退費。指定來源本身、隨機、整手、全部、特定同名或異名組合等費用走原本流程。每次付款中間的選擇可讀取上一步提議的筆記。最新筆記隨出牌一起提交，退費就撤回。
+
+### 3.5 仍交給 Forge AI 的決策
+
+觸發目標和模式、刺探、其他效果通用選牌、戰鬥傷害分配和部分特殊支付細節仍使用 Forge 原流程。
 
 還有約 40 張牌（Forge 2.0.16 的牌庫裡）的模式或目標由對手或隨機決定，選單上標「Forge 決定細節」。駕駛只決定要不要打，細節由 Forge AI 用 `canPlaySa` 填，它覺得不值得打時還是會退回。
-
-依現有 log 的頻率估計，第二階段最值得接的是觸發目標、占卜／刺探和棄牌，每局合計約 3～10 次。
 
 ## 4. 什麼時候問 LLM（優先權停點）
 

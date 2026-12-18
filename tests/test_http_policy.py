@@ -458,3 +458,22 @@ def test_clear_notes_only_after_success(tmp_path, policy):
     play(PilotBridge({0: backend}, tmp_path), [[SAMPLE_REQUEST] * 4],
          outcomes=iter(["played", "failed", "played", "played"]))
     assert [r["memory"]["notes"] for r in s.bodies("/decide")] == ["", "保留藍色", "保留藍色", ""]
+
+
+@feature("pilot.effects")
+def test_effect_choices_reach_forge(tmp_path, policy, example):
+    candidates = [{"id": 10, "name": "Forest"}, {"id": 11, "name": "Island"}]
+    reqs = [dict(SAMPLE_REQUEST, kind=k, candidates=candidates, min=0, max=1, source="Test")
+            for k in ("search", "discard", "sacrifice", "scry", "trigger")]
+    replies = [{"cards": []}, {"cards": [11]}, {"cards": [10]}, {"cards": [11], "bottom": [10]}, {"accept": False}]
+    server = policy(decide=list(replies))
+    answers = play(PilotBridge({0: HttpPolicyBackend(server.url)}, tmp_path), [reqs])
+    for req, reply, answer in zip(reqs, replies, answers, strict=True):
+        assert {k: v for k, v in answer.items() if k not in ("id", "type")} == reply
+        assert not prompt.answer_problem(req["kind"], example[0].choose({"request": req}))
+    rows = lines(tmp_path / "decisions.jsonl")
+    assert "Island" in rows[3]["choice"] and "Forest" in rows[3]["choice"]
+    assert "拒絕" in rows[4]["choice"]
+    assert prompt.answer_problem("trigger", {"accept": 1})
+    assert prompt.answer_problem("scry", {"cards": [10]})
+    assert prompt.answer_problem("discard", {"cards": [True]})

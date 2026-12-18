@@ -116,6 +116,9 @@ def _requests() -> list[tuple[str, dict, str]]:
     retry = dict(SAMPLE_REQUEST, attempt=2, error="這個動作現在不能用", previous={"action": "a9", "targets": []})
     out = [
         ("主要階段", SAMPLE_REQUEST, ""),
+        *[(kind, {"kind": kind, "state": opening, "source": "Example", "prompt": "Choose", "min": 1,
+                  "max": 2, "candidates": hand, "instead_one": [31] if kind == "discard" else []}, "")
+          for kind in ("search", "discard", "sacrifice", "scry", "trigger")],
         ("支付", dict(SAMPLE_REQUEST, mana_sources=[
             {"id": 11, "name": "Mountain", "colors": "R", "tapped": False},
             {"id": 12, "name": "Island", "colors": "U", "tapped": True}]), ""),

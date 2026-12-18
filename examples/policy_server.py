@@ -27,6 +27,12 @@ def choose(body: dict) -> dict:
         return {"keep": True}
     if kind == "tuck":  # 調度後要放回牌庫底的牌
         return {"cards": [c["id"] for c in req["hand"]][:req["count"]]}
+    if kind == "trigger":
+        return {"accept": True}
+    if kind == "scry":
+        return {"cards": [c["id"] for c in req["candidates"]], "bottom": []}
+    if kind in ("search", "discard", "sacrifice"):
+        return {"cards": [c["id"] for c in req["candidates"]][:req["min"]]}
     if kind == "attack":
         return {"attacks": [{"attacker": a["id"], "defender": a["can_attack"][0]} for a in req["attackers"]]}
     if kind == "block":

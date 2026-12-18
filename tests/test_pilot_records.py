@@ -80,7 +80,13 @@ def play(bridge: PilotBridge, games: list[list[dict]], *, outcomes=None) -> list
                 status = "delegated" if ans.get("delegate") else "ok"
                 if outcomes is not None:
                     status = next(outcomes)
-                if status in ("played", "failed"):
+                if status == "paying":
+                    pending_id = next_id
+                    send({"type": "outcome", "id": next_id, "status": "ok", "await_play": True})
+                elif status in ("cost_paid", "cost_failed"):
+                    send({"type": "outcome", "id": next_id, "status": "ok"})
+                    send({"type": "played", "id": pending_id, "error": "退回費用" if status == "cost_failed" else None})
+                elif status in ("played", "failed"):
                     send({"type": "outcome", "id": next_id, "status": "ok", "await_play": True})
                     send({"type": "played", "id": next_id, "error": "退回費用" if status == "failed" else None})
                 else:
@@ -542,3 +548,18 @@ def test_notes_follow_execution_not_proposed_action(tmp_path, monkeypatch):
     assert ds[4]["engine_error"] == "退回費用"
     assert backend.notes == "6"
     assert len(sent) == len(statuses)
+
+
+@pytest.mark.parametrize("outcome,expected", [("cost_paid", "已犧牲衍生物"), ("cost_failed", "原計畫")])
+def test_payment_choice_uses_provisional_notes(tmp_path, monkeypatch, outcome, expected):
+    replies = [{"action": "pass", "notes": "原計畫"}, {"action": "a2", "notes": "留著組合技生物"},
+               {"cards": [42], "notes": "已犧牲衍生物"}, {"action": "pass"}]
+    fake_server_setup(monkeypatch, [(json.dumps(r), None) for r in replies])
+    backend = OpenAICompatBackend("m1", base_url="http://127.0.0.1:1234/v1", keep_prompts=True)
+    bridge = PilotBridge({0: backend}, tmp_path)
+    cost = dict(SAMPLE_REQUEST, kind="sacrifice", min=1, max=1, candidates=[{"id": 42, "name": "Goblin"}])
+    play(bridge, [[SAMPLE_REQUEST, SAMPLE_REQUEST, cost, SAMPLE_REQUEST]],
+         outcomes=iter(["ok", "paying", outcome, "ok"]))
+    ds = records.read_game(tmp_path / "games/game-000.pilot.jsonl.gz")["decisions"]
+    assert [d["memory"]["notes"] for d in ds] == ["", "原計畫", "留著組合技生物", expected]
+    assert backend.notes == expected

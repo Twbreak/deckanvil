@@ -66,7 +66,8 @@ def test_mulligan_at_turn_zero():
 
 
 def test_answer_fields_cover_kinds():
-    assert set(ANSWER_FIELDS) == {"mulligan", "tuck", "priority", "attack", "block"}
+    assert set(ANSWER_FIELDS) == {"mulligan", "tuck", "priority", "attack", "block",
+                                  "discard", "sacrifice", "search", "scry", "trigger"}
 
 
 def test_forge_backend_delegates():

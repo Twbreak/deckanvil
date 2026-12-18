@@ -520,3 +520,103 @@ def test_mana_plan_preserves_blue_for_next_spell(tmp_path, forge_card_names, mod
     assert [s["name"] for s in picker.after if s["tapped"]] == ["Mountain"], picker.after
     assert picker.stage == 2
     assert_played(tmp_path, picker.second)
+
+
+@pytest.mark.parametrize("deck,expected", [
+    ("20 Island\n20 Evolving Wilds\n20 Preordain", {"search", "scry", "discard"}),
+    ("40 Mountain\n20 Thrill of Possibility", {"discard"}),
+    ("20 Swamp\n20 Memnite\n20 Smallpox", {"discard", "sacrifice"}),
+    ("20 Plains\n20 Soul's Attendant\n20 Memnite", {"trigger"}),
+    ("20 Plains\n20 Soul's Attendant\n20 Ornithopter", {"trigger"}),
+    ("20 Swamp\n20 Putrid Imp\n20 Carrion Feeder", {"discard", "sacrifice"}),
+])
+def test_agent_effect_choices(tmp_path, forge_card_names, deck, expected):
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "effects.txt", tmp_path / "other.txt"
+    mine.write_text("Deck\n" + deck + "\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Picker(PassBackend):
+        def __init__(self):
+            self.seen = {}
+            self.played = set()
+
+        def decide(self, req):
+            kind = req["kind"]
+            if kind in ("search", "discard", "sacrifice", "scry", "trigger"):
+                self.seen.setdefault(kind, req)
+                if kind == "trigger":
+                    return Decision({"accept": "Ornithopter" in deck})
+                options = req["candidates"]
+                ids = [o["id"] for o in options]
+                if kind == "scry":
+                    if req["attempt"] == 1:
+                        return Decision({"cards": ids, "bottom": ids[:1]})  # 同一張不能放兩處
+                    return Decision({"cards": ids[1:], "bottom": ids[:1]})
+                if kind == "sacrifice":
+                    ids.sort(key=lambda i: next(c["name"] for c in options if c["id"] == i) != "Putrid Imp")
+                return Decision({"cards": ids[:req["max"]]})
+            if kind != "priority" or expected <= self.seen.keys():
+                return super().decide(req)
+            actions = req["actions"]
+            names = [c["name"] for c in req["state"]["battlefield"]["you"]]
+            board = set(names)
+            if "Thrill of Possibility" in deck:
+                for a in actions:
+                    if a.get("name") == "Thrill of Possibility" or (a.get("kind") == "land" and len(names) < 2):
+                        return Decision({"action": a["id"]})
+                return super().decide(req)
+            if "Smallpox" in deck:
+                for name in ("Swamp", "Memnite", "Smallpox"):
+                    if names.count(name) >= 2 or (name == "Smallpox" and names.count("Memnite") < 2):
+                        continue
+                    for action in actions:
+                        if action.get("name") == name:
+                            return Decision({"action": action["id"]})
+                return super().decide(req)
+            for name in ("Evolving Wilds", "Island", "Swamp", "Plains", "Soul's Attendant", "Memnite", "Ornithopter",
+                         "Preordain", "Carrion Feeder", "Putrid Imp"):
+                for a in actions:
+                    if a.get("name") != name or (name, a["kind"]) in self.played:
+                        continue
+                    if name in ("Memnite", "Ornithopter") and "Soul's Attendant" not in board:
+                        continue
+                    if name in ("Putrid Imp", "Carrion Feeder") and a["kind"] == "ability":
+                        if not {"Putrid Imp", "Carrion Feeder"} <= board:
+                            continue
+                        if name == "Carrion Feeder" and ("Putrid Imp", "ability") not in self.played:
+                            continue
+                    self.played.add((name, a["kind"]))
+                    return Decision({"action": a["id"]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    assert expected <= picker.seen.keys(), (picker.played, list(picker.seen))
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    for kind in expected:
+        attempts = [r for r in rows if r["id"] == picker.seen[kind]["id"]]
+        if kind == "scry":
+            assert [r["status"] for r in attempts] == ["retry", "ok"]
+        row = attempts[-1]
+        assert row["status"] == "ok" and not row.get("engine_error")
+        after = rows[rows.index(row) + 1]["obs"]["state"]
+        if kind == "trigger":
+            assert row["obs"]["prompt"] and after["you"]["life"] == (21 if "Ornithopter" in deck else 20)
+            continue
+        chosen = set(row["answer"]["cards"])
+        assert chosen
+        if kind == "search":
+            assert chosen <= {c["id"] for c in after["battlefield"]["you"]}
+        elif kind == "scry":
+            assert chosen <= {c["id"] for c in after["you"]["hand"]}
+        else:
+            if "Smallpox" in deck:
+                assert row["obs"]["source"] == "Smallpox"
+            if "Putrid Imp" in deck or "Thrill of Possibility" in deck:
+                assert "支付費用" in row["obs"]["prompt"]
+            assert chosen <= {c["id"] for c in after["you"]["graveyard"]}
