@@ -78,3 +78,4 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-prompt/7` | 2026-12-18 | 新增 trigger_order、combat_damage。回答用 modes 指定觸發順序，damage 指定各對象分到的傷害。 |
 | `deckanvil-prompt/8` | 2026-12-18 | 可選的 MCP 推演在 priority 增加 simulate 與假設盤面。response.tactical_prompt 記錄附加的提示。 |
 | `deckanvil-prompt/9` | 2026-12-18 | MCP 增加公開資訊摘要和假設對手回應的 response 步驟。 |
+| `deckanvil-prompt/10` | 2026-12-18 | 啟用推演時加入公開資訊牌型線索、持牌機率估計與回應風險排序。 |

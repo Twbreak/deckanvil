@@ -348,6 +348,8 @@ def test_opponent_response_uses_public_evidence(server):
         result = be.decide_with_tools(SAMPLE_REQUEST, rpc)
     assert len(s.requests) == 2 and result.answer["action"] == "pass"
     assert "Mana Leak、Island" in result.prompt
+    assert "牌型線索" in s.requests[0]["messages"][-1]["content"]
+    assert "持有至少一張" in result.prompt
     assert "Azorius Control" not in json.dumps(s.requests)
     assert "game_over" in result.prompt and "resolved" in result.prompt
     assert be.opponent_cards == ["Mana Leak", "Island"]
@@ -364,3 +366,22 @@ def test_invalid_response_cannot_select_opponent_cards_or_delegate():
         with pytest.raises(ValueError):
             preview.run([line])
     assert preview.calls == 0
+
+
+def test_known_counterspell_does_not_force_mcp_or_change_move(server):
+    from copy import deepcopy
+
+    s = server(content=json.dumps(dict(ANSWER, simulate=[])))
+    be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
+    be.tactics = True
+    be.start_game(SAMPLE_HELLO)
+    req = deepcopy(SAMPLE_REQUEST)
+    req["state"]["opponent"]["revealed_hand"] = [{"id": 70, "name": "Counterspell"}]
+
+    def unexpected_rpc(*args):
+        pytest.fail("風險提示不應自行啟動推演")
+
+    result = be.decide_with_tools(req, unexpected_rpc)
+    assert "Counterspell（已展示在手）" in result.prompt
+    assert result.answer == {"action": "a1", "targets": [["p1"]]}
+    assert len(s.requests) == 1

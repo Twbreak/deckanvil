@@ -173,6 +173,7 @@ resolved 表示到達下一個空堆疊優先權。needs_choice 表示要補選�
 
 
 def response_context(req: dict, seen: list[str]) -> str:
+    from .opponent import advice
     from .tactics import RESPONSES
 
     state = req["state"]
@@ -182,6 +183,7 @@ def response_context(req: dict, seen: list[str]) -> str:
     return f"""
 先從公開資訊推估回應風險，再決定要不要用 simulate 比較。對手手牌 {opp.get('hand_count', '未知')} 張。
 對手曾公開的牌（不表示還在手上）：{'、'.join(seen) or '無'}。未橫置的永久物（不一定能產費）：{'、'.join(untapped) or '無'}。
+{advice(req, seen)}
 根據可用顏色、費用、戰鬥和目標，挑合理的假設。重要動作可同時測對手讓過、回應，以及另一種打法。理由中區分證據和猜測，不要虛構機率。
 在 priority 後面緊接一步 kind=response，action 填下列英文牌名，targets 填一組一個目標。反擊堆疊頂用 [["s1"]]，移除或強化生物填戰場 id。對手在下一個優先權嘗試，之後雙方讓過。
 可假設的牌（工具清單，不代表對手持有）：{catalog}。
