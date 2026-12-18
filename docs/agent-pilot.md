@@ -596,13 +596,13 @@ Claude 不實測（會花錢），只算記憶體，提示上限看 API 用量�
 
 ## 離線持牌校準與配對評測
 
-在專案根目錄用已安裝 DeckAnvil 的 Python、JDK 17 和本機 Ollama 執行。請把 Forge 和使用者目錄換成實際路徑。每次使用新的輸出目錄。
+在專案根目錄用 `uv run`、JDK 17 和本機 Ollama 執行。請把 Forge 和使用者目錄換成實際路徑。每次使用新的輸出目錄。
 
 ```powershell
-python -m deckanvil.pilot.calibration_pool --forge ./forge --user ./forge-user --out data/pool
-python -m deckanvil.pilot.calibrate data/pool data/calibration.json
-python -m deckanvil.pilot.study --forge ./forge --user ./forge-user --out data/paired --calibration data/calibration.json --model gemma4:e4b --games 1 --seed 20261218
-python -m deckanvil.pilot.compare data/paired
+uv run python -m deckanvil.pilot.calibration_pool --forge ./forge --user ./forge-user --out data/pool
+uv run python -m deckanvil.pilot.calibrate data/pool data/calibration.json
+uv run python -m deckanvil.pilot.study --forge ./forge --user ./forge-user --out data/paired --calibration data/calibration.json --model gemma4:e4b --games 1 --seed 20261218
+uv run python -m deckanvil.pilot.compare data/paired
 ```
 
 可直接用 `benches/response-calibration.json` 略過前兩步。也可以把第二步輸入改成獨立的已結束 Forge 回放目錄。校準集、留出集和勝率評測必須分開，勿把評測輸出放進校準目錄或用同一批對局調參。工具不會自動判斷不同目錄是否來自同一場比賽。

@@ -228,15 +228,15 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `cli.pilot` | `deckanvil pilot` | 讓 LLM 駕駛打 Forge 對局；跟網頁對打一樣錄完整回放，結果寫到 `results/pilot-*`（或 `--out` 指定的資料夾），出現在網頁的結果列表 | 手動（要 LLM 和 Forge）：用 `--pilot forge` 跑 1 局，確認終端機印出每局結果和亂數種子、`results/pilot-*/games/` 有回放和 `.pilot.jsonl.gz` 訓練檔、`deckanvil viewer` 的結果列表看得到這批而且可以回放；再用 `--pilot ollama`、`claude` 或 `openai`（加 `--base-url`、`--model`，要先開 LM Studio、llama-server 或 vLLM）跑 1 局 |
 | `cli.pilot_output` | `deckanvil pilot` 的結果資料夾和每局結果 | `--out` 指定結果資料夾（沒給是 `results/pilot-<日期時間>`），放在 `results/` 底下時網頁的結果列表看得到；資料夾裡已經有東西就拒絕並說明，不動裡面的檔案、也不先載入模型；每局結束印出花的時間，不到 1 分鐘印秒數 | 自動 |
 | `pilot.records` | LLM 駕駛的訓練檔 | 有 LLM 駕駛的對局（命令列和網頁都是），每局多一個 `games/game-XXX.pilot.jsonl.gz`：開局資料、每個決策的請求原文、決策前的筆記、對手這一局秀過的牌（`known_cards`，每種駕駛都有）、模型原始回應；只靠這個檔就能用 `pilot.records.rebuild_prompt` 重組出當時送給模型的 prompt，跟 `--keep-prompts` 存的逐字相同；`decisions.jsonl` 格式不變 | 自動 |
-| `pilot.calibration` | 持牌校準 | 分離歷史回放標籤與公開預測，留出對局計算 Brier。 | 自動 |
-| `pilot.study` | 三組配對評測 | 比較同種子與座位的勝率、推演、耗時與用量。 | 自動 |
-| `pilot.opponent` | 對手牌型與持牌率 | 只採用公開資訊，分開估計持有機率、法術力和當前用途，讓模型決定是否推演。 | 自動 |
-| `pilot.responses` | 對手回應推演 | 從公開資訊提出假設，獨立建立反擊、移除或戰鬥詭計，核對時機、目標和法術力。另跑 test_response_preview 驗證實際對局。 | 自動 |
-| `pilot.tactics` | MCP 戰術推演 | 讓模型先比較假設路線，選定實戰動作才執行與更新筆記。另跑 test_live_tactics 驗證 Forge。 | 自動 |
-| `pilot.stack_damage` | 觸發排序與戰鬥傷害 | 駕駛決定同時觸發的入堆疊順序和戰鬥傷害分配，檢查傷害總數、踐踏與死觸。 | 自動 |
-| `pilot.resolution` | 觸發與結算 | 駕駛指定觸發模式與目標、刺探、效果選牌、選項與排序。 | 自動 |
-| `pilot.effects` | 駕駛選擇結算和付款 | 檢索、棄牌、犧牲、占卜順序和可選觸發交由駕駛回答。拒絕重複、超出數量或不在候選的卡牌。另跑 tests/test_forge_integration.py 核對實際結果。 | 自動 |
-| `pilot.mana` | 駕駛指定法術力來源和保留顏色 | 每次施放或起動可用 pay_from 限制來源，reserve_colors 保留顏色；紀錄顯示指定來源和保留顏色。用真的 Forge 跑 tests/test_forge_integration.py，確認留下的海島能在同回合施放藍色咒語，兩次無法支付時讓過。 | 自動 |
+| `pilot.calibration` | 持牌校準 | `uv run python -m deckanvil.pilot.calibrate <回放資料夾> <輸出.json>`：每回合先只用公開資訊（手牌和牌庫張數、公開的戰場、墳墓場、見過的牌）預測對手手上有沒有某張牌，預測完才讀賽後手牌當答案；同一個批次種子和局號只算一局，依雜湊固定分出約五分之一當留出組；輸出每張牌的修正係數、修正前後留出組的 Brier 和每 10 個百分點區間的實際命中率；整批沒有任何一張牌命中就拒絕擬合 | 自動 |
+| `pilot.study` | 三組配對評測 | `uv run python -m deckanvil.pilot.study` 用同一副牌、同一個種子、兩個座位，分別跑「關閉推演」「只有推演工具」「推演加校準後的風險提示」三組；只有第三組的提示裡會出現「優先比較」和「歷史對局校準」，任何一組都看不到對手私人資訊；`deckanvil.pilot.compare` 列出各組勝率、成對的勝負變化（delta_pp）、推演次數、回傳路線數、token 和秒數；已經跑完的座位資料夾不覆寫 | 自動 |
+| `pilot.opponent` | 對手牌型與持牌率 | 開啟戰術推演時，prompt 多一段對手估計：控制、節奏、快攻、中速四種風格的相對可能，以及反擊、移除、戰鬥詭計各張牌「手上至少一張」的機率和對手現在有沒有能付的未橫置來源；只用公開資訊，改動對手的暗牌、牌表或種子，提示一字不變；已經在場上或墳墓場的同名牌會扣掉，四張都在手外時機率為 0，展示在手上的標「已展示在手」；只是建議，不改合法動作、不自動推演 | 自動 |
+| `pilot.responses` | 對手回應推演 | 推演路線裡在 `priority` 後面接 `{"kind": "response", "action": "Counterspell", ...}`，假設對手下一次拿到優先權時打出這張牌；這張牌是推演時另外建立的假設牌，不會讀到對手真正的手牌，也不會寫進實戰的已知牌；時機、目標、法術力不合時回報 `no_slot`、`response_unavailable` 或 `illegal`，不當成已結算。用真的 Forge 另跑 `tests/test_forge_integration.py` 的 `test_response_preview` | 自動 |
+| `pilot.tactics` | 戰術推演 | 駕駛設定勾「MCP 戰術推演」或 `deckanvil pilot --tactics`：模型拿到優先權時可以先回 `simulate` 列出最多 4 條路線（每條最多 12 步），在另一個 Forge 行程從目前盤面推演，收到每條的結果後再作答；每題最多推演 2 輪，之後只收實戰答案；推演中重發的牌和抽到的牌不會出現在實戰；只有實戰答案會送進對局，筆記也是實戰動作成功後才採用；預設關閉。用真的 Forge 另跑 `test_live_tactics` | 自動 |
+| `pilot.stack_damage` | 觸發排序與戰鬥傷害 | 好幾個自己的觸發同時要進堆疊時，問駕駛入堆疊順序（`trigger_order`，最後放入的先結算），回答要列出每一個編號；戰鬥傷害由駕駛分給阻擋者和防禦者（`combat_damage`），總數要等於攻擊者的傷害，踐踏要先給每個阻擋者致命傷害（死觸算 1 點、已受的傷害扣掉），不對就重問；對戰紀錄寫出順序和每個對象分到幾點 | 自動 |
+| `pilot.resolution` | 觸發模式、刺探與效果選牌 | 觸發進堆疊時，駕駛從合法的模式和各自的目標組選（`trigger_choices`），Forge AI 不再另外選；刺探把看到的牌分成留在牌庫頂和進墳墓場（`surveil`），每張都要出現一次；一般效果的選牌（`effect`）、移區順序（`order`）、選牌堆或異能等選項（`effect_options`）也問駕駛，面朝下的牌堆只顯示張數；對戰紀錄寫出選了什麼 | 自動 |
+| `pilot.effects` | 檢索、棄牌、犧牲、占卜和可選觸發 | 搜尋牌庫（`search`，可以選零張時允許找不到）、棄牌（手牌上限、效果、費用）、犧牲（效果、費用）、占卜（`scry`，牌庫頂和牌庫底兩組都排序）、「你可以」的觸發（`trigger`）都由駕駛回答；選了重複的、超出數量的、不在候選裡的牌就重問；強制觸發不能拒絕；對戰紀錄寫出選了哪些牌、接受或拒絕。用真的 Forge 另跑 `tests/test_forge_integration.py` 核對實際結果 | 自動 |
+| `pilot.mana` | 駕駛指定法術力來源和保留顏色 | 拿到優先權時的請求列出自己有法術力異能的牌（`mana_sources`）；回答可加 `pay_from` 只准用這幾張付、`reserve_colors` 要留下能產這些顏色的來源；雙色地不會被算成兩個來源；對戰紀錄寫「限用 [11] Mountain、[12] Forest」「保留 UU」；連續兩次付不出來就讓過，不交給 Forge AI 自己花法術力。用真的 Forge 另跑 `tests/test_forge_integration.py`，確認留下的海島能在同回合施放藍色咒語 | 自動 |
 | `pilot.choices` | 模式、X、目標由駕駛選 | 同名牌各自列出，能支付的普通和增幅版本可分開選，旅法師能用光忠誠度，不受 AI 喜好影響。要選模式、X 值、堆疊上的咒語（反擊咒語）或分配點數的動作，提示詞和外部策略的請求都列出能選的，回答用 `modes`、`x`、`targets`（分配時同一個目標寫幾次就是幾點）；Forge 只檢查合不合規則、付不付得起，不會因為 AI 覺得不划算就否決，也不會因為 AI 想留著生物就說召集、水馭付不起；對戰紀錄寫出選了哪些模式、X 和點數；只有由對手或隨機決定的牌還標「Forge 決定細節」。改到 `src/deckanvil/java/agent-pilot/` 時，另外設 `DECKANVIL_FORGE_DIR` 跑 `tests/test_forge_integration.py`，用真的 Forge 確認選的都打得出來 | 自動 |
 | `pilot.prompt_version` | prompt 格式版本 | 訓練檔、`run.json`、`rollout.json`、`eval.json` 記下 `prompt_version`（沒有這個欄位的舊紀錄是第 1 版）；`rebuild_prompt`、`rebuild_system` 發現紀錄的版本跟現在的 `prompt.py` 不同時發出 `PromptVersionWarning`；批次和評測打到一半時 prompt 升了版，就拒絕接著跑並說明，已經打完的可以重算 `eval.json`；改了 prompt 文字或答案格式卻沒升版本，測試會失敗 | 自動 |
 | `pilot.keep_prompts` | 存送出的 prompt | 任務檔 `policies` 和評測駕駛設定檔的 `"keep_prompts": true`：系統提示和每個決策的 prompt 原文存進訓練檔，跟伺服器收到的逐字相同，不寫進 `decisions.jsonl`；沒開就不存。`deckanvil pilot --keep-prompts` 兩邊都寫 | 自動 |
