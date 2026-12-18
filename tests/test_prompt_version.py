@@ -123,6 +123,10 @@ def _requests() -> list[tuple[str, dict, str]]:
         ("戰鬥傷害", {"kind": "combat_damage", "state": opening, "source": "Rhino", "total": 5,
                       "recipients": [{"ref": 1, "text": "Cat", "lethal": 2},
                                      {"ref": "p1", "text": "Opponent", "defender": True, "requires_lethal": True}]}, ""),
+        ("選數字", {"kind": "number", "state": opening, "source": "Example", "prompt": "Pay any amount of life",
+                    "min": 0, "max": 20}, ""),
+        ("說牌名", {"kind": "name", "state": opening, "source": "Pithing Needle", "prompt": "Choose a card name",
+                    "seen": ["Prodigal Sorcerer", "Shock"]}, ""),
         ("效果選項", {"kind": "effect_options", "state": opening, "prompt": "Choose",
                       "modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "Top"}]}}, ""),
         *[(kind, {"kind": kind, "state": opening, "min": 1, "max": 2, "candidates": hand, "optional": True}, "")

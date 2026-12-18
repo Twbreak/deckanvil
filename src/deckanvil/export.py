@@ -16,7 +16,7 @@ from .viewer.runs import _safe, load_decisions, load_replay, read_run, run_deck_
 
 SKIP_KINDS = {"PHASE", "MANA"}
 SIDE = ["我方", "對手"]
-KIND_LABELS = {"priority": "動作", "mulligan": "調度", "tuck": "放牌庫底", "attack": "攻擊", "block": "阻擋", "search": "檢索", "discard": "棄牌", "sacrifice": "犧牲", "scry": "占卜", "trigger": "可選效果", "surveil": "刺探", "trigger_choices": "觸發模式與目標", "effect": "效果選牌", "order": "排序", "effect_options": "效果選項", "trigger_order": "觸發排序", "combat_damage": "戰鬥傷害"}
+KIND_LABELS = {"priority": "動作", "mulligan": "調度", "tuck": "放牌庫底", "attack": "攻擊", "block": "阻擋", "search": "檢索", "discard": "棄牌", "sacrifice": "犧牲", "scry": "占卜", "trigger": "可選效果", "surveil": "刺探", "trigger_choices": "觸發模式與目標", "effect": "效果選牌", "order": "排序", "effect_options": "效果選項", "trigger_order": "觸發排序", "combat_damage": "戰鬥傷害", "number": "選數字", "name": "說牌名"}
 DEFAULT_MAX_GAMES = 10  # 沒指定局數時最多附幾局細節（先挑輸的）
 _CARD_ID = re.compile(r" \(\d+\)")
 

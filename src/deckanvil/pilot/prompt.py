@@ -44,6 +44,8 @@ KINDS = {
     "effect_options": "選擇效果選項",
     "order": "排列卡牌",
     "trigger": "可選觸發或效果確認",
+    "number": "選一個數字",
+    "name": "說出一個牌名",
     "tuck": "調度：選要放到牌庫底的牌",
     "priority": "你有優先權：選一個動作，或讓過",
     "attack": "宣告攻擊",
@@ -95,6 +97,8 @@ SYSTEM_PROMPT = """\
 - trigger_choices：依照觸發異能填 modes、targets，規則同出牌。這時只選模式與目標，不決定是否接受。
 - effect：用 cards 選候選卡牌 id。order 用 cards 按順序列出全部 id。effect_options 用 modes 填本題選項編號。
 - accept：trigger 決策用 true 接受、false 拒絕，依照效果和長期計畫判斷。
+- number：x 填範圍內的整數。
+- name：action 填英文完整牌名，任何符合條件的牌都可以，不限這局看過的。
 - attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
 - blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
 """
@@ -155,6 +159,8 @@ ANSWER_FIELDS = {
     "effect_options": ("modes",),
     "order": ("cards",),
     "trigger": ("accept",),
+    "number": ("x",),
+    "name": ("action",),
     "priority": ("action", "pay_from", "reserve_colors", "modes", "x", "targets"),
     "attack": ("attacks",),
     "block": ("blocks",),
@@ -227,6 +233,12 @@ def answer_problem(kind: str, data: dict) -> str | None:
     elif kind == "trigger":
         if not isinstance(data.get("accept"), bool):
             return "accept 要是 true 或 false"
+    elif kind == "number":
+        if not _is_int(data.get("x")):
+            return "x 要是整數"
+    elif kind == "name":
+        if not isinstance(data.get("action"), str) or not data["action"].strip():
+            return "action 要寫英文完整牌名"
     elif kind == "combat_damage":
         damage = data.get("damage")
         if not isinstance(damage, list) or not all(_is_int(i) and i >= 0 for i in damage):
@@ -494,6 +506,14 @@ def render_actions(req: dict) -> list[str]:
             if req.get("instead_one"):
                 out.append(f"也可以只選其中一張：{req['instead_one']}")
         out += [f"  - {_brief(c)}" for c in req.get("candidates", [])]
+    elif kind == "number":
+        out.append(f"{req.get('source') or ''} {req.get('prompt') or ''}".strip())
+        out.append(f"回答 x：{_span(req['min'], req['max'])} 的整數。")
+    elif kind == "name":
+        out.append(f"{req.get('source') or ''} {req.get('prompt') or ''}".strip())
+        if req.get("seen"):
+            out.append("這局看過、符合條件的牌：" + "、".join(req["seen"]))
+        out.append("回答 action：英文完整牌名，不限上面列的。")
     elif kind == "mulligan":
         play = "先手" if req.get("on_play") else "後手"
         out.append(f"你是{play}。手牌：")

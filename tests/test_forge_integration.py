@@ -683,7 +683,9 @@ def test_resolution_control(tmp_path, forge_card_names, card, kind, mode):
     picker.stops = stop_points("standard")
     _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
     rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
-    choices = [r for r in rows if r["obs"]["kind"] == kind]
+    # 開局問誰先手也是 effect_options，這裡只看 Fortune's Favor 的分牌堆
+    choices = [r for r in rows if r["obs"]["kind"] == kind
+               and (kind != "effect_options" or r["obs"].get("prompt") == "選一堆牌")]
     assert [r["status"] for r in choices] == ["retry", "ok"], (
         picker.cast, picker.memnite, len(rows), choices[:2], [r["answer"] for r in rows[:6]])
     if kind == "trigger_choices":

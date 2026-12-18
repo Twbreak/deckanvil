@@ -80,3 +80,4 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-prompt/9` | 2026-12-18 | MCP 增加公開資訊摘要和假設對手回應的 response 步驟。 |
 | `deckanvil-prompt/11` | 2026-12-18 | 評測可單獨開啟推演或附加離線校準提示。 |
 | `deckanvil-prompt/10` | 2026-12-18 | 啟用推演時加入公開資訊牌型線索、持牌機率估計與回應風險排序。 |
+| `deckanvil-prompt/12` | 2026-12-18 | 新增 number（回答 x）和 name（回答 action，英文完整牌名）決策。選顏色、類別、指示物種類、投票、二選一、猜硬幣、「除非支付」、取代效應的順序與確認等改用 effect_options 問模型，不再由 Forge AI 代選 |

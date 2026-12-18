@@ -109,7 +109,9 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | `combat_damage` | `source` 分配 `total` 點。依 `recipients` 的順序填寫，`lethal` 是還需要的致命傷害，`requires_lethal` 表示前面所有對象須先分到致命傷害 | `{"damage":[4,1,1]}`，逐一填非負整數，沒分到填 0，合計等於 total |
 | `trigger_choices` | 頂層的 `modes` 和 `targets` 格式同出牌，無須回傳 action | `{"modes":[1],"targets":[["p0"]]}`，只回答選中模式需要的目標組 |
 | `effect` | 從 `candidates` 選 min 到 max 張。optional 允許取消 | `{"cards":[8]}` |
-| `effect_options` | 從 `modes.options` 選編號，包括選牌堆與異能 | `{"modes":[0]}` |
+| `effect_options` | 從 `modes.options` 選編號：選牌堆、異能、顏色、類別、指示物種類、保護、投票、二選一（含猜硬幣、先手後手）、「除非支付」、要不要套用取代效應或靜止式異能、先套用哪個取代效應 | `{"modes":[0]}` |
+| `number` | 在 `min`～`max` 之間選一個整數（例如付幾點生命、費用減少多少） | `{"x":3}` |
+| `name` | 說出一個牌名，任何符合條件的牌都可以；`seen` 是這局看過、符合條件的牌，只是參考 | `{"action":"Lightning Bolt"}` |
 | `order` | 排列移區的牌 | `{"cards":[8,2,6]}`，全部各一次 |
 | `surveil` | 刺探看到的牌 | `{"cards":[6,2],"graveyard":[8]}`，全部各一次，6 在牌庫頂 |
 | `scry` | `candidates` 是這次看到的牌 | `{"cards":[6,2],"bottom":[8]}`，兩組合計每張剛好一次，從上往下排，下一張抽 6 |

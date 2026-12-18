@@ -4,6 +4,19 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import forge.LobbyPlayer;
+import forge.StaticData;
+import forge.card.ColorSet;
+import forge.card.ICardFace;
+import forge.card.MagicColor;
+import forge.ai.ComputerUtilCost;
+import forge.game.card.CardState;
+import forge.game.card.CounterType;
+import forge.game.cost.Cost;
+import forge.game.cost.CostPayment;
+import forge.game.keyword.KeywordInterface;
+import forge.game.staticability.StaticAbility;
+import com.google.common.collect.ListMultimap;
+import java.util.Collection;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
 import forge.ai.AiPlayDecision;
@@ -112,20 +125,40 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (previewing()) ((ReplayBridge) bridge).unsupported();
     }
 
+    // ------------------------------------------------------------------ 玩家的其他選擇：都問駕駛
+    //
+    // 原則：真人坐在牌桌上要自己決定的，一律問駕駛，包括猜硬幣、產生法術力時選哪一色。規則上只剩一種做法的不問
+    // （numberedOptions／askNumber 會直接回傳，記成 forced）。駕駛委派、重問仍錯或斷線時才退回 Forge AI。
+
     @Override
     public boolean confirmPayment(CostPart cost, String prompt, SpellAbility sa) {
+        Boolean yes = yesNo(sa, prompt == null || prompt.isBlank() ? "要不要支付 " + cost : prompt, "支付", "不支付");
+        if (yes != null) return yes;
         requireLiveChoice();
         return super.confirmPayment(cost, prompt, sa);
     }
 
     @Override
     public boolean confirmReplacementEffect(ReplacementEffect effect, SpellAbility sa, GameEntity affected, String question) {
+        Card host = effect.getHostCard();
+        String text = (host == null ? "" : "[" + host.getId() + "] " + host.getName() + "：") + clean(question);
+        Boolean yes = yesNo(sa, text, "是", "否", host == null ? List.of() : List.of(host));
+        if (yes != null) return yes;
         requireLiveChoice();
         return super.confirmReplacementEffect(effect, sa, affected, question);
     }
 
     @Override
     public ReplacementEffect chooseSingleReplacementEffect(List<ReplacementEffect> choices) {
+        List<String> labels = new ArrayList<>();
+        List<Card> shown = new ArrayList<>();
+        for (ReplacementEffect re : choices) {
+            Card host = re.getHostCard();
+            if (host != null) shown.add(host);
+            labels.add((host == null ? "" : "[" + host.getId() + "] " + host.getName() + "：") + clean(re.getDescription()));
+        }
+        List<Integer> p = effectOptions(null, "好幾個取代效應都適用，選先套用哪一個", labels, 1, 1, shown);
+        if (p != null) return choices.get(p.get(0));
         if (previewing() && choices.size() == 1) return choices.get(0);
         requireLiveChoice();
         return super.chooseSingleReplacementEffect(choices);
@@ -137,16 +170,427 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         return super.chooseNewTargetsFor(sa, filter, optional);
     }
 
+    /** Forge 的二選一，第一個選項代表 true（照 PlayerControllerHuman）。 */
+    private static final Map<BinaryChoiceType, List<String>> BINARY = Map.of(
+            BinaryChoiceType.HeadsOrTails, List.of("正面（heads）", "反面（tails）"),
+            BinaryChoiceType.TapOrUntap, List.of("橫置", "重置"),
+            BinaryChoiceType.OddsOrEvens, List.of("奇數（odds）", "偶數（evens）"),
+            BinaryChoiceType.UntapOrLeaveTapped, List.of("重置", "保持橫置"),
+            BinaryChoiceType.PlayOrDraw, List.of("先手（play）", "後手（draw）"),
+            BinaryChoiceType.LeftOrRight, List.of("左邊", "右邊"),
+            BinaryChoiceType.AddOrRemove, List.of("放上指示物", "移除指示物"),
+            BinaryChoiceType.IncreaseOrDecrease, List.of("增加", "減少"));
+
+    private Boolean binary(SpellAbility sa, String question, BinaryChoiceType type) {
+        List<String> labels = BINARY.get(type);
+        if (labels == null) labels = List.of("是", "否");
+        List<Integer> p = effectOptions(sa, question, labels, 1, 1, List.of());
+        return p == null ? null : p.get(0) == 0;
+    }
+
     @Override
     public boolean chooseBinary(SpellAbility sa, String question, BinaryChoiceType type, Boolean defaultChoice) {
+        Boolean b = binary(sa, question, type);
+        if (b != null) return b;
         requireLiveChoice();
         return super.chooseBinary(sa, question, type, defaultChoice);
     }
 
     @Override
     public boolean chooseBinary(SpellAbility sa, String question, BinaryChoiceType type, Map<String, Object> params) {
+        Boolean b = binary(sa, question, type);
+        if (b != null) return b;
         requireLiveChoice();
         return super.chooseBinary(sa, question, type, params);
+    }
+
+    /** 猜硬幣（call）或在好幾次擲硬幣裡選要算哪一次的結果（例如 Krark's Thumb）。 */
+    @Override
+    public boolean chooseFlipResult(SpellAbility sa, Player flipper, boolean call) {
+        List<String> labels = call ? List.of("正面（heads）", "反面（tails）") : List.of("算贏", "算輸");
+        String title = call ? "猜硬幣：正面還是反面" : "選要採用的擲硬幣結果";
+        List<Integer> p = effectOptions(sa, title, labels, 1, 1, List.of());
+        if (p != null) return p.get(0) == 0;
+        requireLiveChoice();
+        return super.chooseFlipResult(sa, flipper, call);
+    }
+
+    private Boolean yesNo(SpellAbility sa, String question, String yes, String no) {
+        return yesNo(sa, question, yes, no, List.of());
+    }
+
+    private Boolean yesNo(SpellAbility sa, String question, String yes, String no, Iterable<Card> shown) {
+        List<Integer> p = numberedOptions("effect_options", sa, question, List.of(yes, no), 1, 1, shown);
+        return p == null ? null : p.get(0) == 0;
+    }
+
+    private static String colorLabel(byte c) {
+        if (c == MagicColor.WHITE) return "白（W）";
+        if (c == MagicColor.BLUE) return "藍（U）";
+        if (c == MagicColor.BLACK) return "黑（B）";
+        if (c == MagicColor.RED) return "紅（R）";
+        if (c == MagicColor.GREEN) return "綠（G）";
+        return "無色（C）";
+    }
+
+    private static List<Byte> colorsIn(ColorSet colors, boolean colorless) {
+        List<Byte> out = new ArrayList<>();
+        for (byte c : MagicColor.WUBRG) if (colors.hasAnyColor(c)) out.add(c);
+        if (colorless) out.add(MagicColor.COLORLESS);
+        return out;
+    }
+
+    private Byte pickColor(String message, SpellAbility sa, List<Byte> colors) {
+        List<String> labels = new ArrayList<>();
+        colors.forEach(c -> labels.add(colorLabel(c)));
+        List<Integer> p = effectOptions(sa, message, labels, 1, 1, List.of());
+        return p == null ? null : colors.get(p.get(0));
+    }
+
+    /** 也包括產生法術力時選哪一色：會影響之後還能打什麼，是玩家的決定。 */
+    @Override
+    public byte chooseColor(String message, SpellAbility sa, ColorSet colors) {
+        List<Byte> list = colorsIn(colors, false);
+        Byte c = list.isEmpty() ? null : pickColor(message, sa, list);
+        if (c != null) return c;
+        requireLiveChoice();
+        return super.chooseColor(message, sa, colors);
+    }
+
+    @Override
+    public byte chooseColorAllowColorless(String message, Card card, ColorSet colors) {
+        Byte c = pickColor(message, card == null ? null : card.getFirstSpellAbility(), colorsIn(colors, true));
+        if (c != null) return c;
+        requireLiveChoice();
+        return super.chooseColorAllowColorless(message, card, colors);
+    }
+
+    @Override
+    public ColorSet chooseColors(String message, SpellAbility sa, int min, int max, ColorSet options) {
+        List<Byte> list = colorsIn(options, false);
+        if (!list.isEmpty() && max > 0) {
+            List<String> labels = new ArrayList<>();
+            list.forEach(c -> labels.add(colorLabel(c)));
+            List<Integer> p = effectOptions(sa, message, labels, Math.min(min, list.size()), Math.min(max, list.size()), List.of());
+            if (p != null) {
+                int mask = 0;
+                for (int i : p) mask |= list.get(i);
+                return ColorSet.fromMask(mask);
+            }
+        }
+        requireLiveChoice();
+        return super.chooseColors(message, sa, min, max, options);
+    }
+
+    @Override
+    public String chooseSomeType(String kindOfType, SpellAbility sa, Collection<String> validTypes, boolean isOptional) {
+        List<String> types = new ArrayList<>(validTypes);
+        if (!types.isEmpty()) {
+            List<Integer> p = effectOptions(sa, "選一個" + kindOfType + "類別", types, isOptional ? 0 : 1, 1, List.of());
+            if (p != null) return p.isEmpty() ? null : types.get(p.get(0));
+        }
+        requireLiveChoice();
+        return super.chooseSomeType(kindOfType, sa, validTypes, isOptional);
+    }
+
+    /** 選一個範圍內的整數，回答 x。範圍可能很大（例如付任意點生命），所以不列成選項。 */
+    private Integer askNumber(SpellAbility sa, String title, int min, int max) {
+        if (!active() || max < min) return null;
+        if (min == max) return forced(min);
+        JsonObject p = new JsonObject();
+        if (sa != null && sa.getHostCard() != null) p.addProperty("source", sa.getHostCard().getName());
+        p.addProperty("prompt", title);
+        p.addProperty("min", min);
+        p.addProperty("max", max);
+        int[] value = {min};
+        boolean ok = ask("number", p, answer -> {
+            JsonElement e = answer.get("x");
+            if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) return "x 要是整數";
+            int n = e.getAsBigDecimal().intValueExact();
+            if (n < min || n > max) return "x 要在 " + min + "～" + max + " 之間";
+            value[0] = n;
+            return null;
+        }, sa == null || sa.getHostCard() == null ? List.of() : List.of(sa.getHostCard()));
+        return ok ? value[0] : null;
+    }
+
+    @Override
+    public int chooseNumber(SpellAbility sa, String title, int min, int max) {
+        Integer n = askNumber(sa, title, min, max);
+        if (n != null) return n;
+        requireLiveChoice();
+        return super.chooseNumber(sa, title, min, max);
+    }
+
+    @Override
+    public int chooseNumber(SpellAbility sa, String title, int min, int max, Map<String, Object> params) {
+        Integer n = askNumber(sa, title, min, max);
+        if (n != null) return n;
+        requireLiveChoice();
+        return super.chooseNumber(sa, title, min, max, params);
+    }
+
+    @Override
+    public int chooseNumber(SpellAbility sa, String title, List<Integer> values, Player relatedPlayer) {
+        List<Integer> distinct = new ArrayList<>(new java.util.LinkedHashSet<>(values));
+        List<String> labels = new ArrayList<>();
+        distinct.forEach(v -> labels.add(String.valueOf(v)));
+        List<Integer> p = distinct.isEmpty() ? null : effectOptions(sa, title, labels, 1, 1, List.of());
+        if (p != null) return distinct.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseNumber(sa, title, values, relatedPlayer);
+    }
+
+    @Override
+    public int chooseNumberForCostReduction(SpellAbility sa, int min, int max) {
+        Integer n = askNumber(sa, "費用要減少多少", min, max);
+        if (n != null) return n;
+        requireLiveChoice();
+        return super.chooseNumberForCostReduction(sa, min, max);
+    }
+
+    @Override
+    public int chooseNumberForKeywordCost(SpellAbility sa, Cost cost, KeywordInterface keyword, String prompt, int max) {
+        Integer n = askNumber(sa, "要付幾次 " + keyword.getTitle() + "（每次 " + cost.toSimpleString() + "）", 0, max);
+        if (n != null) return n;
+        requireLiveChoice();
+        return super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max);
+    }
+
+    @Override
+    public CounterType chooseCounterType(List<CounterType> options, SpellAbility sa, String prompt, Map<String, Object> params) {
+        List<String> labels = new ArrayList<>();
+        options.forEach(o -> labels.add(o.getName()));
+        List<Integer> p = options.isEmpty() ? null : effectOptions(sa, prompt, labels, 1, 1, List.of());
+        if (p != null) return options.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseCounterType(options, sa, prompt, params);
+    }
+
+    @Override
+    public String chooseKeywordForPump(List<String> options, SpellAbility sa, String prompt, Card tgtCard) {
+        List<Integer> p = options.isEmpty() ? null : effectOptions(sa, prompt, options, 1, 1, List.of());
+        if (p != null) return options.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseKeywordForPump(options, sa, prompt, tgtCard);
+    }
+
+    @Override
+    public String chooseProtectionType(SpellAbility sa, List<String> choices) {
+        List<Integer> p = choices.isEmpty() ? null : effectOptions(sa, "選要得到保護的對象", choices, 1, 1, List.of());
+        if (p != null) return choices.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseProtectionType(sa, choices);
+    }
+
+    @Override
+    public Object vote(SpellAbility sa, String prompt, List<Object> options, ListMultimap<Object, Player> votes,
+                       Player forPlayer, boolean optional) {
+        List<String> labels = new ArrayList<>();
+        List<Card> shown = new ArrayList<>();
+        for (Object o : options) {
+            if (o instanceof Card c) {
+                shown.add(c);
+                labels.add("[" + c.getId() + "] " + c.getName());
+            } else if (o instanceof Player pl) {
+                labels.add(entityRef(pl).get("text").getAsString());
+            } else {
+                labels.add(String.valueOf(o));
+            }
+        }
+        List<Integer> p = options.isEmpty() ? null : effectOptions(sa, prompt, labels, optional ? 0 : 1, 1, shown);
+        if (p != null) return p.isEmpty() ? null : options.get(p.get(0));
+        requireLiveChoice();
+        return super.vote(sa, prompt, options, votes, forPlayer, optional);
+    }
+
+    @Override
+    public String chooseCardName(SpellAbility sa, List<ICardFace> faces, String message) {
+        List<String> names = new ArrayList<>();
+        faces.forEach(f -> { if (!names.contains(f.getName())) names.add(f.getName()); });
+        List<Integer> p = names.isEmpty() ? null : effectOptions(sa, message, names, 1, 1, List.of());
+        if (p != null) return names.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseCardName(sa, faces, message);
+    }
+
+    /** 說出一個牌名：可以說任何符合條件的牌，不限這局看過的。回答 action 寫英文完整牌名。 */
+    @Override
+    public String chooseCardName(SpellAbility sa, Predicate<ICardFace> cpp, String valid, String message) {
+        ICardFace face = askName(sa, message, cpp);
+        if (face != null) return face.getName();
+        requireLiveChoice();
+        return super.chooseCardName(sa, cpp, valid, message);
+    }
+
+    @Override
+    public ICardFace chooseSingleCardFace(SpellAbility sa, String message, Predicate<ICardFace> cpp, String name) {
+        ICardFace face = askName(sa, message, cpp);
+        if (face != null) return face;
+        requireLiveChoice();
+        return super.chooseSingleCardFace(sa, message, cpp, name);
+    }
+
+    @Override
+    public ICardFace chooseSingleCardFace(SpellAbility sa, List<ICardFace> faces, String message) {
+        List<String> labels = new ArrayList<>();
+        faces.forEach(f -> labels.add(f.getName()));
+        List<Integer> p = faces.isEmpty() ? null : effectOptions(sa, message, labels, 1, 1, List.of());
+        if (p != null) return faces.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseSingleCardFace(sa, faces, message);
+    }
+
+    private ICardFace askName(SpellAbility sa, String message, Predicate<ICardFace> cpp) {
+        if (!active()) return null;
+        JsonObject p = new JsonObject();
+        if (sa != null && sa.getHostCard() != null) p.addProperty("source", sa.getHostCard().getName());
+        p.addProperty("prompt", message);
+        JsonArray seen = new JsonArray();
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        for (Card c : getGame().getCardsInGame()) {
+            if (!sb().visible(c) || c.isToken()) continue;
+            ICardFace f = faceByName(c.getName());
+            if (f != null && cpp.test(f)) names.add(c.getName());
+        }
+        names.forEach(seen::add);
+        p.add("seen", seen);
+        ICardFace[] chosen = {null};
+        boolean ok = ask("name", p, answer -> {
+            JsonElement e = answer.get("action");
+            if (e == null || !e.isJsonPrimitive() || e.getAsString().isBlank()) return "action 要寫英文完整牌名";
+            ICardFace f = faceByName(e.getAsString().trim());
+            if (f == null) return "找不到叫做「" + e.getAsString() + "」的牌，要寫英文完整牌名";
+            if (!cpp.test(f)) return f.getName() + " 不符合這次的條件";
+            chosen[0] = f;
+            return null;
+        }, sa == null || sa.getHostCard() == null ? List.of() : List.of(sa.getHostCard()));
+        return ok ? chosen[0] : null;
+    }
+
+    private static ICardFace faceByName(String name) {
+        try {
+            return StaticData.instance().getCommonCards().getFaceByName(name);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    @Override
+    public CardState chooseSingleCardState(SpellAbility sa, List<CardState> states, String message, Map<String, Object> params) {
+        List<String> labels = new ArrayList<>();
+        states.forEach(s -> labels.add(s.getName() + "（" + s.getTypeWithChanges() + "）"));
+        List<Integer> p = states.isEmpty() ? null : effectOptions(sa, message, labels, 1, 1, List.of());
+        if (p != null) return states.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseSingleCardState(sa, states, message, params);
+    }
+
+    @Override
+    public StaticAbility chooseSingleStaticAbility(List<StaticAbility> abilities) {
+        List<String> labels = new ArrayList<>();
+        List<Card> shown = new ArrayList<>();
+        for (StaticAbility st : abilities) {
+            Card host = st.getHostCard();
+            if (host != null) shown.add(host);
+            labels.add((host == null ? "" : "[" + host.getId() + "] " + host.getName() + "：") + clean(st.toString()));
+        }
+        List<Integer> p = abilities.isEmpty() ? null : effectOptions(null, "選一個靜止式異能", labels, 1, 1, shown);
+        if (p != null) return abilities.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseSingleStaticAbility(abilities);
+    }
+
+    @Override
+    public List<Card> exertAttackers(List<Card> attackers) {
+        CardCollection picked = attackers.isEmpty() ? null
+                : selectCards("effect", null, "選要竭力（exert）的攻擊生物，竭力的生物下次你的重置步驟不會重置",
+                new CardCollection(attackers), 0, attackers.size(), null);
+        if (picked != null) return new ArrayList<>(picked);
+        requireLiveChoice();
+        return super.exertAttackers(attackers);
+    }
+
+    @Override
+    public List<Card> enlistAttackers(List<Card> attackers) {
+        CardCollection picked = attackers.isEmpty() ? null
+                : selectCards("effect", null, "選要徵召（enlist）的攻擊生物", new CardCollection(attackers), 0, attackers.size(), null);
+        if (picked != null) return new ArrayList<>(picked);
+        requireLiveChoice();
+        return super.enlistAttackers(attackers);
+    }
+
+    /** 「除非支付……」：問要不要付；付不起就不問。付費本身（橫置哪些地）照 Forge 的支付流程。 */
+    @Override
+    public boolean payCostToPreventEffect(Cost cost, SpellAbility sa, boolean alreadyPaid, FCollectionView<Player> allPayers) {
+        if (active()) {
+            boolean can;
+            try {
+                can = ComputerUtilCost.canPayCost(cost, sa, getPlayer(), true);
+            } catch (RuntimeException e) {
+                can = true;  // 判斷不了就照樣問，付不出來 Forge 會回報
+            }
+            if (!can) return forced(false);
+            Boolean yes = yesNo(sa, describe(sa) + "——要不要支付 " + cost.toSimpleString() + "？", "支付", "不支付",
+                    sa == null || sa.getHostCard() == null ? List.of() : List.of(sa.getHostCard()));
+            if (yes != null) {
+                if (!yes) return false;
+                return new CostPayment(cost, sa).payComputerCosts(new AiCostDecision(getPlayer(), sa, true));
+            }
+        }
+        requireLiveChoice();
+        return super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers);
+    }
+
+    /** 攻擊或阻擋要付的額外費用（例如 Ghostly Prison）。 */
+    @Override
+    public boolean payCombatCost(Card card, Cost cost, SpellAbility sa, String prompt) {
+        if (active()) {
+            String text = "[" + card.getId() + "] " + card.getName() + "：" + clean(prompt) + "（" + cost.toSimpleString() + "）";
+            Boolean yes = yesNo(sa, text.replace("CARDNAME", card.getName()),
+                    "支付", "不支付", List.of(card));
+            if (yes != null) {
+                if (!yes) return false;
+                return new CostPayment(cost, sa).payComputerCosts(new AiCostDecision(getPlayer(), sa, true));
+            }
+        }
+        requireLiveChoice();
+        return super.payCombatCost(card, cost, sa, prompt);
+    }
+
+    @Override
+    public Player chooseStartingPlayer(boolean isFirstGame) {
+        List<Player> order = new ArrayList<>(getGame().getPlayers());
+        order.remove(getPlayer());
+        order.add(0, getPlayer());
+        List<String> labels = new ArrayList<>();
+        labels.add("我先手（play）");
+        for (int i = 1; i < order.size(); i++) labels.add("讓 " + order.get(i).getName() + " 先手（我 draw）");
+        List<Integer> p = effectOptions(null, "決定誰先手", labels, 1, 1, List.of());
+        if (p != null) return order.get(p.get(0));
+        requireLiveChoice();
+        return super.chooseStartingPlayer(isFirstGame);
+    }
+
+    /** 起手就能用的牌（例如 Leyline、Chancellor）：選要用哪些。 */
+    @Override
+    public List<SpellAbility> chooseSaToActivateFromOpeningHand(List<SpellAbility> usableFromOpeningHand) {
+        List<String> labels = new ArrayList<>();
+        List<Card> shown = new ArrayList<>();
+        for (SpellAbility sa : usableFromOpeningHand) {
+            Card host = sa.getHostCard();
+            if (host != null) shown.add(host);
+            labels.add((host == null ? "" : "[" + host.getId() + "] " + host.getName() + "：") + describe(sa));
+        }
+        List<Integer> p = labels.isEmpty() ? null
+                : effectOptions(null, "開局：選要從起手使用的牌", labels, 0, labels.size(), shown);
+        if (p != null) {
+            List<SpellAbility> out = new ArrayList<>();
+            for (int i : p) out.add(usableFromOpeningHand.get(i));
+            return out;
+        }
+        requireLiveChoice();
+        return super.chooseSaToActivateFromOpeningHand(usableFromOpeningHand);
     }
 
     private boolean active() {
@@ -773,8 +1217,15 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     @Override
     public boolean confirmStaticApplication(Card card, PlayerActionConfirmMode mode, String message, String extra) {
-        if (!active() || mode != PlayerActionConfirmMode.AlternativeDamageAssignment)
+        if (active() && mode != PlayerActionConfirmMode.AlternativeDamageAssignment) {
+            // 「可以」類的靜止式異能（例如可以當作沒被阻擋），也是玩家的決定
+            Boolean yes = yesNo(null, "[" + card.getId() + "] " + card.getName() + "：" + clean(message), "是", "否", List.of(card));
+            if (yes != null) return yes;
+        }
+        if (!active() || mode != PlayerActionConfirmMode.AlternativeDamageAssignment) {
+            requireLiveChoice();
             return super.confirmStaticApplication(card, mode, message, extra);
+        }
         List<Integer> choice = effectOptions(null, card.getName() + " " + message, List.of("是", "否"), 1, 1, List.of(card));
         boolean use = choice == null ? super.confirmStaticApplication(card, mode, message, extra) : choice.get(0) == 0;
         freeAssignment = use && card.hasKeyword(DIVIDE_FREELY) ? card : null;

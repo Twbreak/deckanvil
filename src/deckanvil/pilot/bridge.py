@@ -184,6 +184,10 @@ def _describe(req: dict, a: dict) -> str:
         return s
     if kind == "mulligan":
         return "留下起手" if a.get("keep") is True else "重洗"
+    if kind == "number":
+        return f"選 {a.get('x')}：" + (req.get("source") or req.get("prompt") or "")
+    if kind == "name":
+        return f"說出 {a.get('action')}：" + (req.get("source") or req.get("prompt") or "")
     if kind == "trigger":
         return ("接受" if a.get("accept") else "拒絕") + "：" + (req.get("source") or req.get("prompt") or "效果")
     if kind in ("search", "discard", "sacrifice", "scry", "surveil", "effect", "order"):
@@ -231,6 +235,10 @@ def _options(req: dict) -> list:
             for t in x.get("targets", []) for c in t["candidates"]]
     if k == "trigger":
         return [req.get("prompt") or req.get("source", "")]
+    if k == "number":
+        return [f"{req['min']}～{req['max']}"]
+    if k == "name":
+        return list(req.get("seen", []))
     if k in ("search", "discard", "sacrifice", "scry", "surveil", "effect", "order"):
         return [f"{c['id']}:{c['name']}" for c in req["candidates"]]
     if k in ("mulligan", "tuck"):

@@ -273,6 +273,16 @@ class Pilot(Seat):
             modes.append(hits[0])
         self._answer({"modes": modes}, refuses)
 
+    def number(self, n: int, *, refuses: str | None = None) -> None:
+        """選一個數字（number）。"""
+        self._question("number")
+        self._answer({"x": n}, refuses)
+
+    def name(self, card: str, *, refuses: str | None = None) -> None:
+        """說出一個牌名（name），寫英文完整牌名。"""
+        self._question("name")
+        self._answer({"action": card}, refuses)
+
     def damage(self, *amounts: int, refuses: str | None = None) -> None:
         """戰鬥傷害分配（combat_damage）：照 recipients 的順序寫每個對象分到幾點，最後一個可能是防禦者。"""
         self._question("combat_damage")
