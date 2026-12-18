@@ -116,7 +116,7 @@ public class ScenarioRunner {
     // ------------------------------------------------------------------ 嚴格模式：Forge AI 代選的都要回報
 
     /**
-     * 產生並編譯 StrictAgent：PlayerControllerAgent 加上「每個選擇方法被叫到就回報」。從 PlayerController 的方法清單產生，
+     * 產生並編譯 StrictAgent：PlayerControllerAgent 加上「選擇方法結束時駕駛沒有選（settled 沒變多）就回報」。從 PlayerController 的方法清單產生，
      * 不用手寫，Forge 升級多了新的選擇也不會漏掉。
      */
     private static Constructor<?> compileStrictAgent() throws Exception {
@@ -152,9 +152,9 @@ public class ScenarioRunner {
             String call = "super." + m.getName() + "(" + String.join(", ", names) + ");";
             src.append("    @Override public ").append(m.getReturnType().getCanonicalName()).append(' ').append(m.getName())
                     .append('(').append(String.join(", ", params)).append(")")
-                    .append(m.getExceptionTypes().length == 0 ? "" : " throws Exception").append(" {\n        ")
+                    .append(m.getExceptionTypes().length == 0 ? "" : " throws Exception").append(" {\n        int before = settled();\n        ")
                     .append(nothing ? call + " Object r = null;" : "var r = " + call)
-                    .append("\n        ScenarioRunner.forgeChose(this, \"").append(m.getName()).append("\", r")
+                    .append("\n        if (settled() == before) ScenarioRunner.forgeChose(this, \"").append(m.getName()).append("\", r")
                     .append(names.isEmpty() ? "" : ", new Object[] {" + String.join(", ", names) + "}").append(");\n")
                     .append(nothing ? "" : "        return r;\n").append("    }\n");
         }

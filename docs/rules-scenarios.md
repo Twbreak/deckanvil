@@ -42,7 +42,13 @@ def test_trample_needs_lethal_first(table):
 
 | 駕駛座位 | |
 |---|---|
-| `play(牌名, x=, modes=, targets=, kind=, text=)` | 打牌或起動異能；`targets` 每組一項，要分配點數時寫 `{"Craw Wurm": 2, "opp": 1}`；有好幾種打法時用 `text` 指定 |
+| `play(牌名, x=, modes=, targets=, kind=, text=, pay=)` | 打牌或起動異能；`targets` 每組一項，要分配點數時寫 `{"Craw Wurm": 2, "opp": 1}`；有好幾種打法時用 `text` 指定；`pay` 是費用要犧牲或棄掉的牌 |
+| `trigger(牌名, modes=, targets=)` | 觸發進堆疊前選模式和目標（`trigger_choices`），寫法跟 `play` 一樣 |
+| `accept(True/False)` | 「你可以……」（`trigger`） |
+| `choose(牌名, ..., kind=)`、`candidates()` | 從候選選牌：搜尋、棄牌、犧牲、效果選牌、排序（同時進墳墓場的順序也是這題） |
+| `arrange(top=, other=)` | 占卜（`other` 放牌庫底）、刺探（`other` 進墳墓場） |
+| `options()`、`pick(文字, ...)` | 編號選項和觸發順序；每項寫選項文字的一段 |
+| `damage(點數, ...)` | 戰鬥傷害分配，照 `recipients` 的順序 |
 | `attack(...)`、`block((阻擋者, 攻擊者), ...)`、`pass_()` | 宣告攻擊、阻擋、讓過 |
 | `refuses="原因"` | 這個答案不合規則，應該被退回（同一題只能錯一次，下一次要給對的） |
 | `actions(牌名)` | 現在列出來的合法動作 |
@@ -52,15 +58,16 @@ def test_trample_needs_lethal_first(table):
 | `click(牌名, 區域, seat=)`、`click_player()`、`ok(提示)`、`cancel(提示)` | 點牌、點玩家、按按鈕；提示是 Forge 的英文，要對得上才會按 |
 | `options(標題)`、`choose(標題, ...)`、`divide(標題, {...}, refuses=)` | 看選項、回答跳出來的問題、分配點數 |
 
-整桌：`t.resolve()`、`t.pass_until("attack")`（或 `block`、`input`、`ask`、階段名稱）、`t.board`。
+整桌：`t.resolve()`（結算到一半要駕駛選擇時會停下來）、`t.pass_until("attack")`（或 `block`、`input`、`ask`、階段名稱）、`t.board`。
 
 ## 嚴格模式
 
 情境沒寫到的事就失敗，不會有人默默代選：
 
 - 輪到別人、問的是別種問題、動作或目標不在清單上、答案被退回、動作沒有真的執行 → 失敗。
-- Forge AI 替座位做了選擇 → 失敗，訊息會寫是哪個方法。跟結論無關的才用 `forge_may=("方法",)` 放行，並註明原因。攔截的清單是從 Forge 的 `PlayerController` 自動產生的，升級後多出來的選擇也會攔。
-- 只有一種可能的（只有一個阻擋者、只有一個觸發）和同時進墳墓場的順序不算選擇。
+- Forge AI 替駕駛座位做了選擇 → 失敗，訊息會寫是哪個方法。跟結論無關的才用 `forge_may=("方法",)` 放行，並註明原因。攔截的清單是從 Forge 的 `PlayerController` 自動產生的，升級後多出來的選擇也會攔。判斷方式是 `PlayerControllerAgent.settled()`：方法結束時駕駛回答過的題數沒有變多，就是退回了 Forge AI。
+- 規則上只剩一種做法的（只有一個合法對象、只有一個選項）不問，也不算 Forge AI 代選。同時進墳墓場的順序會問擁有者，情境要用 `choose(..., kind="order")` 回答。
+- 已知漏洞：一個選擇裡面又套了另一個由駕駛回答的選擇時，外層退回 Forge AI 不會被抓到。
 - **付費例外**：橫置哪些地或生物照設計就是交給 Forge，情境要自己檢查盤面。費用裡的其他選擇（例如犧牲哪一隻）Forge AI 不經過控制器，攔不到，這種牌要檢查盤面或避開。
 
 每次問駕駛座位時，還會自動核對 `StateBuilder` 給它看的盤面跟 Forge 的是否一樣、有沒有洩漏對手手牌。

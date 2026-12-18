@@ -40,6 +40,7 @@ def test_trample_needs_lethal_on_every_blocker_first(table):
     t.me.divide(DIVIDE, {"Grizzly Bears": 2, "Elite Vanguard": 0, "opp": 4}, refuses=True)
     t.me.divide(DIVIDE, {"Grizzly Bears": 1, "Elite Vanguard": 1, "opp": 4}, refuses=True)
     t.me.divide(DIVIDE, {"Grizzly Bears": 2, "Elite Vanguard": 1, "opp": 3})
+    t.opp.choose("Grizzly Bears", "Elite Vanguard", kind="order")  # 同時進墳墓場的順序由擁有者決定
     assert t.opp.life == 17 and t.opp.battlefield == []
     assert t.me.card("Colossal Dreadmaw")["damage"] == 4
 
@@ -68,6 +69,7 @@ def test_trample_with_deathtouch_needs_one_per_blocker(table):
               me=["Gorgon's Head|AttachedTo:1"])
     t.me.divide(DIVIDE, {"Centaur Courser": 0, "Grizzly Bears": 1, "opp": 5}, refuses=True)
     t.me.divide(DIVIDE, {"Centaur Courser": 1, "Grizzly Bears": 1, "opp": 4})
+    t.opp.choose("Centaur Courser", "Grizzly Bears", kind="order")
     assert t.opp.life == 16 and t.opp.battlefield == []
 
 
@@ -75,11 +77,11 @@ def test_trample_with_deathtouch_needs_one_per_blocker(table):
 def test_second_trampler_counts_damage_from_the_first(table):
     """兩個踐踏 6/6 被同一隻 1/4 擋住：第一個已經分了 4 點致命傷害，第二個的 6 點可以全部給玩家。"""
     t = fight(table, ["Colossal Dreadmaw", "Colossal Dreadmaw#2"],
-              [("Palace Guard", "Colossal Dreadmaw"), ("Palace Guard", "Colossal Dreadmaw#2")],
-              may=["assignCombatDamage"])  # Palace Guard 自己的 1 點要打哪一隻
+              [("Palace Guard", "Colossal Dreadmaw"), ("Palace Guard", "Colossal Dreadmaw#2")])
     t.me.divide(DIVIDE, {"Palace Guard": 3, "opp": 3}, refuses=True)
     t.me.divide(DIVIDE, {"Palace Guard": 4, "opp": 2})
     t.me.divide(DIVIDE, {"Palace Guard": 0, "opp": 6})
+    t.opp.damage(1, 0)  # Palace Guard 自己的 1 點打哪一隻，由對手座位的駕駛決定
     assert t.opp.life == 12 and t.opp.battlefield == []
 
 

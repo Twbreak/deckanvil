@@ -3,7 +3,7 @@
 嚴格模式：情境沒寫到的事一律失敗，不會有人代選。
 - 輪到別人、或問的是別種問題時硬要動作 → 失敗。
 - 指定的動作、目標、選項不在清單上 → 失敗；駕駛的答案被退回 → 失敗（預期會被退回的用 refuses=）。
-- Forge AI 替座位做了選擇 → 失敗（不影響結論的才用 forge_may= 放行）。付費要橫置哪些地不算，用盤面檢查。
+- Forge AI 替駕駛座位做了選擇（settled() 沒變多）→ 失敗（不影響結論的才用 forge_may= 放行）。付費要橫置哪些地不算，用盤面檢查。
 """
 
 from __future__ import annotations
@@ -144,10 +144,10 @@ class Seat:
 class Pilot(Seat):
     """由 PlayerControllerAgent 控制的座位（LLM 駕駛用的那一個）。"""
 
-    def _question(self, kind: str) -> dict:
+    def _question(self, *kinds: str) -> dict:
         q = self.table.question
-        if self.table.waiting != "pilot" or q["seat"] != self.index or q["kind"] != kind:
-            raise ScenarioError(f"現在不是問{self}的 {kind}：{self.table.describe()}")
+        if self.table.waiting != "pilot" or q["seat"] != self.index or q["kind"] not in kinds:
+            raise ScenarioError(f"現在不是問{self}的 {'／'.join(kinds)}：{self.table.describe()}")
         return q
 
     def _answer(self, ans: dict, refuses: str | None) -> None:
@@ -167,9 +167,11 @@ class Pilot(Seat):
                 and (name is None or a["name"] == name) and (kind is None or a["kind"] == kind)]
 
     def play(self, name: str, *, kind: str | None = None, text: str | None = None, x: int | None = None,
-             modes: list[int] | None = None, targets: list | None = None, refuses: str | None = None) -> None:
+             modes: list[int] | None = None, targets: list | None = None, pay: list[str] | None = None,
+             refuses: str | None = None) -> None:
         """打牌或起動異能。牌有 X、模式、目標就都要寫，沒有的不能寫。targets 每組一項：名稱、名稱的清單，或分配時的
-        {名稱: 點數}。做完後停在自己的下一個優先權，咒語還在堆疊上，用 table.resolve() 結算。"""
+        {名稱: 點數}。pay 是費用要犧牲或棄掉的牌，有得選時才要寫。做完後停在自己的下一個優先權，咒語還在堆疊上，
+        用 table.resolve() 結算。"""
         found = [a for a in self.actions(name, kind) if text is None or re.search(text, a["text"] + " " + a.get("cost", ""))]
         if len(found) != 1:
             raise ScenarioError(f"{name} 要剛好有一個動作，有 {len(found)} 個：{found or self.actions()}")
@@ -179,20 +181,14 @@ class Pilot(Seat):
         for what, offered, given in (("X", a.get("x"), x), ("模式", a.get("modes"), modes)):
             if (offered is None) != (given is None):
                 raise ScenarioError(f"{name} 的{what}：清單是 {offered}，情境寫 {given}")
-        options = {o["mode"]: o for o in a["modes"]["options"]} if modes is not None else {}
-        if missing := [m for m in modes or [] if m not in options]:
-            raise ScenarioError(f"{name} 沒有模式 {missing}，有 {[(m, o['text']) for m, o in options.items()]}")
-        slots = a.get("targets", []) if modes is None else [s for m in modes for s in options[m].get("targets", [])]
-        targets = targets or []
-        if len(slots) != len(targets):
-            raise ScenarioError(f"{name} 有 {len(slots)} 組目標，情境寫了 {len(targets)} 組")
-        ans: dict = {"action": a["id"], "targets": [self._refs(s, t) for s, t in zip(slots, targets)]}
+        ans: dict = {"action": a["id"], **self._details(name, a, modes, targets)}
         ans |= {} if x is None else {"x": x}
-        ans |= {} if modes is None else {"modes": modes}
         before = self.table.board
         self._answer(ans, refuses)
         if refuses is not None:
             return
+        if pay is not None:
+            self.choose(*pay)
         played, after = self.table.played, self.table.board
         if played is None or played["problem"]:
             raise ScenarioError(f"{name} 沒有真的執行：{played and played['problem']}")
@@ -203,9 +199,88 @@ class Pilot(Seat):
         if not done:
             raise ScenarioError(f"{name} 執行後不在該在的地方：堆疊 {after.stack}，戰場 {after.names(self.index)}")
 
+    def _details(self, name: str, a: dict, modes: list[int] | None, targets: list | None) -> dict:
+        options = {o["mode"]: o for o in a["modes"]["options"]} if modes is not None else {}
+        if missing := [m for m in modes or [] if m not in options]:
+            raise ScenarioError(f"{name} 沒有模式 {missing}，有 {[(m, o['text']) for m, o in options.items()]}")
+        slots = a.get("targets", []) if modes is None else [s for m in modes for s in options[m].get("targets", [])]
+        targets = targets or []
+        if len(slots) != len(targets):
+            raise ScenarioError(f"{name} 有 {len(slots)} 組目標，情境寫了 {len(targets)} 組")
+        return {"targets": [self._refs(s, t) for s, t in zip(slots, targets)]} | ({} if modes is None else {"modes": modes})
+
+    # ------------------------------------------------------------------ 優先權以外的選擇
+
+    def trigger(self, name: str, *, modes: list[int] | None = None, targets: list | None = None,
+                refuses: str | None = None) -> None:
+        """觸發進堆疊前選模式和目標（trigger_choices），寫法跟 play 一樣。"""
+        q = self._question("trigger_choices")
+        if q.get("source") != name:
+            raise ScenarioError(f"現在問的是 {q.get('source')} 的觸發，不是 {name}")
+        if (q.get("modes") is None) != (modes is None):
+            raise ScenarioError(f"{name} 的模式：清單是 {q.get('modes')}，情境寫 {modes}")
+        self._answer(self._details(name, q, modes, targets), refuses)
+
+    def accept(self, yes: bool, *, refuses: str | None = None) -> None:
+        """「你可以……」（trigger）：接受或拒絕。"""
+        self._question("trigger")
+        self._answer({"accept": yes}, refuses)
+
+    def _cards(self, q: dict, names: tuple[str, ...], left: list[dict] | None = None) -> list[int]:
+        left = list(q["candidates"]) if left is None else left
+        ids = []
+        for n in names:
+            c = next((c for c in left if c["name"] == n), None)
+            if c is None:
+                raise ScenarioError(f"{n} 不在候選裡：{[c['name'] for c in left]}")
+            left.remove(c)
+            ids.append(c["id"])
+        return ids
+
+    def candidates(self) -> list[str]:
+        """現在選牌題的候選牌名。"""
+        return [c["name"] for c in self.table.question.get("candidates", [])]
+
+    def choose(self, *names: str, kind: str | None = None, refuses: str | None = None) -> None:
+        """從候選選牌：搜尋（search）、棄牌（discard）、犧牲（sacrifice）、效果選牌（effect）、排序（order）。
+        同名牌寫幾次就選幾張；排序照寫的順序。kind 不寫就不檢查是哪一種。"""
+        kinds = (kind,) if kind else ("search", "discard", "sacrifice", "effect", "order", "tuck")
+        q = self._question(*kinds)
+        self._answer({"cards": self._cards(q, names)}, refuses)
+
+    def arrange(self, top: tuple[str, ...] = (), other: tuple[str, ...] = (), *, refuses: str | None = None) -> None:
+        """占卜（other 是放牌庫底的）或刺探（other 是進墳墓場的）。各自照順序寫。"""
+        q = self._question("scry", "surveil")
+        left = list(q["candidates"])
+        ans = {"cards": self._cards(q, top, left),
+               "bottom" if q["kind"] == "scry" else "graveyard": self._cards(q, other, left)}
+        self._answer(ans, refuses)
+
+    def options(self) -> list[str]:
+        """現在問的編號選項（effect_options、trigger_order）的文字。"""
+        return [o["text"] for o in self._question("effect_options", "trigger_order")["modes"]["options"]]
+
+    def pick(self, *texts: str, refuses: str | None = None) -> None:
+        """從編號選項選（effect_options）；排序題（trigger_order）照順序全部寫出來。每項寫選項文字的一段，
+        要剛好對到一個選項。"""
+        q = self._question("effect_options", "trigger_order")
+        opts = q["modes"]["options"]
+        modes = []
+        for s in texts:
+            hits = [o["mode"] for o in opts if o["text"] == s] or [o["mode"] for o in opts if s in o["text"]]
+            if len(hits) != 1:
+                raise ScenarioError(f"「{s}」要剛好對到一個選項：{[o['text'] for o in opts]}")
+            modes.append(hits[0])
+        self._answer({"modes": modes}, refuses)
+
+    def damage(self, *amounts: int, refuses: str | None = None) -> None:
+        """戰鬥傷害分配（combat_damage）：照 recipients 的順序寫每個對象分到幾點，最後一個可能是防禦者。"""
+        self._question("combat_damage")
+        self._answer({"damage": list(amounts)}, refuses)
+
     def _refs(self, slot: dict, want) -> list:
         want = {want: None} if isinstance(want, str) else want if isinstance(want, dict) else dict.fromkeys(want)
-        if ("divide" in slot) != all(v is not None for v in want.values()):
+        if want and ("divide" in slot) != all(v is not None for v in want.values()):
             raise ScenarioError(f"目標 {want}：這組{'要' if 'divide' in slot else '不用'}寫分配的點數")
         out = []
         for name, n in want.items():
@@ -414,14 +489,18 @@ class Table:
         raise ScenarioError(f"等不到 {kind}：{self.describe()}")
 
     def resolve(self) -> None:
-        """駕駛座位都讓過，直到堆疊最上面的那個結算。"""
+        """駕駛座位都讓過，直到堆疊最上面的那個結算，或結算到一半要駕駛做選擇（選牌、「你可以」、選項……）。"""
         size = len(self.board.stack)
         if not size:
             raise ScenarioError("堆疊是空的")
+        passed = False
         while len(self.board.stack) >= size:
+            if passed and self.waiting == "pilot" and self.question["kind"] not in ("priority", "attack", "block"):
+                return
             if self.waiting != "pilot" or self.question["kind"] != "priority":
                 raise ScenarioError(f"還不能結算：{self.describe()}")
             self.seats[self.question["seat"]].pass_()
+            passed = True
 
     # ------------------------------------------------------------------ 查詢
 

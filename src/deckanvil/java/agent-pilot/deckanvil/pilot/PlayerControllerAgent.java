@@ -80,6 +80,18 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     /** agent 這次選的動作（null 是讓過或交給 Forge AI）；付費時要知道是誰選的。 */
     private SpellAbility agentChoice = null;
     private int choiceId = -1;
+    /** 駕駛自己決定（或規則上只有一種做法）的選擇數。規則情境的 StrictAgent 用它分辨「駕駛選了」和「退回 Forge AI」。 */
+    private int settled;
+
+    public int settled() {
+        return settled;
+    }
+
+    /** 規則上只剩一種做法，不用問也不算 Forge AI 代選。 */
+    private <T> T forced(T value) {
+        settled++;
+        return value;
+    }
     /** 正在列 agent 能選的動作、檢查它的選擇，或付它選的動作的費用：能橫置來付的都可以用。 */
     private boolean agentPays = false;
     private ManaPlan payment;
@@ -212,6 +224,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                     choiceId = id;
                 }
                 outcome(id, "ok", null);
+                settled++;
                 return true;
             }
             error = err;
@@ -406,8 +419,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     }
 
     private static String clean(String s) {
-        // 費用有 X 的永久物，Forge 會在後面加「(X=0)」；這時還沒選 X，留著會讓人以為 X 只能是 0
-        return s == null ? "" : s.replace("\\n", " ").replaceFirst("\\s*\\(X=\\d+\\)\\s*$", "").trim();
+        // 費用有 X 的永久物，Forge 會在後面加「(X=0)」；這時還沒選 X，留著會讓人以為 X 只能是 0。
+        // 觸發的說明後面還會帶 Forge 除錯用的「[Zone Changer: 牌名 (id)]」，不是牌上的字。
+        return s == null ? "" : s.replace("\\n", " ").replaceFirst("\\s*\\(X=\\d+\\)\\s*$", "")
+                .replaceAll("\\s*\\[Zone Changer:[^\\]]*\\]", "").trim();
     }
 
     private String kindOf(SpellAbility sa) {
@@ -780,7 +795,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (count == 1) {
             Map<Card, Integer> forced = new LinkedHashMap<>();
             forced.put(cards.isEmpty() ? null : cards.get(0), total);
-            return forced;
+            return forced(forced);
         }
         JsonObject p = new JsonObject();
         p.addProperty("source", "[" + source.getId() + "] " + source.getName());
@@ -1189,7 +1204,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     private List<Integer> numberedOptions(String kind, SpellAbility sa, String title, List<String> labels,
                                           int min, int max, Iterable<Card> shown) {
         if (!active() || labels.isEmpty()) return null;
-        if (labels.size() == 1 && min == 1 && max == 1) return List.of(0);
+        if (labels.size() == 1 && min == 1 && max == 1) return forced(List.of(0));
         JsonObject p = new JsonObject();
         if (sa != null && sa.getHostCard() != null) p.addProperty("source", sa.getHostCard().getName());
         p.addProperty("prompt", title);

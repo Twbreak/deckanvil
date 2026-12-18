@@ -6,15 +6,15 @@ from rulestable import scenario
 @scenario("CR 702.111b", "CR 509.1b")
 def test_menace_needs_two_blockers(table):
     """威懾：只用一隻擋要退回；退回之後改用兩隻擋就可以。"""
-    t = table(me={"battlefield": ["Boggart Brute"]}, opp={"battlefield": ["Grizzly Bears", "Elite Vanguard"]},
-              forge_may=("assignCombatDamage",))  # 3/2 的傷害怎麼分給兩隻，跟這裡要測的無關
+    t = table(me={"battlefield": ["Boggart Brute"]}, opp={"battlefield": ["Grizzly Bears", "Elite Vanguard"]})
     t.pass_until("attack")
     t.me.attack("Boggart Brute")
     t.pass_until("block")
     t.opp.block(("Grizzly Bears", "Boggart Brute"), refuses="阻擋不合法")
     t.opp.block(("Grizzly Bears", "Boggart Brute"), ("Elite Vanguard", "Boggart Brute"))
-    t.pass_until("COMBAT_DAMAGE")
-    assert t.opp.life == 20 and "Boggart Brute" in t.me.graveyard
+    t.pass_until("combat_damage")
+    t.me.damage(3, 0)  # 3 點全給 Grizzly Bears
+    assert t.opp.life == 20 and "Boggart Brute" in t.me.graveyard and t.opp.graveyard == ["Grizzly Bears"]
 
 
 @scenario("CR 508.1d")
