@@ -988,7 +988,7 @@ def test_preview_trigger_payments(tmp_path, forge_card_names):
     _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: agent})
     assert agent.report and not agent.report["isError"], agent.report
     rows = agent.report["structuredContent"]["results"]
-    assert [r["status"] for r in rows] == ["not_played", "needs_choice", "resolved", "resolved"], rows
+    assert [r["status"] for r in rows] == ["illegal", "needs_choice", "resolved", "resolved"], rows
     assert rows[1]["decision"]["pay_cost"] == "{2}{R}"
     for row, taps in zip(rows[2:], (2, 5), strict=True):
         board = row["decision"]["state"]["battlefield"]["you"]

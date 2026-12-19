@@ -198,6 +198,18 @@ final class ManaPayment {
         return left.isPaid() ? null : "pay 不夠付：還欠 " + left;
     }
 
+    /**
+     * 回答當下先在費用副本上試付一次，少付、多列、產不出來就直接重問，不用等到施放才失敗。
+     * 召集、即興的明細要在施放流程裡才知道橫置哪些牌能付哪一點，這裡不檢查。
+     */
+    String precheck(ManaCostBeingPaid cost, SpellAbility sa, Player me) {
+        if (hasTapOnly()) return null;
+        String problem = validate(cost, sa, me, false);
+        if (problem == null) return null;
+        int mana = (int) items.stream().filter(i -> !i.life()).count();
+        return problem + "（這個動作要付 " + cost + "，pay 列了 " + mana + " 個法術力來源；每一點通用 {1} 也要再列一個來源）";
+    }
+
     boolean hasTapOnly() {
         return items.stream().anyMatch(Item::tapOnly);
     }

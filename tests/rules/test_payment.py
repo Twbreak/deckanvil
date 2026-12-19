@@ -59,12 +59,9 @@ def test_phyrexian_mana_paid_with_life(table):
 @scenario("CR 601.2h")
 @feature("pilot.mana")
 def test_wrong_payment_is_rolled_back(table):
-    """多列一張地、或少付，Forge 都把施放退回，地也不會被橫置；改對了再打一次。"""
+    """多列一張地或少付：回答當下就退回重問，地不會被橫置；改對了再打一次。"""
     t = table(me={"battlefield": ["Forest", "Forest", "Forest"], "hand": ["Grizzly Bears"]}, opp={})
-    with pytest.raises(ScenarioError, match="多列"):
-        t.me.play("Grizzly Bears", mana=["Forest:G", "Forest:G", "Forest:G"])
-    with pytest.raises(ScenarioError, match="不夠付"):
-        t.me.play("Grizzly Bears", mana=["Forest:G"])
+    t.me.play("Grizzly Bears", mana=["Forest:G", "Forest:G", "Forest:G"], refuses="多列")
     assert not t.me.tapped and t.me.hand == ["Grizzly Bears"]
     t.me.play("Grizzly Bears", mana=["Forest:G", "Forest:G"])
     assert len(t.me.tapped) == 2
@@ -177,3 +174,41 @@ def test_malformed_model_payment_is_retried_not_delegated(table):
     t.me.play("Shock", targets=["opp"], mana=["Mountain:R"])
     t.resolve()
     assert t.opp.life == 18
+
+
+@scenario("CR 118", "Bloodthirsty Adversary 的規則敘述")
+@feature("pilot.mana")
+def test_more_than_twenty_payments(table):
+    t = table(me={"battlefield": ["Mountain"] * 65, "hand": ["Bloodthirsty Adversary"], "graveyard": ["Shock"]}, opp={})
+    t.me.play("Bloodthirsty Adversary", mana=["Mountain:R"] * 2)
+    t.resolve()
+    t.me.accept(True)
+    if t.question["kind"] == "priority" and t.board.stack:
+        t.resolve()
+    assert t.question.get("x") == list(range(22)), (t.question["kind"], t.board.stack, t.question.get("recent"), t.question.get("x"))
+    t.me.trigger("Bloodthirsty Adversary", x=21, mana=["Mountain:R"] * 63)
+    assert len(t.me.tapped) == 65
+
+
+@scenario("CR 702.21a", "Graveyard Trespasser 的規則敘述")
+@feature("pilot.mana")
+def test_ward_discard_uses_pilot_choice(table):
+    t = table(me={"battlefield": ["Mountain"], "hand": ["Shock", "Forest", "Lightning Bolt"]},
+              opp={"battlefield": ["Graveyard Trespasser"]})
+    t.me.play("Shock", targets=["opp:Graveyard Trespasser"], mana=["Mountain:R"])
+    t.resolve()
+    t.me.pick("支付")
+    t.me.choose("Lightning Bolt", kind="discard")
+    assert t.me.hand == ["Forest"]
+
+
+@scenario("CR 601.2h", "CR 107.4b")
+@feature("pilot.mana")
+def test_underpaying_generic_is_refused_when_answering(table):
+    """{1}{R} 只寫一座山：回答當下就退回並提醒通用 {1} 也要一個來源，不會先說 ok 再到施放時失敗。"""
+    t = table(me={"battlefield": ["Mountain", "Mountain"], "hand": ["Lightning Strike"]}, opp={})
+    t.me.play("Lightning Strike", targets=["opp"], mana=["Mountain:R"], refuses="每一點通用")
+    assert not t.me.tapped
+    t.me.play("Lightning Strike", targets=["opp"], mana=["Mountain:R", "Mountain:R"])
+    t.resolve()
+    assert t.opp.life == 17

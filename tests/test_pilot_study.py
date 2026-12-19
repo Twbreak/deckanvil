@@ -98,7 +98,8 @@ def test_paired_report(tmp_path):
             suffix = prompt.TACTICAL_RESULT + '[{"line":[]}]' if arm == "risk" else ""
             with gzip.open(root / "games/game-000.pilot.jsonl.gz", "wt") as f:
                 json.dump({"response": {"tactical_prompt": suffix}}, f)
-    report = compare.compare(tmp_path)
+    report = compare.benchmark(tmp_path, tmp_path)
+    assert report["baseline"]["pooled"] == report["common_games"]
     assert report["paired"]["risk-off"]["delta_pp"] == 100
     assert report["arms"]["risk"]["lines_returned"] == 2
     assert report["arms"]["mcp"]["input_tokens"] == 200
@@ -106,3 +107,30 @@ def test_paired_report(tmp_path):
     (root / "run.json").write_text(json.dumps(run))
     with pytest.raises(ValueError):
         compare.compare(tmp_path)
+
+
+@feature("pilot.study")
+def test_payment_count_uses_current_error_instead_of_previous_rejection():
+    req = dict(kind="priority", actions=[dict(id="a1", kind="spell", cost="{1}{R}")])
+    records = [
+        dict(obs=req, answer=dict(action="a1"), status=status, engine_error=reason)
+        for status, reason in [("retry", "pay：已橫置"), ("ok", "Forge 已退回費用：pay 不夠付"),
+                               ("ok", None), ("fallback", "沒有這個動作 id")]
+    ]
+    counts = compare.measure(records)
+    compare.rates(counts)
+    assert counts["payment_attempts"] == 3 and counts["payment_failure_rate"] == 2/3
+    assert counts["payment_fallbacks"] == 0
+    assert counts["payment_execution"] == counts["payment_rejected"] == 1
+    assert counts["mcp_usage_rate"] is None
+    assert compare.measure([records[0], records[0]])["consecutive_same_failure"] == 1
+
+
+@feature("pilot.study")
+def test_tool_calls_and_retries_are_not_separate_opportunities():
+    rows = [dict(id=i, response=dict(tactical_prompt="simulate", simulation_calls=calls))
+            for i, calls in [(1, [2, 1]), (1, []), (2, [])]]
+    counts = compare.measure(rows)
+    compare.rates(counts)
+    assert counts["rpc_calls"] == 2 and counts["requested_lines"] == 3
+    assert counts["tool_opportunities"] == 2 and counts["mcp_usage_rate"] == .5

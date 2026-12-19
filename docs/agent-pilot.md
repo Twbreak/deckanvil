@@ -635,3 +635,20 @@ uv run python -m deckanvil.pilot.compare data/paired
 - 每張牌的係數為（命中數 + 20）除以（預測機率總和 + 20）。只擬合介於 0 和 1 的機率，無正例的牌保留原估計，整批無正例時拒絕擬合。未知持牌率乘上係數後最高 99.9%，確定值不變。報表列出校準前後的平均平方誤差及校準後每 10 個百分點區間的平均預測和命中率。一般遊戲仍使用原先驗。
 - `study` 可用 `--deck`、`--opponent` 換牌組。預設三組各跑兩個座位，每個座位跑 `--games` 局。固定 minimal 停點、溫度 0、模型種子及 16384 上下文。off 關閉推演，mcp 提供工具和公開線索，risk 再加入校準後機率與風險排序。模型自行決定是否使用。中斷後可用 `--arms risk` 等選項分組執行，既有座位目錄不會覆寫。
 - `compare` 賽後核對設定、牌組快照摘要與局號。勝率為勝局除以總局數，和局不算勝。delta_pp 為前組減後組的勝率百分點，gained 和 lost 計成對的勝負變化。Wilson 區間只作單組參考。tool_prompts 含重問，simulation_decisions 計有推演回傳紀錄的回答次數，lines_returned 計回傳路線，可能包含無效步驟。seconds 為決策總秒數，game_ms 為整局總毫秒數。
+
+### 本機 vLLM 的三組配對實測
+
+在專案根目錄執行，替換兩個 Forge 路徑並指定未使用的輸出目錄。模型服務固定在 `http://127.0.0.1:8000/v1`。三組各跑兩個座位，以下設定共 18 局。記憶體不足時降低 `--jobs`。
+
+```powershell
+uv run python -m deckanvil.pilot.study --vllm --model gemma-4-12b --games 3 --jobs 6 --seed 20261218 --forge ./forge --user ./forge-user --calibration benches/response-calibration.json --out data/gemma12
+uv run python -m deckanvil.pilot.compare data/gemma12 --audit --output data/gemma12-report.json
+```
+
+若保存了舊版六局的原始評測目錄，第二步可加 `--baseline data/paired`。這需要原始決策檔，只有上次的匯總 JSON 無法重算。舊組和新組的付款格式、模型、重問次數及取樣設定不同，不能把差異全部歸因於單一修正。
+
+- 使用本機 vLLM 時，固定溫度 0、重複懲罰 1.08、最多 2048 輸出 token，關閉思考。三組皆隱藏對手名稱和牌組。各局分開記憶。只有對手使用 Forge AI。
+- 評測子行程設 `DECKANVIL_STRICT_PILOT=1`。每題至多嘗試五次，優先權無合法回答時讓過，可選費用未完成則不付。必要決策無法完成會報錯，禁止以 AI 答案補齊。平常對局不套用此設定。分類為必須交給引擎代選細節的動作會被退回。
+- 付款失敗率用「付款被退回 + 執行才發現的付款失敗」除以「上述失敗 + 成功支付的有費用動作」。重問或同一動作重試會再計一次。未選支付、讓過、免費動作及其他純目標錯誤不計。使用本次回覆的 `engine_error` 分類，不能用上一筆的 `rejected`。只比較可辨認的法術力付款。
+- MCP 主動使用率按每局不同決策 ID 計算，有送出工具請求的決策數除以有工具提示的決策數。重問合併。未提供工具時比率為空值。另列真正的 RPC 次數、要求路線、收到路線與結算完成路線。舊紀錄缺少 RPC 計數時，只能由是否收到推演結果判斷有無使用。
+- `--audit` 在對局結束後才用完整回放檢查局號、種子、結果、逾時和已知的隱藏資訊洩漏模式。檢查結果只寫入計數，原始手牌與牌表不送入模型。這項偵測無法排除所有文字側漏。

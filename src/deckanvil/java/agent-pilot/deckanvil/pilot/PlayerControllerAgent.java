@@ -79,7 +79,9 @@ import java.util.function.Function;
  * agent 的回答一律在這裡重新驗證；無效就重問一次，再無效就交給 super（Forge AI）。
  */
 public class PlayerControllerAgent extends PlayerControllerAi {
-    private static final int MAX_ATTEMPTS = 2;
+    // 評測用：只有指定的駕駛座位使用本控制器。無法完成必要選擇時中止，禁止靜默代打。
+    private static final boolean STUDY = "1".equals(System.getenv("DECKANVIL_STRICT_PILOT"));
+    private static final int MAX_ATTEMPTS = STUDY ? 5 : 2;
     /** 同一個優先權窗口最多問幾次，避免無限迴圈。 */
     private static final int MAX_PER_WINDOW = 15;
 
@@ -117,6 +119,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     private boolean paying;
     /** 正在列出能做的動作：這時算「付不付得起」只是試算，不是選擇。 */
     private boolean listing;
+    /** 正在執行 Forge AI 代選的動作（駕駛委派）：它的付款也由 AI 決定。 */
+    private boolean delegatedPlay;
 
     public PlayerControllerAgent(Game game, Player p, LobbyPlayer lp, Bridge bridge, List<Player> seats, StopPoints stops) {
         super(game, p, lp);
@@ -132,6 +136,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     // 尚未接到駕駛的選擇不能拿 Forge AI 的答案冒充模型的推演。
     private void requireLiveChoice() {
         if (previewing()) ((ReplayBridge) bridge).unsupported();
+        if (STUDY && active() && !listing) throw new IllegalStateException("評測不允許委派未支援的選擇");
     }
 
     // ------------------------------------------------------------------ 玩家的其他選擇：都問駕駛
@@ -280,6 +285,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             p.add("mana_sources", new ManaPlan(getPlayer()).describe());
         }
         boolean[] yes = {false};
+        // 選牌的子決策要在父決策回覆後才送出，沿用施放時的暫存筆記與重播順序。
+        int[] pending = cost.getCostParts().stream().anyMatch(AgentCosts::selectable) ? new int[1] : null;
         boolean ok = ask("effect_options", p, answer -> {
             JsonArray picked = arr(answer, "modes");
             if (picked.size() != 1 || !picked.get(0).isJsonPrimitive()) return "modes 要選一個：[0] 支付或 [1] 不支付";
@@ -295,10 +302,31 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 return "不用付法術力時 pay 要給 []";
             }
             payFailure = null;
+            if (pending != null) return null;
             if (payWithPlan(cost, sa, plan[0]) && payFailure == null) return null;
             return payFailure != null ? payFailure : "無法支付這筆費用";
-        }, shown);
-        return ok && yes[0];
+        }, shown, pending);
+        if (!ok || pending == null) return ok && yes[0];
+        boolean paid = yes[0] && payWithPlan(cost, sa, plan[0]) && payFailure == null;
+        JsonObject result = new JsonObject();
+        result.addProperty("type", "played");
+        result.addProperty("id", pending[0]);
+        if (yes[0] && !paid) result.addProperty("error", payFailure != null ? payFailure : "額外費用未付清");
+        bridge.send(result);
+        return paid;
+    }
+
+    /** 出牌的 pay 在回答當下先試付：費用照 Forge 算（含 X、減費、加費），算不出來就留到施放時再檢查。 */
+    private String precheckPay(SpellAbility sa, ManaPayment plan) {
+        Cost cost = sa.getPayCosts();
+        if (cost == null || !cost.hasManaCost() || plan == null) return null;
+        ManaCostBeingPaid need;
+        try {
+            need = ComputerUtilMana.calculateManaCost(cost, sa, getPlayer(), true, 0, false);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return need == null ? null : plan.precheck(need, sa, getPlayer());
     }
 
     /** 照駕駛的明細付一筆費用（法術力以外的部分照 Forge 的付費流程）。 */
@@ -308,7 +336,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         agentPays = plan != null;
         explicitPay = plan;
         try {
-            return new CostPayment(cost, sa).payComputerCosts(new AiCostDecision(getPlayer(), sa, true));
+            return new CostPayment(cost, sa).payComputerCosts(getCostDecisionMaker(getPlayer(), sa, true, ""));
         } finally {
             agentPays = wasPaying;
             explicitPay = was;
@@ -714,6 +742,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     }
 
     private boolean ask(String kind, JsonObject payload, Function<JsonObject, String> apply, Iterable<Card> shown) {
+        return ask(kind, payload, apply, shown, null);
+    }
+
+    private boolean ask(String kind, JsonObject payload, Function<JsonObject, String> apply, Iterable<Card> shown,
+                        int[] pending) {
         int id = bridge.nextId();
         String error = null;
         JsonObject previous = null;
@@ -744,10 +777,17 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
             JsonObject ans = bridge.request(req);
             if (ans == null) {
+                if (STUDY) throw new IllegalStateException("評測 bridge 斷線");
                 outcome(id, "delegated", "bridge 斷線");
                 return false;
             }
             if (ans.has("delegate") && ans.get("delegate").getAsBoolean()) {
+                if (STUDY) {
+                    error = "模型未提交合法回答，請重新依格式決定";
+                    previous = new JsonObject();
+                    outcome(id, attempt < MAX_ATTEMPTS ? "retry" : "fallback", error);
+                    continue;
+                }
                 outcome(id, "delegated", ans.has("reason") ? ans.get("reason").getAsString() : null);
                 return false;
             }
@@ -762,7 +802,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 if ("priority".equals(kind) && !"pass".equals(ans.get("action").getAsString())) {
                     choiceId = id;
                 }
-                outcome(id, "ok", null);
+                if (pending != null) pending[0] = id;
+                outcome(id, "ok", null, pending != null);
                 settled++;
                 return true;
             }
@@ -770,16 +811,22 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             previous = ans;
             outcome(id, attempt < MAX_ATTEMPTS ? "retry" : "fallback", err);
         }
+        if (STUDY && !kind.equals("priority") && !payload.has("pay_cost"))
+            throw new IllegalStateException("評測決策重問上限：" + kind);
         return false;
     }
 
     private void outcome(int id, String status, String error) {
+        outcome(id, status, error, false);
+    }
+
+    private void outcome(int id, String status, String error, boolean pending) {
         JsonObject o = new JsonObject();
         o.addProperty("type", "outcome");
         o.addProperty("id", id);
         o.addProperty("status", status);
         // 重跑仍然在驗證時比對 outcome，實戰的 bridge 等到 played 才提交筆記。
-        if ("ok".equals(status) && id == choiceId) {
+        if ("ok".equals(status) && (pending || id == choiceId)) {
             o.addProperty("await_play", true);
         }
         if (error != null) {
@@ -1081,7 +1128,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             windowCount = 0;
         }
         if (++windowCount > MAX_PER_WINDOW && !previewing()) {
-            return null;
+            return STUDY ? List.of() : null;
         }
 
         JsonObject p = new JsonObject();
@@ -1166,7 +1213,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             ActionDetails d = choices.get(sa);
             String err = plan.during(() -> {
                 if (d != null) return d.apply(ans);
-                if (ActionDetails.leftToForge(sa) && ActionDetails.deferTargets(sa)) return null; // 目標由別的玩家在施放時選
+                if (ActionDetails.leftToForge(sa) && ActionDetails.deferTargets(sa)) return null;
+                if (STUDY) return "評測不允許委派細節，請自行選擇其他動作"; // 目標由別的玩家在施放時選
                 AiPlayDecision can = getAi().canPlaySa(sa);
                 if (can == AiPlayDecision.WillPlay) return null;
                 sa.resetTargets();
@@ -1176,6 +1224,12 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 payment = null;
                 return err;
             }
+            String shortfall = precheckPay(sa, parsed[0]);
+            if (shortfall != null) {
+                payment = null;
+                invalidPayment[0] = true;
+                return shortfall;
+            }
             chosen[0] = sa;
             details = d;
             explicitPay = parsed[0];
@@ -1184,7 +1238,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (!ok) {
             payment = null;
             explicitPay = null;
-            return invalidPayment[0] ? List.of() : null;
+            return STUDY || invalidPayment[0] ? List.of() : null;
         }
         if (passed[0] || chosen[0] == null) {
             return List.of();
@@ -1213,9 +1267,12 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 r = costs.play(() -> payment != null ? payment.during(() -> super.playChosenSpellAbility(sa))
                         : super.playChosenSpellAbility(sa));
             } else {
+                // 駕駛把這一手交給 Forge AI（委派、後端錯誤）：動作和付款都是 AI 的，不再拆一題問付款
+                delegatedPlay = true;
                 r = super.playChosenSpellAbility(sa);
             }
         } finally {
+            delegatedPlay = false;
             details = null;
             payment = null;
             explicitPay = null;
@@ -1306,7 +1363,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         p.add("mana_sources", new ManaPlan(getPlayer()).describe());
         if (times) {
             JsonArray xs = new JsonArray();
-            for (int n = 0; n <= 20 && (n == 0 || canPayTimes(each, n, sa)); n++) xs.add(n);
+            xs.add(0);
+            if (!each.isZero()) {
+                for (int n = 1; canPayTimes(each, n, sa); n++) xs.add(n);
+            }
             p.add("x", xs);
             p.addProperty("prompt", what + "\n（付 " + each.getSimpleString() + " 任意次：x 寫付幾次，0 是不付；pay 寫全部次數加起來怎麼付）");
         } else {
@@ -1496,7 +1556,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             if (playedByTeammate(sa)) continue;
             if (sa.isTrigger() && prepareTrigger(sa)) {
                 ComputerUtil.playStack(sa, getPlayer(), getGame());
-            } else if (previewing() && sa.isTrigger() && !sa.isCopied()) {
+            } else if ((STUDY || previewing()) && sa.isTrigger() && !sa.isCopied()) {
                 ComputerUtil.playStack(sa, getPlayer(), getGame());
             } else {
                 requireLiveChoice();
@@ -1618,8 +1678,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 paying = false;
             }
         }
-        if (toPay.isZero()) return forced(super.payManaCost(toPay, costPart, sa, prompt, matrix, effect)); // 不用付：沒有選擇
-        if (!listing && active()) {
+        // Forge 的自動次數估計可能是 0，即使有足夠來源。可重複的費用仍須詢問駕駛。
+        boolean repeat = !paying && !listing && active() && costPart != null && sa != null
+                && !costPart.getMana().isZero() && (announcesTimes(sa) || announcesTimes(sa.getRootAbility()));
+        if (toPay.isZero() && !repeat) return forced(super.payManaCost(toPay, costPart, sa, prompt, matrix, effect));
+        if (!listing && !delegatedPlay && active()) {
             if (paying || sa == null) return false;
             return payForEffect(toPay, costPart, sa, effect);
         }
@@ -1807,13 +1870,13 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             @Override
             public PaymentDecision visit(CostDiscard part) {
                 PaymentDecision answer = decisions.choose(part, this);
-                return answer != null ? answer : super.visit(part);
+                return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
             }
 
             @Override
             public PaymentDecision visit(CostSacrifice part) {
                 PaymentDecision answer = decisions.choose(part, this);
-                return answer != null ? answer : super.visit(part);
+                return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
             }
         };
     }
@@ -1840,7 +1903,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             Boolean answer = confirm(sa, sa.getStackDescription());
             if (answer != null) return answer;
         }
-        if (previewing() && sa.isMandatory()) return true;
+        if ((STUDY || previewing()) && sa.isMandatory()) return true;
         return super.confirmTrigger(sa);
     }
 

@@ -47,7 +47,7 @@ final class AgentCosts {
         }
     }
 
-    private static boolean selectable(CostPart c) {
+    static boolean selectable(CostPart c) {
         if (!(c instanceof CostDiscard || c instanceof CostSacrifice) || c.payCostFromSource()) return false;
         String type = c.getType();
         return type != null && !List.of("Random", "Hand", "OriginalHost", "LastDrawn").contains(type)
@@ -81,7 +81,7 @@ final class AgentCosts {
         public <T> T accept(ICostVisitor<T> visitor) {
             if (visitor instanceof AiCostDecision ai) {
                 PaymentDecision choice = choose(this, ai);
-                if (choice != null) return (T) choice;
+                return (T) choice;
             }
             return super.accept(visitor);
         }
@@ -95,7 +95,7 @@ final class AgentCosts {
         public <T> T accept(ICostVisitor<T> visitor) {
             if (visitor instanceof AiCostDecision ai) {
                 PaymentDecision choice = choose(this, ai);
-                if (choice != null) return (T) choice;
+                return (T) choice;
             }
             return super.accept(visitor);
         }
