@@ -26,3 +26,16 @@ def test_creature_that_must_attack_cannot_stay_home(table):
     t.me.attack("Juggernaut")
     t.pass_until("COMBAT_DAMAGE")
     assert t.opp.life == 15 and t.me.tapped == ["Juggernaut"]  # 被退回的 Grizzly Bears 沒有跟著攻擊
+
+
+@scenario("CR 509.1a")
+def test_one_blocker_on_two_attackers_says_why(table):
+    """同一隻生物擋兩個攻擊者：退回訊息要講明是重複指派，改成只擋一個就可以。"""
+    t = table(me={"battlefield": ["Grizzly Bears", "Elite Vanguard"]}, opp={"battlefield": ["Wall of Omens"]})
+    t.pass_until("attack")
+    t.me.attack("Grizzly Bears", "Elite Vanguard")
+    t.pass_until("block")
+    t.opp.block(("Wall of Omens", "Grizzly Bears"), ("Wall of Omens", "Elite Vanguard"), refuses="只能擋一個攻擊者")
+    t.opp.block(("Wall of Omens", "Grizzly Bears"))
+    t.pass_until("COMBAT_DAMAGE")
+    assert t.opp.life == 18  # 只有 Elite Vanguard 沒被擋

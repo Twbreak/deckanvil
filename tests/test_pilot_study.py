@@ -134,3 +134,26 @@ def test_tool_calls_and_retries_are_not_separate_opportunities():
     compare.rates(counts)
     assert counts["rpc_calls"] == 2 and counts["requested_lines"] == 3
     assert counts["tool_opportunities"] == 2 and counts["mcp_usage_rate"] == .5
+
+
+@feature("pilot.study")
+def test_audit_counts_strict_abort_as_forfeit(tmp_path):
+    """嚴格模式重問到上限中止的局算棄權（沒贏），報表照樣產出；其他執行錯誤仍然擋下。"""
+    for arm in study.ARMS:
+        for seat in (0, 1):
+            root = tmp_path / f"{arm}-{seat}"
+            (root / "games").mkdir(parents=True)
+            aborted = arm == "mcp" and seat == 1
+            game = dict(index=0, file="game-000.json.gz", winner=None if aborted else 0)
+            (root / "run.json").write_text(json.dumps(dict(seed=4, games=[game])))
+            data = replay()
+            if aborted:
+                data["result"] = dict(turns=1, winner=None, error="java.lang.IllegalStateException: 評測決策重問上限：block")
+            with gzip.open(root / "games/game-000.json.gz", "wt", encoding="utf8") as f:
+                json.dump(data, f)
+    assert compare.audit(tmp_path) == dict(games=6, detected_leaks=0, forfeits=dict(off=0, mcp=1, risk=0))
+    data["result"]["error"] = "java.lang.NullPointerException"
+    with gzip.open(tmp_path / "mcp-1/games/game-000.json.gz", "wt", encoding="utf8") as f:
+        json.dump(data, f)
+    with pytest.raises(ValueError):
+        compare.audit(tmp_path)

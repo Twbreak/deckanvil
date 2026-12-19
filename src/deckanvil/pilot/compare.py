@@ -176,6 +176,7 @@ def audit(root):
     from .records import find_leaks
 
     games = leaks = 0
+    forfeits = Counter()
     for arm in ARMS:
         for seat in (0, 1):
             folder = root / f"{arm}-{seat}"
@@ -185,12 +186,24 @@ def audit(root):
                 with gzip.open(path, "rt", encoding="utf8") as f:
                     replay = json.load(f)
                 result = replay["result"]
+                if is_forfeit(result) and game["winner"] is None:
+                    # 嚴格模式：駕駛重問到上限仍不合法就中止，算這個座位沒贏（不替它換成合法動作）
+                    result = {k: v for k, v in result.items() if k != "error"}
+                    forfeits[arm] += 1
                 if (result.get("timedOut") or result.get("error") or replay["game"] != game["index"]
                         or result["winner"] != game["winner"] or run["seed"] != replay["seed"]):
                     raise ValueError(f"對局結果不符或有執行錯誤 {path}")
                 games += 1
             leaks += len(find_leaks(folder))
-    return dict(games=games, detected_leaks=leaks)
+    return dict(games=games, detected_leaks=leaks, forfeits={arm: forfeits[arm] for arm in ARMS})
+
+
+STRICT_ABORT = "評測決策重問上限"
+
+
+def is_forfeit(result) -> bool:
+    """嚴格評測中，駕駛同一題重問到上限仍答不合法，Forge 中止這局。"""
+    return STRICT_ABORT in str(result.get("error") or "")
 
 
 def benchmark(root, baseline=None):

@@ -2334,6 +2334,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         };
         boolean ok = ask("block", p, ans -> {
             undo.run();  // 同 declareAttackers：上一次套用到一半的阻擋先清掉
+            Map<Card, Card> assigned = new IdentityHashMap<>();
             for (JsonElement e : arr(ans, "blocks")) {
                 JsonObject o = e.getAsJsonObject();
                 Card b = blockerById.get(o.get("blocker").getAsInt());
@@ -2344,8 +2345,15 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 }
                 if (!CombatUtil.canBlock(a, b, combat)) {
                     undo.run();
+                    Card already = assigned.get(b);
+                    if (already != null) {
+                        // 同一隻生物指派兩次：講清楚是重複，不然模型只看到「不能阻擋」會原封不動重送
+                        return "[" + b.getId() + "] " + b.getName() + " 已經在擋 [" + already.getId() + "] " + already.getName()
+                                + "，不能再擋 [" + a.getId() + "] " + a.getName() + "：一隻生物只能擋一個攻擊者，要擋哪一個只能選一個";
+                    }
                     return b.getName() + " 不能阻擋 " + a.getName();
                 }
+                assigned.putIfAbsent(b, a);
                 combat.addBlocker(a, b);
             }
             String err = CombatUtil.validateBlocks(combat, defender);
