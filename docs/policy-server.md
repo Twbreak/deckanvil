@@ -107,7 +107,7 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | `sacrifice` | 效果或費用，同上 | `{"cards":[42]}` |
 | `trigger_order` | `modes.options` 列出本次同時觸發的異能 | `{"modes":[1,0]}`，每個編號一次，先放 1 再放 0，0 先結算 |
 | `combat_damage` | `source` 分配 `total` 點。依 `recipients` 的順序填寫，`lethal` 是還需要的致命傷害，`requires_lethal` 表示前面所有對象須先分到致命傷害 | `{"damage":[4,1,1]}`，逐一填非負整數，沒分到填 0，合計等於 total |
-| `trigger_choices` | 頂層的 `modes` 和 `targets` 格式同出牌，無須回傳 action | `{"modes":[1],"targets":[["p0"]]}`，只回答選中模式需要的目標組 |
+| `trigger_choices` | 頂層的 `modes`、`targets`、`x` 格式同出牌，無須回傳 action；題目有 `pay_cost` 時加 `pay` | `{"modes":[1],"targets":[["p0"]]}`，只回答選中模式需要的目標組；付觸發的費用：`{"x":1,"pay":["11:R","12:R","13:R"]}` |
 | `effect` | 從 `candidates` 選 min 到 max 張。optional 允許取消 | `{"cards":[8]}` |
 | `effect_options` | 從 `modes.options` 選編號：選牌堆、異能、顏色、類別、指示物種類、保護、投票、二選一（含猜硬幣、先手後手）、「除非支付」、要不要套用取代效應或靜止式異能、先套用哪個取代效應 | `{"modes":[0]}` |
 | `number` | 在 `min`～`max` 之間選一個整數（例如付幾點生命、費用減少多少） | `{"x":3}` |
@@ -185,4 +185,4 @@ priority 請求會附上 `mana_sources`，`state.you.mana_pool_colors` 是法術
 | `{"action":"a4","pay":["life"]}` | 用 2 點生命付一個非瑞克西亞法術力。 |
 | `{"action":"a5","pay":["12:R","45:G","46:C"]}` | 召集：山脈加上兩隻生物（綠色的付 {G}、另一隻付無色）。 |
 
-要付法術力時一定要寫 `pay`，引擎不會替你挑；不用付（上地、讓過、免費的咒語）給 `[]`。要剛好付清：少付或多列都會讓這次施放失敗、整個退回，下一題的 `error` 會說原因。格式不對、來源不存在、已經橫置、產不出那個顏色、同一張寫兩次，會直接重問。`effect_options` 的「除非支付」選支付時也一樣寫 `pay`，請求會附 `pay_cost`（要付的法術力）和 `mana_sources`。
+要付法術力時一定要寫 `pay`，引擎不會替你挑；不用付（上地、讓過、免費的咒語）給 `[]`。要剛好付清：少付或多列都會讓這次施放失敗、整個退回，下一題的 `error` 會說原因。格式不對、來源不存在、已經橫置、產不出那個顏色、同一張寫兩次，會直接重問。`effect_options` 的「除非支付」（包括對手的守護）選支付時也一樣寫 `pay`，請求會附 `pay_cost`（要付的法術力）和 `mana_sources`。效果要你付法術力時（觸發異能結算時的費用）會問一題 `trigger_choices`，附 `pay_cost`，回答 `pay`；可以付任意次的另外附 `x`（能選的次數），例如 `{"x": 1, "pay": ["11:R", "12:R", "13:R"]}` 是付一次 {2}{R}，`{"x": 0, "pay": []}` 是不付。

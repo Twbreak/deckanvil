@@ -629,7 +629,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
             if (!can) return forced(false);
             ManaPayment[] plan = {null};
-            Boolean yes = payOrNot(sa, describe(sa) + "——要不要支付 " + cost.toSimpleString() + "？", cost,
+            String what = sa == null ? "" : describe(sa);
+            if (what.isBlank() && sa != null) what = clean(sa.getRootAbility().getDescription());
+            if (what.isBlank() && sa != null && sa.getHostCard() != null) what = sa.getHostCard().getCurrentState().getOracleText();
+            Boolean yes = payOrNot(sa, what + "——要不要支付 " + cost.toSimpleString() + "？", cost,
                     sa == null || sa.getHostCard() == null ? List.of() : List.of(sa.getHostCard()), plan);
             if (yes != null) {
                 return yes && payWithPlan(cost, sa, plan[0]);
@@ -1265,6 +1268,77 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         }, List.of(trigger.getHostCard()));
     }
 
+    /** 費用寫「Mana<2 R\NumTimes>」、Announce$ NumTimes：玩家宣告付幾次。 */
+    private static boolean announcesTimes(SpellAbility sa) {
+        SpellAbility s = sa instanceof WrappedAbility w ? w.getWrappedAbility() : sa;
+        return "NumTimes".equals(s.getParam("Announce"));
+    }
+
+    private static ManaCost timesCost(ManaCost each, int n) {
+        ManaCostBeingPaid total = new ManaCostBeingPaid(ManaCost.ZERO);
+        for (int i = 0; i < n; i++) total.addManaCost(each);
+        return total.toManaCost();
+    }
+
+    /** 列出 x 能選到幾次：只是合法範圍的估計，實際付不付得起看駕駛寫的 pay。 */
+    private boolean canPayTimes(ManaCost each, int n, SpellAbility sa) {
+        return ComputerUtilMana.canPayManaCost(new ManaCostBeingPaid(timesCost(each, n)), sa, getPlayer(), false);
+    }
+
+    /**
+     * 效果要我付的法術力（觸發異能結算時的費用，例如 Bloodthirsty Adversary 的「付 {2}{R} 任意次」）：付的當下問駕駛
+     * 怎麼付，可以付任意次的也問次數。要不要付（「你可以」）在這之前已經另外問過。回傳 null 是沒問成。
+     */
+    private Boolean payForEffect(ManaCost toPay, CostPartMana costPart, SpellAbility sa, boolean effect) {
+        boolean times = announcesTimes(sa) || announcesTimes(sa.getRootAbility());
+        ManaCost each = times ? costPart.getMana() : toPay;
+        JsonObject p = new JsonObject();
+        Card host = sa.getHostCard();
+        if (host != null) p.addProperty("source", host.getName());
+        String what = clean(sa.getDescription());
+        if (what.isBlank()) what = clean(sa.getRootAbility().getDescription());
+        if (what.isBlank()) what = describe(sa);
+        if (what.isBlank() && host != null) what = host.getCurrentState().getOracleText();
+        p.addProperty("pay_cost", each.getSimpleString());
+        p.add("mana_sources", new ManaPlan(getPlayer()).describe());
+        if (times) {
+            JsonArray xs = new JsonArray();
+            for (int n = 0; n <= 20 && (n == 0 || canPayTimes(each, n, sa)); n++) xs.add(n);
+            p.add("x", xs);
+            p.addProperty("prompt", what + "\n（付 " + each.getSimpleString() + " 任意次：x 寫付幾次，0 是不付；pay 寫全部次數加起來怎麼付）");
+        } else {
+            p.addProperty("prompt", what + "\n（要付 " + each.getSimpleString() + "：pay 寫怎麼付）");
+        }
+        int[] count = {1};
+        ManaPayment[] plan = new ManaPayment[1];
+        boolean ok = ask("trigger_choices", p, answer -> {
+            if (!arr(answer, "modes").isEmpty() || !arr(answer, "targets").isEmpty()) return "這題只要寫 x（次數）和 pay";
+            int n = 1;
+            if (times) {
+                JsonElement x = answer.get("x");
+                if (x == null || x.isJsonNull() || !x.isJsonPrimitive()) return "x 要寫付幾次：" + p.get("x");
+                n = x.getAsInt();
+                if (!p.getAsJsonArray("x").contains(x)) return "x 不能是 " + n + "，可以是 " + p.get("x");
+                if (n == 0 && !arr(answer, "pay").isEmpty()) return "x 是 0（不付）時 pay 要給 []";
+            }
+            count[0] = n;
+            String problem = ManaPayment.parse(answer, getPlayer(), plan);
+            return problem != null ? problem : plan[0].covers(timesCost(each, n), getPlayer());
+        }, host == null ? List.of() : List.of(host));
+        if (!ok) return null;
+        paying = true;
+        try {
+            ManaCost total = timesCost(each, count[0]);
+            if (times && host != null) host.setSVar("NumTimes", String.valueOf(count[0]));
+            ManaCostBeingPaid cost = times ? new ManaCostBeingPaid(total)
+                    : ComputerUtilMana.calculateManaCost(new Cost(total, effect), sa, getPlayer(), false, 0, effect);
+            payFailure = plan[0].pay(cost, sa, getPlayer(), effect);
+            return forced(payFailure == null); // 照駕駛的明細付
+        } finally {
+            paying = false;
+        }
+    }
+
     @Override
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> abilities) {
         if (!active() || abilities.size() < 2) return super.orderSimultaneousSa(abilities);
@@ -1545,6 +1619,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
         }
         if (toPay.isZero()) return forced(super.payManaCost(toPay, costPart, sa, prompt, matrix, effect)); // 不用付：沒有選擇
+        if (!agentPays && !paying && !listing && active() && !previewing() && costPart != null && sa != null) {
+            Boolean paid = payForEffect(toPay, costPart, sa, effect);
+            if (paid != null) return paid;
+            requireLiveChoice();
+        }
         return super.payManaCost(toPay, costPart, sa, prompt, matrix, effect);
     }
 

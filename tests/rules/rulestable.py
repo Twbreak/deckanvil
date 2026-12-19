@@ -241,14 +241,18 @@ class Pilot(Seat):
     # ------------------------------------------------------------------ 優先權以外的選擇
 
     def trigger(self, name: str, *, modes: list[int] | None = None, targets: list | None = None,
-                refuses: str | None = None) -> None:
-        """觸發進堆疊前選模式和目標（trigger_choices），寫法跟 play 一樣。"""
+                x: int | None = None, mana: list[str] | None = None, refuses: str | None = None) -> None:
+        """觸發進堆疊前選模式和目標（trigger_choices），寫法跟 play 一樣。觸發要付法術力時 mana 寫明細，
+        可以付任意次的 x 寫次數。"""
         q = self._question("trigger_choices")
         if q.get("source") != name:
             raise ScenarioError(f"現在問的是 {q.get('source')} 的觸發，不是 {name}")
         if (q.get("modes") is None) != (modes is None):
             raise ScenarioError(f"{name} 的模式：清單是 {q.get('modes')}，情境寫 {modes}")
-        self._answer(self._details(name, q, modes, targets), refuses)
+        ans = self._details(name, q, modes, targets)
+        ans |= {} if x is None else {"x": x}
+        ans |= {} if mana is None else {"pay": self._mana(mana)}
+        self._answer(ans, refuses)
 
     def accept(self, yes: bool, *, refuses: str | None = None) -> None:
         """「你可以……」（trigger）：接受或拒絕。"""
@@ -551,6 +555,11 @@ class Table:
             if self.board.stack.count(name[6:]) != 1:
                 raise ScenarioError(f"堆疊上要剛好有一個 {name[6:]}：{self.board.stack}")
             return f"s{self.board.stack.index(name[6:]) + 1}"
+        if name.startswith("graveyard:"):  # 自己墳墓場裡的牌
+            found = [c for c in self.board.raw["players"][0]["graveyard"] if c["name"] == name[10:]]
+            if len(found) != 1:
+                raise ScenarioError(f"墳墓場裡要剛好有一張 {name[10:]}")
+            return str(found[0]["id"])
         owner, _, rest = name.rpartition(":")
         seats = {"me": [0], "opp": [1], "": [0, 1]}[owner]
         base = rest.partition("#")[0]

@@ -81,3 +81,54 @@ def test_card_cast_from_exile_is_paid_once(table):
     t.resolve()
     assert t.opp.life == 18
     assert not [x for x in t.question.get("recent", []) if "沒有成功執行" in x]
+
+
+@scenario("CR 603.3c", "CR 118.3", "Bloodthirsty Adversary 的規則敘述")
+@feature("pilot.mana")
+def test_pay_any_number_of_times(table):
+    """「付 {2}{R} 任意次」結算時才問：駕駛寫付一次、用哪三座山，Forge AI 不會改成付得起的最多次。
+    之後複製哪張、要不要施放、目標也都問駕駛。"""
+    t = table(me={"battlefield": ["Mountain"] * 8, "hand": ["Bloodthirsty Adversary"], "graveyard": ["Shock"]}, opp={})
+    t.me.play("Bloodthirsty Adversary", mana=["Mountain:R"] * 2)
+    t.resolve()
+    t.me.accept(True)
+    assert t.question["x"] == [0, 1, 2] and t.question["pay_cost"] == "{2}{R}"
+    t.me.trigger("Bloodthirsty Adversary", x=2, mana=["Mountain:R"] * 3, refuses="不夠付")
+    t.me.trigger("Bloodthirsty Adversary", x=1, mana=["Mountain:R"] * 3)
+    assert t.me.tapped == ["Mountain"] * 5
+    t.me.trigger("Bloodthirsty Adversary", targets=[["graveyard:Shock"]])
+    t.resolve()
+    t.me.choose("Shock")
+    t.me.accept(True)
+    t.me.trigger("Shock", targets=["opp"])
+    t.resolve()
+    assert t.opp.life == 18
+    assert t.me.card("Bloodthirsty Adversary")["power"] == 3
+
+
+@scenario("CR 603.3c", "Bloodthirsty Adversary 的規則敘述")
+@feature("pilot.mana")
+def test_pay_zero_times(table):
+    """付 0 次：pay 要給 []，地都不動，沒有 +1/+1 指示物。"""
+    t = table(me={"battlefield": ["Mountain"] * 5, "hand": ["Bloodthirsty Adversary"], "graveyard": ["Shock"]}, opp={})
+    t.me.play("Bloodthirsty Adversary", mana=["Mountain:R"] * 2)
+    t.resolve()
+    t.me.accept(True)
+    t.me.trigger("Bloodthirsty Adversary", x=0, mana=["Mountain:R"], refuses="pay 要給")
+    t.me.trigger("Bloodthirsty Adversary", x=0, mana=[])
+    assert t.me.tapped == ["Mountain"] * 2
+    assert t.me.card("Bloodthirsty Adversary")["power"] == 2
+
+
+@scenario("CR 702.21a")
+@feature("pilot.mana")
+def test_ward_is_paid_as_written(table):
+    """對手的守護 {2}：要不要付、用哪兩座山付都由駕駛決定。"""
+    t = table(me={"battlefield": ["Mountain"] * 3, "hand": ["Shock"]}, opp={"battlefield": ["Waterfall Aerialist"]})
+    t.me.play("Shock", targets=["opp:Waterfall Aerialist"], mana=["Mountain:R"])
+    t.resolve()
+    assert t.question["pay_cost"] == "{2}" and "Ward" in t.question["prompt"]
+    t.me.pick("支付", mana=["Mountain:R"] * 2)
+    assert t.me.tapped == ["Mountain"] * 3
+    t.resolve()
+    assert "Waterfall Aerialist" not in t.board.names(1)

@@ -100,7 +100,7 @@ SYSTEM_PROMPT = """\
 - trigger_order：modes 列出全部異能編號各一次，從堆疊底到頂，最後列的最先結算。
 - combat_damage：damage 依對象順序填非負整數，沒分到填 0，合計必須等於總傷害。標示須先致命的對象要等前面全部分到致命傷害才能分到。
 - surveil：cards 依抽牌順序列出留在牌庫頂的牌，graveyard 列出要放進墳墓場的牌。不得重複或遺漏。
-- trigger_choices：觸發異能或從效果施放的咒語，填 modes、targets、x，規則同出牌。這時只選模式、目標和 X，不決定是否接受或施放。
+- trigger_choices：觸發異能或從效果施放的咒語，填 modes、targets、x，規則同出牌。這時只選模式、目標和 X，不決定是否接受或施放。效果要你付法術力時（題目有「要付」），pay 寫怎麼付；可以付任意次的，x 寫付幾次，pay 寫全部次數加起來的付法。
 - effect：用 cards 選候選卡牌 id。order 用 cards 按順序列出全部 id。effect_options 用 modes 填本題選項編號。
 - accept：trigger 決策用 true 接受、false 拒絕，依照效果和長期計畫判斷。
 - number：x 填範圍內的整數。
@@ -161,7 +161,7 @@ ANSWER_FIELDS = {
     "trigger_order": ("modes",),
     "combat_damage": ("damage",),
     "surveil": ("cards", "graveyard"),
-    "trigger_choices": ("modes", "targets"),
+    "trigger_choices": ("modes", "targets", "x", "pay"),
     "effect": ("cards",),
     "effect_options": ("modes", "pay"),
     "order": ("cards",),
@@ -501,7 +501,11 @@ def render_actions(req: dict) -> list[str]:
         out += _targets(req.get("targets", []), source, text, "    ")
         if req.get("pay_cost"):
             out += _mana_sources(req)
-            out.append(f"選「支付」就在 pay 寫怎麼付 {req['pay_cost']}，寫法跟出牌一樣。")
+            if kind == "effect_options":
+                out.append(f"選「支付」就在 pay 寫怎麼付 {req['pay_cost']}，寫法跟出牌一樣。")
+            else:
+                each = "每次" if req.get("x") is not None else ""
+                out.append(f"{each}要付 {req['pay_cost']}：在 pay 寫怎麼付，寫法跟出牌一樣。")
     elif kind in ("search", "discard", "sacrifice", "scry", "trigger", "surveil", "effect", "order"):
         if req.get("source"):
             out.append(f"來源：{req['source']}")
