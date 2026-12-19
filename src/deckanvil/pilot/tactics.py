@@ -18,13 +18,13 @@ RESPONSES = {
     "戰鬥詭計": ("Giant Growth", "Titanic Growth", "Disfigure"),
 }
 RESPONSE_NAMES = {name for names in RESPONSES.values() for name in names}
-RESPONSE_FIELDS = ("action", "targets")
+RESPONSE_FIELDS = ("action", "targets", "pay")
 
 TOOL = {
     "name": "forge_simulate",
     "description": ("從目前優先權推演 1 到 4 條路線。lines 每條是依序的決策陣列，每步填 kind 和正常回答欄位。"
-                    '例如 {"lines":[[{"kind":"priority","action":"a1"}],[{"kind":"priority","action":"pass"}]]}。'
-                    "在 priority 後接 response，action 填假設牌名，targets 填目標。不指定時對手讓過。"
+                    '例如 {"lines":[[{"kind":"priority","action":"a1","pay":["11:R"]}],[{"kind":"priority","action":"pass","pay":[]}]]}。'
+                    "在 priority 後接 response，action 填假設牌名，targets 填目標，pay 必須指定公開來源和顏色。不指定回應時對手讓過。"
                     "可用假設：" + "、".join(sorted(RESPONSE_NAMES)) + "。未知手牌與牌庫用同一份假設重發，不代表實戰抽牌。"
                     "needs_choice 時補上指定 kind 的決策再送整條路線。只在實戰題目選最後的實戰動作。"),
     "inputSchema": {"type": "object", "required": ["lines"], "additionalProperties": False, "properties": {

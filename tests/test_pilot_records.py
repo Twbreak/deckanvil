@@ -563,3 +563,19 @@ def test_payment_choice_uses_provisional_notes(tmp_path, monkeypatch, outcome, e
     ds = records.read_game(tmp_path / "games/game-000.pilot.jsonl.gz")["decisions"]
     assert [d["memory"]["notes"] for d in ds] == ["", "原計畫", "留著組合技生物", expected]
     assert backend.notes == expected
+
+
+@feature("pilot.records")
+def test_trigger_payment_retry_discards_rejected_notes(tmp_path, monkeypatch):
+    replies = [{"action": "pass", "notes": "保留山脈"},
+               {"x": 1, "pay": ["1:R", "2:R"], "notes": "多付了"},
+               {"x": 1, "pay": ["1:R"], "notes": "已付一點"}, {"action": "pass"}]
+    fake_server_setup(monkeypatch, [(json.dumps(r), None) for r in replies])
+    backend = OpenAICompatBackend("m1", base_url="http://127.0.0.1:1234/v1", keep_prompts=True)
+    bridge = PilotBridge({0: backend}, tmp_path)
+    cost = dict(SAMPLE_REQUEST, kind="trigger_choices", pay_cost="{R}", x=[0, 1])
+    play(bridge, [[SAMPLE_REQUEST, cost, dict(cost, attempt=2), SAMPLE_REQUEST]],
+         outcomes=iter(["ok", "retry", "ok", "ok"]))
+    ds = records.read_game(tmp_path / "games/game-000.pilot.jsonl.gz")["decisions"]
+    assert [d["memory"]["notes"] for d in ds] == ["", "保留山脈", "保留山脈", "已付一點"]
+    assert backend.notes == "已付一點"

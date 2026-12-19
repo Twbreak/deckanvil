@@ -111,6 +111,7 @@ public final class ReplayBridge extends Bridge {
         JsonObject out = new JsonObject();
         out.add("action", action.get("id"));
         out.add("targets", spec.get("targets"));
+        out.add("pay", spec.get("pay"));
         return out;
     }
 

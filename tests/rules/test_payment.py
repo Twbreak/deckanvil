@@ -38,6 +38,9 @@ def test_pool_mana_is_spent_as_written(table):
     t.me.play("Dark Ritual", mana=["Swamp:B"])
     t.resolve()
     assert t.question["state"]["you"]["mana_pool_colors"] == "BBB"
+    with pytest.raises(ScenarioError, match="不夠付"):
+        t.me.play("Hypnotic Specter", mana=["pool:B", "pool:B"])
+    assert t.question["state"]["you"]["mana_pool_colors"] == "BBB"
     t.me.play("Hypnotic Specter", mana=["pool:B", "pool:B", "pool:B"])
     assert t.me.tapped == ["Swamp"]
     t.resolve()
@@ -128,7 +131,49 @@ def test_ward_is_paid_as_written(table):
     t.me.play("Shock", targets=["opp:Waterfall Aerialist"], mana=["Mountain:R"])
     t.resolve()
     assert t.question["pay_cost"] == "{2}" and "Ward" in t.question["prompt"]
+    t.me.pick("支付", mana=["Mountain:R"], refuses="不夠付")
+    assert len(t.me.tapped) == 1
     t.me.pick("支付", mana=["Mountain:R"] * 2)
     assert t.me.tapped == ["Mountain"] * 3
     t.resolve()
     assert "Waterfall Aerialist" not in t.board.names(1)
+
+
+@scenario("CR 601.2")
+@feature("pilot.mana")
+@pytest.mark.parametrize("spell,lands,targets,payment", [
+    ("Gitaxian Probe", ["Island"], ["opp"], ["life", "Island:U"]),
+    ("Llanowar Elves", ["Karplusan Forest", "Forest"], [], ["Karplusan Forest:G", "Forest:G"]),
+])
+def test_failed_payment_never_spends_life(table, spell, lands, targets, payment):
+    t = table(me={"battlefield": lands, "hand": [spell]}, opp={})
+    with pytest.raises(ScenarioError, match="多列"):
+        t.me.play(spell, targets=targets, mana=payment)
+    assert t.me.life == 20 and not t.me.tapped and t.me.hand == [spell]
+    t.me.play(spell, targets=targets, mana=payment[:1])
+    assert t.me.life == (18 if spell == "Gitaxian Probe" else 19)
+
+
+@scenario("CR 118", "Bloodthirsty Adversary 的規則敘述")
+@feature("pilot.mana")
+def test_trigger_overpayment_is_retried_before_commit(table):
+    t = table(me={"battlefield": ["Mountain"] * 8, "hand": ["Bloodthirsty Adversary"],
+                  "graveyard": ["Shock"]}, opp={})
+    t.me.play("Bloodthirsty Adversary", mana=["Mountain:R"] * 2)
+    t.resolve()
+    t.me.accept(True)
+    t.me.trigger("Bloodthirsty Adversary", x=1, mana=["Mountain:R"] * 4, refuses="多列")
+    assert len(t.me.tapped) == 2
+    t.me.trigger("Bloodthirsty Adversary", x=1, mana=["Mountain:R"] * 3)
+    assert len(t.me.tapped) == 5
+
+
+@scenario("CR 601.2")
+@feature("pilot.mana")
+def test_malformed_model_payment_is_retried_not_delegated(table):
+    t = table(me={"battlefield": ["Mountain"], "hand": ["Shock"]}, opp={})
+    t.answer({"payment_error": "pay 格式錯誤"})
+    assert t.outcome["status"] == "retry" and not t.me.tapped
+    t.me.play("Shock", targets=["opp"], mana=["Mountain:R"])
+    t.resolve()
+    assert t.opp.life == 18

@@ -12,8 +12,13 @@ import forge.game.card.CardCollectionView;
 import forge.card.mana.ManaCostShard;
 import forge.card.mana.ManaCost;
 import forge.game.cost.CostPayment;
+import forge.game.cost.CostPart;
+import forge.game.cost.CostTap;
+import forge.game.cost.CostPayLife;
+import forge.game.cost.CostSacrifice;
 import forge.game.mana.ManaCostBeingPaid;
 import forge.game.mana.ManaPool;
+import forge.game.mana.Mana;
 import forge.game.player.Player;
 import forge.game.spellability.AbilityManaPart;
 import forge.game.spellability.SpellAbility;
@@ -137,17 +142,60 @@ final class ManaPayment {
         return out;
     }
 
-    /** 粗略檢查明細夠不夠付（每個來源算一點）；夠就回傳 null。真的付時還會再檢查一次。 */
-    String covers(ManaCost cost, Player me) {
+    /** 在費用副本上依序試付。先核對整份明細，再啟動任何法術力異能或支付生命。 */
+    private String validate(ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect) {
         ManaCostBeingPaid left = new ManaCostBeingPaid(cost);
+        ManaPool pool = me.getManaPool();
+        List<Mana> available = new ArrayList<>();
+        pool.forEach(available::add);
+        int life = 0;
         for (Item item : items) {
-            if (item.life()) {
-                if (left.containsPhyrexianMana()) left.payPhyrexian();
-            } else if (item.color() != null) {
-                left.ai_payMana(item.color(), me.getManaPool());
+            if (item.tapOnly()) {
+                if (tapped.contains(item)) continue;
+                return "pay 的 " + item.text() + " 沒有用於召集或即興";
             }
+            if (left.isPaid()) return "已經付清了，pay 多列了 " + item.text();
+            if (item.life()) {
+                if (!left.containsPhyrexianMana()) return "pay 的 life：這個費用沒有非瑞克西亞法術力";
+                life += 2;
+                if (!me.canPayLife(life, effect, sa)) return "pay 的 life：現在不能付 " + life + " 點生命";
+                left.payPhyrexian();
+                continue;
+            }
+            byte color = colorByte(item.color());
+            int amount = 1;
+            Mana mana;
+            if (item.card() == null) {
+                mana = available.stream().filter(m -> m.getColor() == color && m.meetsManaRestrictions(sa)
+                        && left.isNeeded(m, pool)).findFirst().orElse(null);
+                available.remove(mana);
+            } else {
+                SpellAbility ma = ability(item.card(), item.color(), me);
+                if (ma == null || ma.getManaPart() == null || !ma.getManaPart().meetsManaRestrictions(sa))
+                    return "pay：" + item.text() + " 不能支付這個費用";
+                // 來源自身的費用只能是已確定的動作。不能在此讓 AiCostDecision 另挑犧牲品。
+                for (CostPart part : ma.getPayCosts().getCostParts()) {
+                    if (part instanceof CostTap || (part instanceof CostSacrifice && part.payCostFromSource())) continue;
+                    if (part instanceof CostPayLife) {
+                        life += part.getAbilityAmount(ma);
+                        if (!me.canPayLife(life, effect, sa)) return "pay：生命不足";
+                    } else {
+                        return "pay：" + item.text() + " 有尚未支援的啟動費用";
+                    }
+                }
+                mana = new Mana(color, item.card(), ma.getManaPart(), me);
+                String count = ma.getParamOrDefault("Amount", "1");
+                if (!count.matches("[0-9]+") || (ma.getManaPart().isComboMana() && !count.equals("1"))
+                        || ma.getManaPart().isSpecialMana())
+                    return "pay：" + item.text() + " 無法預先確定產量或組合";
+                amount = Integer.parseInt(count);
+                if (amount < 1) return "pay：" + item.text() + " 不會產生法術力";
+            }
+            if (mana == null || !left.isNeeded(mana, pool)) return "pay 的 " + item.text() + " 付不到剩下的 " + left;
+            for (int i = 0; i < amount && !left.isPaid() && left.isNeeded(mana, pool); i++)
+                left.payMana(mana, pool);
         }
-        return left.isPaid() ? null : "pay 不夠付 " + cost.getSimpleString() + "：還欠 " + left;
+        return left.isPaid() ? null : "pay 不夠付：還欠 " + left;
     }
 
     boolean hasTapOnly() {
@@ -162,6 +210,8 @@ final class ManaPayment {
 
     /** 照明細付 cost。付清回傳 null，否則回傳原因（呼叫的人要讓這次施放失敗）。 */
     String pay(ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect) {
+        String problem = validate(cost, sa, me, effect);
+        if (problem != null) return problem;
         ManaPool pool = me.getManaPool();
         for (Item item : items) {
             if (item.tapOnly()) {

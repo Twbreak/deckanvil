@@ -117,7 +117,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
         "reason": {"type": "string"},
         "notes": {"type": "string"},
         "action": {"type": "string"},
-        "pay": {"type": "array", "items": {"type": "string"}},
+        "pay": {"type": "array", "items": {"type": "string", "pattern": r"^(([0-9]+|pool):[WUBRGC]|life)$"}},
         "modes": {"type": "array", "items": {"type": "integer"}},
         "x": {"type": "integer"},
         "targets": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
@@ -178,8 +178,8 @@ OPTIONAL_FIELDS = ("modes", "x", "pay")
 
 TACTICAL_RULES = """
 可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步，最多兩輪。
-每步填 kind 和該種決策的回答欄位，其他欄位填空值。第一步用 priority，例 [[{"kind":"priority","action":"a1"}],[{"kind":"priority","action":"pass"}]]。
-推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
+每步填 kind 和該種決策的回答欄位，其他欄位填空值。第一步用 priority，例 [[{"kind":"priority","action":"a1","pay":["11:R"]}],[{"kind":"priority","action":"pass","pay":[]}]]。
+推演和實戰一樣，每一步都要自己填 pay，免費填 []。不能省略付款讓引擎代付。推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
 resolved 表示到達下一個空堆疊優先權。needs_choice 表示要補選，請將該決策附加到原路線後重新推演。其他未完成狀態不能當作成功。
 不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
 """
@@ -198,7 +198,7 @@ def response_context(req: dict, seen: list[str], *, risk=True, factors=None) -> 
 對手曾公開的牌（不表示還在手上）：{'、'.join(seen) or '無'}。未橫置的永久物（不一定能產費）：{'、'.join(untapped) or '無'}。
 {advice(req, seen, factors) if risk else ''}
 根據可用顏色、費用、戰鬥和目標，挑合理的假設。重要動作可同時測對手讓過、回應，以及另一種打法。理由中區分證據和猜測，不要虛構機率。
-在 priority 後面緊接一步 kind=response，action 填下列英文牌名，targets 填一組一個目標。反擊堆疊頂用 [["s1"]]，移除或強化生物填戰場 id。對手在下一個優先權嘗試，之後雙方讓過。
+在 priority 後面緊接一步 kind=response，action 填下列英文牌名，pay 寫對手如何付款（只用公開的對手戰場牌 id 和顏色，例如 ["42:U","43:U"]），targets 填一組一個目標。反擊堆疊頂用 [["s1"]]，移除或強化生物填戰場 id。對手在下一個優先權嘗試，之後雙方讓過。
 可假設的牌（工具清單，不代表對手持有）：{catalog}。
 response_unavailable 表示假設在該時機無法施放，no_slot 表示沒有未知手牌位置。成功或失敗都不能推論對手實際持牌。推演中出現的牌不要當成實戰觀察寫進筆記。
 """
@@ -411,9 +411,13 @@ def render_state(state: dict) -> list[str]:
 def _mana_sources(req: dict) -> list[str]:
     if not req.get("mana_sources"):
         return []
-    sources = [f"[{m['id']}] {m['name']} {m['colors'] or '?'}" + ("（已橫置）" if m["tapped"] else "")
-               for m in req["mana_sources"]]
-    return ["法術力來源（id、可產顏色）：" + "、".join(sources)]
+    sources = []
+    for m in req["mana_sources"]:
+        items = " 或 ".join(f'"{m["id"]}:{c}"' for c in m["colors"] or "")
+        sources.append(f"{m['name']} {items or '?'}" + ("（已橫置）" if m["tapped"] else ""))
+    pool = req.get("state", {}).get("you", {}).get("mana_pool_colors")
+    return ["法術力來源（pay 每個來源只選一項，直接複製 id:顏色，不加方括號）：" + "、".join(sources),
+            "池內已有：" + ("、".join(f"pool:{c}" for c in pool) if pool else "空，不能使用 pool")]
 
 
 def _span(low: int, high: int) -> str:

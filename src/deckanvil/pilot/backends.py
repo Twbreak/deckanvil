@@ -54,6 +54,9 @@ def parse_answer(raw: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, 
         return None, {}, f"回答不是 JSON 物件：{raw[:200]}"
     answer = {k: data.get(k) for k in ANSWER_FIELDS.get(kind, ()) if k not in OPTIONAL_FIELDS or data.get(k) is not None}
     problem = answer_problem(kind, answer)
+    # 不遵守 schema 的後端仍可能輸出「[53]:R」。讓引擎重問，不把付款錯誤轉成委派。
+    if problem and "pay" in answer and not answer_problem(kind, {**answer, "pay": []}):
+        return {"payment_error": problem}, data, None
     if problem:
         return None, data, f"回答格式不對（{problem}）：{raw[:200]}"
     return answer, data, None

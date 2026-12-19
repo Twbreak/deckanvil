@@ -818,7 +818,8 @@ def test_live_tactics(tmp_path, forge_card_names, spell, land):
                     if a.get("kind") == "land":
                         return Decision({"action": a["id"]})
                     if a.get("name") == spell:
-                        start = {"kind": "priority", "action": a["id"]}
+                        from manapay import with_pay
+                        start = with_pay(req, {"kind": "priority", "action": a["id"]})
                         if spell == "Curate":
                             self.report = self.mcp("tools/call", {"name": "forge_simulate",
                                                                  "arguments": {"lines": [[start], [start]]}})
@@ -904,7 +905,13 @@ def test_response_preview(tmp_path, forge_card_names, land, spell):
                     move = {"kind": "priority", "action": a["id"]}
                 else:
                     continue
-                response = {"kind": "response", "action": spell, "targets": [[ref]]}
+                from manapay import with_pay
+                move = with_pay(req, move)
+                color = {"Island": "U", "Mountain": "R", "Forest": "G", "Memnite": "R"}[land]
+                sources = [f"{c['id']}:{color}" for c in board["opponent"]
+                           if c["name"] == land and not c.get("tapped")]
+                response = {"kind": "response", "action": spell, "targets": [[ref]],
+                            "pay": sources[:2 if land == "Island" else 1]}
                 self.cast_id = a["card"]
                 wrong = dict(response, action="Lightning Bolt" if land == "Island" else "Counterspell",
                              targets=[["p0" if land == "Island" else "s1"]])
@@ -940,3 +947,50 @@ def test_response_preview(tmp_path, forge_card_names, land, spell):
         assert (risk["battlefield"]["you"][0]["id"] == planner.cast_id) == (spell == "Lightning Bolt")
     rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
     assert all(spell not in records.opponent_cards(r["obs"]) for r in rows if r["obs"]["seat"] == 0)
+
+
+def test_preview_trigger_payments(tmp_path, forge_card_names):
+    """同一盤面測省略、零次、一次付款，推演完實戰仍保有五座未橫置的山。"""
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "pay-trigger.txt", tmp_path / "pay-other.txt"
+    mine.write_text("Deck\n40 Mountain\n20 Bloodthirsty Adversary\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Planner(PassBackend):
+        tactics = True
+        report = None
+        live = None
+
+        def decide(self, req):
+            if req["kind"] == "priority" and not self.report:
+                for action in req["actions"]:
+                    if action.get("kind") == "land":
+                        return Decision({"action": action["id"]})
+                    sources = [f"{m['id']}:R" for m in req["mana_sources"] if not m["tapped"]]
+                    if action.get("name") != "Bloodthirsty Adversary" or len(sources) < 5:
+                        continue
+                    cast = {"kind": "priority", "action": action["id"]}
+                    start = [dict(cast, pay=sources[:2]), {"kind": "trigger", "accept": True}]
+                    lines = [[cast], start,
+                             [*start, {"kind": "trigger_choices", "x": 0, "pay": []}],
+                             [*start, {"kind": "trigger_choices", "x": 1, "pay": sources[2:5]},
+                              {"kind": "trigger_choices", "targets": [[]]}]]
+                    self.report = self.mcp("tools/call", {"name": "forge_simulate", "arguments": {"lines": lines}})
+                    return Decision({"action": "pass"})
+            elif req["kind"] == "priority" and self.live is None:
+                self.live = req["state"]
+            return super().decide(req)
+
+    agent = Planner()
+    agent.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: agent})
+    assert agent.report and not agent.report["isError"], agent.report
+    rows = agent.report["structuredContent"]["results"]
+    assert [r["status"] for r in rows] == ["not_played", "needs_choice", "resolved", "resolved"], rows
+    assert rows[1]["decision"]["pay_cost"] == "{2}{R}"
+    for row, taps in zip(rows[2:], (2, 5), strict=True):
+        board = row["decision"]["state"]["battlefield"]["you"]
+        assert sum(bool(c.get("tapped")) for c in board if c["name"] == "Mountain") == taps
+    assert all(c["name"] == "Mountain" and not c.get("tapped") for c in agent.live["battlefield"]["you"])

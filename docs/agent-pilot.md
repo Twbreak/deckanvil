@@ -29,7 +29,7 @@
 
 ```json
 {"simulate":[
-  [{"kind":"priority","action":"a1"},{"kind":"trigger_choices","targets":[["p1"]]}],
+  [{"kind":"priority","action":"a1","pay":["11:R"]},{"kind":"trigger_choices","targets":[["p1"]]}],
   [{"kind":"priority","action":"pass"}]
 ]}
 ```
@@ -65,15 +65,17 @@
 
 持牌率不等於施放率，也不等於威脅造成的損失。條件式產費、法術力池、費用調整、已知牌庫順序、調度和玩家刻意留牌都可能造成誤差。估計不會改寫合法動作，不會自動呼叫 MCP，也不會將選擇交給 Forge AI。
 
-例如你準備施放 a1，對手有兩個未橫置的藍色來源，可以比較對手讓過、對手反擊和自己先不打。
+例如你準備用 11 號山脈施放費用為 {R} 的 a1，對手有兩座未橫置的海島（42、43），可以比較對手讓過、對手反擊和自己先不打。
 
 ```json
 {"simulate":[
-  [{"kind":"priority","action":"a1"}],
-  [{"kind":"priority","action":"a1"},{"kind":"response","action":"Counterspell","targets":[["s1"]]}],
+  [{"kind":"priority","action":"a1","pay":["11:R"]}],
+  [{"kind":"priority","action":"a1","pay":["11:R"]},{"kind":"response","action":"Counterspell","targets":[["s1"]],"pay":["42:U","43:U"]}],
   [{"kind":"priority","action":"pass"}]
 ]}
 ```
+
+從 prompt 第 17 版起，`response` 必須帶 `pay`，用公開戰場上的對手來源指定付款。己方推演步驟省略 `pay` 等同空明細，不能自動補費。結算遇到待決的付款會回傳 `needs_choice`，把 `trigger_choices` 和對應的 `x`、`pay` 補在原路線後再推演。
 
 `response` 只能跟在 `priority` 後面，指定對手在下一次拿到優先權時嘗試的一個瞬間。堆疊頂是 `s1`，移除或強化戰場上的生物則指定它的卡牌 ID，例如 `[["41"]]`。推演沒有再對這次回應反擊的窗口。模型可以改測另一條出牌路線。
 
@@ -191,11 +193,25 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 - `"life"`：用 2 點生命付一個非瑞克西亞法術力。
 - 不是法術力來源的生物或神器：拿來召集、即興或水馭（`"45:G"` 是綠色生物付 {G}，`"46:C"` 付無色）。
 
-回答時先檢查格式、這張牌在不在、能不能產這個顏色、有沒有重複，不對就重問。真的付是在施放流程裡（`ManaPayment.pay`，從 `payManaCost` 和 `chooseCardsForConvokeOrImprovise` 接手）：照順序一項一項付，付清後還有剩的項目、或全部付完還欠，就讓這次施放失敗。Forge 會把咒語退回手上、地也還原，駕駛下一題看到原因再選一次（Forge AI 記住的「這張牌施放失敗過」會清掉，不會因此不讓駕駛再打）。「除非支付」（包括對手的守護 ward）和攻擊、阻擋的額外費用選「支付」時，也要附上 `pay`，請求裡有 `pay_cost` 和 `mana_sources`。
+回答時先檢查格式、這張牌在不在、能不能產這個顏色、有沒有重複，不對就重問。真的付是在施放流程裡（`ManaPayment.pay`，從 `payManaCost` 和 `chooseCardsForConvokeOrImprovise` 接手）：先在費用副本上照明細試付，檢查累計生命、可用池中法術力、來源限制和剩餘費用。整份通過才會支付生命或啟動來源。尚無法預先確定的產量、組合與需要另選牌的來源啟動費用會退回。Forge 會把咒語退回手上、地也還原，駕駛下一題看到原因再選一次（Forge AI 記住的「這張牌施放失敗過」會清掉，不會因此不讓駕駛再打）。「除非支付」（包括對手的守護 ward）和攻擊、阻擋的額外費用選「支付」時，也要附上 `pay`，請求裡有 `pay_cost` 和 `mana_sources`。
 
 效果要我付法術力時（觸發異能結算時的費用，例如 Bloodthirsty Adversary 的「付 {2}{R} 任意次」），Forge 要付的當下問一題 `trigger_choices`，附 `pay_cost` 和 `mana_sources`；可以付任意次的（牌的腳本寫 `Announce$ NumTimes`）另外附 `x` 能選的次數，駕駛寫 `x` 和全部次數加起來的 `pay`。Forge AI 原本會把次數改成付得起的最多次，現在次數和總費用都照駕駛寫的。「要不要付」如果是「你可以」，在這之前已經另外問過（`trigger`）。
 
+第 17 版的付款項目限制為 `數字:顏色`、`pool:顏色` 或 `life`。若後端不遵守 JSON schema，但其他欄位合法，橋接會送出 `payment_error` 讓 Forge 重問。
+
+觸發、守護和攻防額外付款要等實付成功才回報成功並提交筆記。付款被退回時保留舊筆記。這些付款重問後仍失敗就不支付，不再交給 Forge AI。一般施放則等 `played` 回報後提交。這是針對法術力明細的預檢，不是任意 Forge 腳本或替代效應的全盤快照復原。
+
 列出可用動作時算「付不付得起」仍用 Forge 的試算，那只是判斷合不合法，不是選擇。還沒接管的付款見本文開頭的表。
+
+#### 用本機 vLLM 驗證付款
+
+```powershell
+$env:DECKANVIL_FORGE_DIR = (Resolve-Path ./forge).Path
+$env:DECKANVIL_TEST_VLLM_MODEL = "gemma-4-12b"
+uv run pytest tests/rules/test_vllm_payment.py -s -q
+```
+
+這項測試只連線到 `http://127.0.0.1:8000/v1`。未設定模型名稱時會略過。它給模型一個合成盤面，要求施放 Bloodthirsty Adversary，讓模型自行填付款來源。測試接著接受觸發，刻意多填一座山，將 Forge 的重問交給模型修正，最後核對實際橫置數。測試不使用自動補費。此處採溫度 0、repetition_penalty 1.08、關閉思考並提示單行 JSON，供重現測試，未更動一般對局的取樣預設。
 
 ### 3.4 付款和結算時的選擇
 

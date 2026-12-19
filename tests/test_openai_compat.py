@@ -329,7 +329,7 @@ def test_tactics_sanitizes_replay_and_reuses_deal(monkeypatch):
 def test_opponent_response_uses_public_evidence(server):
     from deckanvil.pilot import tactics
     move = {"kind": "priority", "action": "a1", "targets": [["p1"]]}
-    response = {"kind": "response", "action": "Counterspell", "targets": [["s1"]]}
+    response = {"kind": "response", "action": "Counterspell", "targets": [["s1"]], "pay": ["42:U", "43:U"]}
     lines = [[move], [move, response]]
     s = server(content=json.dumps(dict(ANSWER, simulate=lines)))
     be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
@@ -358,9 +358,10 @@ def test_opponent_response_uses_public_evidence(server):
 def test_invalid_response_cannot_select_opponent_cards_or_delegate():
     from deckanvil.pilot.tactics import Preview
     move = {"kind": "priority", "action": "a1"}
-    response = {"kind": "response", "action": "Counterspell", "targets": [["s1"]]}
+    response = {"kind": "response", "action": "Counterspell", "targets": [["s1"]], "pay": ["42:U", "43:U"]}
     preview = Preview(None, None, {})
-    for line in ([response], [move, response, response], [move, dict(response, action="a1")],
+    for line in ([response], [move, {k: v for k, v in response.items() if k != "pay"}],
+                 [move, response, response], [move, dict(response, action="a1")],
                  [move, dict(response, delegate=True)], [move, dict(response, card=12)],
                  [move, dict(response, targets=[])], [move, dict(response, targets=[["s1", "s2"]])]):
         with pytest.raises(ValueError):

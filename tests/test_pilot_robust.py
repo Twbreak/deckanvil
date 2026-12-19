@@ -210,3 +210,6 @@ def test_mana_plan_answer():
                     {"pay": ["lifes"]}):
         assert answer_problem("priority", {"action": "a1", **invalid})
     assert not answer_problem("effect_options", {"modes": [0], "pay": ["11:R"]})
+    for item in ("[53]:R", "Mountain 53:R"):
+        bad, _, problem = parse_answer('{"action":"a1","pay":["' + item + '"]}', "priority")
+        assert not problem and set(bad) == {"payment_error"}
