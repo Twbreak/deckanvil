@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import secrets
+import time
 import subprocess
 import threading
 from contextlib import ExitStack, contextmanager
@@ -33,6 +35,26 @@ TOOL = {
                 "type": "object", "required": ["kind"], "properties": {"kind": {"type": "string"}},
                 "additionalProperties": True}}}}},
 }
+
+
+def expand_move(move: dict, history: list) -> list:
+    """重用本題內模型自己指定的前綴。不得改寫已提交的紀錄。"""
+    from .prompt import ANSWER_FIELDS, continuation
+
+    if "resume" not in move and "repair" not in move:
+        if set(move) - set(ANSWER_FIELDS["priority"]):
+            raise ValueError("簡式路線只能填自己的首步")
+        return [{"kind": "priority", **move}]
+    n = move.get("resume", move.get("repair"))
+    if type(n) is not int or not 1 <= n <= len(history):
+        raise ValueError("未知路線")
+    row = history[n - 1]
+    key, fields = continuation(row)
+    if not key or set(move) != {key, *fields}:
+        raise ValueError("補選格式不符")
+    if key == "repair":
+        return [{**row["line"][0], "pay": move["pay"]}]
+    return [*row["line"], {"kind": row["kind"], **{k: move[k] for k in fields}}]
 
 
 class Preview:
@@ -75,20 +97,47 @@ class Preview:
                 raise ValueError("第一步要是 priority")
             tasks.append(dict(candidate=str(i), seed=self.seed, deal=0, steps=steps, answer=steps[0]))
         self.calls += 1
-        data = dict(self.job, id="preview", tasks=tasks, timeout=10)
-        proc = subprocess.run(command(_command(self.env, self.classes)), cwd=self.env.forge_dir,
-                              input=json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8",
-                              errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=55)
+        deadline = time.monotonic() + 55
+
+        def play(batch):
+            data = dict(self.job, id="preview", tasks=batch, timeout=10)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                proc = subprocess.run(command(_command(self.env, self.classes)), cwd=self.env.forge_dir,
+                                      input=json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8",
+                                      errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      timeout=remaining)
+            except subprocess.TimeoutExpired:
+                return
+            for line in proc.stdout.splitlines():
+                if line.startswith("DECKANVIL "):
+                    row = json.loads(line.removeprefix("DECKANVIL "))
+                    if row.get("type") == "playout":
+                        yield row
+
         results = [{"status": "unavailable"} for _ in tasks]
-        for line in proc.stdout.splitlines():
-            if not line.startswith("DECKANVIL "):
-                continue
-            row = json.loads(line.removeprefix("DECKANVIL "))
-            if row.get("type") != "playout":
-                continue
-            # 不回傳重播差異、亂數、對手紀錄、已知牌位置或 Java 例外。
+        for row in play(tasks):
+            index = int(row["candidate"])
+            # 同 JVM 後續重播可能改變異能選項順序。新行程必須通過原始逐題比對。
+            isolated = index > 0 and row["status"] == "diverged"
+            if isolated:
+                retry = next(play([tasks[index]]), None)
+                if retry and int(retry["candidate"]) == index:
+                    row = retry
             status = row["status"]
             out = {"status": status}
+            if isolated:
+                out["isolated_retry"] = True
+            # 只回傳固定分類與缺少的費用符號，不透傳 Java 原文、對手付款或重播差異。
+            if status == "illegal" and len(tasks[index]["steps"]) == 1:
+                reason = row.get("reason") or ""
+                missing = re.match(r"pay 不夠付：還欠 ((?:\{[0-9WUBRGC/X]+\})+)", reason)
+                if missing:
+                    out["payment"] = "還欠 " + missing[1]
+                elif reason.startswith(("pay", "已經付清", "不用付法術力")):
+                    out["payment"] = "請核對費用、來源是否可用及是否多付"
             if status in ("resolved", "needs_choice"):
                 obs = row["observation"]
                 out["decision"] = {k: v for k, v in obs.items()

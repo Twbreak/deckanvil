@@ -203,6 +203,11 @@ def render_samples() -> str:
     parts.append(("只推演", prompt.response_context(SAMPLE_REQUEST, [], risk=False)))
     parts.append(("校準", prompt.response_context(SAMPLE_REQUEST, [], factors={"Shock": 2})))
     parts.append(("對手假設", prompt.response_context(SAMPLE_REQUEST, ["Island", "Negate"])))
+    parts.append(("推演費用", prompt.preview_options({"actions": [{"id": "a2", "cost": "{1}{R}"}]})))
+    followup = prompt.followup_schema(prompt.TACTICAL_SCHEMA, [
+        {"status": "needs_choice", "kind": "scry"}, {"status": "illegal", "payment": "還欠 {1}"}])
+    parts.append(("推演補選", json.dumps(
+        followup["properties"]["simulate"]["anyOf"][0]["items"]["anyOf"][:-1], ensure_ascii=False, indent=2)))
     parts.append(("推演格式", json.dumps(prompt.TACTICAL_SCHEMA, ensure_ascii=False, indent=2)))
     parts.append(("答案格式", json.dumps(prompt.ANSWER_SCHEMA, ensure_ascii=False, indent=2)))
     return "".join(f"======== {title}\n{text}\n\n" for title, text in parts)

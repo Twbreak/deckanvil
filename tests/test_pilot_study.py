@@ -202,3 +202,18 @@ def test_flat_preview_sources_are_local_to_this_decision():
     assert prompt.tactical_schema({}) is prompt.TACTICAL_SCHEMA
     assert prompt.tactical_schema({"mana_sources": [{"id": 7, "colors": ""}]}) is prompt.TACTICAL_SCHEMA
     assert "37:R" not in json.dumps(prompt.TACTICAL_SCHEMA)
+
+
+@feature("pilot.study")
+def test_preview_contrast_and_isolation_counts():
+    a = dict(status="resolved", view="A", line=[dict(action="a1")])
+    b = dict(status="resolved", view="A", line=[dict(action="a2")])
+    c = dict(b, view="B", isolated_retry=True)
+    rows = [dict(response=dict(tactical_prompt=prompt.TACTICAL_RESULT + json.dumps(pair)))
+            for pair in [[a, b], [a, c], [b, c]]]
+    stats = compare.measure(rows)
+    assert stats["distinct_openers_decisions"] == 2
+    assert stats["distinct_result_decisions"] == 1
+    assert stats["unique_preview_lines"] == stats["unique_settled_lines"] == 5
+    assert stats["repeated_preview_lines"] == 1
+    assert stats["isolated_retries"] == stats["isolated_settled"] == 2

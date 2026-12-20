@@ -424,3 +424,67 @@ def test_flat_comparison_preserves_model_payments_and_targets(server):
     result = be.decide_with_tools(SAMPLE_REQUEST, rpc)
     assert calls == [[[dict(kind="priority", **m)] for m in moves]]
     assert result.answer["action"] == "pass"
+
+
+def test_mcp_repairs_and_resumes_only_selected_lines(server):
+    from deckanvil.pilot import tactics
+    from copy import deepcopy
+
+    opening = dict(action="a1", pay=["31:R"], targets=[["p1"]], x=0, modes=[])
+    other = dict(opening, action="a2")
+    s = server(content=json.dumps(dict(ANSWER, intent="compare", simulate=[opening, other])))
+    be = OpenAICompatBackend("m1", base_url=s.base_url)
+    be.start_game(SAMPLE_HELLO)
+    calls = []
+
+    def rpc(method, params):
+        calls.append(params["arguments"]["lines"])
+        if len(calls) == 1:
+            obs = deepcopy(SAMPLE_REQUEST)
+            obs.update(kind="scry", candidates=[dict(id=72, name="Mountain")])
+            results = [dict(status="illegal", payment="還欠 {1}"), dict(status="needs_choice", decision=obs)]
+            s.content = json.dumps(dict(ANSWER, intent="compare", simulate=[
+                dict(resume=2, cards=[], bottom=[72]), dict(repair=1, pay=["31:R", "44:R"])]))
+        else:
+            results = [dict(status="resolved"), dict(status="game_over", winner=0)]
+            s.content = json.dumps(dict(ANSWER, action="pass", targets=[]))
+        return {"isError": False, "structuredContent": {"results": results}}
+
+    d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert d.answer["action"] == "pass"
+    assert calls[1] == [[dict(other, kind="priority"), dict(kind="scry", cards=[], bottom=[72])],
+                        [dict(opening, kind="priority", pay=["31:R", "44:R"])]]
+    assert calls[0][0][0]["pay"] == ["31:R"]
+    assert "resume=2" in s.requests[1]["messages"][-1]["content"]
+    assert "repair=1" in s.requests[1]["messages"][-1]["content"]
+    for invalid in [dict(resume=0), dict(repair=True, pay=[]), dict(resume=1, cards=[]),
+                    dict(repair=1, action="pass", pay=[])]:
+        with pytest.raises(ValueError):
+            tactics.expand_move(invalid, [dict(status="illegal", payment="還欠 {1}")])
+
+
+def test_preview_replay_isolation_and_redaction(monkeypatch):
+    from types import SimpleNamespace
+    from deckanvil import branch
+    from deckanvil.pilot import tactics
+
+    batches = []
+
+    def run(cmd, **kwargs):
+        job = json.loads(kwargs["input"])
+        batches.append(job["tasks"])
+        rows = [dict(candidate="0", status="illegal", reason="pay 不夠付：還欠 {1}{R}（secret）"),
+                dict(candidate="1", status="diverged", reason="secret")]
+        if len(batches) == 2:
+            rows = [dict(candidate="1", status="ok", winner=1, reason="secret")]
+        return SimpleNamespace(stdout="\n".join("DECKANVIL " + json.dumps(dict(row, type="playout"))
+                                                for row in rows))
+
+    monkeypatch.setattr(branch, "_command", lambda *args: ["java"])
+    monkeypatch.setattr(tactics.subprocess, "run", run)
+    preview = tactics.Preview(SimpleNamespace(forge_dir="."), None, {})
+    output = preview.run([[dict(kind="priority", action="a1")], [dict(kind="priority", action="pass")]])
+    assert batches[1] == [batches[0][1]] and preview.calls == 1
+    assert output["results"][0]["payment"] == "還欠 {1}{R}"
+    assert output["results"][1]["status"] == "game_over"
+    assert "secret" not in str(output)

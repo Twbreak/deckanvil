@@ -182,7 +182,7 @@ reason 用一句話分析哪個結算差異會改變你的選擇。intent 選 co
 可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步，最多兩輪。
 一般比較用扁平陣列，每項是獨立的首步，工具會自行結算，不用加 pass。只有想測連續步驟或特定對手反應才用進階格式：每條路線一個內層陣列，第一步 kind=priority，後續依序填 kind 和該題欄位。兩種格式不可混用。
 推演和實戰一樣，每一步都要自己填 pay，免費填 []。不能省略付款讓引擎代付。推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
-收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示要補選，請將該決策附加到原路線後重新推演。其他未完成狀態不能當作成功。
+收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示尚待你補選。第二輪可以只補缺少的選擇，不要重跑已成功路線。simulate 的 resume 填原路線編號和該題欄位，例如 [{"resume":2,"cards":[31],"bottom":[]}] 表示路線 2 占卜留頂。payment 表示付款錯誤，可用 [{"repair":1,"pay":["37:R","5:R"]}] 重新指定路線 1 全部來源。編號從 1 起，請用本題的實際編號。其他未完成狀態不能當作成功。
 不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
 """
 
@@ -234,6 +234,41 @@ _TACTICAL_FIELDS = {"intent": {"type": "string", "enum": ["play", "compare"]},
                     "simulate": _SIMULATE, "notes": {"type": "string", "maxLength": 160},
                     **{k: ANSWER_SCHEMA["properties"][k] for k in ANSWER_FIELDS["priority"]}}
 TACTICAL_SCHEMA = _step_schema(_TACTICAL_FIELDS)
+
+
+def preview_options(req: dict) -> str:
+    """只列公開的首步資料，不替模型指定打法或來源。"""
+    lines = []
+    for action in req.get("actions", []):
+        cost = action.get("cost") or ""
+        if re.fullmatch(r"(?:\{(?:[0-9]+|[WUBRGC])\})+", cost):
+            amount = sum(int(x) if x.isdigit() else 1 for x in re.findall(r"\{([^}]+)\}", cost))
+            lines.append(f"{action['id']} {cost} 共 {amount} 點")
+    return ("\n推演首步基礎費用（每個來源只產一點時要列足，實際增減以引擎為準）：" +
+            "、".join(lines)) if lines else ""
+
+
+def continuation(row: dict) -> tuple[str, tuple]:
+    if row.get("status") == "needs_choice" and row.get("kind") in ANSWER_FIELDS:
+        return "resume", ANSWER_FIELDS[row["kind"]]
+    if row.get("status") == "illegal" and row.get("payment"):
+        return "repair", ("pay",)
+    return "", ()
+
+
+def followup_schema(base: dict, history: list) -> dict:
+    variants = []
+    for number, row in enumerate(history, 1):
+        key, fields = continuation(row)
+        if key:
+            variants.append(_step_schema({key: {"type": "integer", "enum": [number]},
+                                          **{k: ANSWER_SCHEMA["properties"][k] for k in fields}}))
+    if not variants:
+        return base
+    simple, nested = base["properties"]["simulate"]["anyOf"]
+    choices = {"anyOf": [*variants, simple["items"]]}
+    return _step_schema({**base["properties"], "simulate": {"anyOf": [
+        {"type": "array", "items": choices}, nested]}})
 
 
 def tactical_schema(req: dict) -> dict:

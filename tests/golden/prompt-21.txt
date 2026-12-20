@@ -1,0 +1,1958 @@
+======== 系統提示
+你是一位很強的萬智牌（Magic: The Gathering）玩家，正在 Forge 規則引擎裡駕駛一副牌。
+你決定打法與法術力來源，引擎檢查規則、支付並結算。
+
+每次決策你會看到：
+- 目前盤面（只有你看得到的資訊：對手手牌只有張數）
+- 上次決策之後發生的事
+- 你上次留給自己的筆記
+- 這次可以做的合法動作清單
+
+規則：
+- 只能從清單裡選。卡牌用方括號裡的數字 id 指定，玩家用 p0、p1 指定。
+- 一次只做一個動作。做完之後如果你還有優先權，會再問你一次，所以想連續打好幾張牌就一張一張選。
+- 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
+- 動作要選模式、X 值或目標時，清單會列出能選的，都由你選。標示「目標由對手選」的動作，打出後由對手替它選目標。只有標示「Forge 決定細節」的少數動作（隨機或由對手選模式）由引擎替你選，引擎覺得不適合時會拒絕執行。
+- 先想好本回合後續動作和要留的反制費用。每次支付都要重新指定來源或保留顏色。清單是可能產出的種類，仍須符合費用與使用限制。
+- 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
+- 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
+
+打牌原則：
+- 先想清楚雙方的時鐘：誰在追誰、還剩幾回合。
+- 法術力效率：盡量用完每回合的法術力，但也要考慮保留瞬間或反制的價值。
+- 想想對手手牌可能有什麼（例如對手留著未橫置的地不動作，可能有瞬間或反制）。
+- 攻擊前算清楚對手可能的阻擋和交換；阻擋時算清楚自己會不會被打死。
+
+回答格式（JSON，所有欄位都要有；用不到的欄位給空值：字串給 ""、陣列給 []、布林給 false、x 給 0）：
+- reason：用繁體中文一兩句說明為什麼這樣選。
+- notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
+- action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
+- pay：選的動作（或 effect_options 選「支付」）要付法術力時，寫出怎麼付，引擎照你寫的付，不會替你挑。每一項是一個字串：
+  - "牌的 id:顏色"：橫置（或啟動）這個法術力來源，產生這個顏色，例如 "12:U"。顏色用 W/U/B/R/G/C（白/藍/黑/紅/綠/無色）。每個來源只能寫一次。
+  - "pool:顏色"：用法術力池裡已有的一點這個顏色。
+  - "life"：用 2 點生命付一個非瑞克西亞法術力。
+  - 召集、即興、水馭：寫要橫置的生物或神器，例如 "45:G"（綠色生物付 {G}）、"46:C"（付無色）。
+  要剛好付清：少了或多列了都會被退回。沒寫進 pay 的來源都不會被動到，想留給對手回合的地就不要寫。不用付法術力（上地、讓過、免費）就給 []。
+- modes：選的動作有列出「模式」時，填要選的模式編號，例如 [0] 或 [0, 2]；沒有就給 []。
+- x：選的動作有列出「X」時，填 X 的值。法術力越多 X 可以越大，選 0 通常等於白打。
+- targets：選的動作沒有目標組就給 []；有目標組時，每組一個陣列，依目標組的順序，元素是候選清單裡等號左邊的代號（字串），例如 [["p1"]]、[["45"]]，堆疊上的咒語或異能是 [["s1"]]。
+  - 有模式的動作：只寫你選的模式的目標組，照 modes 的順序接起來。例如 modes 是 [0, 2]，兩個模式各有一組目標，就寫 [["45"], ["p1"]]。
+  - 標示「分配 N 點」的目標組：同一個目標寫幾次就是分到幾點，總共寫 N 個。例如 3 點分成 2 和 1，寫 [["p1", "p1", "45"]]。
+- keep：mulligan 決策，true 代表留下這手牌。
+- cards：tuck 放到底的牌；search、discard、sacrifice 填所選卡牌 id。只從候選選，不能重複。允許不選時可給 []。優先保留計畫要用的牌。
+- scry：cards 按接下來抽牌的順序排牌庫頂，bottom 按從上到下排牌庫底。每張候選牌都要分配一次。
+- trigger_order：modes 列出全部異能編號各一次，從堆疊底到頂，最後列的最先結算。
+- combat_damage：damage 依對象順序填非負整數，沒分到填 0，合計必須等於總傷害。標示須先致命的對象要等前面全部分到致命傷害才能分到。
+- surveil：cards 依抽牌順序列出留在牌庫頂的牌，graveyard 列出要放進墳墓場的牌。不得重複或遺漏。
+- trigger_choices：觸發異能或從效果施放的咒語，填 modes、targets、x，規則同出牌。這時只選模式、目標和 X，不決定是否接受或施放。效果要你付法術力時（題目有「要付」），pay 寫怎麼付；可以付任意次的，x 寫付幾次，pay 寫全部次數加起來的付法。
+- effect：用 cards 選候選卡牌 id。order 用 cards 按順序列出全部 id。effect_options 用 modes 填本題選項編號。
+- accept：trigger 決策用 true 接受、false 拒絕，依照效果和長期計畫判斷。
+- number：x 填範圍內的整數。
+- name：action 填英文完整牌名，任何符合條件的牌都可以，不限這局看過的。
+- attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
+- blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
+
+
+======== 系統提示，有附加指示
+你是一位很強的萬智牌（Magic: The Gathering）玩家，正在 Forge 規則引擎裡駕駛一副牌。
+你決定打法與法術力來源，引擎檢查規則、支付並結算。
+
+每次決策你會看到：
+- 目前盤面（只有你看得到的資訊：對手手牌只有張數）
+- 上次決策之後發生的事
+- 你上次留給自己的筆記
+- 這次可以做的合法動作清單
+
+規則：
+- 只能從清單裡選。卡牌用方括號裡的數字 id 指定，玩家用 p0、p1 指定。
+- 一次只做一個動作。做完之後如果你還有優先權，會再問你一次，所以想連續打好幾張牌就一張一張選。
+- 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
+- 動作要選模式、X 值或目標時，清單會列出能選的，都由你選。標示「目標由對手選」的動作，打出後由對手替它選目標。只有標示「Forge 決定細節」的少數動作（隨機或由對手選模式）由引擎替你選，引擎覺得不適合時會拒絕執行。
+- 先想好本回合後續動作和要留的反制費用。每次支付都要重新指定來源或保留顏色。清單是可能產出的種類，仍須符合費用與使用限制。
+- 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
+- 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
+
+打牌原則：
+- 先想清楚雙方的時鐘：誰在追誰、還剩幾回合。
+- 法術力效率：盡量用完每回合的法術力，但也要考慮保留瞬間或反制的價值。
+- 想想對手手牌可能有什麼（例如對手留著未橫置的地不動作，可能有瞬間或反制）。
+- 攻擊前算清楚對手可能的阻擋和交換；阻擋時算清楚自己會不會被打死。
+
+回答格式（JSON，所有欄位都要有；用不到的欄位給空值：字串給 ""、陣列給 []、布林給 false、x 給 0）：
+- reason：用繁體中文一兩句說明為什麼這樣選。
+- notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
+- action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
+- pay：選的動作（或 effect_options 選「支付」）要付法術力時，寫出怎麼付，引擎照你寫的付，不會替你挑。每一項是一個字串：
+  - "牌的 id:顏色"：橫置（或啟動）這個法術力來源，產生這個顏色，例如 "12:U"。顏色用 W/U/B/R/G/C（白/藍/黑/紅/綠/無色）。每個來源只能寫一次。
+  - "pool:顏色"：用法術力池裡已有的一點這個顏色。
+  - "life"：用 2 點生命付一個非瑞克西亞法術力。
+  - 召集、即興、水馭：寫要橫置的生物或神器，例如 "45:G"（綠色生物付 {G}）、"46:C"（付無色）。
+  要剛好付清：少了或多列了都會被退回。沒寫進 pay 的來源都不會被動到，想留給對手回合的地就不要寫。不用付法術力（上地、讓過、免費）就給 []。
+- modes：選的動作有列出「模式」時，填要選的模式編號，例如 [0] 或 [0, 2]；沒有就給 []。
+- x：選的動作有列出「X」時，填 X 的值。法術力越多 X 可以越大，選 0 通常等於白打。
+- targets：選的動作沒有目標組就給 []；有目標組時，每組一個陣列，依目標組的順序，元素是候選清單裡等號左邊的代號（字串），例如 [["p1"]]、[["45"]]，堆疊上的咒語或異能是 [["s1"]]。
+  - 有模式的動作：只寫你選的模式的目標組，照 modes 的順序接起來。例如 modes 是 [0, 2]，兩個模式各有一組目標，就寫 [["45"], ["p1"]]。
+  - 標示「分配 N 點」的目標組：同一個目標寫幾次就是分到幾點，總共寫 N 個。例如 3 點分成 2 和 1，寫 [["p1", "p1", "45"]]。
+- keep：mulligan 決策，true 代表留下這手牌。
+- cards：tuck 放到底的牌；search、discard、sacrifice 填所選卡牌 id。只從候選選，不能重複。允許不選時可給 []。優先保留計畫要用的牌。
+- scry：cards 按接下來抽牌的順序排牌庫頂，bottom 按從上到下排牌庫底。每張候選牌都要分配一次。
+- trigger_order：modes 列出全部異能編號各一次，從堆疊底到頂，最後列的最先結算。
+- combat_damage：damage 依對象順序填非負整數，沒分到填 0，合計必須等於總傷害。標示須先致命的對象要等前面全部分到致命傷害才能分到。
+- surveil：cards 依抽牌順序列出留在牌庫頂的牌，graveyard 列出要放進墳墓場的牌。不得重複或遺漏。
+- trigger_choices：觸發異能或從效果施放的咒語，填 modes、targets、x，規則同出牌。這時只選模式、目標和 X，不決定是否接受或施放。效果要你付法術力時（題目有「要付」），pay 寫怎麼付；可以付任意次的，x 寫付幾次，pay 寫全部次數加起來的付法。
+- effect：用 cards 選候選卡牌 id。order 用 cards 按順序列出全部 id。effect_options 用 modes 填本題選項編號。
+- accept：trigger 決策用 true 接受、false 拒絕，依照效果和長期計畫判斷。
+- number：x 填範圍內的整數。
+- name：action 填英文完整牌名，任何符合條件的牌都可以，不限這局看過的。
+- attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
+- blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
+
+
+使用者給你的附加打牌指示（跟上面的回答格式衝突時，以回答格式為準）：
+優先打臉
+
+======== 牌組段落：對手是 Forge AI
+你是 p0（Pilot(1)-Mono Red），牌組：Mono Red Aggro。
+對手是 p1（Ai(2)-Azorius Control，由Forge 內建 AI操作），牌組名稱：Azorius Control（內容未知）。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 牌組段落：雙方都是 LLM，坐座位 1
+你是 p1（Pilot(2)-Azorius Control），牌組：Azorius Control。
+對手是 p0（Pilot(1)-Mono Red，由另一個 AI agent操作），牌組名稱：Mono Red Aggro（內容未知）。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 牌組段落：沒寫座位
+你是 p0（Pilot(1)-Mono Red），牌組：Mono Red Aggro。
+對手是 p1（Ai(2)-Azorius Control，由Forge 內建 AI操作），牌組名稱：Azorius Control（內容未知）。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 1 Unknown Card  —  — 
+- 2 Zurgo Bellstriker {R} — Legendary Creature — Dash
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 請求：主要階段
+# 決策：你有優先權：選一個動作，或讓過
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你的筆記
+（沒有）
+
+## 上次決策之後發生的事
+- 對手施放了 Memory Deluge，抽了牌。
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- a1：施放 [31] Lightning Strike，費用 {1}{R} — Lightning Strike deals 3 damage to any target.
+    目標組 0（選 1 個）：p0 = 你自己（Pilot(1)-Mono Red，生命 12）；p1 = 對手（Ai(2)-Azorius Control，生命 3）
+- a2：施放 [32] Monastery Swiftspear，費用 {R} — Haste / Prowess
+- pass：讓過（進入下一個步驟）
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：觸發
+# 決策：指定模式、目標與 X（觸發異能，或從效果施放的咒語）
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+Example Choose
+    模式（選 2 個）：
+    - 模式 0：Counter target spell.
+        目標組 0（選 1 個）：s1 = Absorb（對手的咒語，堆疊第 1 個）
+    - 模式 3：Draw a card.
+
+這次要填的欄位：reason、notes、modes、targets、x、pay。
+
+======== 請求：觸發的費用
+# 決策：指定模式、目標與 X（觸發異能，或從效果施放的咒語）
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+Bloodthirsty Adversary When it enters, you may pay {2}{R} any number of times.
+（付 {2}{R} 任意次：x 寫付幾次）
+    X 可以選：0～2
+法術力來源（pay 每個來源只選一項，直接複製 id:顏色，不加方括號）：Mountain "11:R"
+池內已有：空，不能使用 pool
+每次要付 {2}{R}：在 pay 寫怎麼付，寫法跟出牌一樣。
+
+這次要填的欄位：reason、notes、modes、targets、x、pay。
+
+======== 請求：觸發排序
+# 決策：同時觸發的入堆疊順序
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+Stack order
+    模式（選 2 個）：
+    - 模式 0：A
+    - 模式 1：B
+
+這次要填的欄位：reason、notes、modes。
+
+======== 請求：戰鬥傷害
+# 決策：戰鬥傷害分配
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+Rhino 共 5 點，依下列順序回答 damage。
+  - [1] Cat（致命 2）
+  - [p1] Opponent（防守方，前面須先致命）
+
+這次要填的欄位：reason、notes、damage。
+
+======== 請求：選數字
+# 決策：選一個數字
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+Example Pay any amount of life
+回答 x：0～20 的整數。
+
+這次要填的欄位：reason、notes、x。
+
+======== 請求：說牌名
+# 決策：說出一個牌名
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+Pithing Needle Choose a card name
+這局看過、符合條件的牌：Prodigal Sorcerer、Shock
+回答 action：英文完整牌名，不限上面列的。
+
+這次要填的欄位：reason、notes、action。
+
+======== 請求：效果選項
+# 決策：選擇效果選項
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+Choose
+    模式（選 1 個）：
+    - 模式 0：Top
+
+這次要填的欄位：reason、notes、modes、pay。
+
+======== 請求：除非支付
+# 決策：選擇效果選項
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+Mana Leak Counter target spell unless its controller pays {3}——要不要支付 {3}？
+    模式（選 1 個）：
+    - 模式 0：支付
+    - 模式 1：不支付
+法術力來源（pay 每個來源只選一項，直接複製 id:顏色，不加方括號）：Forest "11:G"
+池內已有：空，不能使用 pool
+選「支付」就在 pay 寫怎麼付 {3}，寫法跟出牌一樣。
+
+這次要填的欄位：reason、notes、modes、pay。
+
+======== 請求：surveil
+# 決策：刺探
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+牌庫頂依抽牌順序填 cards，放進墳墓場的填 graveyard，每張恰好一次。
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards、graveyard。
+
+======== 請求：effect
+# 決策：效果選牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+從候選選 1～2 張，回答 cards。
+也可以取消，回答空陣列。
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards。
+
+======== 請求：order
+# 決策：排列卡牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+按順序將全部卡牌 id 填入 cards。
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards。
+
+======== 請求：search
+# 決策：檢索或移動牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+來源：Example
+Choose
+從候選選 1～2 張，回答 cards。
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards。
+
+======== 請求：discard
+# 決策：棄牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+來源：Example
+Choose
+從候選選 1～2 張，回答 cards。
+也可以只選其中一張：[31]
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards。
+
+======== 請求：sacrifice
+# 決策：犧牲永久物
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+來源：Example
+Choose
+從候選選 1～2 張，回答 cards。
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards。
+
+======== 請求：scry
+# 決策：占卜
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+來源：Example
+Choose
+牌庫頂依抽牌順序填 cards，牌庫底填 bottom，每張恰好一次。
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards、bottom。
+
+======== 請求：trigger
+# 決策：可選觸發或效果確認
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+來源：Example
+Choose
+是否接受？回答 accept。
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、accept。
+
+======== 請求：支付
+# 決策：你有優先權：選一個動作，或讓過
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你的筆記
+（沒有）
+
+## 上次決策之後發生的事
+- 對手施放了 Memory Deluge，抽了牌。
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+法術力來源（pay 每個來源只選一項，直接複製 id:顏色，不加方括號）：Mountain "11:R"、Island "12:U"（已橫置）
+池內已有：空，不能使用 pool
+- a1：施放 [31] Lightning Strike，費用 {1}{R} — Lightning Strike deals 3 damage to any target.
+    目標組 0（選 1 個）：p0 = 你自己（Pilot(1)-Mono Red，生命 12）；p1 = 對手（Ai(2)-Azorius Control，生命 3）
+- a2：施放 [32] Monastery Swiftspear，費用 {R} — Haste / Prowess
+- pass：讓過（進入下一個步驟）
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：重問
+# 決策：你有優先權：選一個動作，或讓過
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你上一次的回答被引擎拒絕
+原因：這個動作現在不能用
+上一次的回答：{"action": "a9", "targets": []}
+請改正後重新回答。
+
+## 你的筆記
+對手只剩 3 點
+
+## 上次決策之後發生的事
+- 對手施放了 Memory Deluge，抽了牌。
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- a1：施放 [31] Lightning Strike，費用 {1}{R} — Lightning Strike deals 3 damage to any target.
+    目標組 0（選 1 個）：p0 = 你自己（Pilot(1)-Mono Red，生命 12）；p1 = 對手（Ai(2)-Azorius Control，生命 3）
+- a2：施放 [32] Monastery Swiftspear，費用 {R} — Haste / Prowess
+- pass：讓過（進入下一個步驟）
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：複雜的盤面
+# 決策：你有優先權：選一個動作，或讓過
+第 9 回合（對手的回合），宣告阻擋者步驟
+
+## 你的筆記
+留著燒傷
+
+## 盤面
+你（p0）：生命 5，毒性 3，牌庫 30 張，本回合已上地 0 次，法術力池 RR
+你的手牌：無
+你的戰場：
+  - [11] Goblin 1/1（橫置，召喚失調，衍生物）
+  - [12] Monastery Swiftspear 3/4（已受 2 點傷害，指示物 P1P1×2、SHIELD×1）
+  - [13] Chandra（忠誠 4，擁有者是對手）
+你的墳墓場：
+  - [21] Shock
+你的放逐區：
+  - [22] Opt
+
+對手（p1）：生命 8，毒性 2，手牌 2 張，牌庫 31 張
+對手已公開的手牌：
+  - [61] Counterspell
+對手的戰場：
+  - [41] （面朝下的牌） 2/2
+  - [42] Den Protector（面朝下）（擁有者是你）
+  - [43] Pacifism（貼附於 [12]）
+對手的墳墓場：
+  - [62] Memory Deluge
+對手的放逐區：
+  - [63] Plains
+
+堆疊（第一個最先結算）：
+  - [31] Lightning Strike（你）：3 damage
+  - [44] ?（對手）：觸發
+戰鬥：
+  - [41] 攻擊 p0，阻擋者：[11]、[12]
+  - [42] 攻擊 p0，阻擋者：沒有被阻擋
+
+其他牌的規則敘述（不在你牌組裡的牌）：
+- Opt {U} — Instant — Scry 1. / Draw a card.
+- Den Protector  — Creature 2/1 — Megamorph
+- Unknown Card  —  — 
+
+## 這次的選項
+- a1：上地 [33] Mountain — Mountain
+- a2：施放 [34] Fireblast，費用 {4}{R}{R}（從 Graveyard） — X damage（Forge 決定細節）
+- a4：施放 [35] Evangelize，費用 {4}{W} — Gain control of target creature of an opponent's choice they control.（目標由對手選）
+- a3：起動 [13] Chandra，費用 {0} — Deal damage
+    目標組 0（選 1 個，Chandra 的第一個目標）：p1 = 對手；41 = 面朝下的牌
+    目標組 1（選 0～2 個）：42 = Den Protector
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：要選模式、X、分配點數
+# 決策：你有優先權：選一個動作，或讓過
+第 9 回合（對手的回合），宣告阻擋者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 5，毒性 3，牌庫 30 張，本回合已上地 0 次，法術力池 RR
+你的手牌：無
+你的戰場：
+  - [11] Goblin 1/1（橫置，召喚失調，衍生物）
+  - [12] Monastery Swiftspear 3/4（已受 2 點傷害，指示物 P1P1×2、SHIELD×1）
+  - [13] Chandra（忠誠 4，擁有者是對手）
+你的墳墓場：
+  - [21] Shock
+你的放逐區：
+  - [22] Opt
+
+對手（p1）：生命 8，毒性 2，手牌 2 張，牌庫 31 張
+對手已公開的手牌：
+  - [61] Counterspell
+對手的戰場：
+  - [41] （面朝下的牌） 2/2
+  - [42] Den Protector（面朝下）（擁有者是你）
+  - [43] Pacifism（貼附於 [12]）
+對手的墳墓場：
+  - [62] Memory Deluge
+對手的放逐區：
+  - [63] Plains
+
+堆疊（第一個最先結算）：
+  - [31] Lightning Strike（你）：3 damage
+  - [44] ?（對手）：觸發
+戰鬥：
+  - [41] 攻擊 p0，阻擋者：[11]、[12]
+  - [42] 攻擊 p0，阻擋者：沒有被阻擋
+
+## 這次的選項
+- a1：施放 [35] Cryptic Command，費用 {1}{U}{U}{U} — Choose two
+    模式（選 2 個）：
+    - 模式 0：Counter target spell.
+        目標組 0（選 1 個）：s1 = Absorb（對手的咒語，堆疊第 1 個）
+    - 模式 3：Draw a card.
+- a2：施放 [36] Collective Brutality，費用 {1}{B} — Escalate
+    模式（選 1～3 個，同一個可以重複選）：
+    - 模式 2（加付 {1}）：Drain 2.
+        目標組 0（選 1 個）：p1 = 對手
+- a3：施放 [37] Season of the Burrow，費用 {3}{W}{W} — Choose up to five {P}
+    模式（{P} 總共最多 5 個，同一個可以重複選）：
+    - 模式 0（{P} 1 個）：Create a Rabbit.
+- a4：施放 [38] Rolling Thunder，費用 {X}{R}{R} — X damage divided
+    X 可以選：0～3
+    目標組 0（選 0～2 個，分配 3 點，X 選小一點時會變少）：p1 = 對手；41 = Bear 2/2（對手的，Battlefield）
+- a5：施放 [39] Repeal，費用 {X}{U} — Bounce
+    X 可以選：0、2
+    目標組 0（選 1 個）：41 = Bear 2/2（對手的，Battlefield）（X 要選 2）
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：調度，先手
+# 決策：調度：要不要留這手牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+你是先手。手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+回答 keep：true（留下）或 false（重洗）。
+
+這次要填的欄位：reason、notes、keep。
+
+======== 請求：調度，後手、重洗過
+# 決策：調度：要不要留這手牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+你是後手。手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+如果留下，之後要選 1 張放到牌庫底。
+回答 keep：true（留下）或 false（重洗）。
+
+這次要填的欄位：reason、notes、keep。
+
+======== 請求：放到牌庫底
+# 決策：調度：選要放到牌庫底的牌
+開局（還沒開始第 1 回合）
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 53 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+從手牌選剛好 1 張放到牌庫底：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear 1/2
+
+這次要填的欄位：reason、notes、cards。
+
+======== 請求：攻擊
+# 決策：宣告攻擊
+第 9 回合（對手的回合），宣告阻擋者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 5，毒性 3，牌庫 30 張，本回合已上地 0 次，法術力池 RR
+你的手牌：無
+你的戰場：
+  - [11] Goblin 1/1（橫置，召喚失調，衍生物）
+  - [12] Monastery Swiftspear 3/4（已受 2 點傷害，指示物 P1P1×2、SHIELD×1）
+  - [13] Chandra（忠誠 4，擁有者是對手）
+你的墳墓場：
+  - [21] Shock
+你的放逐區：
+  - [22] Opt
+
+對手（p1）：生命 8，毒性 2，手牌 2 張，牌庫 31 張
+對手已公開的手牌：
+  - [61] Counterspell
+對手的戰場：
+  - [41] （面朝下的牌） 2/2
+  - [42] Den Protector（面朝下）（擁有者是你）
+  - [43] Pacifism（貼附於 [12]）
+對手的墳墓場：
+  - [62] Memory Deluge
+對手的放逐區：
+  - [63] Plains
+
+堆疊（第一個最先結算）：
+  - [31] Lightning Strike（你）：3 damage
+  - [44] ?（對手）：觸發
+戰鬥：
+  - [41] 攻擊 p0，阻擋者：[11]、[12]
+  - [42] 攻擊 p0，阻擋者：沒有被阻擋
+
+## 這次的選項
+可以攻擊的生物（can_attack 是可攻擊的對象）：
+  - [11] Goblin 1/1，可攻擊：p1, 45
+  - [12] Monastery Swiftspear 3/4，可攻擊：p1, 45
+可攻擊的對象：p1 = 對手；45 = Jace
+
+這次要填的欄位：reason、notes、attacks。
+
+======== 請求：阻擋
+# 決策：宣告阻擋
+第 9 回合（對手的回合），宣告阻擋者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 5，毒性 3，牌庫 30 張，本回合已上地 0 次，法術力池 RR
+你的手牌：無
+你的戰場：
+  - [11] Goblin 1/1（橫置，召喚失調，衍生物）
+  - [12] Monastery Swiftspear 3/4（已受 2 點傷害，指示物 P1P1×2、SHIELD×1）
+  - [13] Chandra（忠誠 4，擁有者是對手）
+你的墳墓場：
+  - [21] Shock
+你的放逐區：
+  - [22] Opt
+
+對手（p1）：生命 8，毒性 2，手牌 2 張，牌庫 31 張
+對手已公開的手牌：
+  - [61] Counterspell
+對手的戰場：
+  - [41] （面朝下的牌） 2/2
+  - [42] Den Protector（面朝下）（擁有者是你）
+  - [43] Pacifism（貼附於 [12]）
+對手的墳墓場：
+  - [62] Memory Deluge
+對手的放逐區：
+  - [63] Plains
+
+堆疊（第一個最先結算）：
+  - [31] Lightning Strike（你）：3 damage
+  - [44] ?（對手）：觸發
+戰鬥：
+  - [41] 攻擊 p0，阻擋者：[11]、[12]
+  - [42] 攻擊 p0，阻擋者：沒有被阻擋
+
+## 這次的選項
+攻擊中的生物：
+  - [11] Goblin 1/1，攻擊 p0
+  - [12] Monastery Swiftspear 3/4，攻擊 p0
+可以阻擋的生物（can_block 是可以擋的攻擊者）：
+  - [14] Wall 0/4，可擋：[11], [12]
+
+這次要填的欄位：reason、notes、blocks。
+
+======== 請求：階段 UNTAP
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），重置步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 UPKEEP
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），維持步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 DRAW
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），抓牌步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 MAIN1
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥前主要階段
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 COMBAT_BEGIN
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥開始步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 COMBAT_DECLARE_ATTACKERS
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），宣告攻擊者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 COMBAT_DECLARE_BLOCKERS
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），宣告阻擋者步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 COMBAT_FIRST_STRIKE_DAMAGE
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），先攻傷害步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 COMBAT_DAMAGE
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥傷害步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 COMBAT_END
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥結束步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 MAIN2
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），戰鬥後主要階段
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 END_OF_TURN
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），結束步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 CLEANUP
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），清除步驟
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 請求：階段 UNKNOWN
+# 決策：你有優先權：選一個動作，或讓過
+第 2 回合（你的回合），UNKNOWN
+
+## 你的筆記
+（沒有）
+
+## 盤面
+你（p0）：生命 20，牌庫 50 張，本回合已上地 0 次
+你的手牌：無
+你的戰場：無
+你的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+- pass：讓過
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 牌組段落，隱藏對手資訊：對手是 Forge AI
+你是 p0（Pilot(1)-Mono Red），牌組：Mono Red Aggro。
+對手是 p1，牌組未知。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 牌組段落，隱藏對手資訊：雙方都是 LLM，坐座位 1
+你是 p1（Pilot(2)-Azorius Control），牌組：Azorius Control。
+對手是 p0，牌組未知。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 牌組段落，隱藏對手資訊：沒寫座位
+你是 p0（Pilot(1)-Mono Red），牌組：Mono Red Aggro。
+對手是 p1，牌組未知。
+
+你的主牌（張數、名稱、費用、類別、規則敘述）：
+- 4 Lightning Strike {1}{R} — Instant — Lightning Strike deals 3 damage to any target.
+- 4 Monastery Swiftspear {R} — Creature - Human Monk — Haste / Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)
+- 1 Unknown Card  —  — 
+- 2 Zurgo Bellstriker {R} — Legendary Creature — Dash
+- 20 Mountain  — Basic Land - Mountain — ({T}: Add {R}.)
+
+======== 有對手名稱的請求
+# 決策：你有優先權：選一個動作，或讓過
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你上一次的回答被引擎拒絕
+原因：目標 Ai(2)-Azorius Control 不合法
+上一次的回答：{"action": "a1", "targets": [["p1"]]}
+請改正後重新回答。
+
+## 你的筆記
+Ai(2)-Azorius Control 可能有反制
+
+## 上次決策之後發生的事
+- Ai(2)-Azorius Control has kept a hand of 7 cards
+- Pilot(1)-Mono Red cast Shock (21) targeting Ai(2)-Azorius Control
+- Turn 2 (Ai(2)-Azorius Control)
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊（第一個最先結算）：
+  - [44] Absorb（對手）：Absorb (44) - Counter Shock (21). Ai(2)-Azorius Control gains 3 life.
+
+## 這次的選項
+- a1：施放 [31] Lightning Strike，費用 {1}{R} — Lightning Strike deals 3 damage to any target.
+    目標組 0（選 1 個）：p0 = 你自己（Pilot(1)-Mono Red，生命 12）；p1 = 對手（Ai(2)-Azorius Control，生命 3）
+- a2：施放 [32] Monastery Swiftspear，費用 {R} — Haste / Prowess
+- pass：讓過（進入下一個步驟）
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 有對手名稱的請求，隱藏對手資訊
+# 決策：你有優先權：選一個動作，或讓過
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你上一次的回答被引擎拒絕
+原因：目標 對手 不合法
+上一次的回答：{"action": "a1", "targets": [["p1"]]}
+請改正後重新回答。
+
+## 你的筆記
+對手 可能有反制
+
+## 上次決策之後發生的事
+- 對手 has kept a hand of 7 cards
+- Pilot(1)-Mono Red cast Shock (21) targeting 對手
+- Turn 2 (對手)
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊（第一個最先結算）：
+  - [44] Absorb（對手）：Absorb (44) - Counter Shock (21). 對手 gains 3 life.
+
+## 這次的選項
+- a1：施放 [31] Lightning Strike，費用 {1}{R} — Lightning Strike deals 3 damage to any target.
+    目標組 0（選 1 個）：p0 = 你自己（Pilot(1)-Mono Red，生命 12）；p1 = 對手（生命 3）
+- a2：施放 [32] Monastery Swiftspear，費用 {R} — Haste / Prowess
+- pass：讓過（進入下一個步驟）
+
+這次要填的欄位：reason、notes、action、pay、modes、x、targets。
+
+======== 有對手名稱的攻擊
+# 決策：宣告攻擊
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你的筆記
+Ai(2)-Azorius Control 可能有反制
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+可以攻擊的生物（can_attack 是可攻擊的對象）：
+  - [11] Goblin，可攻擊：p1
+可攻擊的對象：p1 = 對手（Ai(2)-Azorius Control，生命 3）
+
+這次要填的欄位：reason、notes、attacks。
+
+======== 有對手名稱的攻擊，隱藏對手資訊
+# 決策：宣告攻擊
+第 7 回合（你的回合），戰鬥前主要階段
+
+## 你的筆記
+對手 可能有反制
+
+## 盤面
+你（p0）：生命 12，牌庫 45 張，本回合已上地 1 次
+你的手牌：
+  - [31] Lightning Strike
+  - [32] Monastery Swiftspear
+你的戰場：
+  - [11] Mountain
+  - [12] Mountain
+  - [13] Mountain
+  - [14] Mountain
+你的墳墓場：無
+
+對手（p1）：生命 3，手牌 4 張，牌庫 44 張
+對手的戰場：
+  - [41] Plains
+  - [42] Island
+  - [43] Island
+  - [44] Plains（橫置）
+對手的墳墓場：無
+
+堆疊：空
+
+## 這次的選項
+可以攻擊的生物（can_attack 是可攻擊的對象）：
+  - [11] Goblin，可攻擊：p1
+可攻擊的對象：p1 = 對手（生命 3）
+
+這次要填的欄位：reason、notes、attacks。
+
+======== 推演
+
+reason 用一句話分析哪個結算差異會改變你的選擇。intent 選 compare（填 simulate 比較不同路線）或 play（simulate 留空陣列，直接行動）。
+若只是安全上地、唯一合理行動或結果一眼可知，直接填 []。若有兩種合理打法且不確定哪種較好，例如解生物或打臉、現在施放或留費，宜先用工具並排驗證，再根據結果決定。是否推演完全由你判斷。
+可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步，最多兩輪。
+一般比較用扁平陣列，每項是獨立的首步，工具會自行結算，不用加 pass。只有想測連續步驟或特定對手反應才用進階格式：每條路線一個內層陣列，第一步 kind=priority，後續依序填 kind 和該題欄位。兩種格式不可混用。
+推演和實戰一樣，每一步都要自己填 pay，免費填 []。不能省略付款讓引擎代付。推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
+收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示尚待你補選。第二輪可以只補缺少的選擇，不要重跑已成功路線。simulate 的 resume 填原路線編號和該題欄位，例如 [{"resume":2,"cards":[31],"bottom":[]}] 表示路線 2 占卜留頂。payment 表示付款錯誤，可用 [{"repair":1,"pay":["37:R","5:R"]}] 重新指定路線 1 全部來源。編號從 1 起，請用本題的實際編號。其他未完成狀態不能當作成功。
+不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
+以下為假設推演，請比較各條路線，不要將假設當成已發生的事。推演次數已用完。現在只回答原本的實戰決策。
+
+======== 只推演
+
+先從公開資訊推估回應風險，再決定要不要用 simulate 比較。對手手牌 4 張。
+對手曾公開的牌（不表示還在手上）：無。未橫置的永久物（不一定能產費）：Plains、Island、Island。
+
+根據可用顏色、費用、戰鬥和目標，挑合理的假設。重要動作可同時測對手讓過、回應，以及另一種打法。理由中區分證據和猜測，不要虛構機率。
+在 priority 後面緊接一步 kind=response，action 填下列英文牌名，pay 寫對手如何付款（只用公開的對手戰場牌 id 和顏色，例如 ["42:U","43:U"]），targets 填一組一個目標。反擊堆疊頂用 [["s1"]]，移除或強化生物填戰場 id。對手在下一個優先權嘗試，之後雙方讓過。
+可假設的牌（工具清單，不代表對手持有）：反擊：Counterspell、Negate、Essence Scatter；移除：Lightning Bolt、Shock、Doom Blade、Murder、Swords to Plowshares；戰鬥詭計：Giant Growth、Titanic Growth、Disfigure。
+response_unavailable 表示假設在該時機無法施放，no_slot 表示沒有未知手牌位置。成功或失敗都不能推論對手實際持牌。推演中出現的牌不要當成實戰觀察寫進筆記。
+Lightning Bolt 不能反擊咒語，不可指向 s1。若只比較自己的打法，直接列出不同首步即可。
+{1}{R} 要付兩份法術力，{R} 只付一份。範例的編號是假設值，依目前可用來源逐項填寫，不能重複同一塊地。
+現在選 intent，先評估兩種打法的機會成本。例：
+上地無爭議 → {"intent":"play","reason":"上地後能展開，沒有順序風險","simulate":[],"notes":"保留紅色來源","action":"a3","pay":[],"modes":[],"x":0,"targets":[]}
+燒掉阻擋者或打臉可能改變斬殺 → {"intent":"compare","reason":"比較解場與直傷後的生命差","simulate":[{"action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["70"]]},{"action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["p1"]]}],"notes":"","action":"pass","pay":[],"modes":[],"x":0,"targets":[]}
+以當前盤面與合法編號為準。若已看到推演結果，請用 play 提交你比較後的選擇，除非還有關鍵問題值得再測。
+
+
+======== 校準
+
+先從公開資訊推估回應風險，再決定要不要用 simulate 比較。對手手牌 4 張。
+對手曾公開的牌（不表示還在手上）：無。未橫置的永久物（不一定能產費）：Plains、Island、Island。
+牌型線索：線索不足（分數只表示相對支持度）。
+依歷史對局校準的持牌粗估，牌組分布可能不同。各牌機率不能相加。
+Counterspell（約 6.7%）
+Negate（約 6.7%）
+Essence Scatter（約 6.7%）
+Swords to Plowshares（約 6.8%，目前較不相關）
+Shock（約 4.0%，未見足夠來源）
+Lightning Bolt（約 2.0%，未見足夠來源）
+Doom Blade（約 1.7%，未見足夠來源）
+Murder（約 1.7%，未見足夠來源）
+Disfigure（約 1.7%，未見足夠來源）
+Giant Growth（約 1.1%，未見足夠來源）
+Titanic Growth（約 1.1%，未見足夠來源）
+優先比較：Counterspell、Negate、Essence Scatter。只粗看公開來源與目標，施放仍由 Forge 驗證。請權衡失去關鍵牌或致命傷害的代價，自行決定是否推演。
+根據可用顏色、費用、戰鬥和目標，挑合理的假設。重要動作可同時測對手讓過、回應，以及另一種打法。理由中區分證據和猜測，不要虛構機率。
+在 priority 後面緊接一步 kind=response，action 填下列英文牌名，pay 寫對手如何付款（只用公開的對手戰場牌 id 和顏色，例如 ["42:U","43:U"]），targets 填一組一個目標。反擊堆疊頂用 [["s1"]]，移除或強化生物填戰場 id。對手在下一個優先權嘗試，之後雙方讓過。
+可假設的牌（工具清單，不代表對手持有）：反擊：Counterspell、Negate、Essence Scatter；移除：Lightning Bolt、Shock、Doom Blade、Murder、Swords to Plowshares；戰鬥詭計：Giant Growth、Titanic Growth、Disfigure。
+response_unavailable 表示假設在該時機無法施放，no_slot 表示沒有未知手牌位置。成功或失敗都不能推論對手實際持牌。推演中出現的牌不要當成實戰觀察寫進筆記。
+Lightning Bolt 不能反擊咒語，不可指向 s1。若只比較自己的打法，直接列出不同首步即可。
+{1}{R} 要付兩份法術力，{R} 只付一份。範例的編號是假設值，依目前可用來源逐項填寫，不能重複同一塊地。
+現在選 intent，先評估兩種打法的機會成本。例：
+上地無爭議 → {"intent":"play","reason":"上地後能展開，沒有順序風險","simulate":[],"notes":"保留紅色來源","action":"a3","pay":[],"modes":[],"x":0,"targets":[]}
+燒掉阻擋者或打臉可能改變斬殺 → {"intent":"compare","reason":"比較解場與直傷後的生命差","simulate":[{"action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["70"]]},{"action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["p1"]]}],"notes":"","action":"pass","pay":[],"modes":[],"x":0,"targets":[]}
+以當前盤面與合法編號為準。若已看到推演結果，請用 play 提交你比較後的選擇，除非還有關鍵問題值得再測。
+
+
+======== 對手假設
+
+先從公開資訊推估回應風險，再決定要不要用 simulate 比較。對手手牌 4 張。
+對手曾公開的牌（不表示還在手上）：Island、Negate。未橫置的永久物（不一定能產費）：Plains、Island、Island。
+牌型線索：控制 3 分、節奏 2 分（分數只表示相對支持度）。
+持有至少一張的粗估，採人工先驗與均勻抽樣，未經校準。各牌機率不能相加。
+Negate（約 19.5%）
+Counterspell（約 9.4%）
+Essence Scatter（約 9.4%）
+Swords to Plowshares（約 7.3%，目前較不相關）
+Doom Blade（約 1.8%，未見足夠來源）
+Murder（約 1.8%，未見足夠來源）
+Disfigure（約 1.8%，未見足夠來源）
+Lightning Bolt（約 1.8%，未見足夠來源）
+Shock（約 1.8%，未見足夠來源）
+Giant Growth（約 0.8%，未見足夠來源）
+Titanic Growth（約 0.8%，未見足夠來源）
+優先比較：Negate、Counterspell、Essence Scatter。只粗看公開來源與目標，施放仍由 Forge 驗證。請權衡失去關鍵牌或致命傷害的代價，自行決定是否推演。
+根據可用顏色、費用、戰鬥和目標，挑合理的假設。重要動作可同時測對手讓過、回應，以及另一種打法。理由中區分證據和猜測，不要虛構機率。
+在 priority 後面緊接一步 kind=response，action 填下列英文牌名，pay 寫對手如何付款（只用公開的對手戰場牌 id 和顏色，例如 ["42:U","43:U"]），targets 填一組一個目標。反擊堆疊頂用 [["s1"]]，移除或強化生物填戰場 id。對手在下一個優先權嘗試，之後雙方讓過。
+可假設的牌（工具清單，不代表對手持有）：反擊：Counterspell、Negate、Essence Scatter；移除：Lightning Bolt、Shock、Doom Blade、Murder、Swords to Plowshares；戰鬥詭計：Giant Growth、Titanic Growth、Disfigure。
+response_unavailable 表示假設在該時機無法施放，no_slot 表示沒有未知手牌位置。成功或失敗都不能推論對手實際持牌。推演中出現的牌不要當成實戰觀察寫進筆記。
+Lightning Bolt 不能反擊咒語，不可指向 s1。若只比較自己的打法，直接列出不同首步即可。
+{1}{R} 要付兩份法術力，{R} 只付一份。範例的編號是假設值，依目前可用來源逐項填寫，不能重複同一塊地。
+現在選 intent，先評估兩種打法的機會成本。例：
+上地無爭議 → {"intent":"play","reason":"上地後能展開，沒有順序風險","simulate":[],"notes":"保留紅色來源","action":"a3","pay":[],"modes":[],"x":0,"targets":[]}
+燒掉阻擋者或打臉可能改變斬殺 → {"intent":"compare","reason":"比較解場與直傷後的生命差","simulate":[{"action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["70"]]},{"action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["p1"]]}],"notes":"","action":"pass","pay":[],"modes":[],"x":0,"targets":[]}
+以當前盤面與合法編號為準。若已看到推演結果，請用 play 提交你比較後的選擇，除非還有關鍵問題值得再測。
+
+
+======== 推演費用
+
+推演首步基礎費用（每個來源只產一點時要列足，實際增減以引擎為準）：a2 {1}{R} 共 2 點
+
+======== 推演補選
+[
+  {
+    "type": "object",
+    "properties": {
+      "resume": {
+        "type": "integer",
+        "enum": [
+          1
+        ]
+      },
+      "cards": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        }
+      },
+      "bottom": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        }
+      }
+    },
+    "required": [
+      "resume",
+      "cards",
+      "bottom"
+    ],
+    "additionalProperties": false
+  },
+  {
+    "type": "object",
+    "properties": {
+      "repair": {
+        "type": "integer",
+        "enum": [
+          2
+        ]
+      },
+      "pay": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^(([0-9]+|pool):[WUBRGC]|life)$"
+        }
+      }
+    },
+    "required": [
+      "repair",
+      "pay"
+    ],
+    "additionalProperties": false
+  }
+]
+
+======== 推演格式
+{
+  "type": "object",
+  "properties": {
+    "intent": {
+      "type": "string",
+      "enum": [
+        "play",
+        "compare"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "simulate": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "pay": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(([0-9]+|pool):[WUBRGC]|life)$"
+                }
+              },
+              "modes": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "x": {
+                "type": "integer"
+              },
+              "targets": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "required": [
+              "action",
+              "pay",
+              "modes",
+              "x",
+              "targets"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "priority",
+                        "response"
+                      ]
+                    },
+                    "action": {
+                      "type": "string"
+                    },
+                    "pay": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^(([0-9]+|pool):[WUBRGC]|life)$"
+                      }
+                    },
+                    "modes": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "x": {
+                      "type": "integer"
+                    },
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "action",
+                    "pay",
+                    "modes",
+                    "x",
+                    "targets"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string"
+                    },
+                    "pay": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^(([0-9]+|pool):[WUBRGC]|life)$"
+                      }
+                    },
+                    "modes": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "x": {
+                      "type": "integer"
+                    },
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "damage": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "graveyard": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "bottom": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "accept": {
+                      "type": "boolean"
+                    },
+                    "cards": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "attacks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "attacker": {
+                            "type": "integer"
+                          },
+                          "defender": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "attacker",
+                          "defender"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "blocks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "blocker": {
+                            "type": "integer"
+                          },
+                          "attacker": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "blocker",
+                          "attacker"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "action",
+                    "pay",
+                    "modes",
+                    "x",
+                    "targets",
+                    "damage",
+                    "graveyard",
+                    "bottom",
+                    "accept",
+                    "cards",
+                    "attacks",
+                    "blocks"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "notes": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "action": {
+      "type": "string"
+    },
+    "pay": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(([0-9]+|pool):[WUBRGC]|life)$"
+      }
+    },
+    "modes": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "x": {
+      "type": "integer"
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "required": [
+    "intent",
+    "reason",
+    "simulate",
+    "notes",
+    "action",
+    "pay",
+    "modes",
+    "x",
+    "targets"
+  ],
+  "additionalProperties": false
+}
+
+======== 答案格式
+{
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string"
+    },
+    "pay": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(([0-9]+|pool):[WUBRGC]|life)$"
+      }
+    },
+    "modes": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "x": {
+      "type": "integer"
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "damage": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "graveyard": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "bottom": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "accept": {
+      "type": "boolean"
+    },
+    "keep": {
+      "type": "boolean"
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "attacks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "attacker": {
+            "type": "integer"
+          },
+          "defender": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attacker",
+          "defender"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "blocker": {
+            "type": "integer"
+          },
+          "attacker": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blocker",
+          "attacker"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "reason",
+    "notes",
+    "action",
+    "pay",
+    "modes",
+    "x",
+    "targets",
+    "keep",
+    "cards",
+    "bottom",
+    "graveyard",
+    "damage",
+    "accept",
+    "attacks",
+    "blocks"
+  ],
+  "additionalProperties": false
+}
+

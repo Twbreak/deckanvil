@@ -39,7 +39,7 @@ def payment_attempt(row):
 def measure(rows):
     stats = Counter()
     opportunities, used = set(), set()
-    compared, alternatives = set(), set()
+    compared, alternatives, contrasts = set(), set(), set()
     last_failure = None
     for i, row in enumerate(rows):
         if row.get("type", "decision") != "decision":
@@ -80,13 +80,32 @@ def measure(rows):
             stats["simulation_decisions"] += 1
         if TACTICAL_RESULT in suffix:
             # 同一次回答所見的結算，不能跨退件累加成一次比較。
-            lines, moves = set(), set()
+            lines, moves, endings, attempts = set(), set(), set(), set()
             for result in json.loads(suffix.split(TACTICAL_RESULT, 1)[1]):
                 stats["lines_returned"] += "line" in result
                 stats["resolved_lines"] += result.get("status") in ("resolved", "game_over")
                 stats["tool_errors"] += "error" in result
                 line = result.get("line")
-                if line and result.get("status") in ("resolved", "game_over"):
+                if line:
+                    plan = json.dumps(line, sort_keys=True)
+                    if plan not in attempts:
+                        stats["unique_preview_lines"] += 1
+                        stats["unique_settled_lines"] += result.get("status") in ("resolved", "game_over")
+                        attempts.add(plan)
+                    else:
+                        stats["repeated_preview_lines"] += 1
+                status = result.get("status")
+                if status in ("illegal", "needs_choice", "diverged", "resolved", "game_over"):
+                    stats["preview_" + status] += 1
+                if result.get("isolated_retry"):
+                    stats["isolated_retries"] += 1
+                    stats["isolated_settled"] += status in ("resolved", "game_over")
+                if result.get("payment"):
+                    stats["preview_payment_errors"] += 1
+                if line and status in ("resolved", "game_over"):
+                    if result.get("view") or status == "game_over":
+                        endings.add(json.dumps([status, result.get("view"), result.get("winner"),
+                                                result.get("life")], sort_keys=True))
                     lines.add(json.dumps(line, sort_keys=True))
                     first = line[0]
                     moves.add(json.dumps([first.get("action"), first.get("pay", []),
@@ -96,6 +115,9 @@ def measure(rows):
                 compared.add(key)
             if len(moves) >= 2:
                 alternatives.add(key)
+                if len(endings) >= 2:
+                    contrasts.add(key)
+    stats["distinct_result_decisions"] = len(contrasts)
     stats["compared_lines_decisions"] = len(compared)
     stats["distinct_openers_decisions"] = len(alternatives)
     stats["tool_opportunities"] = len(opportunities)
