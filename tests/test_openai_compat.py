@@ -468,6 +468,142 @@ def test_mcp_repairs_and_resumes_only_selected_lines(server):
             tactics.expand_move(invalid, [dict(status="illegal", payment="還欠 {1}")])
 
 
+_FLAT = dict(action="a1", pay=["11:R", "12:R"], modes=[], x=0, targets=[["p1"]])
+
+
+@feature("pilot.tactics")
+@pytest.mark.parametrize("simulate,reason", [
+    ([dict(resume=3, cards=[], bottom=[])], "未知路線編號「3」：還沒有可以延續的路線"),
+    ([_FLAT, [dict(kind="priority", action="pass")]], "扁平格式和進階格式不可混用"),
+    ([[dict(action="pass")]], "每一步都要填 kind"),
+    ([[dict(kind="attack_everything")]], "不支援的 kind「attack_everything」"),
+    ([_FLAT] * 5, "最多四條路線"),
+])
+def test_plan_errors_tell_the_model_what_to_fix(server, simulate, reason):
+    """路線格式錯了，下一輪的提示寫出具體原因，不是籠統的「推演失敗」；這些錯誤不會呼叫工具。"""
+    s = server(content=json.dumps(dict(ANSWER, intent="compare", simulate=simulate)))
+    be = OpenAICompatBackend("m1", base_url=s.base_url)
+    be.start_game(SAMPLE_HELLO)
+    be.decide_with_tools(SAMPLE_REQUEST, lambda *_: pytest.fail("格式錯的路線不該送去推演"))
+    second = s.requests[1]["messages"][-1]["content"]
+    assert reason in second and "推演失敗" not in second
+
+
+def test_continuation_errors_name_the_line_and_fields():
+    from deckanvil.pilot import tactics
+
+    done = [dict(status="resolved", line=[dict(kind="priority", action="a1")])]
+    with pytest.raises(tactics.PlanError, match="路線 1 不需要補選或修正付款"):
+        tactics.expand_move(dict(resume=1, cards=[]), done)
+    with pytest.raises(tactics.PlanError, match="本題的路線編號是 1～1"):
+        tactics.expand_move(dict(repair=2, pay=[]), done)
+    unpaid = [dict(status="illegal", payment="還欠 {1}", line=[dict(kind="priority", action="a1")])]
+    with pytest.raises(tactics.PlanError, match="路線 1 只能填 repair 和 pay"):
+        tactics.expand_move(dict(repair=1, action="pass", pay=[]), unpaid)
+
+
+def test_tool_returns_plan_errors_but_hides_internal_ones():
+    from deckanvil.pilot import tactics
+
+    class Internal:
+        def run(self, lines):
+            raise ValueError("Forge 內部狀態：對手手牌 Counterspell")
+
+    with tactics.connect(tactics.Preview(None, None, {})) as rpc:
+        bad = rpc("tools/call", {"name": "forge_simulate", "arguments": {"lines": [[{"kind": "attack", "attacks": []}]]}})
+    assert bad["isError"] and bad["content"][0]["text"] == "第一步要是 priority"
+    with tactics.connect(Internal()) as rpc:
+        hidden = rpc("tools/call", {"name": "forge_simulate", "arguments": {"lines": [[{"kind": "priority"}]]}})
+    assert hidden["isError"] and hidden["content"][0]["text"] == "無法完成推演"
+
+
+# Claude 結構化輸出會退回（400）的寫法，照 https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules
+_CLAUDE_REJECTS = {"oneOf", "not", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+                   "minLength", "maxLength", "maxItems", "uniqueItems"}
+
+
+def _claude_rejects(schema, path="$") -> list[str]:
+    if isinstance(schema, list):
+        return [p for i, s in enumerate(schema) for p in _claude_rejects(s, f"{path}[{i}]")]
+    if not isinstance(schema, dict):
+        return []
+    problems = [f"{path}.{k}" for k in schema if k in _CLAUDE_REJECTS]
+    if schema.get("minItems", 0) > 1:
+        problems.append(f"{path}.minItems")
+    if "anyOf" in schema and {"type", "properties"} & set(schema):
+        problems.append(f"{path}.anyOf 旁邊有 type 或 properties")
+    if schema.get("type") == "object" and schema.get("additionalProperties") is not False:
+        problems.append(f"{path}.additionalProperties 不是 false")
+    if any(isinstance(v, (dict, list)) for v in schema.get("enum", [])):
+        problems.append(f"{path}.enum 有複合型別")
+    for key, value in schema.items():
+        if key == "properties":
+            problems += [p for name, s in value.items() for p in _claude_rejects(s, f"{path}.{name}")]
+        elif key in ("items", "anyOf", "allOf"):
+            problems += _claude_rejects(value, f"{path}.{key}")
+    return problems
+
+
+def _count(schema, key) -> int:
+    if isinstance(schema, list):
+        return sum(_count(s, key) for s in schema)
+    if not isinstance(schema, dict):
+        return 0
+    return (key in schema) + sum(_count(v, key) for k, v in schema.items() if k != "enum")
+
+
+@feature("pilot.tactics")
+def test_claude_gets_schemas_its_api_accepts():
+    """Claude 不支援 minLength／maxLength 等限制，戰術推演的 schema 照原樣送會整題被退回、交給 Forge AI。
+    送給 Claude 的每一份 schema（推演、補選、實戰）都要拿掉這些限制，其他後端照舊。"""
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    import anthropic
+
+    from deckanvil.pilot import prompt
+    from deckanvil.pilot.backends import ClaudeBackend
+
+    assert _claude_rejects(prompt.TACTICAL_SCHEMA), "檢查器要抓得到原本會被退回的 schema"
+    be = ClaudeBackend.__new__(ClaudeBackend)  # 不建 API client
+    be.anthropic = anthropic
+    be.model, be.effort, be.instructions, be.fallbacks, be.keep_prompts = "m", "medium", "", False, False
+    be.tactics = True
+    sent = []
+    replies = iter([dict(ANSWER, intent="compare", simulate=[_FLAT, dict(_FLAT, action="a2", targets=[])]),
+                    dict(ANSWER, intent="play", simulate=[], action="a1"),
+                    ANSWER])
+
+    def create(**kw):
+        sent.append(kw["output_config"]["format"]["schema"])
+        text = json.dumps(next(replies), ensure_ascii=False)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], stop_reason="end_turn",
+                               usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+
+    def rpc(method, params):
+        obs = deepcopy(SAMPLE_REQUEST)
+        obs.update(kind="scry", candidates=[dict(id=72, name="Mountain")])
+        return {"isError": False, "structuredContent": {"results": [
+            dict(status="illegal", payment="還欠 {1}"), dict(status="needs_choice", decision=obs)]}}
+
+    be.client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    be.start_game(SAMPLE_HELLO)
+    req = dict(SAMPLE_REQUEST, mana_sources=[dict(id=i, name="Mountain", colors=["R"], tapped=False) for i in (11, 12, 13, 14)])
+    d = be.decide_with_tools(req, rpc)
+    assert d.answer["action"] == "a1" and not d.error
+    be.decide(SAMPLE_REQUEST)
+    tactical, followup, plain = sent
+    assert tactical["properties"]["simulate"]["anyOf"][0]["items"]["properties"]["pay"]["items"]["enum"][0] == "11:R"
+    assert [v["required"][0] for v in followup["properties"]["simulate"]["anyOf"][0]["items"]["anyOf"]] == [
+        "repair", "resume"]
+    assert "simulate" not in plain["properties"]
+    for schema in sent:
+        assert _claude_rejects(schema) == []
+        assert _count(schema, "anyOf") <= 16  # Claude 每個請求最多 16 個聯合型別
+    # 只改送給 Claude 的副本，vLLM／Ollama 仍然用長度限制擋住過長的理由和筆記
+    assert prompt.TACTICAL_SCHEMA["properties"]["notes"]["maxLength"] == 160
+
+
 def test_preview_replay_isolation_and_redaction(monkeypatch):
     from types import SimpleNamespace
     from deckanvil import branch

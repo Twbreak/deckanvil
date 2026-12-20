@@ -22,6 +22,12 @@ RESPONSES = {
 RESPONSE_NAMES = {name for names in RESPONSES.values() for name in names}
 RESPONSE_FIELDS = ("action", "targets", "pay")
 
+
+class PlanError(ValueError):
+    """模型照著訊息就能修正的路線格式錯誤。訊息只用固定文字或模型自己填的值，可以原文交給模型。
+    其他例外（重播、連線、引擎）只回籠統的失敗，不把內部訊息放進提示。"""
+
+
 TOOL = {
     "name": "forge_simulate",
     "description": ("從目前優先權推演 1 到 4 條路線。lines 每條是依序的決策陣列，每步填 kind 和正常回答欄位。"
@@ -43,15 +49,18 @@ def expand_move(move: dict, history: list) -> list:
 
     if "resume" not in move and "repair" not in move:
         if set(move) - set(ANSWER_FIELDS["priority"]):
-            raise ValueError("簡式路線只能填自己的首步")
+            raise PlanError("簡式路線只能填自己的首步")
         return [{"kind": "priority", **move}]
     n = move.get("resume", move.get("repair"))
     if type(n) is not int or not 1 <= n <= len(history):
-        raise ValueError("未知路線")
+        known = f"本題的路線編號是 1～{len(history)}" if history else "還沒有可以延續的路線"
+        raise PlanError(f"未知路線編號「{str(n)[:20]}」：{known}")
     row = history[n - 1]
     key, fields = continuation(row)
-    if not key or set(move) != {key, *fields}:
-        raise ValueError("補選格式不符")
+    if not key:
+        raise PlanError(f"路線 {n} 不需要補選或修正付款")
+    if set(move) != {key, *fields}:
+        raise PlanError(f"路線 {n} 只能填 {key} 和 {'、'.join(fields)}")
     if key == "repair":
         return [{**row["line"][0], "pay": move["pay"]}]
     return [*row["line"], {"kind": row["kind"], **{k: move[k] for k in fields}}]
@@ -69,32 +78,32 @@ class Preview:
         from .prompt import ANSWER_FIELDS, answer_problem
 
         if self.calls >= 2:
-            raise ValueError("這題已推演兩次")
+            raise PlanError("這題已推演兩次")
         if not isinstance(lines, list) or not 1 <= len(lines) <= 4:
-            raise ValueError("需提供 1 至 4 條路線")
+            raise PlanError("需提供 1 至 4 條路線")
         tasks = []
         for i, steps in enumerate(lines):
             if not isinstance(steps, list) or not 1 <= len(steps) <= 12:
-                raise ValueError("每條路線限 1 至 12 個決策")
+                raise PlanError("每條路線限 1 至 12 個決策")
             for index, step in enumerate(steps):
                 kind = step.get("kind") if isinstance(step, dict) else None
                 if kind == "response":
                     if not index or steps[index - 1]["kind"] != "priority":
-                        raise ValueError("response 必須緊接 priority")
+                        raise PlanError("response 必須緊接 priority")
                     if (set(step) != {"kind", *RESPONSE_FIELDS} or not isinstance(step["action"], str)
                             or step["action"] not in RESPONSE_NAMES):
-                        raise ValueError("不支援這種假設回應")
+                        raise PlanError("不支援這種假設回應")
                     targets = step["targets"]
                     if (answer_problem("priority", step) or not isinstance(targets, list)
                             or len(targets) != 1 or not isinstance(targets[0], list) or len(targets[0]) != 1):
-                        raise ValueError("假設回應需要指定一個目標")
+                        raise PlanError("假設回應需要指定一個目標")
                     continue
                 if not isinstance(kind, str) or kind not in ANSWER_FIELDS or set(step) - {"kind", *ANSWER_FIELDS[kind]}:
-                    raise ValueError("步驟只能填 kind 和該決策的回答欄位")
+                    raise PlanError("步驟只能填 kind 和該決策的回答欄位")
                 if problem := answer_problem(kind, step):
-                    raise ValueError(problem)
+                    raise PlanError(problem)
             if steps[0]["kind"] != "priority":
-                raise ValueError("第一步要是 priority")
+                raise PlanError("第一步要是 priority")
             tasks.append(dict(candidate=str(i), seed=self.seed, deal=0, steps=steps, answer=steps[0]))
         self.calls += 1
         deadline = time.monotonic() + 55
@@ -172,7 +181,7 @@ def dispatch(preview, msg):
             result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
                       "structuredContent": data, "isError": False}
         except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as exc:
-            text = str(exc) if type(exc) is ValueError else "無法完成推演"
+            text = str(exc) if isinstance(exc, PlanError) else "無法完成推演"
             result = {"isError": True, "content": [{"type": "text", "text": text}]}
     else:
         return dict(base, error={"code": -32601, "message": "Unknown method or tool"})

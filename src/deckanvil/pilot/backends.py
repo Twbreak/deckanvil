@@ -109,7 +109,7 @@ class Backend:
         from .prompt import TACTICAL_FINAL, TACTICAL_RESULT, TACTICAL_RULES, tactical_schema, response_context
         from .prompt import FOLLOWUP_RULES, followup_schema, preview_options, continuation
         from .opponent import advice
-        from .tactics import RESPONSE_FIELDS, expand_move
+        from .tactics import RESPONSE_FIELDS, PlanError, expand_move
 
         notes = self.notes
         usage = {}
@@ -153,15 +153,24 @@ class Backend:
                     return d
                 self.notes = notes
                 try:
-                    if not isinstance(lines, list) or len(lines) > 4:
-                        raise ValueError("最多四條路線")
-                    if all(isinstance(move, dict) for move in lines):
+                    if not isinstance(lines, list):
+                        raise PlanError("simulate 要是陣列")
+                    if len(lines) > 4:
+                        raise PlanError("最多四條路線")
+                    flat = [isinstance(move, dict) for move in lines]
+                    if all(flat):
                         lines = [expand_move(move, history) for move in lines]
+                    elif any(flat):
+                        raise PlanError("扁平格式和進階格式不可混用")
                     plans = []
                     for line in lines:
+                        if not isinstance(line, list) or not all(isinstance(s, dict) and "kind" in s for s in line):
+                            raise PlanError("進階格式每條路線是步驟陣列，每一步都要填 kind")
                         plan = []
                         for step in line:
                             kind = step["kind"]
+                            if kind != "response" and kind not in ANSWER_FIELDS:
+                                raise PlanError(f"不支援的 kind「{str(kind)[:30]}」")
                             fields = RESPONSE_FIELDS if kind == "response" else ANSWER_FIELDS[kind]
                             plan.append({"kind": kind, **{k: step[k] for k in fields if k in step}})
                         plans.append(plan)
@@ -178,6 +187,9 @@ class Backend:
                         if key:
                             row["continue_with"] = f"{key}={len(history)+1}, " + ", ".join(fields)
                         history.append({"line": plan, **row})
+                except PlanError as exc:
+                    # 格式錯誤講出原因，模型下一輪才知道要改哪裡
+                    history.append({"error": str(exc)})
                 except (KeyError, TypeError, ValueError, OSError):
                     history.append({"error": "推演失敗，請檢查步驟或直接決定"})
         finally:
@@ -252,6 +264,29 @@ class PassBackend(Backend):
         return Decision(answer, reason="pass 駕駛：什麼都不做")
 
 
+# Claude 結構化輸出不支援這些限制，送出會被 API 退回（400）。其他後端照原樣送，限制仍有效。
+# https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules
+_CLAUDE_UNSUPPORTED = frozenset({"minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
+                                 "exclusiveMaximum", "multipleOf", "maxItems", "uniqueItems"})
+
+
+def claude_schema(schema: Any) -> Any:
+    """拿掉 Claude 不支援的限制，結構不變。properties 底下是欄位名稱，不當成關鍵字處理。"""
+    if isinstance(schema, list):
+        return [claude_schema(s) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for key, value in schema.items():
+        if key in _CLAUDE_UNSUPPORTED or key == "minItems" and value > 1:
+            continue
+        if key in ("properties", "$defs", "definitions"):
+            out[key] = {name: claude_schema(s) for name, s in value.items()}
+        else:
+            out[key] = claude_schema(value)
+    return out
+
+
 def price(model: str, usage: dict[str, int]) -> float:
     p = PRICES.get(model)
     if not p:
@@ -297,7 +332,7 @@ class ClaudeBackend(Backend):
             max_tokens=16000,
             system=self.system,
             messages=[{"role": "user", "content": text}],
-            output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": self._schema}},
+            output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": claude_schema(self._schema)}},
         )
         if self.fallbacks and self.model in ("claude-opus-5-5", "claude-sonnet-5-5"):
             return self.client.beta.messages.create(

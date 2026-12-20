@@ -40,6 +40,7 @@
 - 推演沿用原本的模式、目標、支付與選牌驗證。未指定假設回應時雙方讓過堆疊上的回應。到達己方下一個空堆疊優先權時回傳 `resolved`、盤面及可選動作。可以把下一個 priority 接在原路線後繼續推演。讓過空堆疊時可能進入下一個步驟。
 - `needs_choice` 表示還需要己方決定，將指定 kind 的答案接在原路線後重送。對手須選擇時會停在 `opponent_choice`。非法動作、無法重播、超時和已知仍需 AI 代選的特殊選擇各自回報狀態，不會當成已結算。未接管的特殊卡牌機制仍可能走 Forge 內部處理。
 - 模型最後必須用原題的動作 ID 作答。只有實戰回答會送進原對局，推演中提議的筆記會撤回。離線分支評測仍使用原本的 AI 續打流程。
+- 路線格式錯誤（`tactics.PlanError`）在下一輪提示寫出具體原因，例如未知路線編號、扁平和進階格式混用、步驟缺 `kind`、不支援的 `kind`、超過四條，以及 `forge_simulate` 本身的步驟檢查。這些訊息只用固定文字或模型自己填的值。重播、連線或引擎的錯誤只回「推演失敗」或「無法完成推演」，不把內部訊息放進提示。
 
 #### 對手可能怎麼回應
 
@@ -342,6 +343,7 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 - 預設模型 `claude-sonnet-5-5`、effort `medium`（2026-12-10 跟使用者確認），可以用 `--model`、`--effort` 換成 `claude-opus-5-5` 或 `claude-haiku-5-5`。
 - 思考：Sonnet 5.5 和 Opus 5.5 都用 `output_config.effort`（`low`／`medium`／`high`）控制深度與費用，程式一律明確設定。
 - 輸出格式：用結構化輸出（`output_config.format` 的 JSON schema），固定欄位 `action`、`targets`、`reason`、`notes`。schema 每次都一樣，不會讓快取失效；合不合法由 Java 驗證。
+  - Claude 不接受 `minLength`、`maxLength`、數值範圍、`maxItems` 等限制，送了整個請求會被退回（400）。`backends.claude_schema` 送出前把這些拿掉，結構不變；vLLM、Ollama 照原樣送，限制仍然有效。戰術推演的 `reason`、`notes` 長度上限因此只對本機模型生效。
 - 提示快取：
   - **固定前綴**（快取，5 分鐘 TTL）：系統提示（協定說明、出牌原則），加上這局雙方牌表裡所有卡牌的 Oracle 文字。自己的牌表是公開資訊；對手的牌只列「已經看過的牌」，放在不快取的部分。
   - **每次變動的部分**：盤面、合法動作、最近事件、筆記。
