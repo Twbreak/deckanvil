@@ -107,7 +107,7 @@ class Backend:
     def decide_with_tools(self, req: dict, rpc) -> Decision:
         """各模型共用結構化工具請求。只有最後一次回答能修改筆記或送入實戰。"""
         from .prompt import TACTICAL_FINAL, TACTICAL_RESULT, TACTICAL_RULES, tactical_schema, response_context
-        from .prompt import followup_schema, preview_options, continuation
+        from .prompt import FOLLOWUP_RULES, followup_schema, preview_options, continuation
         from .opponent import advice
         from .tactics import RESPONSE_FIELDS, expand_move
 
@@ -123,6 +123,8 @@ class Backend:
                 self._schema = followup_schema(tactical_schema(req), history) if turn < 2 else ANSWER_SCHEMA
                 self._suffix = (TACTICAL_RULES + context + preview_options(req) if turn < 2 else
                                 "\n" + TACTICAL_FINAL + "\n" + (advice(req, self.opponent_cards, self.calibration) if self.risk else ''))
+                if turn < 2 and any(continuation(r)[0] for r in history):
+                    self._suffix += FOLLOWUP_RULES
                 if history:
                     self._suffix += "\n" + TACTICAL_RESULT + "\n" + json.dumps(history, ensure_ascii=False)
                 d = self.decide(req)

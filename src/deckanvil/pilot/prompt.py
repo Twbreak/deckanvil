@@ -256,6 +256,9 @@ def continuation(row: dict) -> tuple[str, tuple]:
     return "", ()
 
 
+FOLLOWUP_RULES = "\n第二輪：直接 play 或選 compare。若要補完，simulate 每項第一個欄位使用 resume 或 repair，數值為要延續的路線編號。新的打法則用巢狀陣列。禁止把未結算的結果當作成功。"
+
+
 def followup_schema(base: dict, history: list) -> dict:
     variants = []
     for number, row in enumerate(history, 1):
@@ -265,8 +268,8 @@ def followup_schema(base: dict, history: list) -> dict:
                                           **{k: ANSWER_SCHEMA["properties"][k] for k in fields}}))
     if not variants:
         return base
-    simple, nested = base["properties"]["simulate"]["anyOf"]
-    choices = {"anyOf": [*variants, simple["items"]]}
+    _, nested = base["properties"]["simulate"]["anyOf"]
+    choices = {"anyOf": variants}
     return _step_schema({**base["properties"], "simulate": {"anyOf": [
         {"type": "array", "items": choices}, nested]}})
 

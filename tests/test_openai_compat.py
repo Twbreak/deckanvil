@@ -455,6 +455,11 @@ def test_mcp_repairs_and_resumes_only_selected_lines(server):
     assert calls[1] == [[dict(other, kind="priority"), dict(kind="scry", cards=[], bottom=[72])],
                         [dict(opening, kind="priority", pay=["31:R", "44:R"])]]
     assert calls[0][0][0]["pay"] == ["31:R"]
+    schema = s.requests[1]["response_format"]["json_schema"]["schema"]
+    short, advanced = schema["properties"]["simulate"]["anyOf"]
+    assert [v["required"] for v in short["items"]["anyOf"]] == [
+        ["repair", "pay"], ["resume", "cards", "bottom"]]
+    assert advanced["items"]["type"] == "array"
     assert "resume=2" in s.requests[1]["messages"][-1]["content"]
     assert "repair=1" in s.requests[1]["messages"][-1]["content"]
     for invalid in [dict(resume=0), dict(repair=True, pay=[]), dict(resume=1, cards=[]),

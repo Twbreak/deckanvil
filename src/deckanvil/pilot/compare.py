@@ -36,6 +36,36 @@ def payment_attempt(row):
     return "paid" if row.get("status") == "ok" and not err else None
 
 
+def followup_counts(results, calls):
+    """比較兩輪完整的 MCP 回傳。每個待補前綴只算一次，不猜模型的意圖。"""
+    counts = Counter()
+    if not calls or sum(calls) != len(results) or not all(r.get("line") for r in results):
+        return counts
+    seen = set()
+    for first in results[:calls[0]]:
+        prefix = first["line"]
+        key = json.dumps(prefix, sort_keys=True)
+        if key in seen:
+            continue
+        seen.add(key)
+        if first.get("status") == "needs_choice":
+            kind = "choice"
+            matches = [r for r in results[calls[0]:] if len(r["line"]) > len(prefix)
+                       and r["line"][:len(prefix)] == prefix
+                       and r["line"][len(prefix)].get("kind") == first.get("kind")]
+        elif first.get("payment") and len(prefix) == 1:
+            kind = "payment"
+            matches = [r for r in results[calls[0]:] if r["line"][0] != prefix[0]
+                       and dict(r["line"][0], pay=None) == dict(prefix[0], pay=None)]
+        else:
+            continue
+        counts[kind + "_pending"] += 1
+        counts[kind + "_continued"] += bool(matches)
+        counts[kind + "_continued_settled"] += any(
+            r.get("status") in ("resolved", "game_over") for r in matches)
+    return counts
+
+
 def measure(rows):
     stats = Counter()
     opportunities, used = set(), set()
@@ -81,7 +111,9 @@ def measure(rows):
         if TACTICAL_RESULT in suffix:
             # 同一次回答所見的結算，不能跨退件累加成一次比較。
             lines, moves, endings, attempts = set(), set(), set(), set()
-            for result in json.loads(suffix.split(TACTICAL_RESULT, 1)[1]):
+            results = json.loads(suffix.split(TACTICAL_RESULT, 1)[1])
+            stats.update(followup_counts(results, calls))
+            for result in results:
                 stats["lines_returned"] += "line" in result
                 stats["resolved_lines"] += result.get("status") in ("resolved", "game_over")
                 stats["tool_errors"] += "error" in result

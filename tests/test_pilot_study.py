@@ -217,3 +217,19 @@ def test_preview_contrast_and_isolation_counts():
     assert stats["unique_preview_lines"] == stats["unique_settled_lines"] == 5
     assert stats["repeated_preview_lines"] == 1
     assert stats["isolated_retries"] == stats["isolated_settled"] == 2
+
+
+@feature("pilot.study")
+def test_followups_require_same_prefix_and_a_later_call():
+    move = dict(kind="priority", action="a2", pay=["37:R"])
+    other = dict(move, action="a3")
+    pending = dict(line=[move], status="needs_choice", kind="scry")
+    rejected = dict(line=[other], status="illegal", payment="還欠 {1}")
+    resumed = dict(line=[move, dict(kind="scry", cards=[], bottom=[11])], status="resolved")
+    repaired = dict(line=[dict(other, pay=["37:R", "5:R"])], status="needs_choice")
+    same = [pending, rejected, resumed, repaired]
+    assert compare.followup_counts(same, [4])["choice_continued"] == 0
+    stats = compare.followup_counts(same, [2, 2])
+    assert stats["choice_continued"] == stats["choice_continued_settled"] == 1
+    assert stats["payment_continued"] == 1 and not stats["payment_continued_settled"]
+    assert not compare.followup_counts(same, [2, 1])

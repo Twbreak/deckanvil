@@ -85,6 +85,7 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-prompt/14` | 2026-12-18 | 目標由對手選的牌（Evangelize 等）不再標「Forge 決定細節」，改標「目標由對手選」（`targets_chosen_by_opponent`），Forge AI 不能否決；被要求替別人的咒語選目標時用 trigger_choices 問。 |
 | `deckanvil-prompt/15` | 2026-12-18 | 法術力怎麼付改由模型寫：回答的 `pay`（「牌 id:顏色」「pool:顏色」「life」，召集、即興寫生物或神器）取代 `pay_from`、`reserve_colors`，引擎照著付、不再自動付；`effect_options` 的「除非支付」也可以帶 `pay`，請求有 `pay_cost`、`mana_sources`。狀態的 `you` 多了 `mana_pool_colors`（池裡每一點的顏色）。 |
 | `deckanvil-prompt/16` | 2026-12-19 | `trigger_choices` 的答案多了 `x` 和 `pay`（之前 `x` 會被 Python 端丟掉）。效果要付法術力時（觸發異能結算時的費用）問 `trigger_choices`，附 `pay_cost`、`mana_sources`，可以付任意次的附 `x`（次數）；題目顯示「要付」或「每次要付」。 |
+| `deckanvil-prompt/22` | 2026-12-20 | 待補選時第二輪簡式只呈現續接欄位，新路線仍可用完整格式。 |
 | `deckanvil-prompt/21` | 2026-12-20 | 首步基本費用點數、按路線編號補選或重新付款、重播分歧獨立重驗。 |
 | `deckanvil-prompt/20` | 2026-12-20 | 簡式推演按當前來源列出付款字串，說明通用費用仍需支付。 |
 | `deckanvil-prompt/19` | 2026-12-20 | 支援扁平首步比較。多步與對手假設保留巢狀格式。 |
