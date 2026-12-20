@@ -258,7 +258,9 @@ def test_mcp_before_real_choice(server):
     schema = s.requests[0]["response_format"]["json_schema"]["schema"]
     assert schema["required"] == list(schema["properties"]) == [
         "intent", "reason", "simulate", "notes", "action", "pay", "modes", "x", "targets"]
-    short, full = schema["properties"]["simulate"]["items"]["items"]["anyOf"]
+    simple, advanced = schema["properties"]["simulate"]["anyOf"]
+    assert "kind" not in simple["items"]["properties"] and "pay" in simple["items"]["required"]
+    short, full = advanced["items"]["items"]["anyOf"]
     assert "pay" in short["required"] and "attacks" not in short["required"]
     assert "attacks" in full["required"]
     assert "resolved" in d.prompt and "illegal" in d.prompt and "hypothetical" not in d.prompt
@@ -404,3 +406,21 @@ def test_inconsistent_intent_never_runs_or_commits_a_plan(server, intent, lines)
     assert len(s.requests) == 3
     assert result.error and result.answer == {"action": "pass"}
     assert not be.notes
+
+
+def test_flat_comparison_preserves_model_payments_and_targets(server):
+    moves = [dict(action="a1", targets=[[target]], pay=[source], modes=[], x=0)
+             for target, source in [("70", "11:R"), ("p1", "12:R")]]
+    s = server(content=json.dumps(dict(ANSWER, intent="compare", simulate=moves)))
+    be = OpenAICompatBackend("m1", base_url=s.base_url)
+    be.start_game(SAMPLE_HELLO)
+    calls = []
+
+    def rpc(method, params):
+        calls.append(params["arguments"]["lines"])
+        s.content = json.dumps(dict(ANSWER, intent="play", simulate=[], action="pass", targets=[]))
+        return {"isError": False, "structuredContent": {"results": [{"status": "resolved"}] * 2}}
+
+    result = be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert calls == [[[dict(kind="priority", **m)] for m in moves]]
+    assert result.answer["action"] == "pass"

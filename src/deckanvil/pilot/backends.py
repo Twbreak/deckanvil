@@ -106,7 +106,7 @@ class Backend:
 
     def decide_with_tools(self, req: dict, rpc) -> Decision:
         """各模型共用結構化工具請求。只有最後一次回答能修改筆記或送入實戰。"""
-        from .prompt import TACTICAL_FINAL, TACTICAL_RESULT, TACTICAL_RULES, TACTICAL_SCHEMA, response_context
+        from .prompt import TACTICAL_FINAL, TACTICAL_RESULT, TACTICAL_RULES, tactical_schema, response_context
         from .opponent import advice
         from .tactics import RESPONSE_FIELDS
 
@@ -119,7 +119,7 @@ class Backend:
         self.mcp = rpc
         try:
             for turn in range(3):
-                self._schema = TACTICAL_SCHEMA if turn < 2 else ANSWER_SCHEMA
+                self._schema = tactical_schema(req) if turn < 2 else ANSWER_SCHEMA
                 self._suffix = (TACTICAL_RULES + context if turn < 2 else
                                 "\n" + TACTICAL_FINAL + "\n" + (advice(req, self.opponent_cards, self.calibration) if self.risk else ''))
                 if history:
@@ -152,6 +152,10 @@ class Backend:
                 try:
                     if not isinstance(lines, list) or len(lines) > 4:
                         raise ValueError("最多四條路線")
+                    if all(isinstance(move, dict) for move in lines):
+                        if any(set(move) - set(ANSWER_FIELDS["priority"]) for move in lines):
+                            raise ValueError("簡式路線只能填自己的首步")
+                        lines = [[{"kind": "priority", **move}] for move in lines]
                     plans = []
                     for line in lines:
                         plan = []

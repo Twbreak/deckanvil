@@ -180,7 +180,7 @@ TACTICAL_RULES = """
 reason 用一句話分析哪個結算差異會改變你的選擇。intent 選 compare（填 simulate 比較不同路線）或 play（simulate 留空陣列，直接行動）。
 若只是安全上地、唯一合理行動或結果一眼可知，直接填 []。若有兩種合理打法且不確定哪種較好，例如解生物或打臉、現在施放或留費，宜先用工具並排驗證，再根據結果決定。是否推演完全由你判斷。
 可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步，最多兩輪。
-各路線從同一盤面開始，分放不同內層陣列。同一路線的後續選擇或假設反擊放在同一內層陣列。每步填 kind 和該種決策的回答欄位，其他欄位填空值。第一步用 priority，例 [[{"kind":"priority","action":"a1","pay":["11:R"]}],[{"kind":"priority","action":"pass","pay":[]}]]。
+一般比較用扁平陣列，每項是獨立的首步，工具會自行結算，不用加 pass。只有想測連續步驟或特定對手反應才用進階格式：每條路線一個內層陣列，第一步 kind=priority，後續依序填 kind 和該題欄位。兩種格式不可混用。
 推演和實戰一樣，每一步都要自己填 pay，免費填 []。不能省略付款讓引擎代付。推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
 收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示要補選，請將該決策附加到原路線後重新推演。其他未完成狀態不能當作成功。
 不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
@@ -203,9 +203,11 @@ def response_context(req: dict, seen: list[str], *, risk=True, factors=None) -> 
 在 priority 後面緊接一步 kind=response，action 填下列英文牌名，pay 寫對手如何付款（只用公開的對手戰場牌 id 和顏色，例如 ["42:U","43:U"]），targets 填一組一個目標。反擊堆疊頂用 [["s1"]]，移除或強化生物填戰場 id。對手在下一個優先權嘗試，之後雙方讓過。
 可假設的牌（工具清單，不代表對手持有）：{catalog}。
 response_unavailable 表示假設在該時機無法施放，no_slot 表示沒有未知手牌位置。成功或失敗都不能推論對手實際持牌。推演中出現的牌不要當成實戰觀察寫進筆記。
+Lightning Bolt 不能反擊咒語，不可指向 s1。若只比較自己的打法，直接列出不同首步即可。
+{{1}}{{R}} 要付兩份法術力，{{R}} 只付一份。範例的編號是假設值，依目前可用來源逐項填寫，不能重複同一塊地。
 現在選 intent，先評估兩種打法的機會成本。例：
 上地無爭議 → {{"intent":"play","reason":"上地後能展開，沒有順序風險","simulate":[],"notes":"保留紅色來源","action":"a3","pay":[],"modes":[],"x":0,"targets":[]}}
-燒掉阻擋者或打臉可能改變斬殺 → {{"intent":"compare","reason":"比較解場與直傷後的生命差","simulate":[[{{"kind":"priority","action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["70"]]}}],[{{"kind":"priority","action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["p1"]]}}]],"notes":"","action":"pass","pay":[],"modes":[],"x":0,"targets":[]}}
+燒掉阻擋者或打臉可能改變斬殺 → {{"intent":"compare","reason":"比較解場與直傷後的生命差","simulate":[{{"action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["70"]]}},{{"action":"a2","pay":["11:R"],"modes":[],"x":0,"targets":[["p1"]]}}],"notes":"","action":"pass","pay":[],"modes":[],"x":0,"targets":[]}}
 以當前盤面與合法編號為準。若已看到推演結果，請用 play 提交你比較後的選擇，除非還有關鍵問題值得再測。
 """
 
@@ -223,13 +225,32 @@ def _step_schema(fields: dict[str, Any]) -> dict[str, Any]:
 # 常見的出牌與假設回應不需要填戰鬥等欄位。保留完整格式供後續效果選擇。
 _SHORT_STEP = {k: _STEP_FIELDS[k] for k in ("kind", *ANSWER_FIELDS["priority"])}
 _SHORT_STEP["kind"] = {"type": "string", "enum": ["priority", "response"]}
-_SIMULATE = {"type": "array", "items": {"type": "array", "items": {
+_MULTISTEP = {"type": "array", "items": {"type": "array", "items": {
     "anyOf": [_step_schema(_SHORT_STEP), _step_schema(_STEP_FIELDS)]}}}
+_OPENING = _step_schema({k: _STEP_FIELDS[k] for k in ANSWER_FIELDS["priority"]})
+_SIMULATE = {"anyOf": [{"type": "array", "items": _OPENING}, _MULTISTEP]}
 _TACTICAL_FIELDS = {"intent": {"type": "string", "enum": ["play", "compare"]},
                     "reason": {"type": "string", "minLength": 1, "maxLength": 120},
                     "simulate": _SIMULATE, "notes": {"type": "string", "maxLength": 160},
                     **{k: ANSWER_SCHEMA["properties"][k] for k in ANSWER_FIELDS["priority"]}}
 TACTICAL_SCHEMA = _step_schema(_TACTICAL_FIELDS)
+
+
+def tactical_schema(req: dict) -> dict:
+    """只約束當前首步。後續盤面或假設回應有不同的來源與行動。"""
+    sources = req.get("mana_sources") or []
+    if not sources or any(not m.get("colors") for m in sources):
+        return TACTICAL_SCHEMA
+    choices = [f"{m['id']}:{c}" for m in sources for c in m["colors"]]
+    you = req.get("state", {}).get("you", {})
+    pool = you.get("mana_pool_colors") or ("WUBRGC" if you.get("mana_pool") else "")
+    # 保留生命與池內支付，費用是否正確由 Forge 驗證。
+    choices.extend(f"pool:{c}" for c in pool)
+    pay = {"type": "array", "items": {"type": "string", "enum": list(dict.fromkeys([*choices, "life"]))}}
+    opening = _step_schema({**_OPENING["properties"], "pay": pay})
+    simulate = {"anyOf": [{"type": "array", "items": opening}, _MULTISTEP]}
+    return _step_schema({**_TACTICAL_FIELDS, "simulate": simulate})
+
 
 
 def recorded_version(data: dict | None) -> str:

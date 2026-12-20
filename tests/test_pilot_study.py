@@ -188,3 +188,17 @@ def test_comparisons_require_distinct_settled_lines_in_one_answer():
                               row(2, a, counter), row(3, a, b), row(3, a, b)])
     assert counts["compared_lines_decisions"] == 2
     assert counts["distinct_openers_decisions"] == 1
+
+
+@feature("pilot.tactics")
+def test_flat_preview_sources_are_local_to_this_decision():
+    req = dict(mana_sources=[dict(id=37, colors="RU"), dict(id=51, colors="R")],
+               state={"you": {"mana_pool_colors": "WW"}})
+    schema = prompt.tactical_schema(req)
+    short, advanced = schema["properties"]["simulate"]["anyOf"]
+    assert short["items"]["properties"]["pay"]["items"]["enum"] == [
+        "37:R", "37:U", "51:R", "pool:W", "life"]
+    assert "pattern" in advanced["items"]["items"]["anyOf"][0]["properties"]["pay"]["items"]
+    assert prompt.tactical_schema({}) is prompt.TACTICAL_SCHEMA
+    assert prompt.tactical_schema({"mana_sources": [{"id": 7, "colors": ""}]}) is prompt.TACTICAL_SCHEMA
+    assert "37:R" not in json.dumps(prompt.TACTICAL_SCHEMA)
