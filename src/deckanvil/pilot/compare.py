@@ -44,6 +44,12 @@ def measure(rows):
         if row.get("type", "decision") != "decision":
             continue
         payment = payment_attempt(row)
+        obs = row.get("obs") or {}
+        if (not payment and obs.get("kind") == "trigger_choices" and obs.get("pay_cost")
+                and row.get("status") in ("retry", "fallback") and row.get("engine_error")):
+            # 題型或次數錯誤還沒進入明細驗證，另列以保留跨版本可比性。
+            stats["trigger_payment_invalid"] += 1
+            stats["trigger_payment_exhausted"] += row["status"] == "fallback"
         if payment in ("execution", "rejected"):
             failure = ((row.get("obs") or {}).get("state"), row.get("answer"), row.get("engine_error"))
             stats["consecutive_same_failure"] += failure == last_failure
@@ -52,7 +58,8 @@ def measure(rows):
             last_failure = None
         if payment:
             stats["payment_attempts"] += 1
-            stats["missing_one_generic"] += (row.get("engine_error") or "").endswith("pay 不夠付：還欠 {1}")
+            detail = (row.get("engine_error") or "").split("Forge 已退回費用：")[-1]
+            stats["missing_one_generic"] += detail.split("（", 1)[0] == "pay 不夠付：還欠 {1}"
             stats["payment_" + payment] += 1
             stats["payment_fallbacks"] += payment != "paid" and row.get("status") == "fallback"
         response = row.get("response") or {}
@@ -81,6 +88,10 @@ def measure(rows):
 
 
 def rates(stats):
+    stats["all_payment_attempts"] = stats["payment_attempts"] + stats["trigger_payment_invalid"]
+    stats["all_payment_failures"] = stats["payment_rejected"] + stats["payment_execution"] + stats["trigger_payment_invalid"]
+    n = stats["all_payment_attempts"]
+    stats["all_payment_failure_rate"] = stats["all_payment_failures"] / n if n else None
     for key in ("payment_attempts", "payment_rejected", "payment_execution", "payment_paid",
                 "payment_fallbacks", "simulation_decisions", "lines_returned", "tool_errors",
                 "rpc_calls", "requested_lines", "resolved_lines", "tool_opportunities", "tool_uses"):
@@ -206,6 +217,16 @@ def is_forfeit(result) -> bool:
     return STRICT_ABORT in str(result.get("error") or "")
 
 
+def attach_audit(report, root):
+    checks = audit(root)
+    for arm, count in checks["forfeits"].items():
+        summary = report["arms"][arm]
+        # 未稽核時 winner=None 一律算和局。稽核後只保留真正的和局。
+        summary["draws"] += summary.get("forfeits", 0) - count
+        summary["forfeits"] = count
+    report["audit"] = checks
+
+
 def benchmark(root, baseline=None):
     report = compare(root)
     trials = [t for arm in report["arms"].values() for t in arm["trials"]]
@@ -241,7 +262,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     report = benchmark(args.root, args.baseline)
     if args.audit:
-        report["audit"] = audit(args.root)
+        attach_audit(report, args.root)
     result = json.dumps(report, indent=2)
     if args.output:
         args.output.write_text(result + "\n", encoding="utf8")

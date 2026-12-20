@@ -152,8 +152,24 @@ def test_audit_counts_strict_abort_as_forfeit(tmp_path):
             with gzip.open(root / "games/game-000.json.gz", "wt", encoding="utf8") as f:
                 json.dump(data, f)
     assert compare.audit(tmp_path) == dict(games=6, detected_leaks=0, forfeits=dict(off=0, mcp=1, risk=0))
+    report = {"arms": {arm: {"draws": int(arm == "mcp")} for arm in study.ARMS}}
+    compare.attach_audit(report, tmp_path)
+    assert report["arms"]["mcp"] == {"draws": 0, "forfeits": 1}
     data["result"]["error"] = "java.lang.NullPointerException"
     with gzip.open(tmp_path / "mcp-1/games/game-000.json.gz", "wt", encoding="utf8") as f:
         json.dump(data, f)
     with pytest.raises(ValueError):
         compare.audit(tmp_path)
+
+
+@feature("pilot.study")
+def test_payment_diagnostics_distinguish_quantity_and_trigger_errors():
+    rows = [dict(status="retry", engine_error="pay 不夠付：還欠 {1}（這個動作要付 {1}{R}）"),
+            dict(status="ok", engine_error="Forge 已退回費用：pay 不夠付：還欠 {1}"),
+            dict(status="fallback", obs=dict(kind="trigger_choices", pay_cost="{2}{R}"),
+                 engine_error="x 不能是 1，可以是 [0]")]
+    stats = compare.measure(rows)
+    compare.rates(stats)
+    assert stats["missing_one_generic"] == stats["payment_attempts"] == 2
+    assert stats["trigger_payment_exhausted"] == 1
+    assert stats["all_payment_attempts"] == stats["all_payment_failures"] == 3
