@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .prompt import (ANSWER_FIELDS, ANSWER_SCHEMA, OPTIONAL_FIELDS, VERSION, answer_problem, deck_block,
+from .prompt import (ANSWER_FIELDS, OPTIONAL_FIELDS, VERSION, answer_problem, answer_schema, deck_block,
                      opponent_name, render_request, system_prompt)
 
 # 每百萬 token 的價格（美元）：輸入、輸出、快取讀取。快取寫入（5 分鐘）是輸入的 1.25 倍。
@@ -102,12 +102,22 @@ class Backend:
         raise NotImplementedError
 
     _suffix = ""
-    _schema = ANSWER_SCHEMA
+    # 戰術推演時覆寫這一題的 schema；None 時照題型用最小 schema（prompt.answer_schema）
+    _schema: dict | None = None
+
+    def _schema_for(self, req: dict) -> dict:
+        return self._schema or answer_schema(req["kind"])
 
     def decide_with_tools(self, req: dict, rpc) -> Decision:
-        """各模型共用結構化工具請求。只有最後一次回答能修改筆記或送入實戰。"""
-        from .prompt import TACTICAL_FINAL, TACTICAL_RESULT, TACTICAL_RULES, tactical_schema, response_context
-        from .prompt import FOLLOWUP_RULES, followup_schema, preview_options, continuation
+        """各模型共用結構化工具請求。只有最後一次回答能修改筆記或送入實戰。
+
+        兩種額度分開算（見 prompt.MAX_SIMULATIONS、MAX_FORMAT_FIXES）：真的送去 Forge 推演的次數，
+        和請求格式不對、沒有執行就退回的次數。任一種用完，就只問實戰答案。每一次沒有回答實戰都會用掉
+        其中一種額度，所以一題最多問模型 MAX_SIMULATIONS + MAX_FORMAT_FIXES 次（兩種都是 2 時是 4 次）。"""
+        from .prompt import (FOLLOWUP_RULES, MAX_FORMAT_FIXES, MAX_SIMULATIONS, TACTICAL_FINAL, TACTICAL_PROBLEMS,
+                             TACTICAL_RESULT, TACTICAL_RULES, budget_line, continuation, followup_schema,
+                             preview_options, response_context, tactical_schema)
+        from .errors import error
         from .opponent import advice
         from .tactics import RESPONSE_FIELDS, PlanError, expand_move
 
@@ -115,16 +125,26 @@ class Backend:
         usage = {}
         cost = 0.0
         start = time.perf_counter()
-        history = []
+        history = []   # 推演路線的結果，line_id 從 1 起，resume／repair 用這個編號
+        problems = []  # 沒有執行的請求（格式錯誤、工具失敗），不佔路線編號
+        sims = fixes = 0
         context = response_context(req, self.opponent_cards, risk=self.risk, factors=self.calibration)
         self.mcp = rpc
         try:
-            for turn in range(3):
-                self._schema = followup_schema(tactical_schema(req), history) if turn < 2 else ANSWER_SCHEMA
-                self._suffix = (TACTICAL_RULES + context + preview_options(req) if turn < 2 else
-                                "\n" + TACTICAL_FINAL + "\n" + (advice(req, self.opponent_cards, self.calibration) if self.risk else ''))
-                if turn < 2 and any(continuation(r)[0] for r in history):
-                    self._suffix += FOLLOWUP_RULES
+            while True:
+                final = sims >= MAX_SIMULATIONS or fixes >= MAX_FORMAT_FIXES
+                if final:
+                    self._schema = answer_schema("priority")
+                    self._suffix = ("\n" + TACTICAL_FINAL + "\n"
+                                    + (advice(req, self.opponent_cards, self.calibration) if self.risk else ''))
+                else:
+                    self._schema = followup_schema(tactical_schema(req), history)
+                    self._suffix = (TACTICAL_RULES + context + preview_options(req)
+                                    + budget_line(MAX_SIMULATIONS - sims, MAX_FORMAT_FIXES - fixes))
+                    if any(continuation(r)[0] for r in history):
+                        self._suffix += FOLLOWUP_RULES
+                if problems:
+                    self._suffix += "\n" + TACTICAL_PROBLEMS + "\n" + json.dumps(problems, ensure_ascii=False)
                 if history:
                     self._suffix += "\n" + TACTICAL_RESULT + "\n" + json.dumps(history, ensure_ascii=False)
                 d = self.decide(req)
@@ -135,23 +155,26 @@ class Backend:
                 data = parse_answer(raw, "priority")[1] if raw else {}
                 lines = data.get("simulate") if isinstance(data, dict) else None
                 intent = data.get("intent") if isinstance(data, dict) else None
-                conflict = (intent == "play" and lines) or (intent == "compare" and not lines)
-                if turn < 2 and conflict:
-                    self.notes = notes
-                    history.append({"error": "compare 要提供 simulate 路線，play 則填 []。請重新選擇。"})
-                    continue
-                if (lines or intent == "compare") and turn == 2:
+                if final and (lines or intent == "compare"):
                     # 不支援嚴格 schema 的伺服器可能仍送推演。禁止誤執行假設動作。
                     self.notes = notes
                     d.answer = {"action": "pass"}
                     d.notes = None
                     d.error = "模型未在推演上限內提交實戰動作，讓過"
-                if not lines or turn == 2:
+                if final or (not lines and intent != "compare"):
                     d.usage, d.cost, d.seconds = usage, cost, time.perf_counter() - start
                     if d.response is not None:
                         d.response["tactical_prompt"] = self._suffix
+                        d.response["budget"] = {"simulations": sims, "format_fixes": fixes}
+                        if problems:
+                            d.response["plan_errors"] = problems
                     return d
                 self.notes = notes
+                if intent == "play" or not lines:
+                    fixes += 1
+                    problems.append(error("INVALID_PLAN_FORMAT", "intent",
+                                          message="compare 要提供 simulate 路線，play 則填 []。請重新選擇。"))
+                    continue
                 try:
                     if not isinstance(lines, list):
                         raise PlanError("simulate 要是陣列")
@@ -170,32 +193,42 @@ class Backend:
                         for step in line:
                             kind = step["kind"]
                             if kind != "response" and kind not in ANSWER_FIELDS:
-                                raise PlanError(f"不支援的 kind「{str(kind)[:30]}」")
+                                raise PlanError(f"不支援的 kind「{str(kind)[:30]}」", "kind")
                             fields = RESPONSE_FIELDS if kind == "response" else ANSWER_FIELDS[kind]
                             plan.append({"kind": kind, **{k: step[k] for k in fields if k in step}})
                         plans.append(plan)
                     result = rpc("tools/call", {"name": "forge_simulate", "arguments": {"lines": plans}})
                     if result["isError"]:
-                        history.append({"error": result["content"][0]["text"]})
+                        info = (result.get("structuredContent") or {}).get("error")
+                        if info and info.get("code") == "INVALID_PLAN_FORMAT":
+                            fixes += 1
+                            problems.append(info)
+                        else:  # 工具自己失敗（逾時、無法重播）也算一次推演，避免一直重送
+                            sims += 1
+                            problems.append({"message": result["content"][0]["text"]})
                         continue
+                    sims += 1
                     for plan, row in zip(plans, result["structuredContent"]["results"], strict=True):
                         obs = row.pop("decision", None)
                         if obs:
                             row["kind"] = obs["kind"]
                             row["view"] = render_request(obs, "", self.known, self.hidden_name)
-                        key, fields = continuation(row)
+                        entry = {"line_id": len(history) + 1, "line": plan, **row}
+                        key, fields = continuation(entry)
                         if key:
-                            row["continue_with"] = f"{key}={len(history)+1}, " + ", ".join(fields)
-                        history.append({"line": plan, **row})
+                            entry["continue_with"] = f"{key}={entry['line_id']}, " + ", ".join(fields)
+                        history.append(entry)
                 except PlanError as exc:
-                    # 格式錯誤講出原因，模型下一輪才知道要改哪裡
-                    history.append({"error": str(exc)})
+                    # 格式錯誤講出原因，模型下一輪才知道要改哪裡；沒有執行，不算推演次數
+                    fixes += 1
+                    problems.append(exc.info)
                 except (KeyError, TypeError, ValueError, OSError):
-                    history.append({"error": "推演失敗，請檢查步驟或直接決定"})
+                    sims += 1
+                    problems.append({"message": "推演失敗，請檢查步驟或直接決定"})
         finally:
             self.mcp = None
             self._suffix = ""
-            self._schema = ANSWER_SCHEMA
+            self._schema = None
 
     def memory(self) -> dict[str, Any]:
         """這一題的記憶，會隨對局改變：之前留下的筆記、對手到這一題為止秀過的牌（prompt.py 只用筆記）。
@@ -326,13 +359,13 @@ class ClaudeBackend(Backend):
     def config(self) -> dict[str, Any]:
         return dict(super().config(), fallbacks=self.fallbacks)
 
-    def _call(self, text: str):
+    def _call(self, text: str, schema: dict):
         kwargs: dict[str, Any] = dict(
             model=self.model,
             max_tokens=16000,
             system=self.system,
             messages=[{"role": "user", "content": text}],
-            output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": claude_schema(self._schema)}},
+            output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": claude_schema(schema)}},
         )
         if self.fallbacks and self.model in ("claude-opus-5-5", "claude-sonnet-5-5"):
             return self.client.beta.messages.create(
@@ -344,7 +377,7 @@ class ClaudeBackend(Backend):
         t0 = time.perf_counter()
         a = self.anthropic
         try:
-            resp = self._call(text)
+            resp = self._call(text, self._schema_for(req))
         except a.RateLimitError as e:
             return self._fail(f"速率限制：{e.message}", t0, text)
         except a.APIStatusError as e:
@@ -453,7 +486,7 @@ class OllamaBackend(Backend):
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
-            "format": self._schema,
+            "format": self._schema_for(req),
             "stream": False,
             "keep_alive": "30m",
             "options": {"num_ctx": self.num_ctx},
@@ -554,7 +587,7 @@ class OpenAICompatBackend(Backend):
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
-            "response_format": self.oc.response_format(self._schema),
+            "response_format": self.oc.response_format(self._schema_for(req)),
             **self.sampling,
         }
         if self.reasoning:

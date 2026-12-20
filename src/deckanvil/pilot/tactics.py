@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import re
 import secrets
 import time
 import subprocess
@@ -12,6 +11,7 @@ from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from ..programs import command
+from .errors import classify
 
 # 目前只提供不需要額外選擇的一般單目標瞬間。這份清單與雙方牌表無關。
 RESPONSES = {
@@ -26,6 +26,17 @@ RESPONSE_FIELDS = ("action", "targets", "pay")
 class PlanError(ValueError):
     """模型照著訊息就能修正的路線格式錯誤。訊息只用固定文字或模型自己填的值，可以原文交給模型。
     其他例外（重播、連線、引擎）只回籠統的失敗，不把內部訊息放進提示。"""
+
+    def __init__(self, message: str, field: str = "simulate"):
+        super().__init__(message)
+        self.field = field
+
+    @property
+    def info(self) -> dict:
+        """決策協議的錯誤物件（見 errors.py），加上可以原文給模型的說明。"""
+        from .errors import error
+
+        return error("INVALID_PLAN_FORMAT", self.field, message=str(self))
 
 
 TOOL = {
@@ -51,16 +62,17 @@ def expand_move(move: dict, history: list) -> list:
         if set(move) - set(ANSWER_FIELDS["priority"]):
             raise PlanError("簡式路線只能填自己的首步")
         return [{"kind": "priority", **move}]
-    n = move.get("resume", move.get("repair"))
+    asked = "resume" if "resume" in move else "repair"
+    n = move[asked]
     if type(n) is not int or not 1 <= n <= len(history):
         known = f"本題的路線編號是 1～{len(history)}" if history else "還沒有可以延續的路線"
-        raise PlanError(f"未知路線編號「{str(n)[:20]}」：{known}")
+        raise PlanError(f"未知路線編號「{str(n)[:20]}」：{known}", asked)
     row = history[n - 1]
     key, fields = continuation(row)
     if not key:
-        raise PlanError(f"路線 {n} 不需要補選或修正付款")
+        raise PlanError(f"路線 {n} 不需要補選或修正付款", asked)
     if set(move) != {key, *fields}:
-        raise PlanError(f"路線 {n} 只能填 {key} 和 {'、'.join(fields)}")
+        raise PlanError(f"路線 {n} 只能填 {key} 和 {'、'.join(fields)}", key)
     if key == "repair":
         return [{**row["line"][0], "pay": move["pay"]}]
     return [*row["line"], {"kind": row["kind"], **{k: move[k] for k in fields}}]
@@ -139,14 +151,9 @@ class Preview:
             out = {"status": status}
             if isolated:
                 out["isolated_retry"] = True
-            # 只回傳固定分類與缺少的費用符號，不透傳 Java 原文、對手付款或重播差異。
-            if status == "illegal" and len(tasks[index]["steps"]) == 1:
-                reason = row.get("reason") or ""
-                missing = re.match(r"pay 不夠付：還欠 ((?:\{[0-9WUBRGC/X]+\})+)", reason)
-                if missing:
-                    out["payment"] = "還欠 " + missing[1]
-                elif reason.startswith(("pay", "已經付清", "不用付法術力")):
-                    out["payment"] = "請核對費用、來源是否可用及是否多付"
+            # 只回傳錯誤代碼和抽出的費用符號或編號（errors.classify），不透傳 Java 原文、對手付款或重播差異。
+            if status in ("illegal", "not_played") and row.get("reason"):
+                out["error"] = classify(row["reason"])
             if status in ("resolved", "needs_choice"):
                 obs = row["observation"]
                 out["decision"] = {k: v for k, v in obs.items()
@@ -180,9 +187,11 @@ def dispatch(preview, msg):
             data = preview.run(**args["arguments"])
             result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
                       "structuredContent": data, "isError": False}
-        except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as exc:
-            text = str(exc) if isinstance(exc, PlanError) else "無法完成推演"
-            result = {"isError": True, "content": [{"type": "text", "text": text}]}
+        except PlanError as exc:
+            result = {"isError": True, "content": [{"type": "text", "text": str(exc)}],
+                      "structuredContent": {"error": exc.info}}
+        except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired):
+            result = {"isError": True, "content": [{"type": "text", "text": "無法完成推演"}]}
     else:
         return dict(base, error={"code": -32601, "message": "Unknown method or tool"})
     return dict(base, result=result)

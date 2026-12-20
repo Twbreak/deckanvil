@@ -8,6 +8,7 @@ import json
 from typing import Any
 
 from .. import schemas
+from .errors import classify
 
 # prompt 格式版本，記在每一局的駕駛設定裡（Backend.config）。這個檔案組出的文字或 ANSWER_SCHEMA 只要改了，
 # 就要升版（schemas.PROMPT），不然舊紀錄重組出來的不是模型當時看到的文字，也沒人會發現。
@@ -71,6 +72,7 @@ SYSTEM_PROMPT = """\
 - 動作要選模式、X 值或目標時，清單會列出能選的，都由你選。標示「目標由對手選」的動作，打出後由對手替它選目標。只有標示「Forge 決定細節」的少數動作（隨機或由對手選模式）由引擎替你選，引擎覺得不適合時會拒絕執行。
 - 先想好本回合後續動作和要留的反制費用。每次支付都要重新指定來源或保留顏色。清單是可能產出的種類，仍須符合費用與使用限制。
 - 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
+- 回答被引擎退回時，題目會附「錯誤」：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用；retryable 是 false 表示這個動作現在做不到，要換別的動作或讓過。
 - 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
 
 打牌原則：
@@ -79,7 +81,7 @@ SYSTEM_PROMPT = """\
 - 想想對手手牌可能有什麼（例如對手留著未橫置的地不動作，可能有瞬間或反制）。
 - 攻擊前算清楚對手可能的阻擋和交換；阻擋時算清楚自己會不會被打死。
 
-回答格式（JSON，所有欄位都要有；用不到的欄位給空值：字串給 ""、陣列給 []、布林給 false、x 給 0）：
+回答格式（JSON）：每題只填題目最後「這次要填的欄位」列出的欄位，每個都要有；用不到的給空值（字串給 ""、陣列給 []、x 給 0）。各欄位的意思：
 - reason：用繁體中文一兩句說明為什麼這樣選。
 - notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
 - action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
@@ -179,10 +181,10 @@ OPTIONAL_FIELDS = ("modes", "x", "pay")
 TACTICAL_RULES = """
 reason 用一句話分析哪個結算差異會改變你的選擇。intent 選 compare（填 simulate 比較不同路線）或 play（simulate 留空陣列，直接行動）。
 若只是安全上地、唯一合理行動或結果一眼可知，直接填 []。若有兩種合理打法且不確定哪種較好，例如解生物或打臉、現在施放或留費，宜先用工具並排驗證，再根據結果決定。是否推演完全由你判斷。
-可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步，最多兩輪。
+可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步。每題最多推演 2 次；請求格式不對會退回並說明原因，不算推演次數，但最多退回 2 次。
 一般比較用扁平陣列，每項是獨立的首步，工具會自行結算，不用加 pass。只有想測連續步驟或特定對手反應才用進階格式：每條路線一個內層陣列，第一步 kind=priority，後續依序填 kind 和該題欄位。兩種格式不可混用。
 推演和實戰一樣，每一步都要自己填 pay，免費填 []。不能省略付款讓引擎代付。推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
-收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示尚待你補選。第二輪可以只補缺少的選擇，不要重跑已成功路線。simulate 的 resume 填原路線編號和該題欄位，例如 [{"resume":2,"cards":[31],"bottom":[]}] 表示路線 2 占卜留頂。payment 表示付款錯誤，可用 [{"repair":1,"pay":["37:R","5:R"]}] 重新指定路線 1 全部來源。編號從 1 起，請用本題的實際編號。其他未完成狀態不能當作成功。
+收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示尚待你補選。下一次可以只補缺少的選擇，不要重跑已成功路線。simulate 的 resume 填路線的 line_id 和該題欄位，例如 [{"resume":2,"cards":[31],"bottom":[]}] 表示路線 2 占卜留頂。illegal、not_played 會附 error：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用。只有一步而且 field 是 pay 的路線，可用 [{"repair":1,"pay":["37:R","5:R"]}] 重新指定路線 1 全部來源。請用本題結果裡的 line_id。其他未完成狀態不能當作成功。
 不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
 """
 
@@ -212,22 +214,45 @@ Lightning Bolt 不能反擊咒語，不可指向 s1。若只比較自己的打�
 """
 
 
-TACTICAL_FINAL = "推演次數已用完。現在只回答原本的實戰決策。"
+TACTICAL_FINAL = "推演或格式修正的次數已用完。現在只回答原本的實戰決策。"
+TACTICAL_PROBLEMS = "以下推演請求沒有執行，請依 code、field、message 修正："
 TACTICAL_RESULT = "以下為假設推演，請比較各條路線，不要將假設當成已發生的事。"
-_STEP_FIELDS = {"kind": {"type": "string"}, **{
-    k: v for k, v in ANSWER_SCHEMA["properties"].items() if k not in ("notes", "reason", "keep")}}
+# 每題的兩種額度（見 Backend.decide_with_tools）：真的送去 Forge 推演的次數，和格式不對、沒有執行就退回的次數。
+# 改了要一起改 TACTICAL_RULES 的文字（測試會檢查）
+MAX_SIMULATIONS = 2
+MAX_FORMAT_FIXES = 2
+
+
+def budget_line(simulations: int, fixes: int) -> str:
+    return f"\n本題推演還剩 {simulations} 次，格式修正還剩 {fixes} 次。"
 
 
 def _step_schema(fields: dict[str, Any]) -> dict[str, Any]:
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
-# 常見的出牌與假設回應不需要填戰鬥等欄位。保留完整格式供後續效果選擇。
-_SHORT_STEP = {k: _STEP_FIELDS[k] for k in ("kind", *ANSWER_FIELDS["priority"])}
-_SHORT_STEP["kind"] = {"type": "string", "enum": ["priority", "response"]}
-_MULTISTEP = {"type": "array", "items": {"type": "array", "items": {
-    "anyOf": [_step_schema(_SHORT_STEP), _step_schema(_STEP_FIELDS)]}}}
-_OPENING = _step_schema({k: _STEP_FIELDS[k] for k in ANSWER_FIELDS["priority"]})
+def _fields(names) -> dict[str, Any]:
+    return {k: ANSWER_SCHEMA["properties"][k] for k in names}
+
+
+# 每一題的最小答案格式：reason、notes 加上這種決策要送回 Java 的欄位，全部必填
+ANSWER_SCHEMAS = {kind: _step_schema(_fields(("reason", "notes", *fields))) for kind, fields in ANSWER_FIELDS.items()}
+
+
+def answer_schema(kind: str) -> dict[str, Any]:
+    """這一題的答案格式。不認得的題型用完整的 ANSWER_SCHEMA。"""
+    return ANSWER_SCHEMAS.get(kind, ANSWER_SCHEMA)
+
+
+def _kind_step(kind: str, names) -> dict[str, Any]:
+    return _step_schema({"kind": {"type": "string", "enum": [kind]}, **_fields(names)})
+
+
+# 進階格式的每一步依 kind 分開，只帶那種決策的欄位。調度不會出現在推演裡。假設回應是 action、targets、pay。
+_STEP = {"anyOf": [_kind_step(kind, fields) for kind, fields in ANSWER_FIELDS.items() if kind not in ("mulligan", "tuck")]
+         + [_kind_step("response", ("action", "targets", "pay"))]}
+_MULTISTEP = {"type": "array", "items": {"type": "array", "items": _STEP}}
+_OPENING = _step_schema(_fields(ANSWER_FIELDS["priority"]))
 _SIMULATE = {"anyOf": [{"type": "array", "items": _OPENING}, _MULTISTEP]}
 _TACTICAL_FIELDS = {"intent": {"type": "string", "enum": ["play", "compare"]},
                     "reason": {"type": "string", "minLength": 1, "maxLength": 120},
@@ -249,14 +274,20 @@ def preview_options(req: dict) -> str:
 
 
 def continuation(row: dict) -> tuple[str, tuple]:
+    """推演結果可以怎麼接續：待補選的接 resume，只有一步而且是付款錯誤的用 repair 重填 pay。
+
+    第 22 版以前的結果用 payment 字串表示付款錯誤，第 23 版起是 error 物件（errors.py），兩種都認得。"""
     if row.get("status") == "needs_choice" and row.get("kind") in ANSWER_FIELDS:
         return "resume", ANSWER_FIELDS[row["kind"]]
-    if row.get("status") == "illegal" and row.get("payment"):
+    error = row.get("error")
+    payment = row.get("payment") or (isinstance(error, dict) and error.get("field") == "pay"
+                                     and len(row.get("line") or ()) == 1)
+    if row.get("status") in ("illegal", "not_played") and payment:
         return "repair", ("pay",)
     return "", ()
 
 
-FOLLOWUP_RULES = "\n第二輪：直接 play 或選 compare。若要補完，simulate 每項第一個欄位使用 resume 或 repair，數值為要延續的路線編號。新的打法則用巢狀陣列。禁止把未結算的結果當作成功。"
+FOLLOWUP_RULES = "\n補選或修正付款：直接 play 或選 compare。若要補完，simulate 每項第一個欄位使用 resume 或 repair，數值為要延續的 line_id。新的打法則用巢狀陣列。禁止把未結算的結果當作成功。"
 
 
 def followup_schema(base: dict, history: list) -> dict:
@@ -672,6 +703,7 @@ def render_request(req: dict, notes: str, known: set[str], hidden_name: str | No
     lines = [f"# 決策：{KINDS.get(req['kind'], req['kind'])}", when, ""]
     if req.get("error"):
         lines += ["## 你上一次的回答被引擎拒絕",
+                  f"錯誤：{json.dumps(classify(req['error'], req['kind']), ensure_ascii=False)}",
                   f"原因：{req['error']}",
                   f"上一次的回答：{json.dumps(req.get('previous'), ensure_ascii=False)}",
                   "請改正後重新回答。", ""]

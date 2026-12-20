@@ -22,6 +22,7 @@ from typing import Any
 from .. import schemas
 from . import openai_compat
 from .backends import Backend, Decision, _response, parse_answer
+from .errors import classify
 from .openai_compat import CompatError
 from .settings import DEFAULT_STOPS, SettingsError, stop_points
 
@@ -136,6 +137,8 @@ class HttpPolicyBackend(Backend):
 
     def decide(self, req: dict) -> Decision:
         body = {**self._head(), "hello": self.hello, "request": req, "memory": self.memory()}
+        if req.get("error"):  # 引擎退回上一次答案的原因，分類成錯誤物件（errors.py）
+            body["error_info"] = classify(req["error"], req["kind"])
         t0 = time.perf_counter()
         first = problem = None
         raw: str | None = None

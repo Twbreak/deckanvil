@@ -8,7 +8,8 @@ from collections import Counter
 from pathlib import Path
 
 from ..stats import wilson
-from .prompt import TACTICAL_RESULT
+from .errors import classify
+from .prompt import TACTICAL_RESULT, continuation
 from .study import ARMS
 
 
@@ -53,7 +54,7 @@ def followup_counts(results, calls):
             matches = [r for r in results[calls[0]:] if len(r["line"]) > len(prefix)
                        and r["line"][:len(prefix)] == prefix
                        and r["line"][len(prefix)].get("kind") == first.get("kind")]
-        elif first.get("payment") and len(prefix) == 1:
+        elif continuation(first)[0] == "repair":  # 第 22 版以前看 payment 字串，之後看 error.field
             kind = "payment"
             matches = [r for r in results[calls[0]:] if r["line"][0] != prefix[0]
                        and dict(r["line"][0], pay=None) == dict(prefix[0], pay=None)]
@@ -87,6 +88,9 @@ def measure(rows):
             last_failure = failure
         else:
             last_failure = None
+        if row.get("engine_error"):
+            # 引擎退回或施放失敗的原因分類（errors.py），舊紀錄也能重算
+            stats["live_errors_" + classify(row["engine_error"], obs.get("kind"))["code"]] += 1
         if payment:
             stats["payment_attempts"] += 1
             detail = (row.get("engine_error") or "").split("Forge 已退回費用：")[-1]
@@ -102,6 +106,13 @@ def measure(rows):
         stats["tool_prompts"] += 1
         stats["risk_prompts"] += "牌型線索：" in suffix
         calls = response.get("simulation_calls")
+        budget = response.get("budget")
+        if budget:  # 第 23 版起：推演和格式修正分開計次，沒有執行的請求記在 plan_errors
+            stats["budget_simulations"] += budget["simulations"]
+            stats["format_fixes"] += budget["format_fixes"]
+            for problem in response.get("plan_errors", []):
+                stats["tool_errors"] += 1
+                stats["plan_errors_" + problem.get("code", "TOOL_FAILURE")] += 1
         if calls:
             stats["rpc_calls"] += len(calls)
             stats["requested_lines"] += sum(calls)
@@ -116,7 +127,10 @@ def measure(rows):
             for result in results:
                 stats["lines_returned"] += "line" in result
                 stats["resolved_lines"] += result.get("status") in ("resolved", "game_over")
-                stats["tool_errors"] += "error" in result
+                stats["tool_errors"] += "error" in result and "line" not in result  # 第 22 版以前的格式錯誤
+                error = result.get("error")
+                if isinstance(error, dict):
+                    stats["preview_errors_" + error["code"]] += 1
                 line = result.get("line")
                 if line:
                     plan = json.dumps(line, sort_keys=True)
@@ -132,7 +146,7 @@ def measure(rows):
                 if result.get("isolated_retry"):
                     stats["isolated_retries"] += 1
                     stats["isolated_settled"] += status in ("resolved", "game_over")
-                if result.get("payment"):
+                if continuation(result)[0] == "repair":
                     stats["preview_payment_errors"] += 1
                 if line and status in ("resolved", "game_over"):
                     if result.get("view") or status == "game_over":
@@ -170,6 +184,11 @@ def rates(stats):
     for key, num, den in (("payment_failure_rate", "payment_failures", "payment_attempts"),
                           ("mcp_usage_rate", "tool_uses", "tool_opportunities")):
         stats[key] = stats[num] / stats[den] if stats[den] else None
+    # 第 15 階段的流程指標：推演結算、補選接續、付款修正後結算
+    for key, num, den in (("settle_rate", "resolved_lines", "lines_returned"),
+                          ("choice_continue_rate", "choice_continued", "choice_pending"),
+                          ("payment_repair_settle_rate", "payment_continued_settled", "payment_pending")):
+        stats[key] = stats.get(num, 0) / stats[den] if stats.get(den) else None
 
 
 def summarize(root, arm, pairs):

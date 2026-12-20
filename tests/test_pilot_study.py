@@ -198,7 +198,8 @@ def test_flat_preview_sources_are_local_to_this_decision():
     short, advanced = schema["properties"]["simulate"]["anyOf"]
     assert short["items"]["properties"]["pay"]["items"]["enum"] == [
         "37:R", "37:U", "51:R", "pool:W", "life"]
-    assert "pattern" in advanced["items"]["items"]["anyOf"][0]["properties"]["pay"]["items"]
+    steps = {v["properties"]["kind"]["enum"][0]: v for v in advanced["items"]["items"]["anyOf"]}
+    assert "pattern" in steps["priority"]["properties"]["pay"]["items"]
     assert prompt.tactical_schema({}) is prompt.TACTICAL_SCHEMA
     assert prompt.tactical_schema({"mana_sources": [{"id": 7, "colors": ""}]}) is prompt.TACTICAL_SCHEMA
     assert "37:R" not in json.dumps(prompt.TACTICAL_SCHEMA)
@@ -233,3 +234,27 @@ def test_followups_require_same_prefix_and_a_later_call():
     assert stats["choice_continued"] == stats["choice_continued_settled"] == 1
     assert stats["payment_continued"] == 1 and not stats["payment_continued_settled"]
     assert not compare.followup_counts(same, [2, 1])
+
+
+@feature("pilot.study")
+def test_measure_reads_error_objects_and_budgets():
+    """第 23 版的推演紀錄：error 物件取代 payment 字串，沒有執行的請求在 plan_errors，額度在 budget。"""
+    move = dict(kind="priority", action="a2", pay=["37:R"])
+    rejected = dict(line_id=1, line=[move], status="illegal",
+                    error=dict(code="INSUFFICIENT_MANA", field="pay", retryable=True, missing="{1}"))
+    target = dict(line_id=2, line=[dict(move, action="a3")], status="illegal",
+                  error=dict(code="INVALID_TARGET", field="targets", retryable=True))
+    repaired = dict(line_id=3, line=[dict(move, pay=["37:R", "5:R"])], status="resolved")
+    response = dict(tactical_prompt=prompt.TACTICAL_RESULT + json.dumps([rejected, target, repaired]),
+                    simulation_calls=[2, 1], budget=dict(simulations=2, format_fixes=1),
+                    plan_errors=[dict(code="INVALID_PLAN_FORMAT", field="simulate", retryable=True, message="最多四條路線")])
+    stats = compare.measure([dict(response=response, engine_error="pay 不夠付：還欠 {R}", obs=dict(kind="priority"))])
+    assert stats["format_fixes"] == 1 and stats["budget_simulations"] == 2
+    assert stats["tool_errors"] == 1 and stats["plan_errors_INVALID_PLAN_FORMAT"] == 1
+    assert stats["preview_errors_INSUFFICIENT_MANA"] == stats["preview_errors_INVALID_TARGET"] == 1
+    assert stats["preview_payment_errors"] == 1  # 只有付款錯誤可以 repair
+    assert stats["payment_pending"] == stats["payment_continued_settled"] == 1
+    assert stats["live_errors_INSUFFICIENT_MANA"] == 1
+    compare.rates(stats)
+    assert stats["settle_rate"] == 1 / 3 and stats["payment_repair_settle_rate"] == 1
+    assert stats["choice_continue_rate"] is None

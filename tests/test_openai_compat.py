@@ -260,9 +260,11 @@ def test_mcp_before_real_choice(server):
         "intent", "reason", "simulate", "notes", "action", "pay", "modes", "x", "targets"]
     simple, advanced = schema["properties"]["simulate"]["anyOf"]
     assert "kind" not in simple["items"]["properties"] and "pay" in simple["items"]["required"]
-    short, full = advanced["items"]["items"]["anyOf"]
-    assert "pay" in short["required"] and "attacks" not in short["required"]
-    assert "attacks" in full["required"]
+    steps = {v["properties"]["kind"]["enum"][0]: v["required"] for v in advanced["items"]["items"]["anyOf"]}
+    # 進階格式每種 kind 只帶那種決策的欄位
+    assert steps["priority"] == ["kind", "action", "pay", "modes", "x", "targets"]
+    assert steps["response"] == ["kind", "action", "targets", "pay"]
+    assert steps["attack"] == ["kind", "attacks"] and "mulligan" not in steps
     assert "resolved" in d.prompt and "illegal" in d.prompt and "hypothetical" not in d.prompt
     assert d.answer == {"action": "a1", "targets": [["p1"]]}
     assert d.usage == {"input_tokens": 7800, "output_tokens": 280}
@@ -626,7 +628,9 @@ def test_preview_replay_isolation_and_redaction(monkeypatch):
     preview = tactics.Preview(SimpleNamespace(forge_dir="."), None, {})
     output = preview.run([[dict(kind="priority", action="a1")], [dict(kind="priority", action="pass")]])
     assert batches[1] == [batches[0][1]] and preview.calls == 1
-    assert output["results"][0]["payment"] == "還欠 {1}{R}"
+    # 只回錯誤代碼和抽出的費用符號，原因的其餘文字不給模型
+    assert output["results"][0]["error"] == {"code": "INSUFFICIENT_MANA", "field": "pay", "retryable": True,
+                                             "missing": "{1}{R}"}
     assert output["results"][1]["status"] == "game_over"
     assert "secret" not in str(output)
 
@@ -649,3 +653,127 @@ def test_first_divergence_is_rechecked_once_and_never_accepted_on_mismatch(monke
     output = preview.run([[dict(kind="priority", action="pass")]])
     assert len(batches) == 2 and batches[0] == batches[1]
     assert output["results"] == [{"status": "diverged", "isolated_retry": True}]
+
+
+def _scripted(be, s, replies):
+    """每問一次模型，就換成下一個回答。"""
+    replies = iter(replies)
+    real = be.decide
+
+    def decide(req):
+        s.content = json.dumps(next(replies), ensure_ascii=False)
+        return real(req)
+
+    be.decide = decide
+
+
+@feature("pilot.tactics")
+def test_format_fixes_do_not_use_up_simulations(server):
+    """格式錯了退回不算推演次數：錯一次之後還能真的推演兩次。路線編號只算真的路線。"""
+    s = server()
+    be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
+    be.start_game(SAMPLE_HELLO)
+    compare = dict(ANSWER, intent="compare", simulate=[_FLAT])
+    _scripted(be, s, [dict(compare, simulate=[_FLAT, [dict(kind="priority", action="pass")]]),
+                      compare, compare, dict(ANSWER, intent="play", simulate=[])])
+    calls = []
+
+    def rpc(method, params):
+        calls.append(params)
+        return {"isError": False, "structuredContent": {"results": [{"status": "resolved"}]}}
+
+    d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert len(calls) == 2 and len(s.requests) == 4  # 一題最多問 MAX_SIMULATIONS + MAX_FORMAT_FIXES 次
+    from deckanvil.pilot import prompt
+    assert (f"每題最多推演 {prompt.MAX_SIMULATIONS} 次" in prompt.TACTICAL_RULES
+            and f"最多退回 {prompt.MAX_FORMAT_FIXES} 次" in prompt.TACTICAL_RULES)
+    assert d.answer["action"] == "a1" and not d.error
+    assert d.response["budget"] == {"simulations": 2, "format_fixes": 1}
+    assert d.response["plan_errors"][0]["code"] == "INVALID_PLAN_FORMAT"
+    second = s.requests[1]["messages"][-1]["content"]
+    assert "本題推演還剩 2 次，格式修正還剩 1 次" in second and "扁平格式和進階格式不可混用" in second
+    third = s.requests[2]["messages"][-1]["content"]
+    assert '"line_id": 1' in third and "本題推演還剩 1 次" in third
+    final = s.requests[3]["response_format"]["json_schema"]["schema"]
+    assert final["required"] == ["reason", "notes", "action", "pay", "modes", "x", "targets"]
+    assert '"line_id": 2' in d.prompt
+
+
+@feature("pilot.tactics")
+def test_tool_format_errors_count_as_fixes_and_end_the_loop(server):
+    s = server(content=json.dumps(dict(ANSWER, intent="compare", simulate=[_FLAT])))
+    be = OpenAICompatBackend("m1", base_url=s.base_url)
+    be.start_game(SAMPLE_HELLO)
+    calls = []
+
+    def rpc(method, params):
+        calls.append(params)
+        return {"isError": True, "content": [{"type": "text", "text": "路線 1 只能填 repair 和 pay"}],
+                "structuredContent": {"error": {"code": "INVALID_PLAN_FORMAT", "field": "repair", "retryable": True,
+                                                "message": "路線 1 只能填 repair 和 pay"}}}
+
+    d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert len(calls) == 2 and len(s.requests) == 3
+    assert d.response["budget"] == {"simulations": 0, "format_fixes": 2}
+    assert d.answer == {"action": "pass"} and d.error  # 最後一次仍送推演，不執行假設動作
+
+
+@feature("pilot.tactics")
+def test_engine_retry_does_not_reopen_simulation(tmp_path):
+    """Java 退回答案再問（請求有 error）時只問實戰答案，不再給推演次數。"""
+    import socket
+    from deckanvil.pilot.backends import Backend, Decision
+    from deckanvil.pilot.bridge import PilotBridge
+
+    class Recorder(Backend):
+        name, model, tactics = "rec", "rec-1", True
+        used: list = []
+
+        def start_game(self, hello):
+            pass
+
+        def decide(self, req):
+            self.used.append("decide")
+            return Decision({"action": "pass"})
+
+        def decide_with_tools(self, req, rpc):
+            self.used.append("tools")
+            return Decision({"action": "a1", "targets": [["p1"]]})
+
+    backend = Recorder()
+    bridge = PilotBridge({0: backend}, tmp_path, accept_timeout=5)
+    bridge.preview = (None, None, [], 1)
+    bridge.start()
+    with socket.create_connection(("127.0.0.1", bridge.port)) as sock:
+        f = sock.makefile("rw", encoding="utf-8", newline="\n")
+        for msg in (dict(SAMPLE_HELLO, seat=0), dict(SAMPLE_REQUEST, id=1, seat=0)):
+            f.write(json.dumps(msg) + "\n")
+            f.flush()
+        assert f.readline()
+        retry = dict(SAMPLE_REQUEST, id=1, seat=0, attempt=2, error="這組目標不合法", previous={"action": "a1"})
+        for msg in ({"type": "outcome", "id": 1, "status": "retry", "error": "這組目標不合法"}, retry):
+            f.write(json.dumps(msg) + "\n")
+            f.flush()
+        assert f.readline()
+        f.write(json.dumps({"type": "bye"}) + "\n")
+        f.flush()
+    bridge.join(5)
+    assert bridge.error is None
+    assert backend.used == ["tools", "decide"]
+
+
+@feature("pilot.tactics")
+def test_each_decision_gets_its_own_minimal_schema(server):
+    from deckanvil.pilot import prompt
+
+    for kind, fields in prompt.ANSWER_FIELDS.items():
+        schema = prompt.answer_schema(kind)
+        assert schema["required"] == list(schema["properties"]) == ["reason", "notes", *fields]
+        assert _claude_rejects(schema) == []
+    assert prompt.answer_schema("unknown") is prompt.ANSWER_SCHEMA
+    s = server(content=json.dumps({"reason": "好手", "notes": "", "keep": True}))
+    be = OpenAICompatBackend("m1", base_url=s.base_url)
+    be.start_game(SAMPLE_HELLO)
+    d = be.decide(dict(SAMPLE_REQUEST, kind="mulligan", hand=[]))
+    assert d.answer == {"keep": True} and not d.error
+    assert s.requests[0]["response_format"]["json_schema"]["schema"]["required"] == ["reason", "notes", "keep"]

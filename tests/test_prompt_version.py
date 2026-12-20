@@ -22,6 +22,7 @@ import pytest
 
 from deckanvil import schemas
 from deckanvil.pilot import prompt, records
+from deckanvil.pilot.errors import classify
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
 from featuremark import feature
 
@@ -33,6 +34,19 @@ def golden_path(version: str = prompt.VERSION) -> Path:
 
 
 # ------------------------------------------------------------------ 範例：要用到 prompt.py 的每一段文字
+
+
+# 每種錯誤代碼一則（Java 實際的訊息）
+ERROR_SAMPLES = [
+    ("pay 不夠付：還欠 {1}{R}", "priority"), ("已經付清了，pay 多列了 12:R", "priority"),
+    ("pay：戰場上沒有你的 99 號牌", "priority"), ("沒有這個動作 id：a9", "priority"),
+    ("這個動作的細節由 Forge 決定，但 Forge 判斷現在無法執行：沒有目標", "priority"),
+    ("第 2 組目標 p9 不在候選清單裡", "priority"), ("模式 3 不在可以選的清單裡", "priority"),
+    ("X 不能是 9", "priority"), ("卡牌 id 重複或不在清單裡：[7]", "scry"),
+    ("[30] Wall 已經在擋 [12] Bear，不能再擋 [13] Elf：一隻生物只能擋一個攻擊者", "block"),
+    ("必須分配全部 5 點傷害", "combat_damage"), ("推演步驟與當前決策不符", "priority"),
+    ("keep 要是 true 或 false", "mulligan"),
+]
 
 
 def _hellos() -> list[tuple[str, dict]]:
@@ -115,7 +129,7 @@ def _requests() -> list[tuple[str, dict, str]]:
                      {"slot": 1, "min": 0, "max": 2, "for": "", "candidates": [{"ref": 42, "text": "Den Protector"}]}]},
         {"id": "pass", "text": "讓過"},
     ]
-    retry = dict(SAMPLE_REQUEST, attempt=2, error="這個動作現在不能用", previous={"action": "a9", "targets": []})
+    retry = dict(SAMPLE_REQUEST, attempt=2, error="pay 不夠付：還欠 {1}", previous={"action": "a2", "targets": [], "pay": []})
     out = [
         ("主要階段", SAMPLE_REQUEST, ""),
         ("觸發", {"kind": "trigger_choices", "state": opening, "source": "Example", "prompt": "Choose",
@@ -199,17 +213,23 @@ def render_samples() -> str:
     for title, req in (("有對手名稱的請求", _named_request()), ("有對手名稱的攻擊", _named_attack())):
         parts.append((title, prompt.render_request(req, f"{hidden} 可能有反制", known)))
         parts.append((f"{title}，隱藏對手資訊", prompt.render_request(req, f"{hidden} 可能有反制", known, hidden)))
-    parts.append(("推演", prompt.TACTICAL_RULES + prompt.TACTICAL_RESULT + prompt.TACTICAL_FINAL))
+    parts.append(("推演", prompt.TACTICAL_RULES + prompt.budget_line(2, 1) + prompt.TACTICAL_PROBLEMS
+                  + prompt.TACTICAL_RESULT + prompt.TACTICAL_FINAL))
     parts.append(("只推演", prompt.response_context(SAMPLE_REQUEST, [], risk=False)))
     parts.append(("校準", prompt.response_context(SAMPLE_REQUEST, [], factors={"Shock": 2})))
     parts.append(("對手假設", prompt.response_context(SAMPLE_REQUEST, ["Island", "Negate"])))
     parts.append(("推演費用", prompt.preview_options({"actions": [{"id": "a2", "cost": "{1}{R}"}]})))
     followup = prompt.followup_schema(prompt.TACTICAL_SCHEMA, [
-        {"status": "needs_choice", "kind": "scry"}, {"status": "illegal", "payment": "還欠 {1}"}])
+        {"status": "needs_choice", "kind": "scry"},
+        {"status": "illegal", "line": [{"kind": "priority", "action": "a2"}], "error": classify("pay 不夠付：還欠 {1}")}])
     parts.append(("推演補選", prompt.FOLLOWUP_RULES + json.dumps(
         followup["properties"]["simulate"]["anyOf"][0]["items"]["anyOf"], ensure_ascii=False, indent=2)))
     parts.append(("推演格式", json.dumps(prompt.TACTICAL_SCHEMA, ensure_ascii=False, indent=2)))
     parts.append(("答案格式", json.dumps(prompt.ANSWER_SCHEMA, ensure_ascii=False, indent=2)))
+    parts.append(("每題的答案格式", json.dumps(prompt.ANSWER_SCHEMAS, ensure_ascii=False, indent=2)))
+    # 錯誤物件會出現在重問和推演結果裡：errors.RULES 改了，模型看到的就變了
+    parts.append(("錯誤物件", "\n".join(f"{text} → {json.dumps(classify(text, kind), ensure_ascii=False)}"
+                                         for text, kind in ERROR_SAMPLES)))
     return "".join(f"======== {title}\n{text}\n\n" for title, text in parts)
 
 

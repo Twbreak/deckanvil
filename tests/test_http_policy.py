@@ -272,6 +272,20 @@ def test_optional_endpoints_never_stop_a_game(tmp_path: Path, policy):
     assert "500" in records.read_start(records.record_path(tmp_path, 1), 0)["pilot"]["start_error"]
 
 
+@feature("pilot.errors")
+def test_engine_rejection_reaches_the_server_as_an_error_object(policy):
+    """Forge 退回上一次的答案再問時，請求多一個分類好的 error_info；第一次問沒有。"""
+    s = policy(decide=[PASS, PASS])
+    b = HttpPolicyBackend(s.url)
+    b.start_game(dict(SAMPLE_HELLO))
+    b.decide(SAMPLE_REQUEST)
+    b.decide(dict(SAMPLE_REQUEST, attempt=2, error="第 1 組目標 p9 不在候選清單裡", previous={"action": "a1"}))
+    first, retry = s.bodies("/decide")
+    assert "error_info" not in first
+    assert retry["error_info"] == {"code": "INVALID_TARGET", "field": "targets", "retryable": True, "slot": 1}
+    assert retry["request"]["error"] == "第 1 組目標 p9 不在候選清單裡"  # 原文照樣在 request 裡
+
+
 @feature("pilot.http_policy")
 def test_notes_can_be_cleared_and_can_hold_state(policy):
     s = policy(decide=[{"action": "pass", "notes": "x" * 5000}, {"action": "pass"}, {"action": "pass", "notes": ""}])

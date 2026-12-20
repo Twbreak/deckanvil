@@ -419,7 +419,8 @@ class PilotBridge:
                 backend.notes = self._pending[parent][2]
                 memory = backend.memory()
             previous_notes = backend.notes
-            if self.preview and backend.tactics and req["kind"] == "priority":
+            # 引擎退回答案再問（req 有 error）時只要改正答案，不重開推演：重問有自己的次數上限（Java 的 MAX_ATTEMPTS）
+            if self.preview and backend.tactics and req["kind"] == "priority" and not req.get("error"):
                 from .tactics import Preview, connect
                 env, classes, decks, seed = self.preview
                 agents = [{"seat": s, "stops": ",".join(b.stops or [])} for s, b in self.backends.items()]

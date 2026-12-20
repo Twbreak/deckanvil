@@ -160,7 +160,9 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | 情況 | 怎麼處理 |
 |---|---|
 | 逾時、連線錯誤、HTTP 4xx／5xx、不是 JSON、欄位型別不對 | 同一題再問一次，多附 `retry_reason`；還是不行就交給 Forge AI |
-| 格式對，但 Forge 判定不合法（例如目標不在候選裡） | 同一題再問一次，`request` 多了 `error`（原因）、`previous`（上次的回答），`attempt` 是 2；還是不行就交給 Forge AI |
+| 格式對，但 Forge 判定不合法（例如目標不在候選裡） | 同一題再問一次，`request` 多了 `error`（原因）、`previous`（上次的回答），`attempt` 是 2；請求最外層另有 `error_info`，是同一個原因分類後的錯誤物件（見下方）；還是不行就交給 Forge AI |
+
+`error_info` 的格式和 DeckAnvil 自己的模型看到的一樣（[agent-pilot.md](agent-pilot.md) 的「決策協議」）：`code` 是錯誤種類（`INSUFFICIENT_MANA`、`INVALID_TARGET`、`ACTION_UNAVAILABLE`…），`field` 是要改的回答欄位，`retryable` 是 `false` 時這個動作現在做不到，要換動作或讓過；`missing` 之類的細節只有抽得出來時才有。認不得的原因是 `INVALID_ANSWER`。這是選填欄位，伺服器不用也可以只看 `request.error` 的原文。
 
 兩種都記在 `decisions.jsonl` 和訓練檔：第一種再問之後成功，那一筆有 `reasked`（第一次失敗的原因）；失敗兩次是 `error`，`status` 是 `delegated`。第二種跟其他駕駛一樣，是 `status` 的 `retry`、`fallback`。
 
