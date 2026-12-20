@@ -131,7 +131,13 @@ class Backend:
                 raw = (d.response or {}).get("content")
                 data = parse_answer(raw, "priority")[1] if raw else {}
                 lines = data.get("simulate") if isinstance(data, dict) else None
-                if lines and turn == 2:
+                intent = data.get("intent") if isinstance(data, dict) else None
+                conflict = (intent == "play" and lines) or (intent == "compare" and not lines)
+                if turn < 2 and conflict:
+                    self.notes = notes
+                    history.append({"error": "compare 要提供 simulate 路線，play 則填 []。請重新選擇。"})
+                    continue
+                if (lines or intent == "compare") and turn == 2:
                     # 不支援嚴格 schema 的伺服器可能仍送推演。禁止誤執行假設動作。
                     self.notes = notes
                     d.answer = {"action": "pass"}

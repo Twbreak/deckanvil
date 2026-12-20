@@ -173,3 +173,18 @@ def test_payment_diagnostics_distinguish_quantity_and_trigger_errors():
     assert stats["missing_one_generic"] == stats["payment_attempts"] == 2
     assert stats["trigger_payment_exhausted"] == 1
     assert stats["all_payment_attempts"] == stats["all_payment_failures"] == 3
+
+
+@feature("pilot.study")
+def test_comparisons_require_distinct_settled_lines_in_one_answer():
+    a = dict(status="resolved", line=[dict(kind="priority", action="a1")])
+    b = dict(status="game_over", line=[dict(kind="priority", action="pass")])
+    counter = dict(a, line=[*a["line"], dict(kind="response", action="Counterspell")])
+
+    def row(key, *results):
+        return dict(id=key, response=dict(tactical_prompt=prompt.TACTICAL_RESULT + json.dumps(results)))
+
+    counts = compare.measure([row(1, a, a, dict(b, status="needs_choice")), row(1, b),
+                              row(2, a, counter), row(3, a, b), row(3, a, b)])
+    assert counts["compared_lines_decisions"] == 2
+    assert counts["distinct_openers_decisions"] == 1

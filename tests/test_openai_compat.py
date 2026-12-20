@@ -238,7 +238,7 @@ def test_mcp_before_real_choice(server):
     from deckanvil.pilot import tactics, records
 
     lines = [[{"kind": "priority", "action": "pass"}], [{"kind": "priority", "action": "a1"}]]
-    s = server(content=json.dumps(dict(ANSWER, simulate=lines, notes="hypothetical")))
+    s = server(content=json.dumps(dict(ANSWER, intent="compare", simulate=lines, notes="hypothetical")))
     profile = settings.normalize(dict(backend="openai", name="T", model="m1", base_url=s.base_url, tactics=True))
     be = settings.make_backend(profile, keep_prompts=True)
     be.start_game(SAMPLE_HELLO)
@@ -255,7 +255,12 @@ def test_mcp_before_real_choice(server):
         assert rpc("tools/list")["tools"][0]["name"] == "forge_simulate"
         d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
     assert len(s.requests) == 2
-    assert "simulate" in s.requests[0]["response_format"]["json_schema"]["schema"]["required"]
+    schema = s.requests[0]["response_format"]["json_schema"]["schema"]
+    assert schema["required"] == list(schema["properties"]) == [
+        "intent", "reason", "simulate", "notes", "action", "pay", "modes", "x", "targets"]
+    short, full = schema["properties"]["simulate"]["items"]["items"]["anyOf"]
+    assert "pay" in short["required"] and "attacks" not in short["required"]
+    assert "attacks" in full["required"]
     assert "resolved" in d.prompt and "illegal" in d.prompt and "hypothetical" not in d.prompt
     assert d.answer == {"action": "a1", "targets": [["p1"]]}
     assert d.usage == {"input_tokens": 7800, "output_tokens": 280}
@@ -372,7 +377,7 @@ def test_invalid_response_cannot_select_opponent_cards_or_delegate():
 def test_known_counterspell_does_not_force_mcp_or_change_move(server):
     from copy import deepcopy
 
-    s = server(content=json.dumps(dict(ANSWER, simulate=[])))
+    s = server(content=json.dumps(dict(ANSWER, intent="play", simulate=[])))
     be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
     be.tactics = True
     be.start_game(SAMPLE_HELLO)
@@ -386,3 +391,16 @@ def test_known_counterspell_does_not_force_mcp_or_change_move(server):
     assert "Counterspell（已展示在手）" in result.prompt
     assert result.answer == {"action": "a1", "targets": [["p1"]]}
     assert len(s.requests) == 1
+
+
+@pytest.mark.parametrize("intent,lines", [("play", [[{"kind": "priority", "action": "pass"}]]),
+                                           ("compare", [])])
+def test_inconsistent_intent_never_runs_or_commits_a_plan(server, intent, lines):
+    s = server(content=json.dumps(dict(ANSWER, intent=intent, simulate=lines, notes="hypothesis")))
+    be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
+    be.tactics = True
+    be.start_game(SAMPLE_HELLO)
+    result = be.decide_with_tools(SAMPLE_REQUEST, lambda *_: pytest.fail("ambiguous request"))
+    assert len(s.requests) == 3
+    assert result.error and result.answer == {"action": "pass"}
+    assert not be.notes

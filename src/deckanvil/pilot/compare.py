@@ -39,6 +39,7 @@ def payment_attempt(row):
 def measure(rows):
     stats = Counter()
     opportunities, used = set(), set()
+    compared, alternatives = set(), set()
     last_failure = None
     for i, row in enumerate(rows):
         if row.get("type", "decision") != "decision":
@@ -78,10 +79,25 @@ def measure(rows):
             used.add(key)
             stats["simulation_decisions"] += 1
         if TACTICAL_RESULT in suffix:
+            # 同一次回答所見的結算，不能跨退件累加成一次比較。
+            lines, moves = set(), set()
             for result in json.loads(suffix.split(TACTICAL_RESULT, 1)[1]):
                 stats["lines_returned"] += "line" in result
                 stats["resolved_lines"] += result.get("status") in ("resolved", "game_over")
                 stats["tool_errors"] += "error" in result
+                line = result.get("line")
+                if line and result.get("status") in ("resolved", "game_over"):
+                    lines.add(json.dumps(line, sort_keys=True))
+                    first = line[0]
+                    moves.add(json.dumps([first.get("action"), first.get("pay", []),
+                                          first.get("targets", []), first.get("modes", []),
+                                          first.get("x", 0)], sort_keys=True))
+            if len(lines) >= 2:
+                compared.add(key)
+            if len(moves) >= 2:
+                alternatives.add(key)
+    stats["compared_lines_decisions"] = len(compared)
+    stats["distinct_openers_decisions"] = len(alternatives)
     stats["tool_opportunities"] = len(opportunities)
     stats["tool_uses"] = len(used)
     return stats
