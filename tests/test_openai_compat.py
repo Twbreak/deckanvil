@@ -493,3 +493,23 @@ def test_preview_replay_isolation_and_redaction(monkeypatch):
     assert output["results"][0]["payment"] == "還欠 {1}{R}"
     assert output["results"][1]["status"] == "game_over"
     assert "secret" not in str(output)
+
+
+def test_first_divergence_is_rechecked_once_and_never_accepted_on_mismatch(monkeypatch):
+    from types import SimpleNamespace
+    from deckanvil import branch
+    from deckanvil.pilot import tactics
+
+    batches = []
+
+    def run(cmd, **kwargs):
+        batches.append(json.loads(kwargs["input"]))
+        return SimpleNamespace(stdout="DECKANVIL " + json.dumps(
+            dict(type="playout", candidate="0", status="diverged", reason="secret")))
+
+    monkeypatch.setattr(branch, "_command", lambda *args: ["java"])
+    monkeypatch.setattr(tactics.subprocess, "run", run)
+    preview = tactics.Preview(SimpleNamespace(forge_dir="."), None, {})
+    output = preview.run([[dict(kind="priority", action="pass")]])
+    assert len(batches) == 2 and batches[0] == batches[1]
+    assert output["results"] == [{"status": "diverged", "isolated_retry": True}]

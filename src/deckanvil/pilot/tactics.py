@@ -120,8 +120,8 @@ class Preview:
         results = [{"status": "unavailable"} for _ in tasks]
         for row in play(tasks):
             index = int(row["candidate"])
-            # 同 JVM 後續重播可能改變異能選項順序。新行程必須通過原始逐題比對。
-            isolated = index > 0 and row["status"] == "diverged"
+            # 包含首條在內，異能選項順序都可能分歧。只重驗一次，仍須通過逐題比對。
+            isolated = row["status"] == "diverged"
             if isolated:
                 retry = next(play([tasks[index]]), None)
                 if retry and int(retry["candidate"]) == index:
