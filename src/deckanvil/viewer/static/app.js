@@ -1953,6 +1953,7 @@ function showDetail(arg, box = $("#detail")) {
   const zhType = info ? Translate.type(info, card.name) : null;
   const body = [el("div", { class: "d-head" }, el("h3", { text: name }), info ? manaCost(info.mana_cost) : null)];
   if (card.name && name !== card.name) body.push(el("div", { class: "d-en muted small", text: card.name }));
+  if (arg.why) body.push(el("p", { class: "why", text: arg.why() })); // 自己打：這張手牌為什麼現在不能用
   if (zh) {
     const tags = [];
     if (zh.sources.has("official"))

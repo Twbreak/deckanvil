@@ -295,6 +295,8 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .detail { padding: 12px; border-bottom: 1px solid var(--border); max-height: 52%; overflow-y: auto; flex: none; }
 .d-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .oracle { white-space: pre-line; font-size: 13px; margin: 6px 0; }
+.why { margin: 6px 0; font-size: 13px; color: var(--warn); }
+.why:empty { display: none; }
 .face-name { margin-top: 8px; font-size: 13px; }
 .facts { color: var(--muted); margin-top: 6px; }
 /* 牌桌卡圖：依顏色上色的外框＋上方牌名條＋插畫；力量/防禦力放在右下角的小框 */

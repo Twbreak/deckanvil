@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import threading
 import time
@@ -131,3 +132,15 @@ def test_recorder_side(tmp_path):
     cmd = recorder.play_command(env, tmp_path, ("a.dck", "b.dck"), tmp_path / "out", 5, ["--link", "127.0.0.1:9"])
     assert cmd[cmd.index(recorder.PLAY_CLASS) + 1:][2:6] == ["--seed", "5", "--link", "127.0.0.1:9"]
     assert [Path(x).name for x in cmd[-2:]] == ["a.dck", "b.dck"]
+
+
+def test_page_has_a_sentence_for_every_reason():
+    """WhyNot.java 送的每一種原因，play.js 都要有句子；漏了網頁只會默默當成不知道。"""
+    java = (recorder.PLAY_SOURCES / "deckanvil" / "play" / "WhyNot.java").read_text(encoding="utf-8")
+    page = (Path(recorder.__file__).parent / "static" / "play.js").read_text(encoding="utf-8")
+    hand, target = java.split("選目標\n", 1)
+    for source, table in ((hand, "WHY"), (target, "WHY_TARGET")):
+        codes = set(re.findall(r'(?:reason|Verdict\.of|by)\("(\w+)"', source))
+        sentences = page.split(f"const {table} = {{", 1)[1].split("\n  };", 1)[0]
+        known = set(re.findall(r"^    (\w+):", sentences, re.M)) | {"not_target"}  # 不知道原因：一句固定的話
+        assert len(codes) >= 7 and codes <= known, codes - known

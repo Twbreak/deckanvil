@@ -198,6 +198,110 @@ def test_table_shows_the_game_and_sends_clicks(page: Page, table: FakeTable):
     expect(page.locator("#play-pile")).to_be_hidden()
 
 
+MANA = {"code": "mana", "need": 1}
+WHY = [  # Java 送的原因 → 網頁寫的句子
+    ([{"code": "turn"}], "現在不是你的回合，只能在自己的主階段施放"),
+    ([{"code": "turn", "land": True}], "現在不是你的回合，只能在自己的主階段使用地"),
+    ([{"code": "phase"}], "現在不是主階段，只能在自己的主階段施放"),
+    ([{"code": "phase", "land": True}], "現在不是主階段，只能在自己的主階段使用地"),
+    ([{"code": "stack"}], "堆疊上還有東西，結算完才能施放"),
+    ([{"code": "stack", "land": True}], "堆疊上還有東西，結算完才能使用地"),
+    ([{"code": "land_used", "n": 1, "land": True}], "這回合已經使用過地"),
+    ([{"code": "land_used", "n": 2, "land": True}], "這回合已經使用過 2 張地"),
+    ([{"code": "mana"}], "法術力不夠"),
+    ([{"code": "mana", "need": 2}], "法術力不夠，還差 2 點"),
+    ([{**MANA, "colors": {"R": 1}}], "法術力不夠，還差 1 點紅色"),
+    ([{"code": "mana", "need": 3, "colors": {"W": 1, "U": 1}}], "法術力不夠，還差 3 點，其中要有 1 點白色、1 點藍色"),
+    ([{"code": "mana", "need": 2, "mixed": True}], "法術力不夠，還差 2 點，顏色也湊不齊"),
+    ([{**MANA, "enough": True, "colors": {"C": 1}}], "法術力的顏色不對，還缺 1 點無色"),
+    ([{**MANA, "enough": True, "mixed": True}], "法術力夠多，但顏色湊不齊"),
+    ([{"code": "target"}], "沒有可以選的目標"),
+    ([{"code": "forbidden", "by": "Counterspell"}], "「Counterspell」的效果不讓你施放"),
+    ([{"code": "forbidden"}], "有效果不讓你施放"),
+    ([{"code": "forbidden", "land": True}], "有效果不讓你使用地"),
+    ([{"code": "condition"}], "還沒達到牌上寫的施放條件"),
+    ([{"code": "cost", "part": "sacrifice"}], "沒有東西可以犧牲來付額外費用"),
+    ([{"code": "cost", "part": "discard"}], "手牌不夠棄來付額外費用"),
+    ([{"code": "cost", "part": "life"}], "生命不夠付額外費用"),
+    ([{"code": "cost", "part": None}], "付不起額外費用"),
+    ([{"code": "legendary"}], "要操控傳奇生物或傳奇鵬洛客才能施放"),
+    ([{"code": "split_second"}], "堆疊上有轉瞬的咒語，結算完才能施放"),
+    ([{"code": "no_cost"}], "沒有法術力費用，不能直接施放"),
+    ([{**MANA, "face": "Opt"}, {"code": "target", "face": "Counterspell"}], "「Opt」法術力不夠，還差 1 點；「Counterspell」沒有可以選的目標"),
+]
+
+
+@feature("play.why")
+def test_says_why_a_card_cannot_be_used(page: Page, table: FakeTable):
+    sit_down(page, table)
+    prompt, detail = page.locator("#play-prompt"), page.locator("#play-detail .why")
+    for why, text in WHY:
+        table.input(why={"12": why})
+        mine(page, 11).hover()
+        mine(page, 12).hover()  # 不用點，旁邊就寫了
+        expect(detail).to_have_text("現在不能用：" + text)
+        mine(page, 12).click()  # 照樣送出去，由 Forge 決定；它沒說不行也要說原因
+        assert table.action() == {"type": "card", "id": 12}
+        expect(prompt).to_have_text("「Mountain」現在不能用：" + text)
+    table.send(type="note", kind="bad", title="", text="")  # Forge 也說不行：還是說原因
+    page.wait_for_timeout(300)
+    expect(prompt).to_have_text("「Mountain」現在不能用：" + text)
+
+
+@feature("play.why")
+def test_no_reason_means_the_old_message(page: Page, table: FakeTable):
+    """不知道原因、能用的牌：跟以前一樣。原因跟著盤面更新，不會留著舊的。"""
+    sit_down(page, table)
+    prompt, detail = page.locator("#play-prompt"), page.locator("#play-detail .why")
+    for why in ({}, {"12": [{"code": "沒聽過的"}]}):
+        table.input(actionable=[{"card": 11, "text": "x"}], why=why)
+        for card, name in ((12, "Mountain"), (11, "Lightning Strike")):
+            mine(page, card).hover()
+            expect(page.locator("#play-detail h3")).to_have_text(name)
+            expect(detail).to_be_hidden()
+            mine(page, card).click()
+            assert table.action() == {"type": "card", "id": card}
+            expect(prompt).not_to_contain_text("現在不能")
+            table.send(type="note", kind="bad", title="", text="")
+            expect(prompt).to_have_text(f"現在不能這樣用「{name}」")
+
+    mine(page, 12).hover()
+    table.input(why={"12": [{"code": "stack", "land": True}]})
+    expect(detail).to_have_text("現在不能用：堆疊上還有東西，結算完才能使用地")
+    table.input(actionable=[{"card": 12, "text": "x"}], why={})
+    expect(detail).to_be_hidden()
+
+
+@feature("play.why")
+def test_says_why_a_target_cannot_be_chosen(page: Page, table: FakeTable):
+    sit_down(page, table)
+    table.input("Lightning Strike (11) - x\n\nSelect target creature", cancel="Cancel", ok_on=False, cards=[{"card": 10, "text": "x"}], why={})
+    prompt, name = page.locator("#play-prompt"), "「Tolarian Scholar」"
+    expect(prompt).to_have_text("點選目標生物")
+    for why, text in (
+        ({"code": "type", "types": ["Artifact", "Enchantment"]}, f"不能選{name}：只能選神器或結界"),
+        ({"code": "type", "types": ["Any"]}, f"不能選{name}：只能選生物、鵬洛客、戰役或玩家"),
+        ({"code": "prop", "props": ["YouCtrl"]}, f"不能選{name}：只能選由你操控的"),
+        ({"code": "prop", "props": ["nonBlue"]}, f"不能選{name}：只能選不是藍色的"),
+        ({"code": "prop", "props": ["nonCreature"]}, f"不能選{name}：只能選不是生物的"),
+        ({"code": "prop", "props": ["powerGE4"]}, f"不能選{name}：只能選力量 4 以上的"),
+        ({"code": "prop", "props": ["attacking", "blocking"]}, f"不能選{name}：只能選正在攻擊的或正在阻擋的"),
+        ({"code": "prop", "props": ["wasDealtDamageThisTurn"]}, f"{name}不能當這個的目標"),  # 沒有翻譯的條件
+        ({"code": "zone", "zones": ["Graveyard"]}, f"不能選{name}：只能選墳墓場裡的"),
+        ({"code": "hexproof"}, f"不能選{name}：它有辟邪"),
+        ({"code": "shroud"}, f"不能選{name}：它有帷幕"),
+        ({"code": "protection"}, f"不能選{name}：它有保護"),
+        ({"code": "cant_target", "by": "Counterspell"}, f"不能選{name}：「Counterspell」的效果讓它不能當目標"),
+        ({"code": "cant_target"}, f"{name}不能當這個的目標"),
+        ({"code": "not_together"}, f"不能選{name}：不能跟已經選的目標一起選"),
+        ({"code": "not_target"}, f"{name}不能當這個的目標"),
+    ):
+        mine(page, 21).click()
+        assert table.action() == {"type": "card", "id": 21}
+        table.send(type="note", kind="bad", title="", text="", why=why)
+        expect(prompt).to_have_text(text)
+
+
 @feature("play.target", "play.stack")
 def test_targets_are_big_and_lines_show_who_is_aimed_at(page: Page, table: FakeTable):
     sit_down(page, table)

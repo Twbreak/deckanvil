@@ -21,6 +21,8 @@ const Play = (() => {
   let shownAsk = null;
   let seenNote = 0;
   let flash = null; // {text, until}
+  let hovered = null; // 詳細資料裡是哪張牌的 id：原因跟著盤面更新
+  let clicked = ""; // 剛點的牌名：Forge 說不行時用
   let lastClick = 0;
   let lastNote = "";
   let scrolled = false; // 玩家自己捲過戰場
@@ -173,6 +175,75 @@ const Play = (() => {
     return { about, say: zh(parts.join("\n")).replace(/\n/g, "　"), ok, cancel };
   }
 
+  // ---------------------------------------------------------------- 為什麼不能用、不能選：Java 的 WhyNot 送代碼，這裡組成句子
+
+  const COLOR_ZH = { W: "白色", U: "藍色", B: "黑色", R: "紅色", G: "綠色", C: "無色" };
+  const KINDS = {
+    Creature: "生物", Artifact: "神器", Enchantment: "結界", Land: "地", Planeswalker: "鵬洛客", Battle: "戰役", Permanent: "永久物", Instant: "瞬間",
+    Sorcery: "巫術", Equipment: "武具", Vehicle: "載具", Aura: "靈氣", Player: "玩家", Opponent: "對手", Any: "生物、鵬洛客、戰役或玩家",
+  };
+  const PLACES = { Battlefield: "戰場上", Graveyard: "墳墓場裡", Stack: "堆疊上", Hand: "手牌裡", Exile: "放逐區裡" };
+  const TRAITS = {
+    YouCtrl: "由你操控的", OppCtrl: "由對手操控的", YouDontCtrl: "不是由你操控的", YouOwn: "你擁有的", OppOwn: "對手擁有的", Other: "這張以外的",
+    attacking: "正在攻擊的", blocking: "正在阻擋的", tapped: "已經橫置的", untapped: "沒有橫置的", withFlying: "有飛行的", withoutFlying: "沒有飛行的",
+    token: "衍生物", "!token": "不是衍生物的", Legendary: "傳奇的", nonLegendary: "不是傳奇的", Basic: "基本地", nonBasic: "不是基本地的",
+  };
+  const HUES = { White: "白色", Blue: "藍色", Black: "黑色", Red: "紅色", Green: "綠色" };
+  function trait(p) { // Forge 的條件：nonBlack、powerLE2…；沒列到的是 undefined
+    if (TRAITS[p]) return TRAITS[p];
+    const n = p.match(/^(power|toughness|cmc)(LE|GE|EQ)(\d+)$/);
+    if (n) return `${{ power: "力量", toughness: "防禦力", cmc: "法術力值" }[n[1]]} ${n[3]} ${{ LE: "以下", GE: "以上", EQ: "" }[n[2]]}的`;
+    const [, not, word] = p.match(/^(non)?(.*)$/);
+    if (HUES[word]) return `${not ? "不是" : ""}${HUES[word]}的`;
+    return KINDS[word] && (not ? `不是${KINDS[word]}的` : KINDS[word]);
+  }
+
+  function lacking(r) {
+    const colors = Object.entries(r.colors || {}).map(([c, n]) => `${n} 點${COLOR_ZH[c]}`).join("、");
+    if (r.enough) return r.mixed ? "法術力夠多，但顏色湊不齊" : `法術力的顏色不對，還缺 ${colors}`;
+    if (!r.need) return "法術力不夠";
+    if (r.mixed) return `法術力不夠，還差 ${r.need} 點，顏色也湊不齊`;
+    const sum = Object.values(r.colors || {}).reduce((a, b) => a + b, 0);
+    return `法術力不夠，還差 ${sum === r.need ? colors : `${r.need} 點`}${sum && sum < r.need ? `，其中要有 ${colors}` : ""}`;
+  }
+  const WHY = {
+    turn: (r) => `現在不是你的回合，只能在自己的主階段${r.land ? "使用地" : "施放"}`,
+    phase: (r) => `現在不是主階段，只能在自己的主階段${r.land ? "使用地" : "施放"}`,
+    stack: (r) => `堆疊上還有東西，結算完才能${r.land ? "使用地" : "施放"}`,
+    land_used: (r) => `這回合已經使用過${r.n > 1 ? ` ${r.n} 張` : ""}地`,
+    mana: lacking,
+    target: () => "沒有可以選的目標",
+    forbidden: (r) => (r.by ? `「${shownName(r.by)}」的效果` : "有效果") + (r.land ? "不讓你使用地" : "不讓你施放"),
+    condition: () => "還沒達到牌上寫的施放條件",
+    cost: (r) => ({ sacrifice: "沒有東西可以犧牲來付額外費用", discard: "手牌不夠棄來付額外費用", life: "生命不夠付額外費用" })[r.part] || "付不起額外費用",
+    legendary: () => "要操控傳奇生物或傳奇鵬洛客才能施放",
+    split_second: () => "堆疊上有轉瞬的咒語，結算完才能施放",
+    no_cost: () => "沒有法術力費用，不能直接施放",
+  };
+  // 手牌裡這張為什麼不能用；不知道就是空字串
+  function whyText(id) {
+    const list = !v?.ask && !v?.result && v?.input?.why?.[id];
+    const known = (list || []).filter((r) => WHY[r.code]);
+    return known.length ? "現在不能用：" + known.map((r) => (r.face ? `「${shownName(r.face)}」` : "") + WHY[r.code](r)).join("；") : "";
+  }
+
+  const either = (words) => (words.length && words.every(Boolean) ? `只能選${[...new Set(words)].join("或")}` : "");
+  const WHY_TARGET = {
+    type: (r) => either(r.types.map((t) => KINDS[t])),
+    prop: (r) => either(r.props.map(trait)),
+    zone: (r) => either(r.zones.map((z) => PLACES[z] && `${PLACES[z]}的`)),
+    hexproof: () => "它有辟邪",
+    shroud: () => "它有帷幕",
+    protection: () => "它有保護",
+    cant_target: (r) => (r.by ? `「${shownName(r.by)}」的效果讓它不能當目標` : ""),
+    not_together: () => "不能跟已經選的目標一起選",
+  };
+  function whyTarget(r) {
+    const name = clicked ? `「${shownName(clicked)}」` : "這張牌";
+    const text = WHY_TARGET[r.code]?.(r);
+    return text ? `不能選${name}：${text}` : `${name}不能當這個的目標`;
+  }
+
   // ---------------------------------------------------------------- 盤面
 
   const seatOf = (who) => (who === "you" ? 0 : who === "opponent" ? 1 : null);
@@ -241,10 +312,14 @@ const Play = (() => {
     const i = v.input;
     if (!i || v.ask || v.result) return;
     if (declaring() === "block") return pickBlock(c);
-    send({ type: "card", id: c.id }, c.name ? `現在不能這樣用「${shownName(c.name)}」` : "現在不能選這張牌");
+    clicked = c.name || "";
+    const why = whyText(c.id), name = c.name ? `「${shownName(c.name)}」` : "";
+    if (why) say(name + why, 4000); // 先說原因，照樣送出去：法術力不夠、沒有目標時 Forge 自己不會說
+    send({ type: "card", id: c.id }, why ? "" : name ? `現在不能這樣用${name}` : "現在不能選這張牌");
   }
   function hover(c, seat, zone) {
-    showDetail({ card: c, seat, zone }, $("#play-detail"));
+    hovered = c.id;
+    showDetail({ card: c, seat, zone, why: () => whyText(c.id) }, $("#play-detail"));
     const t = v?.texts[c.name];
     if (!cardInfo[c.name] && t) $("#play-detail").append(el("p", { class: "muted small", text: t.type }), el("p", { class: "oracle", text: t.text })); // 衍生物
   }
@@ -660,6 +735,8 @@ const Play = (() => {
 
   function renderBar() {
     const i = v?.input, st = v?.state;
+    const why = $("#play-detail .why");
+    if (why) why.textContent = whyText(hovered);
     const [ok, cancel, undo, say] = ["#play-ok", "#play-cancel", "#play-undo", "#play-prompt"].map($);
     const idle = !i || !st || v.ask || v.result || v.closed;
     ok.hidden = cancel.hidden = undo.hidden = !!idle;
@@ -840,7 +917,7 @@ const Play = (() => {
     Fx.clear();
     names = [];
     base = new Map();
-    openPile = shownAsk = flash = null;
+    openPile = shownAsk = flash = hovered = null;
     seenNote = 0;
     scrolled = reading = false;
     met.clear();
@@ -874,7 +951,10 @@ const Play = (() => {
       queue.push(...net.frames);
       for (const n of net.notes.filter((x) => x.seq > seenNote)) {
         seenNote = n.seq;
-        if (n.kind === "bad") say(badText);
+        if (n.kind === "bad") {
+          if (n.why) say(whyTarget(n.why), 4000);
+          else if (badText) say(badText);
+        }
         else if (n.kind !== "unsupported") {
           const text = [n.title, n.text].map(zh).filter(Boolean).join("：");
           if (text !== lastNote) addLog([{ kind: "INFORMATION", text }]); // 同一句連著來（例如重按不合規則的攻擊）只記一次

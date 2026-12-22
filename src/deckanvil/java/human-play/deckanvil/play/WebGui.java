@@ -29,6 +29,8 @@ import forge.game.spellability.TargetChoices;
 import forge.gamemodes.match.AbstractGuiGame;
 import forge.gamemodes.match.Selection;
 import forge.gamemodes.match.input.InputBlock;
+import forge.gamemodes.match.input.InputPassPriority;
+import forge.gamemodes.match.input.InputSelectTargets;
 import forge.gui.FThreads;
 import forge.item.PaperCard;
 import forge.localinstance.skin.FSkinProp;
@@ -50,6 +52,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Forge 真人控制器（PlayerControllerHuman）的「畫面」，把它接到網頁。
@@ -62,8 +65,9 @@ import java.util.function.Function;
  *
  * 送出：hello（PlayGame 送）、state{state,log,card_texts}（state 是 null 時盤面沿用上一份；
  * 堆疊補上 id、kind、targets，攻擊者補上 blocked）、input{prompt,ok,cancel,ok_on,cancel_on,undo,cards,targets,
- * chosen,actionable}、ask{id,kind,title,…}（kind：choose／amounts／text）、ask_done{id}、note{kind,title,text}、
- * game_over（PlayGame 送）。
+ * chosen,actionable,why}、ask{id,kind,title,…}（kind：choose／amounts／text）、ask_done{id}、note{kind,title,text}、
+ * game_over（PlayGame 送）。why 是手牌不能用的原因（{牌的 id: [{code,…}]}，沒列到的就是不知道），note 的 kind 是 bad 時
+ * 可能有 why（選目標時點的牌為什麼不能選），格式見 WhyNot。
  * 收到：answer{id,picks|amounts|text}、ok、cancel、undo、concede、card{id}、player{ref}、stack{id}、
  * block{id,attacker}、unblock{id}（沒有 id 就全部收回）。
  */
@@ -85,6 +89,7 @@ public final class WebGui extends AbstractGuiGame {
     private final Player me;
     private final PlayerControllerHuman controller;
     private final StateBuilder sb;
+    private final WhyNot whyNot;
     private final Map<Integer, CompletableFuture<JsonObject>> asks = new ConcurrentHashMap<>();
     private int nextAsk = 1;
     private int seenLog = 0;
@@ -96,6 +101,7 @@ public final class WebGui extends AbstractGuiGame {
     private String cancel = "";
     private boolean okOn = false;
     private boolean cancelOn = false;
+    private JsonObject why = new JsonObject(); // 手牌不能用的原因，跟著提示一起算
 
     public WebGui(Link link, Game game, Player me, List<Player> seats) {
         this.link = link;
@@ -103,6 +109,7 @@ public final class WebGui extends AbstractGuiGame {
         this.me = me;
         this.controller = (PlayerControllerHuman) me.getController();
         this.sb = new StateBuilder(game, me, seats);
+        this.whyNot = new WhyNot(game, me, sb::visible);
     }
 
     // ------------------------------------------------------------------ 玩家 → Forge
@@ -123,10 +130,7 @@ public final class WebGui extends AbstractGuiGame {
             case "undo" -> FThreads.invokeInEdtLater(controller::undoLastAction);
             case "card" -> {
                 int id = m.get("id").getAsInt();
-                FThreads.invokeInEdtLater(() -> {
-                    Card c = game.findById(id);
-                    if (c == null || !controller.selectCard(c.getView(), null, null)) flashIncorrectAction();
-                });
+                FThreads.invokeInEdtLater(() -> selectCard(game.findById(id)));
             }
             case "block" -> {
                 int id = m.get("id").getAsInt(), attacker = m.get("attacker").getAsInt();
@@ -155,6 +159,20 @@ public final class WebGui extends AbstractGuiGame {
             }
             default -> System.err.println("[play] 不認得的動作：" + type);
         }
+    }
+
+    private void selectCard(Card c) {
+        Selection before = getSelection();
+        boolean chosen = c != null && before.chosen().contains(c.getView());
+        boolean valid = c != null && before.cards().contains(c.getView());
+        if (c != null && controller.selectCard(c.getView(), null, null)) return;
+        if (!(controller.getInputProxy().getInput() instanceof InputSelectTargets input)) {
+            flashIncorrectAction();
+            return;
+        }
+        if (chosen) return; // 再點一次已經選的目標：收回，不是不能選
+        note("bad", "", "", whyNot.target(input, c, valid));
+        input.showMessage(); // Forge 把提示換成了英文的原因，換回來
     }
 
     // 宣告阻擋。Forge 原本要先選攻擊者，再點阻擋者，而且只有還選著同一個攻擊者時再點一次才會收回；
@@ -299,6 +317,7 @@ public final class WebGui extends AbstractGuiGame {
         m.add("targets", options(s.targets(), null));
         m.add("chosen", options(s.chosen(), null));
         m.add("actionable", options(s.actionable(), null));
+        m.add("why", why);
         link.send(m);
     }
 
@@ -434,10 +453,15 @@ public final class WebGui extends AbstractGuiGame {
     }
 
     private void note(String kind, String title, String text) {
+        note(kind, title, text, null);
+    }
+
+    private void note(String kind, String title, String text, JsonObject why) {
         JsonObject m = msg("note");
         m.addProperty("kind", kind);
         m.addProperty("title", title);
         m.addProperty("text", text);
+        if (why != null) m.add("why", why);
         link.send(m);
     }
 
@@ -449,7 +473,14 @@ public final class WebGui extends AbstractGuiGame {
         prompt = message;
         promptCard = card;
         pushState();
+        why = whyNow();
         pushInput();
+    }
+
+    /** 輪到我有優先權時，手牌裡不能用的各是為什麼；其他時候是空的。 */
+    private JsonObject whyNow() {
+        if (!(controller.getInputProxy().getInput() instanceof InputPassPriority)) return new JsonObject();
+        return whyNot.hand(getSelection().actionable().stream().map(CardView::getId).collect(Collectors.toSet()));
     }
 
     @Override
