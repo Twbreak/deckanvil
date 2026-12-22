@@ -19,7 +19,7 @@ BRANCH_JOB = "deckanvil-branch-job/1"  # 分支重跑的任務檔（輸入）：
 BRANCH = "deckanvil-branch/1"          # branch.json：分支重跑的設定、每一題能不能用、進度
 PLAYOUT = "deckanvil-playout/1"        # playouts.jsonl 的每一行：一個候選打法、一次發牌，打完誰贏
 DECIDE = "deckanvil-decide/1"          # 不是檔案：送給外部策略伺服器的 HTTP 請求（pilot/http_policy.py）
-PROMPT = "deckanvil-prompt/23"          # 不是檔案：pilot/prompt.py 組出的文字和答案格式，改一個字就要升版
+PROMPT = "deckanvil-prompt/24"          # 不是檔案：pilot/prompt.py 組出的文字和答案格式，改一個字就要升版
 
 ALL = (REPLAY, PILOT, DECISIONS, RUN, SUMMARY, TOURNAMENT, ROLLOUT, JOB, BENCH, EVAL, COMPARE, BRANCH_JOB, BRANCH,
        PLAYOUT, DECIDE, PROMPT)

@@ -78,7 +78,7 @@ def run_local(args, env, db):
         arm, seat = task
         folder = args.out / f"{arm}-{seat}"
         pilot = LocalStudyPilot(
-            args.model, base_url="http://127.0.0.1:8000/v1", instructions="請用單行緊湊 JSON，不要換行或縮排。理由與筆記各用一句短句。",
+            args.model, base_url=args.base_url, instructions="請用單行緊湊 JSON，不要換行或縮排。理由與筆記各用一句短句。",
             sampling={"temperature": 0, "seed": args.seed, "max_tokens": 2048, "repetition_penalty": 1.08,
                       "chat_template_kwargs": {"enable_thinking": False}},
         )
@@ -143,7 +143,8 @@ def main():
     p.add_argument("--games", type=int, default=1)
     p.add_argument("--seed", type=int, default=20261218)
     p.add_argument("--arms", nargs="+", choices=ARMS, default=ARMS)
-    p.add_argument("--vllm", action="store_true")
+    p.add_argument("--vllm", action="store_true", help="用 OpenAI 相容伺服器（vLLM、llama-server…），位址看 --base-url")
+    p.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--seats", nargs="+", type=int, choices=(0, 1), default=(0, 1))
     args = p.parse_args()

@@ -446,7 +446,7 @@ def test_mcp_repairs_and_resumes_only_selected_lines(server):
             obs.update(kind="scry", candidates=[dict(id=72, name="Mountain")])
             results = [dict(status="illegal", payment="還欠 {1}"), dict(status="needs_choice", decision=obs)]
             s.content = json.dumps(dict(ANSWER, intent="compare", simulate=[
-                dict(resume=2, cards=[], bottom=[72]), dict(repair=1, pay=["31:R", "44:R"])]))
+                dict(resume=2, arrange=[dict(id=72, to="bottom")]), dict(repair=1, pay=["31:R", "44:R"])]))
         else:
             results = [dict(status="resolved"), dict(status="game_over", winner=0)]
             s.content = json.dumps(dict(ANSWER, action="pass", targets=[]))
@@ -460,14 +460,49 @@ def test_mcp_repairs_and_resumes_only_selected_lines(server):
     schema = s.requests[1]["response_format"]["json_schema"]["schema"]
     short, advanced = schema["properties"]["simulate"]["anyOf"]
     assert [v["required"] for v in short["items"]["anyOf"]] == [
-        ["repair", "pay"], ["resume", "cards", "bottom"]]
+        ["repair", "pay"], ["resume", "arrange"]]
+    # 補選的 schema 依那一題的候選收緊
+    arrange = short["items"]["anyOf"][1]["properties"]["arrange"]
+    assert arrange["minItems"] == arrange["maxItems"] == 1 and arrange["items"]["properties"]["id"]["enum"] == [72]
+    # 歷程留模型自己的寫法，送給工具的是引擎的欄位（上面的 calls[1]）
+    assert '"arrange": [{"id": 72, "to": "bottom"}]' in s.requests[2]["messages"][-1]["content"]
     assert advanced["items"]["type"] == "array"
     assert "resume=2" in s.requests[1]["messages"][-1]["content"]
     assert "repair=1" in s.requests[1]["messages"][-1]["content"]
-    for invalid in [dict(resume=0), dict(repair=True, pay=[]), dict(resume=1, cards=[]),
+    for invalid in [dict(resume=0), dict(repair=True, pay=[]), dict(resume=1, arrange=[]),
                     dict(repair=1, action="pass", pay=[])]:
         with pytest.raises(ValueError):
             tactics.expand_move(invalid, [dict(status="illegal", payment="還欠 {1}")])
+
+
+@feature("pilot.errors")
+def test_rejected_continuation_names_the_wrong_ids(server):
+    """接續補選又被退回時，錯誤物件指出漏掉和重複的編號，欄位用模型看到的名稱；引擎原文不會出現。"""
+    from copy import deepcopy
+
+    opening = dict(action="a1", pay=["31:R"], targets=[["p1"]], x=0, modes=[])
+    s = server(content=json.dumps(dict(ANSWER, intent="compare", simulate=[opening])))
+    be = OpenAICompatBackend("m1", base_url=s.base_url)
+    be.start_game(SAMPLE_HELLO)
+    calls = []
+
+    def rpc(method, params):
+        calls.append(params["arguments"]["lines"])
+        if len(calls) == 1:
+            obs = deepcopy(SAMPLE_REQUEST)
+            obs.update(kind="scry", candidates=[dict(id=72, name="Mountain"), dict(id=73, name="Shock")])
+            s.content = json.dumps(dict(ANSWER, intent="compare", simulate=[
+                dict(resume=1, arrange=[dict(id=72, to="top"), dict(id=72, to="bottom")])]))
+            return {"isError": False, "structuredContent": {"results": [dict(status="needs_choice", decision=obs)]}}
+        s.content = json.dumps(dict(ANSWER, action="pass", targets=[]))
+        return {"isError": False, "structuredContent": {"results": [
+            dict(status="illegal", error=dict(code="INVALID_CHOICE", field="cards", retryable=True))]}}
+
+    be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert calls[1][0][-1] == dict(kind="scry", cards=[72], bottom=[72])  # 重複的照送，不替模型改
+    last = s.requests[2]["messages"][-1]["content"]
+    assert ('"error": {"code": "INVALID_CHOICE", "field": "arrange", "retryable": true, '
+            '"missing_ids": [73], "duplicate_ids": [72]}') in last
 
 
 _FLAT = dict(action="a1", pay=["11:R", "12:R"], modes=[], x=0, targets=[["p1"]])
@@ -475,7 +510,8 @@ _FLAT = dict(action="a1", pay=["11:R", "12:R"], modes=[], x=0, targets=[["p1"]])
 
 @feature("pilot.tactics")
 @pytest.mark.parametrize("simulate,reason", [
-    ([dict(resume=3, cards=[], bottom=[])], "未知路線編號「3」：還沒有可以延續的路線"),
+    ([dict(resume=3, arrange=[dict(id=1, to="top")])], "未知路線編號「3」：還沒有可以延續的路線"),
+    ([[dict(kind="priority", action="a1", pay=[]), dict(kind="scry", cards=[1], bottom=[])]], "arrange 要是陣列"),
     ([_FLAT, [dict(kind="priority", action="pass")]], "扁平格式和進階格式不可混用"),
     ([[dict(action="pass")]], "每一步都要填 kind"),
     ([[dict(kind="attack_everything")]], "不支援的 kind「attack_everything」"),
@@ -496,7 +532,7 @@ def test_continuation_errors_name_the_line_and_fields():
 
     done = [dict(status="resolved", line=[dict(kind="priority", action="a1")])]
     with pytest.raises(tactics.PlanError, match="路線 1 不需要補選或修正付款"):
-        tactics.expand_move(dict(resume=1, cards=[]), done)
+        tactics.expand_move(dict(resume=1, arrange=[]), done)
     with pytest.raises(tactics.PlanError, match="本題的路線編號是 1～1"):
         tactics.expand_move(dict(repair=2, pay=[]), done)
     unpaid = [dict(status="illegal", payment="還欠 {1}", line=[dict(kind="priority", action="a1")])]
@@ -766,9 +802,9 @@ def test_engine_retry_does_not_reopen_simulation(tmp_path):
 def test_each_decision_gets_its_own_minimal_schema(server):
     from deckanvil.pilot import prompt
 
-    for kind, fields in prompt.ANSWER_FIELDS.items():
+    for kind in prompt.ANSWER_FIELDS:
         schema = prompt.answer_schema(kind)
-        assert schema["required"] == list(schema["properties"]) == ["reason", "notes", *fields]
+        assert schema["required"] == list(schema["properties"]) == ["reason", "notes", *prompt.answer_fields(kind)]
         assert _claude_rejects(schema) == []
     assert prompt.answer_schema("unknown") is prompt.ANSWER_SCHEMA
     s = server(content=json.dumps({"reason": "好手", "notes": "", "keep": True}))

@@ -44,7 +44,7 @@
 
 #### 決策協議（prompt 第 23 版起）
 
-小模型用來驗證規格能不能跑通，大模型之後沿用同一套。協議有三個部分，都不分後端：
+小模型用來驗證規格能不能跑通，大模型之後沿用同一套。協議有四個部分，都不分後端：
 
 **錯誤物件**（`pilot/errors.py`）。引擎退回答案的原因分類成
 
@@ -52,7 +52,7 @@
 {"code": "INSUFFICIENT_MANA", "field": "pay", "retryable": true, "missing": "{1}"}
 ```
 
-`code` 是固定的代碼（清單和意思在 `errors.CODES`），`field` 是要改的回答欄位，`retryable` 是 false 時這個動作現在做不到（`ACTION_UNAVAILABLE`），要換動作或讓過。細節只放規則表用正規式抽出的費用符號或整數。分類在 Python 端照 Java 訊息的固定開頭做，Java 不用改，舊紀錄也能重算；`test_pilot_errors.py` 會掃 Java 原始碼，新的驗證訊息沒有規則就失敗。同一種物件出現在四個地方：
+`code` 是固定的代碼（清單和意思在 `errors.CODES`），`field` 是要改的回答欄位，`retryable` 是 false 時這個動作現在做不到（`ACTION_UNAVAILABLE`），要換動作或讓過。細節只放規則表用正規式抽出的費用符號或整數，選牌、排列和重複阻擋另外附錯的編號（第 24 版起）：`missing_ids` 是漏掉的、`duplicate_ids` 是重複的、`unknown_ids` 是不在候選裡的，從這一題的候選和模型上一次的答案算出來（`errors.explain`），紀錄不用多存。推演裡只有接續補選（`resume`）的路線附編號，因為只有它知道退回的是哪一步。分類在 Python 端照 Java 訊息的固定開頭做，Java 不用改，舊紀錄也能重算；`test_pilot_errors.py` 會掃 Java 原始碼，新的驗證訊息沒有規則就失敗。同一種物件出現在四個地方：
 
 | 地方 | 怎麼出現 |
 |---|---|
@@ -63,7 +63,34 @@
 
 **三種次數**。實戰重問由 Java 管（`MAX_ATTEMPTS`，評測 5 次、平常 2 次），重問時只要求改正答案，不重開推演。推演裡分兩種：真的送去 Forge 的推演最多 2 次（`prompt.MAX_SIMULATIONS`，工具自己失敗也算一次，避免一直重送），請求格式不對、沒有執行就退回的最多 2 次（`MAX_FORMAT_FIXES`，包括 intent 和 simulate 對不上、`PlanError`、工具回 `INVALID_PLAN_FORMAT`）。提示寫出兩種各剩幾次。任一種用完就只問實戰答案，所以一題最多問模型 4 次（第 22 版是 3 次）。沒有執行的請求列在「以下推演請求沒有執行」，不佔路線編號；路線結果帶 `line_id`，`resume`／`repair` 用它。`response.budget` 記下兩種各用了幾次，`response.plan_errors` 記下沒有執行的請求。
 
-**每題最小 schema**。答案格式只有 `reason`、`notes` 和這種決策要送回 Java 的欄位（`prompt.answer_schema(kind)`），例如調度只有 `keep`。推演進階格式的每一步依 `kind` 分開，`kind` 是單值 enum，只帶那種決策的欄位。三個後端都用同一份；Claude 再拿掉 API 不支援的長度限制。
+**每題最小 schema**。答案格式只有 `reason`、`notes` 和這種決策的欄位（`prompt.answer_schema(kind)`），例如調度只有 `keep`。推演進階格式的每一步依 `kind` 分開，`kind` 是單值 enum，只帶那種決策的欄位。三個後端都用同一份；Claude 再拿掉 API 不支援的長度限制。
+
+**排列類的通用格式**（`pilot/protocol.py`，第 24 版起）。占卜、刺探、`order`、`trigger_order` 都是「每個候選剛好用到一次」，共用一個欄位：
+
+```json
+{"arrange": [{"id": 52, "to": "top"}, {"id": 51, "to": "bottom"}]}
+```
+
+- 每個候選一項，陣列順序就是順序，有不同去處時寫 `to`（占卜是 `top`／`bottom`，刺探是 `top`／`graveyard`，排序沒有）。分組和排序在同一個陣列裡，不會互相矛盾。
+- 模型填這個格式，`protocol.to_engine` 轉成引擎的欄位（`cards`、`bottom`、`graveyard`、`modes`）。Java、紀錄的 `answer`、外部策略伺服器和 `forge_simulate` 都沒有改。轉換只搬位置：漏掉或重複的照樣送給引擎退回，不替模型補。訓練目標要從紀錄的 `answer` 還原成模型的寫法時，用 `protocol.from_engine(kind, answer)`。
+- schema 有兩種鬆緊，形狀相同。`Backend.question_schema` 是 `True` 的後端（Ollama、OpenAI 相容）把這一題的候選編號寫成 enum、長度固定為候選數；Claude 是 `False`，同一種題型永遠用同一份，因為 API 每換一份 schema 就要重新編譯，送太多種還會回 429（[官方說明](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/later-models)）。戰術推演的首步付款清單（`tactical_schema`）從第 20 版起就依題目變動，Claude 也是，這部分沒有改。
+- 不用 `{"52": "top"}` 這種以編號當鍵的寫法：Claude 的 schema 要事先列出所有鍵，每題都得換一份。
+
+**答案的種類**。19 種決策可以歸成下面幾類。目前只有排列類統一了格式，其他維持原本的欄位：
+
+| 種類 | 決策 | 目前的欄位 |
+|---|---|---|
+| 是非 | `mulligan`、`trigger` | `keep`、`accept` |
+| 從候選選幾個 | `tuck`、`search`、`discard`、`sacrifice`、`effect`、`effect_options` | `cards`、`modes` |
+| 排列（每個候選剛好一次，可以有去處） | `scry`、`surveil`、`order`、`trigger_order` | `arrange` |
+| 指派（每個對象對到一個或幾個去處） | `attack`、`block`、所有的付款 | `attacks`、`blocks`、`pay` |
+| 分配點數（總和固定） | `combat_damage` | `damage` |
+| 數字、文字 | `number`、`name` | `x`、`action` |
+| 組合 | `priority`、`trigger_choices` | 動作、模式、目標、X、付款 |
+
+付款屬於指派：費用的每一格對應一個來源。如果題目先列出每一格、模型逐格填來源，少付、多付和重複使用同一個來源都會在答案裡直接看得到。還沒有改，因為費用會隨模式、目標、X、增幅改變，送出題目時不一定知道有幾格，召集、即興和瑞克西亞法術力也讓一格有好幾種付法。`block` 也沒有改：有些生物可以擋不只一個攻擊者，請求裡沒有這項資訊，直接改成一對一會拿掉合法的選擇。
+
+**換模型時先檢查規格**。`uv run python -m deckanvil.pilot.conformance --base-url … --model … --out …` 用 `benches/protocol-questions.json` 的 120 題固定題目（100 題來自本專案的對局，20 題是把占卜擴成 2～3 張或改成刺探的合成題）問一個模型，列出各題型的第一次合法率和重問後合法率。兩個不同系列的模型錯同一種題，先懷疑規格；只有一個錯，當成那個模型的能力，不為它改規格。
 
 #### 對手可能怎麼回應
 

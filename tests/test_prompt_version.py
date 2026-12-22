@@ -162,6 +162,12 @@ def _requests() -> list[tuple[str, dict, str]]:
             {"id": 11, "name": "Mountain", "colors": "R", "tapped": False},
             {"id": 12, "name": "Island", "colors": "U", "tapped": True}]), ""),
         ("重問", retry, "對手只剩 3 點"),
+        ("重問，占卜漏了一張", {"kind": "scry", "state": opening, "prompt": "占卜", "min": 0, "max": 2, "candidates": hand,
+                                "attempt": 2, "error": "每張牌都要分配恰好一次",
+                                "previous": {"cards": [31], "bottom": [], "type": "answer", "id": 9}}, ""),
+        ("重問，觸發排序重複", {"kind": "trigger_order", "state": opening, "prompt": "Stack order", "attempt": 2,
+                                "modes": {"min": 2, "max": 2, "options": [{"mode": 0, "text": "A"}, {"mode": 1, "text": "B"}]},
+                                "error": "選項重複或不存在", "previous": {"modes": [0, 0, 7]}}, ""),
         ("複雜的盤面", {"kind": "priority", "state": _busy_state(), "actions": actions, "recent": [],
                         "card_texts": {"Opt": {"cost": "{U}", "type": "Instant", "text": "Scry 1.\nDraw a card."},
                                        "Den Protector": {"type": "Creature", "pt": "2/1", "text": "Megamorph"},
@@ -221,12 +227,16 @@ def render_samples() -> str:
     parts.append(("推演費用", prompt.preview_options({"actions": [{"id": "a2", "cost": "{1}{R}"}]})))
     followup = prompt.followup_schema(prompt.TACTICAL_SCHEMA, [
         {"status": "needs_choice", "kind": "scry"},
-        {"status": "illegal", "line": [{"kind": "priority", "action": "a2"}], "error": classify("pay 不夠付：還欠 {1}")}])
+        {"status": "illegal", "line": [{"kind": "priority", "action": "a2"}], "error": classify("pay 不夠付：還欠 {1}")}],
+        {1: {"kind": "scry", "candidates": [{"id": 31, "name": "Shock"}]}})
     parts.append(("推演補選", prompt.FOLLOWUP_RULES + json.dumps(
         followup["properties"]["simulate"]["anyOf"][0]["items"]["anyOf"], ensure_ascii=False, indent=2)))
     parts.append(("推演格式", json.dumps(prompt.TACTICAL_SCHEMA, ensure_ascii=False, indent=2)))
     parts.append(("答案格式", json.dumps(prompt.ANSWER_SCHEMA, ensure_ascii=False, indent=2)))
     parts.append(("每題的答案格式", json.dumps(prompt.ANSWER_SCHEMAS, ensure_ascii=False, indent=2)))
+    requests = {req["kind"]: req for _, req, _ in _requests()}
+    parts.append(("依題目收緊的答案格式", json.dumps({k: prompt.answer_schema(k, requests[k]) for k in prompt.ARRANGE},
+                                              ensure_ascii=False, indent=2)))
     # 錯誤物件會出現在重問和推演結果裡：errors.RULES 改了，模型看到的就變了
     parts.append(("錯誤物件", "\n".join(f"{text} → {json.dumps(classify(text, kind), ensure_ascii=False)}"
                                          for text, kind in ERROR_SAMPLES)))

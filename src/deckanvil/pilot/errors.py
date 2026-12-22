@@ -8,7 +8,8 @@
 - field：要改哪個回答欄位（pay、action、targets、modes、x、cards、blocks…）。
 - retryable：false 表示這個動作現在做不到，要換別的動作或讓過；true 表示改欄位就有機會通過。
 - 其他鍵是細節，只放用正規式從訊息抽出的費用符號或整數，不放引擎原文，推演時才不會把盤面以外的
-  東西帶給模型。
+  東西帶給模型。選牌、排列和阻擋的錯誤另外用題目的候選和上一次的答案對照，指出是哪些編號：missing_ids（漏掉）、
+  duplicate_ids（重複）、unknown_ids（不在候選裡），見 explain。
 
 引擎的原因是這個 repo 的 Java（PlayerControllerAgent、ActionDetails、ManaPayment、ManaPlan）和
 prompt.answer_problem 寫的中文訊息，這裡照訊息的固定開頭分類，Java 不用改，舊紀錄也能重算。
@@ -19,6 +20,8 @@ from __future__ import annotations
 
 import re
 from typing import Any
+
+from .protocol import choice_ids, model_field
 
 CODES = {
     "INSUFFICIENT_MANA": "付的法術力不夠",
@@ -120,3 +123,26 @@ def classify(text: str | None, kind: str | None = None) -> dict[str, Any] | None
                 values[name] = int(value) if value.isdigit() else value
             return error(code, _field(field, kind, m), **values)
     return error("INVALID_ANSWER")
+
+
+# 可以用編號說明的錯誤：選牌、選項、重複指派
+_ID_CODES = ("INVALID_CHOICE", "INVALID_MODE", "DUPLICATE_ASSIGNMENT")
+
+
+def with_ids(info: dict[str, Any], req: dict, answer: Any, *, model: bool = True) -> dict[str, Any]:
+    """在錯誤物件加上錯的是哪些編號。answer 是引擎的欄位。model 是 True 時 field 換成模型看到的欄位名稱。"""
+    out = dict(info)
+    if model and "field" in out:
+        out["field"] = model_field(req.get("kind"), out["field"])
+    if out["code"] in _ID_CODES:
+        ids = choice_ids(req, answer)
+        if req.get("kind") == "block" and out["code"] != "DUPLICATE_ASSIGNMENT":
+            ids.pop("duplicate_ids", None)  # 有些生物可以擋不只一個，引擎說重複才是重複
+        out.update(ids)
+    return out
+
+
+def explain(req: dict, *, model: bool = True) -> dict[str, Any] | None:
+    """重問的請求（有 error、previous）→ 錯誤物件，連同錯的編號。外部策略伺服器用引擎的欄位名稱（model=False）。"""
+    info = classify(req.get("error"), req.get("kind"))
+    return with_ids(info, req, req.get("previous"), model=model) if info else None

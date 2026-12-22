@@ -91,6 +91,11 @@ def measure(rows):
         if row.get("engine_error"):
             # 引擎退回或施放失敗的原因分類（errors.py），舊紀錄也能重算
             stats["live_errors_" + classify(row["engine_error"], obs.get("kind"))["code"]] += 1
+        if obs.get("previous") is not None:
+            # 引擎退回之後的重問：答案有沒有改。原封不動重送表示模型沒有看懂錯誤
+            before = {k: v for k, v in obs["previous"].items() if k not in ("type", "id")}
+            stats["reasks"] += 1
+            stats["reasks_unchanged"] += before == row.get("answer")
         if payment:
             stats["payment_attempts"] += 1
             detail = (row.get("engine_error") or "").split("Forge 已退回費用：")[-1]

@@ -1,3 +1,4 @@
+import copy
 import gzip
 import json
 
@@ -258,3 +259,31 @@ def test_measure_reads_error_objects_and_budgets():
     compare.rates(stats)
     assert stats["settle_rate"] == 1 / 3 and stats["payment_repair_settle_rate"] == 1
     assert stats["choice_continue_rate"] is None
+
+
+@feature("pilot.study")
+def test_unchanged_retries_are_counted():
+    """重問時原封不動重送的次數：比對時不看橋接訊息的 type、id。第一次問的不算。"""
+    obs = dict(copy.deepcopy(SAMPLE_REQUEST), kind="order")
+    again = dict(obs, attempt=2, error="要選 2～2 張", previous={"cards": [], "type": "answer", "id": 4})
+    rows = [dict(id=4, obs=obs, answer={"cards": []}, status="retry", engine_error="要選 2～2 張"),
+            dict(id=4, obs=again, answer={"cards": []}, status="retry", engine_error="要選 2～2 張"),
+            dict(id=4, obs=again, answer={"cards": [1, 2]}, status="ok")]
+    stats = compare.measure(rows)
+    assert (stats["reasks"], stats["reasks_unchanged"]) == (2, 1)
+
+
+@feature("pilot.study")
+def test_study_can_use_another_openai_server(monkeypatch, tmp_path):
+    """第二個模型用自己的伺服器：--base-url 原樣傳給駕駛，不給時是本機 vLLM。"""
+    import sys
+
+    seen = []
+    monkeypatch.setenv("DECKANVIL_STRICT_PILOT", "")  # main 會設成 1，測完要還原
+    monkeypatch.setattr(study, "run_local", lambda args, env, db: seen.append(args.base_url))
+    monkeypatch.setattr(study, "CardDB", lambda path: type("DB", (), {"cards": {}})())
+    base = ["study", "--forge", str(tmp_path), "--user", str(tmp_path), "--out", str(tmp_path / "o"), "--arms", "off", "--vllm"]
+    for extra in ([], ["--base-url", "http://127.0.0.1:8081/v1"]):
+        monkeypatch.setattr(sys, "argv", base + extra)
+        study.main()
+    assert seen == ["http://127.0.0.1:8000/v1", "http://127.0.0.1:8081/v1"]

@@ -8,7 +8,8 @@ import json
 from typing import Any
 
 from .. import schemas
-from .errors import classify
+from .errors import explain
+from .protocol import ARRANGE, arrange_problem, arrange_schema, candidate_ids, from_engine, model_fields
 
 # prompt 格式版本，記在每一局的駕駛設定裡（Backend.config）。這個檔案組出的文字或 ANSWER_SCHEMA 只要改了，
 # 就要升版（schemas.PROMPT），不然舊紀錄重組出來的不是模型當時看到的文字，也沒人會發現。
@@ -72,7 +73,7 @@ SYSTEM_PROMPT = """\
 - 動作要選模式、X 值或目標時，清單會列出能選的，都由你選。標示「目標由對手選」的動作，打出後由對手替它選目標。只有標示「Forge 決定細節」的少數動作（隨機或由對手選模式）由引擎替你選，引擎覺得不適合時會拒絕執行。
 - 先想好本回合後續動作和要留的反制費用。每次支付都要重新指定來源或保留顏色。清單是可能產出的種類，仍須符合費用與使用限制。
 - 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
-- 回答被引擎退回時，題目會附「錯誤」：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用；retryable 是 false 表示這個動作現在做不到，要換別的動作或讓過。
+- 回答被引擎退回時，題目會附「錯誤」：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用，missing_ids、duplicate_ids、unknown_ids 是漏掉、重複、不在候選裡的編號；retryable 是 false 表示這個動作現在做不到，要換別的動作或讓過。
 - 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
 
 打牌原則：
@@ -98,12 +99,14 @@ SYSTEM_PROMPT = """\
   - 標示「分配 N 點」的目標組：同一個目標寫幾次就是分到幾點，總共寫 N 個。例如 3 點分成 2 和 1，寫 [["p1", "p1", "45"]]。
 - keep：mulligan 決策，true 代表留下這手牌。
 - cards：tuck 放到底的牌；search、discard、sacrifice 填所選卡牌 id。只從候選選，不能重複。允許不選時可給 []。優先保留計畫要用的牌。
-- scry：cards 按接下來抽牌的順序排牌庫頂，bottom 按從上到下排牌庫底。每張候選牌都要分配一次。
-- trigger_order：modes 列出全部異能編號各一次，從堆疊底到頂，最後列的最先結算。
+- arrange：scry、surveil、order、trigger_order 共用。題目列的每個候選都要剛好列一項，不能漏、不能重複，陣列順序就是順序。
+  - scry：每項寫 id 和 to。to 是 "top" 留在牌庫頂，先列的先抽到；"bottom" 放到牌庫底，從上到下。例如看到 71、72，想先抽 72、把 71 放到底，寫 [{"id": 72, "to": "top"}, {"id": 71, "to": "bottom"}]。
+  - surveil：寫法一樣，to 是 "top" 留在牌庫頂，或 "graveyard" 放進墳墓場。
+  - order：每項只寫 id，依題目要的順序，例如 [{"id": 72}, {"id": 71}]。
+  - trigger_order：每項只寫 id（異能的編號），從堆疊底到頂，最後列的最先結算。
 - combat_damage：damage 依對象順序填非負整數，沒分到填 0，合計必須等於總傷害。標示須先致命的對象要等前面全部分到致命傷害才能分到。
-- surveil：cards 依抽牌順序列出留在牌庫頂的牌，graveyard 列出要放進墳墓場的牌。不得重複或遺漏。
 - trigger_choices：觸發異能或從效果施放的咒語，填 modes、targets、x，規則同出牌。這時只選模式、目標和 X，不決定是否接受或施放。效果要你付法術力時（題目有「要付」），pay 寫怎麼付；可以付任意次的，x 寫付幾次，pay 寫全部次數加起來的付法。
-- effect：用 cards 選候選卡牌 id。order 用 cards 按順序列出全部 id。effect_options 用 modes 填本題選項編號。
+- effect：用 cards 選候選卡牌 id。effect_options 用 modes 填本題選項編號。
 - accept：trigger 決策用 true 接受、false 拒絕，依照效果和長期計畫判斷。
 - number：x 填範圍內的整數。
 - name：action 填英文完整牌名，任何符合條件的牌都可以，不限這局看過的。
@@ -152,7 +155,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-# 每種決策要送回 Java 的欄位
+# 每種決策要送回 Java 的欄位。模型填的欄位見 answer_fields（排列類的題目是 arrange）
 ANSWER_FIELDS = {
     "mulligan": ("keep",),
     "tuck": ("cards",),
@@ -184,7 +187,7 @@ reason 用一句話分析哪個結算差異會改變你的選擇。intent 選 co
 可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步。每題最多推演 2 次；請求格式不對會退回並說明原因，不算推演次數，但最多退回 2 次。
 一般比較用扁平陣列，每項是獨立的首步，工具會自行結算，不用加 pass。只有想測連續步驟或特定對手反應才用進階格式：每條路線一個內層陣列，第一步 kind=priority，後續依序填 kind 和該題欄位。兩種格式不可混用。
 推演和實戰一樣，每一步都要自己填 pay，免費填 []。不能省略付款讓引擎代付。推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
-收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示尚待你補選。下一次可以只補缺少的選擇，不要重跑已成功路線。simulate 的 resume 填路線的 line_id 和該題欄位，例如 [{"resume":2,"cards":[31],"bottom":[]}] 表示路線 2 占卜留頂。illegal、not_played 會附 error：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用。只有一步而且 field 是 pay 的路線，可用 [{"repair":1,"pay":["37:R","5:R"]}] 重新指定路線 1 全部來源。請用本題結果裡的 line_id。其他未完成狀態不能當作成功。
+收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示尚待你補選。下一次可以只補缺少的選擇，不要重跑已成功路線。simulate 的 resume 填路線的 line_id 和該題欄位，例如 [{"resume":2,"arrange":[{"id":31,"to":"top"}]}] 表示路線 2 占卜留頂。illegal、not_played 會附 error：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用。只有一步而且 field 是 pay 的路線，可用 [{"repair":1,"pay":["37:R","5:R"]}] 重新指定路線 1 全部來源。請用本題結果裡的 line_id。其他未完成狀態不能當作成功。
 不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
 """
 
@@ -235,22 +238,38 @@ def _fields(names) -> dict[str, Any]:
     return {k: ANSWER_SCHEMA["properties"][k] for k in names}
 
 
-# 每一題的最小答案格式：reason、notes 加上這種決策要送回 Java 的欄位，全部必填
-ANSWER_SCHEMAS = {kind: _step_schema(_fields(("reason", "notes", *fields))) for kind, fields in ANSWER_FIELDS.items()}
+def answer_fields(kind: str) -> tuple[str, ...]:
+    """模型在這種決策要填的欄位（protocol.py）。引擎收到的欄位是 ANSWER_FIELDS。"""
+    return model_fields(kind, ANSWER_FIELDS.get(kind, ()))
 
 
-def answer_schema(kind: str) -> dict[str, Any]:
-    """這一題的答案格式。不認得的題型用完整的 ANSWER_SCHEMA。"""
+def _answer_part(kind: str, req: dict | None = None) -> dict[str, Any]:
+    """這種決策的欄位 schema。給 req 時，排列類收緊成這一題的候選和張數。"""
+    if kind in ARRANGE:
+        return {"arrange": arrange_schema(kind, candidate_ids(req) if req else None)}
+    return _fields(ANSWER_FIELDS[kind])
+
+
+# 每一題的最小答案格式：reason、notes 加上這種決策的欄位，全部必填
+ANSWER_SCHEMAS = {kind: _step_schema({**_fields(("reason", "notes")), **_answer_part(kind)}) for kind in ANSWER_FIELDS}
+
+
+def answer_schema(kind: str, req: dict | None = None) -> dict[str, Any]:
+    """這一題的答案格式。不認得的題型用完整的 ANSWER_SCHEMA。
+
+    給 req 時依這一題的候選收緊，不給就是同一種題型都一樣的版本（見 protocol.py）。"""
+    if req and kind in ARRANGE:
+        return _step_schema({**_fields(("reason", "notes")), **_answer_part(kind, req)})
     return ANSWER_SCHEMAS.get(kind, ANSWER_SCHEMA)
 
 
-def _kind_step(kind: str, names) -> dict[str, Any]:
-    return _step_schema({"kind": {"type": "string", "enum": [kind]}, **_fields(names)})
+def _kind_step(kind: str, fields: dict[str, Any]) -> dict[str, Any]:
+    return _step_schema({"kind": {"type": "string", "enum": [kind]}, **fields})
 
 
 # 進階格式的每一步依 kind 分開，只帶那種決策的欄位。調度不會出現在推演裡。假設回應是 action、targets、pay。
-_STEP = {"anyOf": [_kind_step(kind, fields) for kind, fields in ANSWER_FIELDS.items() if kind not in ("mulligan", "tuck")]
-         + [_kind_step("response", ("action", "targets", "pay"))]}
+_STEP = {"anyOf": [_kind_step(kind, _answer_part(kind)) for kind in ANSWER_FIELDS if kind not in ("mulligan", "tuck")]
+         + [_kind_step("response", _fields(("action", "targets", "pay")))]}
 _MULTISTEP = {"type": "array", "items": {"type": "array", "items": _STEP}}
 _OPENING = _step_schema(_fields(ANSWER_FIELDS["priority"]))
 _SIMULATE = {"anyOf": [{"type": "array", "items": _OPENING}, _MULTISTEP]}
@@ -278,7 +297,7 @@ def continuation(row: dict) -> tuple[str, tuple]:
 
     第 22 版以前的結果用 payment 字串表示付款錯誤，第 23 版起是 error 物件（errors.py），兩種都認得。"""
     if row.get("status") == "needs_choice" and row.get("kind") in ANSWER_FIELDS:
-        return "resume", ANSWER_FIELDS[row["kind"]]
+        return "resume", answer_fields(row["kind"])
     error = row.get("error")
     payment = row.get("payment") or (isinstance(error, dict) and error.get("field") == "pay"
                                      and len(row.get("line") or ()) == 1)
@@ -290,13 +309,14 @@ def continuation(row: dict) -> tuple[str, tuple]:
 FOLLOWUP_RULES = "\n補選或修正付款：直接 play 或選 compare。若要補完，simulate 每項第一個欄位使用 resume 或 repair，數值為要延續的 line_id。新的打法則用巢狀陣列。禁止把未結算的結果當作成功。"
 
 
-def followup_schema(base: dict, history: list) -> dict:
+def followup_schema(base: dict, history: list, pending: dict[int, dict] | None = None) -> dict:
+    """有路線待補選或付款錯誤時的 schema。pending 是路線編號 → 待補選的那一題，給了就依那一題的候選收緊。"""
     variants = []
     for number, row in enumerate(history, 1):
-        key, fields = continuation(row)
+        key, _ = continuation(row)
         if key:
-            variants.append(_step_schema({key: {"type": "integer", "enum": [number]},
-                                          **{k: ANSWER_SCHEMA["properties"][k] for k in fields}}))
+            part = _answer_part(row["kind"], (pending or {}).get(number)) if key == "resume" else _fields(("pay",))
+            variants.append(_step_schema({key: {"type": "integer", "enum": [number]}, **part}))
     if not variants:
         return base
     _, nested = base["properties"]["simulate"]["anyOf"]
@@ -337,6 +357,8 @@ def answer_problem(kind: str, data: dict) -> str | None:
     Claude／Ollama 有 JSON schema 擋著，但輸出被截斷或模型不照 schema 時還是可能型別錯：型別錯的答案
     會讓 Java 端解析失敗，或讓 Gson 把 keep: 1 讀成 false。
     """
+    if kind in ARRANGE and "arrange" in data:
+        return arrange_problem(kind, data["arrange"])
     if kind == "mulligan":
         if not isinstance(data.get("keep"), bool):
             return "keep 要是 true 或 false"
@@ -610,6 +632,8 @@ def render_actions(req: dict) -> list[str]:
             out.append(f"    X 可以選：{_values(req['x'])}")
         if req.get("modes"):
             out += _modes(req["modes"], source)
+        if kind == "trigger_order":
+            out.append(f"共 {len(candidate_ids(req))} 個，arrange 依入堆疊的順序每個編號列一項，最後列的最先結算。")
         out += _targets(req.get("targets", []), source, text, "    ")
         if req.get("pay_cost"):
             out += _mana_sources(req)
@@ -626,11 +650,11 @@ def render_actions(req: dict) -> list[str]:
         if kind == "trigger":
             out.append("是否接受？回答 accept。")
         elif kind == "surveil":
-            out.append("牌庫頂依抽牌順序填 cards，放進墳墓場的填 graveyard，每張恰好一次。")
+            out.append(f"共 {len(candidate_ids(req))} 張，arrange 每張列一項：to 填 top 留在牌庫頂（先列的先抽到），填 graveyard 放進墳墓場。")
         elif kind == "order":
-            out.append("按順序將全部卡牌 id 填入 cards。")
+            out.append(f"共 {len(candidate_ids(req))} 張，arrange 按順序每張列一項。")
         elif kind == "scry":
-            out.append("牌庫頂依抽牌順序填 cards，牌庫底填 bottom，每張恰好一次。")
+            out.append(f"共 {len(candidate_ids(req))} 張，arrange 每張列一項：to 填 top 留在牌庫頂（先列的先抽到），填 bottom 放到牌庫底（從上到下）。")
         else:
             out.append(f"從候選選 {req['min']}～{req['max']} 張，回答 cards。")
             if req.get("optional"):
@@ -702,10 +726,12 @@ def render_request(req: dict, notes: str, known: set[str], hidden_name: str | No
         when = f"第 {state.get('turn')} 回合（{active}），{phase}"
     lines = [f"# 決策：{KINDS.get(req['kind'], req['kind'])}", when, ""]
     if req.get("error"):
+        # type、id 是橋接訊息的欄位（id 是題號），不是模型填的
+        previous = {k: v for k, v in (req.get("previous") or {}).items() if k not in ("type", "id")}
         lines += ["## 你上一次的回答被引擎拒絕",
-                  f"錯誤：{json.dumps(classify(req['error'], req['kind']), ensure_ascii=False)}",
+                  f"錯誤：{json.dumps(explain(req), ensure_ascii=False)}",
                   f"原因：{req['error']}",
-                  f"上一次的回答：{json.dumps(req.get('previous'), ensure_ascii=False)}",
+                  f"上一次的回答：{json.dumps(from_engine(req['kind'], previous), ensure_ascii=False)}",
                   "請改正後重新回答。", ""]
     lines += ["## 你的筆記", notes or "（沒有）", ""]
     recent = req.get("recent") or []
@@ -716,7 +742,7 @@ def render_request(req: dict, notes: str, known: set[str], hidden_name: str | No
     if texts:
         lines += texts + [""]
     lines += ["## 這次的選項"] + render_actions(req) + [""]
-    fields = "、".join(ANSWER_FIELDS.get(req["kind"], ()))
+    fields = "、".join(answer_fields(req["kind"]))
     lines.append(f"這次要填的欄位：reason、notes、{fields}。")
     text = "\n".join(lines)
     return hide_name(text, hidden_name) if hidden_name else text

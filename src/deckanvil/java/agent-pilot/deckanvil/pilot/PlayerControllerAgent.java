@@ -1347,7 +1347,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     /**
      * 效果要我付的法術力（觸發異能結算時的費用，例如 Bloodthirsty Adversary 的「付 {2}{R} 任意次」）：付的當下問駕駛
-     * 怎麼付，可以付任意次的也問次數。要不要付（「你可以」）在這之前已經另外問過。付款失敗就重問。
+     * 怎麼付，可以付任意次的也問次數。要不要付（「你可以」）在這之前已經另外問過。付款失敗就重問。一次都付不起時
+     * 只剩「付 0 次」一個合法答案，不問，結果跟駕駛回答 x = 0 一樣。
      */
     private boolean payForEffect(ManaCost toPay, CostPartMana costPart, SpellAbility sa, boolean effect) {
         boolean times = costPart != null && (announcesTimes(sa) || announcesTimes(sa.getRootAbility()));
@@ -1366,6 +1367,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             xs.add(0);
             if (!each.isZero()) {
                 for (int n = 1; canPayTimes(each, n, sa); n++) xs.add(n);
+            }
+            if (xs.size() == 1) {
+                if (host != null) host.setSVar("NumTimes", "0");
+                return forced(true);
             }
             p.add("x", xs);
             p.addProperty("prompt", what + "\n（付 " + each.getSimpleString() + " 任意次：x 寫付幾次，0 是不付；pay 寫全部次數加起來怎麼付）");

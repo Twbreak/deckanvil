@@ -5,6 +5,7 @@
     $env:DECKANVIL_FORGE_DIR = "D:\\code\\mtg-test\\forge"; uv run pytest tests/test_forge_integration.py -s
 
 forge-user 預設是 Forge 資料夾旁邊的 forge-user/（可以用 DECKANVIL_FORGE_USER_DIR 指定）。
+分成好幾份同時跑時，每一份要指定自己的 DECKANVIL_FORGE_USER_DIR：牌組照檔名寫進去，共用會互相蓋掉。
 卡牌索引、錄製器編譯檔、Scryfall 快取用 data/cache/（DECKANVIL_CACHE_DIR 可以換）。
 失敗時報告寫在 data/forge-check/，跟 deckanvil forge-check 一樣。
 """
@@ -17,6 +18,7 @@ import pytest
 
 from deckanvil.forge import ForgeEnv
 from deckanvil.forgecheck import run_checks
+from featuremark import feature
 
 FORGE_DIR = os.environ.get("DECKANVIL_FORGE_DIR")
 pytestmark = pytest.mark.skipif(not FORGE_DIR, reason="沒有設定 DECKANVIL_FORGE_DIR（真的 Forge 才跑）")
@@ -994,3 +996,42 @@ def test_preview_trigger_payments(tmp_path, forge_card_names):
         board = row["decision"]["state"]["battlefield"]["you"]
         assert sum(bool(c.get("tapped")) for c in board if c["name"] == "Mountain") == taps
     assert all(c["name"] == "Mountain" and not c.get("tapped") for c in agent.live["battlefield"]["you"])
+
+
+@feature("pilot.player_choices")
+def test_unpayable_repeat_cost_is_not_asked(tmp_path, forge_card_names):
+    """兩座山剛好施放 Bloodthirsty Adversary，進場觸發的 {2}{R} 一次都付不起：只剩付 0 次，不再問次數。"""
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "no-pay.txt", tmp_path / "no-pay-other.txt"
+    mine.write_text("Deck\n40 Mountain\n20 Bloodthirsty Adversary\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Caster(PassBackend):
+        cast = False
+
+        def decide(self, req):
+            if req["kind"] == "trigger":
+                return Decision({"accept": True})
+            if req["kind"] == "priority" and not self.cast:
+                for action in req["actions"]:
+                    if action.get("kind") == "land":
+                        return Decision({"action": action["id"]})
+                    sources = [f"{m['id']}:R" for m in req["mana_sources"] if not m["tapped"]]
+                    if action.get("name") == "Bloodthirsty Adversary" and len(sources) == 2:
+                        self.cast = True
+                        return Decision({"action": action["id"], "pay": sources})
+            return super().decide(req)
+
+    agent = Caster()
+    agent.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: agent})
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    at = next(i for i, r in enumerate(rows) if r["obs"]["kind"] == "trigger")
+    assert rows[at]["status"] == "ok" and rows[at + 1]["obs"]["state"]["turn"] == rows[at]["obs"]["state"]["turn"]
+    assert not any(r["obs"]["kind"] == "trigger_choices" for r in rows)
+    board = rows[at + 1]["obs"]["state"]["battlefield"]["you"]
+    creature = next(c for c in board if c["name"] == "Bloodthirsty Adversary")
+    assert not creature.get("counters") and sum(bool(c.get("tapped")) for c in board) == 2
