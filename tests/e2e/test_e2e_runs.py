@@ -127,11 +127,15 @@ def test_keyboard_focus_survives_the_list_reloading(page: Page):
     run_card(page, REPLAY_RUN).click()
     expect(page.locator("#game-list li.game")).to_have_count(3)
     page.click("#back-to-runs")
-    card = run_card(page, LOG_RUN)
-    card.evaluate("(c) => { c.focus(); c.dataset.before = '1'; }")
-    page.evaluate("loadRuns()")  # 等到讀完、重畫完
+    # 找卡片、選到、重讀要一口氣做完：分開做的話，回列表那次重畫可能剛好插在中間，選到的是已經換掉的卡片
+    page.evaluate("""async (sel) => {
+        const c = document.querySelector(sel);
+        c.focus();
+        c.dataset.before = "1";
+        await loadRuns();
+    }""", f'#rg-list .rc[data-run="{LOG_RUN}"]')
     expect(page.locator("#rg-list .rc[data-before]")).to_have_count(0)  # 重畫過了
-    expect(card).to_be_focused()
+    expect(run_card(page, LOG_RUN)).to_be_focused()
     page.keyboard.press("Enter")
     expect(page.locator("#run-head")).to_contain_text("Mono Red")
 

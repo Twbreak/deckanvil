@@ -78,7 +78,15 @@ class Proj:
         return state, list(read_playouts(job.out))
 
     def sent(self) -> list[dict]:
-        return [json.loads(x) for x in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
+        """假的 Forge 收到的工作；每個行程一個檔案（見 fake_branch.py），同一個行程的照順序。"""
+        return [json.loads(x) for f in self.logs() for x in f.read_text(encoding="utf-8").splitlines()]
+
+    def logs(self) -> list[Path]:
+        return sorted(self.root.glob(f"{self.log.stem}-*.jsonl"), key=lambda f: f.stat().st_mtime_ns)
+
+    def forget(self) -> None:
+        for f in self.logs():
+            f.unlink()
 
 
 @pytest.fixture
@@ -200,13 +208,13 @@ def test_interrupted_job_continues_without_repeating(proj: Proj, monkeypatch):
     assert len(list(read_playouts(out))) == 5
     with (out / "playouts.jsonl").open("a", encoding="utf-8") as f:
         f.write('{"schema": "寫到一半')  # 程式被強制關掉
-    proj.log.unlink()
+    proj.forget()
     state, rows = proj.run(raw)
     assert core(rows) == core(whole) and state["status"] == "done"
     sent = proj.sent()
     assert sum(len(j["tasks"]) for j in sent) == 7 and all("target" in j for j in sent)  # 檢查過的局不再檢查
     # 加大 deals、加候選：只補沒打過的
-    proj.log.unlink()
+    proj.forget()
     raw["questions"][0]["candidates"].append({"name": "new", "action": "a1"})
     _, more = proj.run({**raw, "deals": 4})
     assert len(more) == 20 and sum(len(j["tasks"]) for j in proj.sent()) == 8
