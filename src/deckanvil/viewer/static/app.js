@@ -1082,6 +1082,7 @@ function runCard({ run, p, i }) {
       role: "button",
       tabindex: 0,
       "data-run": run.id,
+      "data-pairing": i,
       "aria-label": `${pairingTitle(p)}，${recordText(p)}，${dayLabel(run.created)} ${timeLabel(run.created)}`,
       onclick: open,
       onkeydown: (e) => {
@@ -1147,6 +1148,7 @@ function renderGallery(scrollToLast = false) {
     syncSelection();
     return;
   }
+  const focused = document.activeElement?.closest("#rg-list .rc")?.dataset;
   if (rgSort.cmp) items.sort(rgSort.cmp);
   if (rgSort.days) {
     const days = [];
@@ -1164,6 +1166,8 @@ function renderGallery(scrollToLast = false) {
     list.replaceChildren(el("div", { class: "rg-grid rg-flat" }, ...items.map(runCard)));
   }
   syncSelection();
+  // 卡片整批換掉了：鍵盤選到哪張就還給哪張，不然剛回到列表就按 Enter 會沒反應（清單會在背景重讀一次）
+  if (focused) list.querySelector(`.rc[data-run="${CSS.escape(focused.run)}"][data-pairing="${focused.pairing}"]`)?.focus({ preventScroll: true });
   if (scrollToLast) list.querySelector(".rc.last")?.scrollIntoView({ block: "nearest" });
 }
 

@@ -121,6 +121,21 @@ def test_open_run_and_come_back(page: Page):
     expect(page.locator("#run-head")).to_contain_text("Mono Red")
 
 
+@feature("runs.open")
+def test_keyboard_focus_survives_the_list_reloading(page: Page):
+    """回到列表時先畫舊的清單，背景讀完再重畫一次：選到的那張不能丟掉，按 Enter 要進得去。"""
+    run_card(page, REPLAY_RUN).click()
+    expect(page.locator("#game-list li.game")).to_have_count(3)
+    page.click("#back-to-runs")
+    card = run_card(page, LOG_RUN)
+    card.evaluate("(c) => { c.focus(); c.dataset.before = '1'; }")
+    page.evaluate("loadRuns()")  # 等到讀完、重畫完
+    expect(page.locator("#rg-list .rc[data-before]")).to_have_count(0)  # 重畫過了
+    expect(card).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#run-head")).to_contain_text("Mono Red")
+
+
 def start_selecting(page: Page, mode: str) -> None:
     page.click("#rg-more")
     page.click(f'#rg-more-menu [data-mode="{mode}"]')
