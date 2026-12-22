@@ -99,11 +99,11 @@ SYSTEM_PROMPT = """\
   - 標示「分配 N 點」的目標組：同一個目標寫幾次就是分到幾點，總共寫 N 個。例如 3 點分成 2 和 1，寫 [["p1", "p1", "45"]]。
 - keep：mulligan 決策，true 代表留下這手牌。
 - cards：tuck 放到底的牌；search、discard、sacrifice 填所選卡牌 id。只從候選選，不能重複。允許不選時可給 []。優先保留計畫要用的牌。
-- arrange：scry、surveil、order、trigger_order 共用。題目列的每個候選都要剛好列一項，不能漏、不能重複，陣列順序就是順序。
+- arrange：scry、surveil、order、trigger_order 共用。題目列的每個候選都要剛好列一項，不能漏、不能重複，陣列順序就是順序。id 是這一題候選清單每行開頭方括號裡的數字，不要填手牌、戰場或說明文字裡的編號。
   - scry：每項寫 id 和 to。to 是 "top" 留在牌庫頂，先列的先抽到；"bottom" 放到牌庫底，從上到下。例如看到 71、72，想先抽 72、把 71 放到底，寫 [{"id": 72, "to": "top"}, {"id": 71, "to": "bottom"}]。
   - surveil：寫法一樣，to 是 "top" 留在牌庫頂，或 "graveyard" 放進墳墓場。
   - order：每項只寫 id，依題目要的順序，例如 [{"id": 72}, {"id": 71}]。
-  - trigger_order：每項只寫 id（異能的編號），從堆疊底到頂，最後列的最先結算。
+  - trigger_order：每項只寫 id，從 0 開始編號，不是牌的編號。從堆疊底到頂，最後列的最先結算。
 - combat_damage：damage 依對象順序填非負整數，沒分到填 0，合計必須等於總傷害。標示須先致命的對象要等前面全部分到致命傷害才能分到。
 - trigger_choices：觸發異能或從效果施放的咒語，填 modes、targets、x，規則同出牌。這時只選模式、目標和 X，不決定是否接受或施放。效果要你付法術力時（題目有「要付」），pay 寫怎麼付；可以付任意次的，x 寫付幾次，pay 寫全部次數加起來的付法。
 - effect：用 cards 選候選卡牌 id。effect_options 用 modes 填本題選項編號。
@@ -624,7 +624,12 @@ def render_actions(req: dict) -> list[str]:
             if c.get("requires_lethal"):
                 rule += "，前面須先致命"
             out.append(f"  - [{c['ref']}] {c['text']}（{rule}）")
-    elif kind in ("trigger_choices", "effect_options", "trigger_order"):
+    elif kind == "trigger_order":
+        out += [req.get("prompt") or "",
+                f"共 {len(candidate_ids(req))} 個，arrange 依入堆疊的順序每個列一項，最後列的最先結算。"]
+        # 方括號只留給這一題的編號，說明文字裡的牌換個寫法，才不會有兩種 id
+        out += [f"  - [{o['mode']}] " + re.sub(r"\[(\d+)\]", lambda m: f"牌 {m[1]}", o["text"]) for o in req["modes"]["options"]]
+    elif kind in ("trigger_choices", "effect_options"):
         source = req.get("source") or ""
         text = req.get("prompt") or ""
         out.append(f"{source} {text}".strip())
@@ -632,8 +637,6 @@ def render_actions(req: dict) -> list[str]:
             out.append(f"    X 可以選：{_values(req['x'])}")
         if req.get("modes"):
             out += _modes(req["modes"], source)
-        if kind == "trigger_order":
-            out.append(f"共 {len(candidate_ids(req))} 個，arrange 依入堆疊的順序每個編號列一項，最後列的最先結算。")
         out += _targets(req.get("targets", []), source, text, "    ")
         if req.get("pay_cost"):
             out += _mana_sources(req)

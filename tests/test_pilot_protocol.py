@@ -94,6 +94,22 @@ def test_both_schemas_have_the_same_shape(kind):
 
 
 @feature("pilot.protocol")
+@pytest.mark.parametrize("kind", protocol.ARRANGE)
+def test_brackets_hold_only_the_ids_to_answer(kind):
+    """清單裡的方括號只放這一題的 id，每個一行。說明文字裡的牌號換個寫法，不然模型會把牌號填成 id。"""
+    req = _req(kind)
+    if kind == "trigger_order":
+        req["modes"] = {"min": 2, "max": 2, "options": [
+            {"mode": 0, "text": "[71] Monastery Swiftspear (71): Prowess [Card: Shock (80)]"},
+            {"mode": 1, "text": "[109] Soul-Scar Mage (109): Prowess"}]}
+    lines = prompt.render_actions(req)
+    assert [int(i) for i in re.findall(r"\[(\d+)\]", "\n".join(lines))] == protocol.candidate_ids(req)
+    assert sum(line.startswith("  - [") for line in lines) == len(protocol.candidate_ids(req))
+    if kind == "trigger_order":
+        assert "  - [0] 牌 71 Monastery Swiftspear (71): Prowess [Card: Shock (80)]" in lines
+
+
+@feature("pilot.protocol")
 def test_backend_declares_how_tight_the_schema_is():
     for cls, tight in [(Backend, True), (OllamaBackend, True), (OpenAICompatBackend, True), (ClaudeBackend, False)]:
         be = cls.__new__(cls)
@@ -213,8 +229,10 @@ def test_command_line_asks_an_openai_server(tmp_path, capsys, server):  # noqa: 
     s = server(content=good)
     for schema, tight in (("question", True), ("kind", False)):
         out = tmp_path / f"{schema}.json"
+        note = f"額外指示 {schema}"
         assert conformance.main(["--model", "m1", "--base-url", s.base_url, "--questions", str(path),
-                                 "--schema", schema, "--out", str(out)]) == 0
+                                 "--schema", schema, "--instructions", note, "--out", str(out)]) == 0
+        assert note in s.requests[-1]["messages"][0]["content"]
         sent = s.requests[-1]["response_format"]["json_schema"]["schema"]["properties"]["arrange"]
         assert ("maxItems" in sent) == tight
         data = json.loads(out.read_text(encoding="utf-8"))

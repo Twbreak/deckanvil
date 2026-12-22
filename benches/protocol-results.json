@@ -1,0 +1,1014 @@
+{
+ "questions": "benches/protocol-questions.json",
+ "date": "2026-12-22",
+ "results": [
+  {
+   "model": "gemma-4-12b",
+   "setting": "第 23 版（舊格式）",
+   "prompt_version": "deckanvil-prompt/23",
+   "instructions": "",
+   "file": "gemma-v23.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 50,
+     "legal": 59,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "attack": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "block": {
+     "questions": 15,
+     "first_legal": 13,
+     "legal": 15,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "combat_damage": {
+     "questions": 3,
+     "first_legal": 3,
+     "legal": 3,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "effect_options": {
+     "questions": 6,
+     "first_legal": 6,
+     "legal": 6,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "mulligan": {
+     "questions": 4,
+     "first_legal": 4,
+     "legal": 4,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "priority": {
+     "questions": 16,
+     "first_legal": 16,
+     "legal": 16,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 24,
+     "legal": 25,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 5,
+     "legal": 9,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 14,
+     "legal": 19,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 120,
+     "first_legal": 107,
+     "legal": 118,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "trigger": {
+     "questions": 5,
+     "first_legal": 5,
+     "legal": 5,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 13,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "gemma-4-12b",
+   "setting": "第 23 版（舊格式）",
+   "prompt_version": "deckanvil-prompt/23",
+   "instructions": "請用單行緊湊 JSON，不要換行或縮排。理由與筆記各用一句短句。",
+   "file": "gemma-v23-game.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 26,
+     "legal": 38,
+     "no_answer": 0,
+     "repeated": 23
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 2,
+     "legal": 12,
+     "no_answer": 0,
+     "repeated": 14
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 1,
+     "legal": 1,
+     "no_answer": 0,
+     "repeated": 9
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 2,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 12
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 26,
+     "legal": 38,
+     "no_answer": 0,
+     "repeated": 23
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 15,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "gemma-4-12b",
+   "setting": "第 24 版，依題型",
+   "prompt_version": "deckanvil-prompt/24",
+   "instructions": "",
+   "file": "gemma-kind.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 46,
+     "legal": 46,
+     "no_answer": 0,
+     "repeated": 8
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 26,
+     "legal": 26,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 20,
+     "legal": 20,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 46,
+     "legal": 46,
+     "no_answer": 0,
+     "repeated": 8
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 2,
+     "legal": 2,
+     "no_answer": 0,
+     "repeated": 8
+    }
+   }
+  },
+  {
+   "model": "gemma-4-12b",
+   "setting": "第 24 版，依題目",
+   "prompt_version": "deckanvil-prompt/24",
+   "instructions": "",
+   "file": "gemma-question.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "attack": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "block": {
+     "questions": 15,
+     "first_legal": 13,
+     "legal": 15,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "combat_damage": {
+     "questions": 3,
+     "first_legal": 3,
+     "legal": 3,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "effect_options": {
+     "questions": 6,
+     "first_legal": 6,
+     "legal": 6,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "mulligan": {
+     "questions": 4,
+     "first_legal": 4,
+     "legal": 4,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "priority": {
+     "questions": 16,
+     "first_legal": 16,
+     "legal": 16,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 26,
+     "legal": 26,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 20,
+     "legal": 20,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 120,
+     "first_legal": 118,
+     "legal": 120,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger": {
+     "questions": 5,
+     "first_legal": 5,
+     "legal": 5,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 17,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "gemma-4-12b",
+   "setting": "第 25 版，依題型",
+   "prompt_version": "deckanvil-prompt/25",
+   "instructions": "",
+   "file": "gemma-v25-kind-plain.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 26,
+     "legal": 26,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 20,
+     "legal": 20,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 17,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "gemma-4-12b",
+   "setting": "第 25 版，依題型",
+   "prompt_version": "deckanvil-prompt/25",
+   "instructions": "請用單行緊湊 JSON，不要換行或縮排。理由與筆記各用一句短句。",
+   "file": "gemma-v25-kind-game.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 26,
+     "legal": 26,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 20,
+     "legal": 20,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 17,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "gemma-4-12b",
+   "setting": "第 25 版，依題目",
+   "prompt_version": "deckanvil-prompt/25",
+   "instructions": "請用單行緊湊 JSON，不要換行或縮排。理由與筆記各用一句短句。",
+   "file": "gemma-v25-question-game.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 26,
+     "legal": 26,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 20,
+     "legal": 20,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 17,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "ministral-3-14b",
+   "setting": "第 23 版（舊格式）",
+   "prompt_version": "deckanvil-prompt/23",
+   "instructions": "",
+   "file": "ministral-v23.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 33,
+     "legal": 54,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "attack": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "block": {
+     "questions": 15,
+     "first_legal": 12,
+     "legal": 15,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "combat_damage": {
+     "questions": 3,
+     "first_legal": 3,
+     "legal": 3,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "effect_options": {
+     "questions": 6,
+     "first_legal": 6,
+     "legal": 6,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "mulligan": {
+     "questions": 4,
+     "first_legal": 4,
+     "legal": 4,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 6,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "priority": {
+     "questions": 16,
+     "first_legal": 16,
+     "legal": 16,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 15,
+     "legal": 24,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 3,
+     "legal": 5,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 12,
+     "legal": 14,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "total": {
+     "questions": 120,
+     "first_legal": 89,
+     "legal": 113,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "trigger": {
+     "questions": 5,
+     "first_legal": 5,
+     "legal": 5,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 9,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "ministral-3-14b",
+   "setting": "第 23 版（舊格式）",
+   "prompt_version": "deckanvil-prompt/23",
+   "instructions": "請用單行緊湊 JSON，不要換行或縮排。理由與筆記各用一句短句。",
+   "file": "ministral-v23-game.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 19,
+     "legal": 31,
+     "no_answer": 0,
+     "repeated": 25
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 7,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 0,
+     "legal": 5,
+     "no_answer": 0,
+     "repeated": 19
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 1,
+     "legal": 1,
+     "no_answer": 0,
+     "repeated": 6
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 1,
+     "legal": 3,
+     "no_answer": 0,
+     "repeated": 12
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 19,
+     "legal": 31,
+     "no_answer": 0,
+     "repeated": 25
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 11,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "ministral-3-14b",
+   "setting": "第 24 版，依題型",
+   "prompt_version": "deckanvil-prompt/24",
+   "instructions": "",
+   "file": "ministral-kind.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 39,
+     "legal": 46,
+     "no_answer": 0,
+     "repeated": 5
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 7,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 22,
+     "legal": 24,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 9,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 16,
+     "legal": 18,
+     "no_answer": 0,
+     "repeated": 1
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 39,
+     "legal": 46,
+     "no_answer": 0,
+     "repeated": 5
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 1,
+     "legal": 4,
+     "no_answer": 0,
+     "repeated": 4
+    }
+   }
+  },
+  {
+   "model": "ministral-3-14b",
+   "setting": "第 24 版，依題目",
+   "prompt_version": "deckanvil-prompt/24",
+   "instructions": "",
+   "file": "ministral-question.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "attack": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "block": {
+     "questions": 15,
+     "first_legal": 15,
+     "legal": 15,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "combat_damage": {
+     "questions": 3,
+     "first_legal": 3,
+     "legal": 3,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "effect_options": {
+     "questions": 6,
+     "first_legal": 6,
+     "legal": 6,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "mulligan": {
+     "questions": 4,
+     "first_legal": 4,
+     "legal": 4,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "priority": {
+     "questions": 16,
+     "first_legal": 16,
+     "legal": 16,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 26,
+     "legal": 26,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 20,
+     "legal": 20,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 120,
+     "first_legal": 120,
+     "legal": 120,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger": {
+     "questions": 5,
+     "first_legal": 5,
+     "legal": 5,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 17,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "ministral-3-14b",
+   "setting": "第 25 版，依題型",
+   "prompt_version": "deckanvil-prompt/25",
+   "instructions": "",
+   "file": "ministral-v25-kind-plain.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 49,
+     "legal": 56,
+     "no_answer": 0,
+     "repeated": 2
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 6,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 24,
+     "legal": 25,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 9,
+     "legal": 9,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 17,
+     "legal": 18,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 49,
+     "legal": 56,
+     "no_answer": 0,
+     "repeated": 2
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 10,
+     "legal": 14,
+     "no_answer": 0,
+     "repeated": 2
+    }
+   }
+  },
+  {
+   "model": "ministral-3-14b",
+   "setting": "第 25 版，依題型",
+   "prompt_version": "deckanvil-prompt/25",
+   "instructions": "請用單行緊湊 JSON，不要換行或縮排。理由與筆記各用一句短句。",
+   "file": "ministral-v25-kind-game.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 57,
+     "legal": 60,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 25,
+     "legal": 26,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 8,
+     "legal": 9,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 17,
+     "legal": 19,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 57,
+     "legal": 60,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 16,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  },
+  {
+   "model": "ministral-3-14b",
+   "setting": "第 25 版，依題目",
+   "prompt_version": "deckanvil-prompt/25",
+   "instructions": "請用單行緊湊 JSON，不要換行或縮排。理由與筆記各用一句短句。",
+   "file": "ministral-v25-question-game.json",
+   "summary": {
+    "arranged": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "order": {
+     "questions": 8,
+     "first_legal": 8,
+     "legal": 8,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "scry": {
+     "questions": 26,
+     "first_legal": 26,
+     "legal": 26,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "surveil": {
+     "questions": 10,
+     "first_legal": 10,
+     "legal": 10,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "synthetic": {
+     "questions": 20,
+     "first_legal": 20,
+     "legal": 20,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "total": {
+     "questions": 61,
+     "first_legal": 61,
+     "legal": 61,
+     "no_answer": 0,
+     "repeated": 0
+    },
+    "trigger_order": {
+     "questions": 17,
+     "first_legal": 17,
+     "legal": 17,
+     "no_answer": 0,
+     "repeated": 0
+    }
+   }
+  }
+ ]
+}

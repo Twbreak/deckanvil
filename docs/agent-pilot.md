@@ -71,6 +71,7 @@
 {"arrange": [{"id": 52, "to": "top"}, {"id": 51, "to": "bottom"}]}
 ```
 
+- `id` 一律是這一題候選清單每行開頭方括號裡的數字。說明文字裡提到的牌寫成「牌 71」，不用方括號，一題才不會有兩種編號。
 - 每個候選一項，陣列順序就是順序，有不同去處時寫 `to`（占卜是 `top`／`bottom`，刺探是 `top`／`graveyard`，排序沒有）。分組和排序在同一個陣列裡，不會互相矛盾。
 - 模型填這個格式，`protocol.to_engine` 轉成引擎的欄位（`cards`、`bottom`、`graveyard`、`modes`）。Java、紀錄的 `answer`、外部策略伺服器和 `forge_simulate` 都沒有改。轉換只搬位置：漏掉或重複的照樣送給引擎退回，不替模型補。訓練目標要從紀錄的 `answer` 還原成模型的寫法時，用 `protocol.from_engine(kind, answer)`。
 - schema 有兩種鬆緊，形狀相同。`Backend.question_schema` 是 `True` 的後端（Ollama、OpenAI 相容）把這一題的候選編號寫成 enum、長度固定為候選數；Claude 是 `False`，同一種題型永遠用同一份，因為 API 每換一份 schema 就要重新編譯，送太多種還會回 429（[官方說明](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/later-models)）。戰術推演的首步付款清單（`tactical_schema`）從第 20 版起就依題目變動，Claude 也是，這部分沒有改。
@@ -90,7 +91,7 @@
 
 付款屬於指派：費用的每一格對應一個來源。如果題目先列出每一格、模型逐格填來源，少付、多付和重複使用同一個來源都會在答案裡直接看得到。還沒有改，因為費用會隨模式、目標、X、增幅改變，送出題目時不一定知道有幾格，召集、即興和瑞克西亞法術力也讓一格有好幾種付法。`block` 也沒有改：有些生物可以擋不只一個攻擊者，請求裡沒有這項資訊，直接改成一對一會拿掉合法的選擇。
 
-**換模型時先檢查規格**。`uv run python -m deckanvil.pilot.conformance --base-url … --model … --out …` 用 `benches/protocol-questions.json` 的 120 題固定題目（100 題來自本專案的對局，20 題是把占卜擴成 2～3 張或改成刺探的合成題）問一個模型，列出各題型的第一次合法率和重問後合法率。兩個不同系列的模型錯同一種題，先懷疑規格；只有一個錯，當成那個模型的能力，不為它改規格。
+**換模型時先檢查規格**。`uv run python -m deckanvil.pilot.conformance --base-url … --model … --out …` 用 `benches/protocol-questions.json` 的 120 題固定題目（100 題來自本專案的對局，20 題是把占卜擴成 2～3 張或改成刺探的合成題）問一個模型，列出各題型的第一次合法率和重問後合法率。要跟實際對局同樣條件時，用 `--instructions` 帶上同一段額外指示：第 23 版的占卜不帶指示時 Gemma 對 24／26，帶了只對 2／26。`--schema kind` 也要跑，因為依題目收緊的 schema 會把題目寫法的歧義蓋過去。兩個不同系列的模型錯同一種題，先懷疑規格；只有一個錯，當成那個模型的能力，不為它改規格。
 
 #### 對手可能怎麼回應
 

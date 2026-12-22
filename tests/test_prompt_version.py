@@ -139,7 +139,7 @@ def _requests() -> list[tuple[str, dict, str]]:
                         "pay_cost": "{2}{R}", "x": [0, 1, 2],
                         "mana_sources": [{"id": 11, "name": "Mountain", "colors": "R", "tapped": False}]}, ""),
         ("觸發排序", {"kind": "trigger_order", "state": opening, "prompt": "Stack order",
-                      "modes": {"min": 2, "max": 2, "options": [{"mode": 0, "text": "A"}, {"mode": 1, "text": "B"}]}}, ""),
+                      "modes": {"min": 2, "max": 2, "options": [{"mode": 0, "text": "[71] A (71)"}, {"mode": 1, "text": "B"}]}}, ""),
         ("戰鬥傷害", {"kind": "combat_damage", "state": opening, "source": "Rhino", "total": 5,
                       "recipients": [{"ref": 1, "text": "Cat", "lethal": 2},
                                      {"ref": "p1", "text": "Opponent", "defender": True, "requires_lethal": True}]}, ""),

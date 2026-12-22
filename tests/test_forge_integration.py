@@ -5,7 +5,8 @@
     $env:DECKANVIL_FORGE_DIR = "D:\\code\\mtg-test\\forge"; uv run pytest tests/test_forge_integration.py -s
 
 forge-user 預設是 Forge 資料夾旁邊的 forge-user/（可以用 DECKANVIL_FORGE_USER_DIR 指定）。
-分成好幾份同時跑時，每一份要指定自己的 DECKANVIL_FORGE_USER_DIR：牌組照檔名寫進去，共用會互相蓋掉。
+分成好幾份同時跑時，每一份要用自己的 Forge 複本（約 400 MB）和自己的 forge-user：牌組照檔名寫進 forge-user，共用會互相蓋掉；
+forge-user 的位置寫在 Forge 資料夾的 forge.profile.properties，只換 DECKANVIL_FORGE_USER_DIR 的話幾份會搶著改同一個檔。
 卡牌索引、錄製器編譯檔、Scryfall 快取用 data/cache/（DECKANVIL_CACHE_DIR 可以換）。
 失敗時報告寫在 data/forge-check/，跟 deckanvil forge-check 一樣。
 """

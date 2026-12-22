@@ -182,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--kinds", nargs="+", help="只問這些題型")
     p.add_argument("--schema", choices=("question", "kind"), default="question",
                    help="排列類的 schema：question 依每一題的候選收緊，kind 同一種題型都一樣")
+    p.add_argument("--instructions", default="", help="加進系統提示的額外指示，要跟實際對局一樣時用")
     p.add_argument("--sampling", type=json.loads, default={"temperature": 0, "seed": 20261218, "max_tokens": 2048},
                    help="取樣參數（JSON），原樣放進請求")
     p.add_argument("--jobs", type=int, default=1)
@@ -190,9 +191,10 @@ def main(argv: list[str] | None = None) -> int:
 
     def make():
         if args.base_url:
-            b = OpenAICompatBackend(args.model, base_url=args.base_url, effort="low", sampling=args.sampling)
+            b = OpenAICompatBackend(args.model, base_url=args.base_url, effort="low", sampling=args.sampling,
+                                    instructions=args.instructions)
         else:
-            b = OllamaBackend(args.model, host=args.host, effort="low")
+            b = OllamaBackend(args.model, host=args.host, effort="low", instructions=args.instructions)
         b.hide_opponent = True
         b.question_schema = args.schema == "question"
         return b
