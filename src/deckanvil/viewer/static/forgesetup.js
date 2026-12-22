@@ -32,6 +32,7 @@ function fsContent(s) {
       el("button", { type: "button", class: "fs-close", "aria-label": "關閉", title: "關閉", text: "×", onclick: fsDismiss }),
       el("p", { class: "fs-done", role: "status", text: `Forge ${s.version} 裝好了，可以開始對打。` }),
       fsWhere(s),
+      forgeSize(s),
     ];
   const head = [
     el("h3", { text: "先安裝 Forge 才能對打" }),
@@ -57,7 +58,7 @@ function fsContent(s) {
   return [
     ...head,
     failed,
-    el("p", { class: "small", text: "會從 Forge 在 GitHub 的官方發行版下載約 290 MB。" }),
+    el("p", { class: "small", text: "會從 Forge 在 GitHub 的官方發行版下載約 290 MB，裝好後約佔 170 MB。" }),
     el(
       "label",
       { class: "field" },

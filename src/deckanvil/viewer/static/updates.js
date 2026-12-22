@@ -79,6 +79,9 @@ async function followAppUpdate(before) {
 
 // ---------------------------------------------------------------- Forge
 
+// 裝好後佔多少、略過了多少（forgeupdate.size_note）；自己解壓縮的 Forge 不知道，不顯示。forgesetup.js 也用
+const forgeSize = (s) => (s.size_note ? el("p", { class: "small", text: `${s.size_note}。` }) : null);
+
 function renderForgeUpdate(s) {
   const box = $("#up-forge");
   const running = s.job.status === "running";
@@ -88,6 +91,7 @@ function renderForgeUpdate(s) {
   const items = [
     el("p", { text: `目前版本：${s.version}${s.channel === "snapshot" ? "（每日快照）" : ""}` }),
     el("p", { class: "small" }, "安裝位置：", el("code", { class: "fs-path", text: s.forge_dir })),
+    forgeSize(s),
   ];
   if (updating) {
     const { percent, lines } = s.job;

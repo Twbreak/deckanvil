@@ -179,7 +179,8 @@ def cmd_forge_update(args: argparse.Namespace) -> int:
                   f"留在 {forgeupdate.backup_dir(env.forge_dir)}，再執行一次 --rollback 會換回來）")
             return 0
         forgeupdate.update(env, channel="snapshot" if args.dev else "release", force=args.force,
-                           check_only=args.check, test=not args.no_test, keep_download=args.keep_download)
+                           check_only=args.check, full=args.full, test=not args.no_test,
+                           keep_download=args.keep_download)
     except RuntimeError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 1
@@ -708,6 +709,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="開發人員模式：改裝每日快照。新系列的牌最早出現在這裡，但比較不穩定")
     u.add_argument("--check", action="store_true", help="只查有沒有新版，不下載")
     u.add_argument("--force", action="store_true", help="已經是最新版也重新安裝；從每日快照換回正式版也要加這個")
+    u.add_argument("--full", action=argparse.BooleanOptionalAction, default=None,
+                   help="保留完整的 Forge；預設不解壓縮用不到的檔案（冒險模式、開發工具、卡名翻譯和說明文件）。"
+                        "選過之後的更新都照這次的選擇，--no-full 改回精簡版")
     u.add_argument("--rollback", action="store_true", help="換回上一版（<Forge 資料夾>.previous），再執行一次就換回來")
     u.add_argument("--no-test", action="store_true",
                    help="換上去之前不試打（還是會檢查卡牌索引、編譯錄製器和 LLM 駕駛）")

@@ -1,7 +1,7 @@
 """網頁上安裝、更新 Forge：檢查 Java、下載、回報進度。
 
 跟 deckanvil forge-update 走同一套流程（下載、檢查，全部通過才換上去，舊版留一份）。更新會換掉正在用的 Forge：
-有對局在跑時不給更新，更新途中也不給開對局（running）。換回舊版、換頻道仍然用命令列。
+有對局在跑時不給更新，更新途中也不給開對局（running）。換回舊版、換頻道、保留完整的 Forge（--full）仍然用命令列。
 """
 
 from __future__ import annotations
@@ -89,7 +89,8 @@ class ForgeSetup:
         with self.lock:
             job = {"kind": self.kind, "status": self.status, "percent": self.percent, "lines": list(self.lines), "error": self.error}
         return {"installed": inst is not None, "version": inst.version if inst else None,
-                "forge_dir": str(self.env.forge_dir.absolute()), "channel": inst.channel if inst else None, "checked": self.checked, "job": job}
+                "forge_dir": str(self.env.forge_dir.absolute()), "channel": inst.channel if inst else None,
+                "size_note": forgeupdate.size_note(inst), "checked": self.checked, "job": job}
 
     def log(self, line: str) -> None:
         with self.lock:

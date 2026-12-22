@@ -88,9 +88,35 @@ deckanvil goldfish decks/combo.dck --need "Thassa's Oracle+Demonic Consultation|
 deckanvil forge-update
 ```
 
-會從 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載最新的正式版（約 290 MB），解壓縮到資料夾裡的 `forge/`，並寫好 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在旁邊的 `forge-user/`，不會寫到 `%APPDATA%`。資料夾改名或搬家後不用重新設定，每次啟動 Forge 前會自動把路徑改對。裝好之前會先跑一遍檢查（見下面「升級 Forge」），沒通過就不會裝上去。
+會從 [Forge Releases](https://github.com/Card-Forge/forge/releases) 下載最新的正式版（約 290 MB），解壓縮到資料夾裡的 `forge/`（約佔 170 MB，見下面「精簡安裝」），並寫好 `forge/forge.profile.properties`，讓 Forge 的牌組和設定存在旁邊的 `forge-user/`，不會寫到 `%APPDATA%`。資料夾改名或搬家後不用重新設定，每次啟動 Forge 前會自動把路徑改對。裝好之前會先跑一遍檢查（見下面「升級 Forge」），沒通過就不會裝上去。
 
 也可以自己下載 `forge-installer-<版本>.tar.bz2` 解壓縮到 `forge/`，再執行 `deckanvil forge-setup` 寫設定檔。
+
+### 精簡安裝
+
+完整的 Forge 裝好約 475 MB，其中六成多是 DeckAnvil 用不到的東西。`forge-update` 和網頁的安裝、更新在解壓縮時會略過它們，裝好後約 170 MB（下載的大小不變），一樣要通過整套檢查才會換上去：
+
+| 略過的東西 | 大小 | 少了會怎樣 |
+|---|---:|---|
+| 冒險模式和手機版介面（`res/adventure/`、`forge-gui-mobile-dev-*.jar`、`forge-adventure.*`） | 190 MB | 不能玩 Forge 的冒險模式 |
+| 卡名和卡片敘述的翻譯（`res/languages/cardnames-*.txt`） | 61 MB | Forge 自己的視窗設成簡體中文、日文等語言時，選單照樣翻譯，卡名和敘述是英文 |
+| 開發工具（`adventure-editor*`、`gdx-particle-editor.jar`） | 50 MB | 不能編輯冒險模式的地圖和粒子特效 |
+| 說明文件（`docs/`） | 4 MB | 改看 [Forge wiki](https://github.com/Card-Forge/forge/wiki) |
+
+網頁對打、自己打、回放、LLM 駕駛、店家賽和 `forge-sim` 都不受影響。Forge 自己的桌面視窗（`forge/forge.exe`、`forge/forge.command`、`forge/forge.sh`）也照常可以開，外觀、音樂和音效都有留著。新版 Forge 多出來的檔案不認得，會照常解壓縮。
+
+需要上面那些功能的話，安裝完整的 Forge：
+
+```powershell
+deckanvil forge-update --full          # 安裝或升級，保留全部檔案
+deckanvil forge-update --full --force  # 已經是最新版，重新裝成完整版
+```
+
+用過 `--full` 之後的更新（包括在網頁上按的）也會保留全部檔案，要改回精簡版加 `--no-full`。
+
+以前裝好的 Forge 不會被刪掉任何檔案，下次更新時才會變小；想馬上變小就執行 `deckanvil forge-update --force` 重新安裝。換下來的舊版會留在 `forge.previous/`（給 `--rollback` 用），所以第一次換成精簡版之後，總共佔的空間要等再下一次更新才會真的變少；確定不用換回去的話，可以自己刪掉 `forge.previous/`。
+
+`forge/deckanvil-forge.json` 的 `slim` 記著是不是精簡版，`forge-check` 的報告也會寫。
 
 ### 跑對打
 
@@ -156,10 +182,11 @@ deckanvil forge-update          # 升級到最新正式版
 deckanvil forge-update --check  # 只查有沒有新版，不下載
 deckanvil forge-update --dev    # 開發人員模式：改裝每日快照
 deckanvil forge-update --rollback  # 換回上一版
+deckanvil forge-update --full   # 保留全部檔案（見上面「精簡安裝」）
 ```
 
 - **正式版**（預設）：大約每 6～8 週一版，最穩定。
-- **網頁**：「設定 → 更新」可以檢查、更新 Forge（照目前裝的正式版或快照），跟 `forge-update` 是同一套流程；換頻道、換回上一版仍然用上面的指令。DeckAnvil 自己的更新也在那裡。
+- **網頁**：「設定 → 更新」可以檢查、更新 Forge（照目前裝的正式版或快照），跟 `forge-update` 是同一套流程；換頻道、換回上一版、保留全部檔案仍然用上面的指令。DeckAnvil 自己的更新也在那裡。
 - **每日快照**（`--dev`，開發人員模式）：每天自動建置，新系列的牌最早出現在這裡，但比較不穩定。裝了快照之後，不加參數的 `forge-update` 不會自動換回正式版（快照通常比較新）；要換回正式版請加 `--force`。
 
 升級的流程：

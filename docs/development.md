@@ -65,7 +65,7 @@ src/deckanvil/
   mana.py       法術力費用解析與支付（二分圖匹配）
   goldfish.py   抽牌模擬
   forge.py      執行 Forge sim 模式並解析結果
-  forgeupdate.py  安裝、升級、換回 Forge（forge-update）
+  forgeupdate.py  安裝、升級、換回 Forge（forge-update）；精簡安裝略過哪些檔案也在這裡（SLIM_SKIP）
   forgecheck.py   Forge 健康檢查與報修報告（forge-check）
   forgelog.py   逐局解析 Forge 完整對局紀錄
   analyze.py    對局分析：統計與報告

@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 from conftest import REPLAY_RUN, Site, open_tab, wait_js
+from deckanvil import forgeupdate
+from deckanvil.forgeupdate import Extracted, Release
 from deckanvil.home import saved_forge_dir
 from deckanvil.viewer import forgesetup
 from deckanvil.viewer import server as viewer_server
@@ -408,6 +410,8 @@ class FakeInstall:
             raise RuntimeError(self.fail)
         env.forge_dir.mkdir()
         (env.forge_dir / "forge-gui-desktop-2.0.16-jar-with-dependencies.jar").write_bytes(b"jar")
+        forgeupdate.write_info(env.forge_dir, Release("release", "v2.0.16", "forge-installer-2.0.16.tar.bz2", "u", 0, ""),
+                               Extracted(env.forge_dir, True, 170 * 2**20, 5950, 305 * 2**20))
         return True
 
 
@@ -428,6 +432,7 @@ def test_install_forge_from_the_page(page: Page, site: Site, monkeypatch):
     expect(forge_panel(page, "tournament")).to_contain_text("40%")
     install.gate.set()
     expect(forge_panel(page, "tournament")).to_contain_text("Forge 2.0.16 裝好了")
+    expect(forge_panel(page, "tournament")).to_contain_text("佔 170 MB，略過了 305 MB")
     assert install.calls == 1
     forge_panel(page, "tournament").get_by_role("button", name="關閉").click()
     expect(forge_panel(page, "tournament")).to_be_hidden()
