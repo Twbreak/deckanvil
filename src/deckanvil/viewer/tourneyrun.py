@@ -40,7 +40,7 @@ from ..scryfall import CardDB
 from ..themes import group_themes
 from ..tournament import Pairing, Result, Tournament, event_rows, expected_matches, stage_label, summarize
 from . import recorder
-from .runs import NESTED_SEP
+from .runs import FORGE_AI, NESTED_SEP, forge_pilot_label
 
 PREFIX = "DECKANVIL "  # ReplayRecorder --serve 在 stdout 印的訊息
 KIND = "tournament"
@@ -77,9 +77,12 @@ def pilot_summary(profile: dict | None) -> dict | None:
     return {"id": profile["id"], "name": profile["name"], "backend": profile["backend"], "model": profile.get("model")}
 
 
-def pilot_label(profile: dict | None) -> str:
-    """比賽 run.json 的駕駛名稱，跟對打頁一樣：「名稱（模型）」；Forge 人格是 Forge AI。"""
-    return f"{profile['name']}（{profile.get('model')}）" if profile else "Forge AI"
+def pilot_label(profile: dict | None, level: str | None = None) -> str:
+    """比賽 run.json 的駕駛名稱，跟對打頁一樣：「名稱（模型）」；Forge 人格是 Forge AI，
+    有先試算的寫出人格（level）：「Forge AI・最難」。"""
+    if profile:
+        return f"{profile['name']}（{profile.get('model')}）"
+    return forge_pilot_label(AI_LABELS.get(level, level)) if level else FORGE_AI
 
 
 @dataclass
@@ -94,6 +97,7 @@ class TourneyConfig:
     seed: int
     parallel: int = 3
     timeout: int = GAME_TIMEOUT
+    search: bool = False  # 用 Forge 人格的參賽者出手前先試算（ReplayRecorder.searchFirst）；LLM 駕駛不受影響
 
     @classmethod
     def build(cls, players: list[tuple], *args, **kw) -> TourneyConfig:
@@ -167,6 +171,7 @@ class MatchJob:
     pilots: tuple[dict | None, dict | None] = (None, None)  # 雙方的 LLM 駕駛設定；None 是 Forge 人格
     where: str = ""  # 「第 1 屆第 2 輪」，LLM 決策的進度訊息用（排進佇列時在主執行緒算好）
     who: tuple[str, str] = ("", "")  # 雙方的參賽者名稱
+    search: bool = False  # 先試算（TourneyConfig.search）
     attempts: int = 0
     # 主執行緒處理完這場（新解鎖的比賽都送進佇列）才 set；Forge 等它才拿下一場，免得先拿到後面的屆
     handled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
@@ -183,15 +188,21 @@ class MatchJob:
         return tuple(sorted({server_key(p) for p in self.pilots if p}))
 
     @property
+    def levels(self) -> dict[int, str]:
+        """先試算的座位 → 人格，跟 record_games 的 levels 一樣；LLM 座位不算。"""
+        return {s: self.ai[s] for s, p in enumerate(self.pilots) if not p} if self.search else {}
+
+    @property
     def timeout(self) -> int | None:
-        """有 LLM 的比賽每局的上限；None 用 ForgePool 的（GAME_TIMEOUT）。"""
-        return LLM_GAME_TIMEOUT if any(self.pilots) else None
+        """有 LLM，或有人先試算的比賽每局的上限；None 用 ForgePool 的（GAME_TIMEOUT）。"""
+        return LLM_GAME_TIMEOUT if any(self.pilots) else recorder.LEVEL_TIMEOUT if self.search else None
 
     def payload(self, timeout: int, bridge=None) -> dict:
         """送給 Java 的一行。bridge：這場的 PilotBridge，LLM 座位的決策透過它問 Python 端。"""
         out = {"id": self.folder, "decks": [str(d) for d in self.decks], "out": str((self.out_dir / "games").resolve()),
                "seed": self.seed, "maxGames": self.max_games, "winsNeeded": 2, "sideboard": self.sideboard,
-               "first": self.first, "timeout": self.timeout or timeout, "ai": list(self.ai)}
+               "first": self.first, "timeout": self.timeout or timeout, "ai": list(self.ai),
+               "search": sorted(self.levels)}
         if bridge is not None:
             out["bridge"] = bridge.address
             out["agents"] = [{"seat": s, **({"stops": ",".join(b.stops)} if b.stops else {})}
@@ -507,7 +518,8 @@ class TourneyRunner:
             "environment": self.environment, "finished": final and not self.cancel.is_set()
             and self.error is None, "cancelled": self.cancel.is_set(), "running": not final, "error": self.error,
             "config": {"players": cfg.players, "swiss_rounds": cfg.swiss_rounds, "top_cut": cfg.top_cut,
-                       "events": cfg.events, "sideboard": cfg.sideboard, "seed": cfg.seed, "parallel": cfg.parallel,
+                       "events": cfg.events, "sideboard": cfg.sideboard, "search": cfg.search, "seed": cfg.seed,
+                       "parallel": cfg.parallel,
                        "me": cfg.me, "entries": [{"deck": rel, "count": n} for (rel, _), n in zip(cfg.decks, cfg.counts())],
                        "lineup": [{"deck": cfg.decks[d][0], "ai": ai, **({"pilot": pilot_summary(p)} if p else {})}
                                   for d, ai, p in cfg.lineup]},
@@ -549,7 +561,8 @@ class TourneyRunner:
             "deck": names[0], "opponent": names[1],
             "deck_files": [d["file"] for d in decks], "deck_snapshots": [f"decks/{s}-{Path(d['file']).name}"
                                                                          for s, d in enumerate(decks)],
-            "seed": job.seed, "pilots": {str(s): pilot_label(pp) for s, pp in enumerate(job.pilots)},
+            "seed": job.seed, "pilots": {str(s): pilot_label(pp, job.levels.get(s)) for s, pp in enumerate(job.pilots)},
+            "forge_levels": {str(s): ai for s, ai in job.levels.items()} or None,
             "pilot_config": job.pilot_config if llm else None,
             "decisions": "decisions.jsonl" if llm and (job.out_dir / "decisions.jsonl").exists() else None,
             "pilot_stats": job.pilot_stats if llm else None,
@@ -581,7 +594,8 @@ class TourneyRunner:
                            (self.entrants[p.players[0]]["ai"], self.entrants[p.players[1]]["ai"]),
                            (self.cfg.lineup[p.players[0]][2], self.cfg.lineup[p.players[1]][2]),
                            f"第 {k + 1} 屆{stage_label(t, p)}",
-                           (self.entrants[p.players[0]]["name"], self.entrants[p.players[1]]["name"]))
+                           (self.entrants[p.players[0]]["name"], self.entrants[p.players[1]]["name"]),
+                           search=self.cfg.search)
             stage_round = t.swiss_rounds + p.round if playoff else p.round
             pool.submit(job, (k, stage_round, order))
         return len(pairings)
@@ -780,6 +794,7 @@ def history_item(data: dict) -> dict:
         "cancelled": data.get("cancelled"), "running": data.get("running"), "error": data.get("error"),
         "players": cfg.get("players"), "swiss_rounds": cfg.get("swiss_rounds"), "top_cut": cfg.get("top_cut"),
         "events": cfg.get("events"), "events_done": s.get("events", 0), "sideboard": cfg.get("sideboard"),
+        "search": cfg.get("search"),
         "decks": [{"name": d["name"], "count": d["count"]} for d in data.get("decks", [])],
         "me": {k: me.get(k) for k in ("deck", "deck_name", "avg_place", "top_cut", "champion")} if me else None,
     }

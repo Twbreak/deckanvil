@@ -44,7 +44,8 @@ def project(tmp_path: Path) -> Path:
 
 
 def make_runner(project: Path, counts=(3, 3, 3), me="decks/green.txt", rounds=5, cut=4, events=3, sideboard=True,
-                pool=FakePool, parallel=2, ai=None, pilots=None, slots=None, make_backend=None) -> TourneyRunner:
+                pool=FakePool, parallel=2, ai=None, pilots=None, slots=None, make_backend=None,
+                search=False) -> TourneyRunner:
     """counts：紅、藍、綠各幾個人；me 那副的第一個人排第一（「我」）。ai：每個人的人格（照排好的順序），預設都是 Default。
     pilots：每個人的 LLM 駕駛設定（照排好的順序，None 是 Forge 人格）；slots、make_backend 交給 TourneyRunner。"""
     files = ("red.txt", "blue.txt", "green.txt")
@@ -54,7 +55,7 @@ def make_runner(project: Path, counts=(3, 3, 3), me="decks/green.txt", rounds=5,
     ai = ai or ["Default"] * len(people)
     pilots = pilots or [None] * len(people)
     players = [(rel, project / rel, a, pp) for rel, a, pp in zip(people, ai, pilots)]
-    cfg = TourneyConfig.build(players, rounds, cut, events, sideboard, seed=11, parallel=parallel)
+    cfg = TourneyConfig.build(players, rounds, cut, events, sideboard, seed=11, parallel=parallel, search=search)
     job = new_job(cfg, "abc12345", "20261211-120000")
     env = ForgeEnv(project / "forge", project / "forge-user")
     (project / "forge").mkdir(exist_ok=True)
@@ -128,6 +129,33 @@ def test_every_seat_plays_with_its_own_personality(project: Path):
         meta = json.loads((job.out_dir / "run.json").read_text(encoding="utf-8"))
         assert meta["tournament"]["ai"] == [ai[p.players[0]], ai[p.players[1]]]
         assert meta["pilots"] == {"0": "Forge AI", "1": "Forge AI"}  # 不是 LLM 駕駛
+
+
+@feature("tournament.search")
+@pytest.mark.parametrize("search", [False, True])
+def test_search_reaches_every_forge_seat_but_not_llms(project: Path, search):
+    from deckanvil.pilot.backends import ForgeBackend
+
+    FakePool.instances = []
+    ai = ["Hardest", "Cautious", *["Default"] * 7]
+    llm = {"id": "x", "name": "測試", "backend": "forge", "model": "m"}
+    runner = make_runner(project, events=1, ai=ai, pilots=[None, llm, *[None] * 7], search=search,
+                         make_backend=lambda p, unload: ForgeBackend())
+    run_job(runner)
+    assert runner.job.status == "done", runner.job.message
+    assert saved(runner)["config"]["search"] is search
+    assert list_tournaments(project / "results")[0]["search"] is search
+    seen = set()
+    for _, job in FakePool.instances[-1].submitted:
+        players = runner.events[0].pairing(job.pairing).players
+        forge = [s for s in (0, 1) if players[s] != 1] if search else []  # 玩家 2 是 LLM
+        payload = job.payload(120)
+        assert payload["search"] == forge
+        assert payload["timeout"] == (7200 if 1 in players else 600 if search else 120)
+        meta = json.loads((job.out_dir / "run.json").read_text(encoding="utf-8"))
+        assert meta["forge_levels"] == ({str(s): ai[players[s]] for s in forge} or None)
+        seen |= set(meta["pilots"].values())
+    assert seen == {"測試（m）"} | ({"Forge AI・最難", "Forge AI・預設"} if search else {"Forge AI"})
 
 
 def themed_deck(name: str, spells: list[tuple[int, str]], land: str = "Mountain") -> str:

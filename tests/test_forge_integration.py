@@ -131,6 +131,82 @@ def test_same_seed_same_opening_with_llm_seat(tmp_path: Path):
     assert hands(batch) == hands(alone) and all(hands(batch))
 
 
+def test_forge_level_searches_only_on_its_own_seat(tmp_path: Path):
+    """選了程度的座位出手前先試算，打法跟原本的 Forge AI 不一樣；試算不會去問 LLM 座位。用 forge 後端，不呼叫 LLM。"""
+    import json
+
+    from deckanvil.pilot.backends import ForgeBackend
+
+    texts = lambda run: [[s["text"] for s in _replay(run.out_dir, g)["steps"]] for g in range(2)]  # noqa: E731
+    plain = _record(tmp_path, "plain", games=2)
+    level = _record(tmp_path, "level", games=2, levels={0: "Hardest"})
+    assert len(level.games) == 2 and texts(plain) != texts(level)
+    llm = _record(tmp_path, "llm", games=2, agents={0: ForgeBackend()}, levels={1: "Hardest"})
+    asked = [json.loads(x) for x in (llm.out_dir / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(llm.games) == 2 and asked
+    for a, b in zip(asked, asked[1:]):  # 試算用的複本裡沒有 log：問到那裡去的話，log_index 會往回跳
+        assert a["game"] != b["game"] or a["log_index"] <= b["log_index"]
+
+
+def test_tournament_match_searches_only_when_asked(tmp_path: Path):
+    """店家賽打開「先試算」：同一場比賽打法不一樣，換備牌、三戰兩勝照常；LLM 座位照樣每一局都經過 bridge。"""
+    import json
+    import queue
+    import time
+
+    from deckanvil.forge import prepare_card_loading
+    from deckanvil.forgecheck import SMOKE_DECKS
+    from deckanvil.pilot.backends import ForgeBackend
+    from deckanvil.pilot.bridge import PilotBridge
+    from deckanvil.scryfall import CardDB
+    from deckanvil.viewer.tourneyrun import ForgePool, MatchJob, prepare
+
+    forge_dir = Path(FORGE_DIR)
+    user_dir = Path(os.environ.get("DECKANVIL_FORGE_USER_DIR") or forge_dir.parent / "forge-user")
+    cache = Path(os.environ.get("DECKANVIL_CACHE_DIR", "data/cache"))
+    env = ForgeEnv(forge_dir, user_dir)
+    ready = prepare(env, list(SMOKE_DECKS), CardDB(cache / "cards.json"), cache)
+    dck = tuple(d for _, d in ready.decks)
+    prepare_card_loading(env, list(dck))
+
+    def open_bridge(job):
+        bridge = PilotBridge({0: ForgeBackend()}, job.out_dir)
+        bridge.start()
+        return bridge
+
+    llm = {"id": "x", "name": "x", "backend": "forge", "model": None}
+    jobs = [MatchJob(0, name, name, dck, tmp_path / name, 5, 3, -1, True, ("Hardest", "Hardest"), pilots, search=search)
+            for name, pilots, search in (("plain", (None, None), False), ("search", (None, None), True),
+                                         ("llm", (llm, None), True))]
+    for job in jobs:
+        (job.out_dir / "games").mkdir(parents=True)
+    inbox, games = queue.Queue(), {j.folder: [] for j in jobs}
+    pool = ForgePool(env, ready.classes, 1, inbox, 120, open_bridge=open_bridge)
+    try:
+        for k, job in enumerate(jobs):
+            pool.submit(job, (k,))
+        left, deadline = len(jobs), time.monotonic() + 900
+        while left:
+            kind, job, data = inbox.get(timeout=max(1, deadline - time.monotonic()))
+            assert kind not in ("fatal", "retry"), data
+            if kind == "game":
+                games[job.folder].append(data)
+            elif kind == "match":
+                assert not data.get("error"), data
+                job.handled.set()
+                left -= 1
+    finally:
+        pool.close()
+    assert all(len(g) in (2, 3) for g in games.values()), games
+    texts = {name: [[s["text"] for s in _replay(tmp_path / name, g["index"])["steps"]] for g in played]
+             for name, played in games.items()}
+    assert texts["plain"] != texts["search"]
+    asked = [json.loads(x) for x in (tmp_path / "llm" / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {x["game"] for x in asked} == {g["index"] for g in games["llm"]}
+    for a, b in zip(asked, asked[1:]):  # 試算沒有去問 LLM 座位（見上一個測試）
+        assert a["game"] != b["game"] or a["log_index"] <= b["log_index"]
+
+
 MODAL_DECK = """Deck
 4 Cryptic Command
 4 Izzet Charm

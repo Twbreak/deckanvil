@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import REPLAY_RUN, Site, open_tab, wait_js
+from conftest import REPLAY_RUN, Site, add_forge_levels, open_tab, wait_js
 from deckanvil import forgeupdate
 from deckanvil.forgeupdate import Extracted, Release
 from deckanvil.home import saved_forge_dir
@@ -193,6 +193,78 @@ def test_pilot_choice_limits_games(page: Page, site: Site):
     expect(note).to_contain_text("想讓 LLM 來打？")
     note.get_by_role("button", name="設定 → LLM 駕駛").click()
     expect(page.locator('#tab-settings .subtabs button[data-sub="pilot"]')).to_have_attribute("aria-selected", "true")
+
+
+@feature("battle.forge_level", "battle.swap")
+def test_every_forge_level_can_be_chosen(page: Page, site: Site, forge: FakeForge):
+    add_forge_levels(site.root, "Reckless", "Default", "Hardest", "Cautious", "Hard", "Experimental", "Zany")
+    open_battle(page)
+    for side in ("mine", "opp"):
+        options = page.locator(f"#battle-{side}-pilot optgroup").first.locator("option")
+        expect(options).to_have_text([f"Forge AI・{x}" for x in ("預設", "謹慎", "莽撞", "實驗", "困難", "最難", "Zany")])
+        expect(page.locator(f"#battle-{side}-pilot")).to_have_value("forge")  # 沒選的話跟以前一樣
+    note, estimate = page.locator("#battle-pilot-note"), page.locator("#bt-estimate")
+    expect(note).to_be_hidden()
+    page.click('.bt-chips button[data-games="10"]')
+    page.select_option("#battle-opp-pilot", label="Forge AI・最難")
+    expect(note).to_contain_text("先把幾種打法各試打幾次")
+    expect(note).to_contain_text("同一個種子重跑不一定一樣")
+    expect(estimate).to_have_text("10 局，預估 1～5 分鐘")
+    page.select_option("#battle-mine-pilot", label="Forge AI・謹慎")
+    expect(estimate).to_have_text("10 局，預估 2～8 分鐘")  # 雙方都試算，多一倍
+
+    page.click("#bt-swap")
+    expect(page.locator("#battle-mine-pilot")).to_have_value("forge:Hardest")
+    expect(page.locator("#battle-opp-pilot")).to_have_value("forge:Cautious")
+    page.select_option("#battle-opp-pilot", "forge")
+    page.click("#battle-start")
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    expect(page.locator("#battle-msg")).to_contain_text("同一個種子重跑不一定一樣")
+    kw = forge.extra[-1]
+    assert kw["levels"] == {0: "Hardest"} and kw["pilots"] == {0: "Forge AI・最難", 1: "Forge AI"}
+    assert kw["agents"] is None and kw["timeout"] > 120  # 不是 LLM；試算的長局不能被當成逾時
+    page.reload()  # 會記住
+    open_battle(page)
+    expect(page.locator("#battle-mine-pilot")).to_have_value("forge:Hardest")
+
+    page.select_option("#battle-mine-pilot", "forge")
+    page.click("#battle-start")
+    expect(page.locator("#battle-msg")).to_contain_text("填同一個種子可重跑出相同結果")
+    assert forge.extra[-1]["levels"] is None and forge.extra[-1]["timeout"] == 120
+
+
+@feature("battle.forge_level")
+def test_llm_can_face_a_forge_level(page: Page, site: Site, forge: FakeForge, fake_pilots, errors):
+    add_forge_levels(site.root, "Default", "Hardest")
+    open_battle(page)
+    page.select_option("#battle-mine-pilot", "claude-sonnet")
+    page.select_option("#battle-opp-pilot", "forge:Hardest")
+    expect(page.locator("#battle-pilot-note")).to_contain_text("一局大約 10～20 分鐘")  # 只有一方是 LLM
+    expect(page.locator("#battle-pilot-note")).to_contain_text("先把幾種打法各試打幾次")
+    page.click("#battle-start")
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    kw = forge.extra[-1]
+    assert kw["levels"] == {1: "Hardest"} and set(kw["agents"]) == {0} and kw["timeout"] == 7200
+
+    # 選了之後 Forge 換成沒有這個程度的版本：伺服器拒絕並說明，重新整理後回到原本的 Forge AI
+    (site.root / "no-forge" / "res" / "ai" / "Hardest.ai").unlink()
+    errors.allow("HTTP 400 POST")
+    page.click("#battle-start")
+    expect(page.locator("#battle-msg")).to_contain_text("Forge 沒有「Hardest」這個程度")
+    page.reload()
+    open_battle(page)
+    expect(page.locator("#battle-opp-pilot")).to_have_value("forge")
+
+
+@feature("battle.forge_level")
+def test_results_say_which_forge_level_played(page: Page, site: Site):
+    path = site.root / "results" / REPLAY_RUN / "run.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**meta, "pilots": {"0": "Forge AI", "1": "Forge AI・最難"}}), encoding="utf-8")
+    open_tab(page, "replay")
+    tag = page.locator(".rc-tags", has_text="完整回放").locator(".rc-tag", has_text="最難")
+    expect(tag).to_have_text("Forge AI 對 Forge AI・最難")
+    expect(tag).not_to_have_class(re.compile(r"\bllm\b"))
 
 
 @feature("battle.start")

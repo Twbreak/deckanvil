@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import Site, open_tab, wait_js
+from conftest import Site, add_forge_levels, open_tab, wait_js
 from deckanvil.viewer import server as viewer_server
 from featuremark import feature
 from test_e2e_battle import FakeForge, open_battle
@@ -148,6 +148,26 @@ def test_choosing_myself_limits_the_setup(page: Page, table: FakeTable):
     page.select_option("#battle-mine-pilot", "forge")
     expect(page.locator("#battle-games")).to_have_value("8")
     expect(page.locator('#battle-opp-pilot option[value="claude-sonnet"]')).to_be_enabled()
+
+
+@feature("play.setup", "battle.forge_level")
+def test_play_against_a_forge_level(page: Page, site: Site, table: FakeTable):
+    add_forge_levels(site.root, "Default", "Hardest")
+    open_battle(page)
+    page.select_option("#battle-opp-pilot", "forge:Hardest")
+    page.select_option("#battle-mine-pilot", "human")
+    expect(page.locator("#battle-opp-pilot")).to_have_value("forge:Hardest")  # 不會被換掉
+    expect(page.locator('#battle-opp-pilot option[value="claude-sonnet"]')).to_be_disabled()
+    expect(page.locator("#battle-pilot-note")).to_contain_text("對手是 Forge AI・最難")
+    page.click("#battle-start")
+    expect(page.locator("#play")).to_be_visible()
+    assert table.ready.wait(8)
+    table.state()
+    table.finish(winner=0)
+    expect(page.locator("#play-again")).to_be_visible()
+    assert table.extra[-1]["levels"] == {1: "Hardest"}
+    meta = json.loads((table.out_dir / "run.json").read_text(encoding="utf-8"))
+    assert meta["pilots"] == {"0": "我自己", "1": "Forge AI・最難"}
 
 
 @feature("play.setup")

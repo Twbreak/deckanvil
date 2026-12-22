@@ -49,6 +49,7 @@ REPEATABLE_JVM_ARGS = ["-XX:ActiveProcessorCount=1"]
 EXIT_DISCONNECTED = 3  # 跟 AgentSeats.EXIT_DISCONNECTED 一樣：LLM bridge 斷線，提早結束
 # 每個 Forge 行程至少分到幾局：光是載入卡牌資料就要 10 秒左右，局數太少時多開不划算
 MIN_GAMES_PER_PROCESS = 10
+LEVEL_TIMEOUT = 600  # Forge AI 會先試算時每局的上限（秒）：試算一回合最多約 6 秒，雙方都試算的長局會超過平常的 120 秒
 CHECKPOINT_SECONDS = 2.0  # run.json、summary 最多每幾秒更新一次（中途中斷時，已經打完的局不會遺失）
 
 
@@ -218,6 +219,11 @@ def recorder_command(env: ForgeEnv, classes: Path, deck_files: tuple[str, str], 
     return cmd + list(extra or []) + [str(deck_dir / f) for f in deck_files]
 
 
+def level_args(levels: dict[int, str] | None) -> list[str]:
+    """Forge AI 的程度（座位 → 人格）給 Java 的參數；沒有列到的座位是原本的 Forge AI（預設人格、不試算）。"""
+    return [x for seat, profile in sorted((levels or {}).items()) for x in ("--ai", f"{seat}={profile}")]
+
+
 def play_command(env: ForgeEnv, classes: Path, deck_files: tuple[str, str], out_dir: Path, seed: int,
                  extra: list[str]) -> list[str]:
     """人機對打的 Forge 指令：一個行程打一局，沒有時間限制。"""
@@ -240,7 +246,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                  agent_factory: Callable[[], dict] | None = None,
                  on_saved: Callable[[list[RecordedGame]], None] | None = None,
                  forge_decks: tuple[tuple[str, str], tuple[str, str]] | None = None,
-                 human=None) -> RecordRun:
+                 human=None, levels: dict[int, str] | None = None) -> RecordRun:
     """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。
 
     agents＝{座位: deckanvil.pilot 的 Backend}：那些座位改由 LLM 駕駛（決策寫到 out_dir/decisions.jsonl，
@@ -265,6 +271,9 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
 
     human：play.PlaySession。我方由真人在網頁上打，只打一局，不能跟 agents 一起用；其他（牌表副本、
     run.json、文字 log）都跟 AI 對打一樣。
+
+    levels＝{座位: Forge 人格}：那些座位的 Forge AI 用這個人格，而且出手前先試算（ReplayRecorder.searchFirst）。
+    試算有時間上限，所以有選程度時同一個種子重跑不保證一樣，一局也久得多（timeout 要給長一點）。
     """
     if human is not None and (agents or agent_factory or games != 1):
         raise ValueError("人機對打一次打一局，對手是 Forge AI")
@@ -331,11 +340,11 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                                        on_outcome=on_outcome, on_game=on_pilot_game, decisions=shared_decisions))
     bridge = bridges[0] if bridges else None
     cmds = [recorder_command(env, classes, (file_a, file_b), games_dir, n, seed, timeout,
-                             bridges[k].java_args() if bridges else [],
+                             (bridges[k].java_args() if bridges else []) + level_args(levels),
                              first=first_game + first, step=len(plan), only=ranges[k])
             for k, (first, n) in enumerate(plan)]
     if human is not None:
-        cmds = [play_command(env, classes, (file_a, file_b), games_dir, seed, human.java_args())]
+        cmds = [play_command(env, classes, (file_a, file_b), games_dir, seed, human.java_args() + level_args(levels))]
     tags = [f"[Forge {i + 1}] " if len(plan) > 1 else "" for i in range(len(plan))]
     cancelled = threading.Event()
     lock = threading.Lock()  # 保護 run.games、texts、log 和回呼：每個行程各有一條讀輸出的執行緒
@@ -368,6 +377,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
             "seed": seed,
             "pilots": {str(i): (pilots or {}).get(i, "Forge AI") for i in range(2)},
             "pilot_config": pilot_config,
+            "forge_levels": {str(s): p for s, p in sorted(levels.items())} if levels else None,
             "environment": env_info,
             "decisions": "decisions.jsonl" if agents else None,
             "pilot_stats": pilot_stats() if bridge and final else None,

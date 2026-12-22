@@ -3,6 +3,8 @@
 const $ = (sel) => document.querySelector(sel);
 const LABELS = ["我方", "對手"];
 const HUMAN_LABEL = "我自己"; // 我方駕駛是真人（server.pilot_label）
+// 駕駛名稱是不是 Forge AI，不管哪個程度（跟 runs.is_forge_pilot 一樣；LLM 的名稱一定以「（模型）」結尾）
+const isForgePilot = (label) => /^Forge AI(・[^（）]+)?$/.test(label);
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -1062,8 +1064,8 @@ function runTags(run) {
   ];
   const pilots = run.pilots || [];
   if (pilots.some((x) => x && x !== "Forge AI")) {
-    const short = pilots.map((x) => (x === "Forge AI" ? "Forge AI" : x === HUMAN_LABEL ? "自己打" : "LLM")).join(" 對 ");
-    tags.push(el("span", { class: "rc-tag llm", text: short, title: `我方駕駛：${pilots[0]}\n對手駕駛：${pilots[1]}` }));
+    const short = pilots.map((x) => (isForgePilot(x) ? x : x === HUMAN_LABEL ? "自己打" : "LLM")).join(" 對 ");
+    tags.push(el("span", { class: pilots.every(isForgePilot) ? "rc-tag" : "rc-tag llm", text: short, title: `我方駕駛：${pilots[0]}\n對手駕駛：${pilots[1]}` }));
   }
   if (run.pairings.length > 1) tags.push(el("span", { class: "rc-tag", text: `同一批 ${run.pairings.length} 組對戰` }));
   if (run.batch) tags.push(el("span", { class: "rc-tag", text: "批次", title: `deckanvil rollout 的結果：results/${run.batch}/` }));
@@ -2792,7 +2794,14 @@ function stopNote(profs) {
   return "";
 }
 const battleLlmProfiles = (ids) => ids.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
-const battleLlmIds = () => [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value].filter((v) => v && v !== "forge" && v !== "human");
+// Forge AI 的程度：值是「forge:人格」（server.FORGE_LEVEL），出手前先試算；「forge」是原本的 Forge AI，不試算
+let forgeLevels = [];
+const FORGE_LEVEL = "forge:";
+const LEVEL_SECONDS = [5, 20]; // 每有一方會試算，一局多花幾秒
+const isForgeValue = (v) => v === "forge" || v.startsWith(FORGE_LEVEL);
+const battlePilots = () => [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value];
+const battleLevels = () => battlePilots().filter((v) => v.startsWith(FORGE_LEVEL));
+const battleLlmIds = () => battlePilots().filter((v) => v && !isForgeValue(v) && v !== "human");
 const battleHuman = () => $("#battle-mine-pilot").value === "human"; // 我方自己打
 
 // ---------- 雙方牌組：代表牌卡片，點一下開選牌視窗（這頁只是選牌組，不顯示卡圖預覽）
@@ -3069,11 +3078,12 @@ function syncGames() {
     const seats = llm.length;
     text = `${k} 局，預估 ${minutesText(rounds * 10 * flo * seats, rounds * 20 * fhi * seats)}` + (par > 1 ? `（同時跑 ${par} 局）` : "");
   }
-  else if (k > 20) {
-    // 每局 1～3 秒，加上每個 Forge 載入卡牌資料的時間
+  else if (k > 20 || battleLevels().length) {
+    // 每局 1～3 秒（會試算的那方另外加），加上每個 Forge 載入卡牌資料的時間
     const procs = forgeProcesses(k);
-    const lo = Math.max(1, Math.round((k / procs + 15) / 60));
-    const hi = Math.max(lo, Math.ceil((k * 3 / procs + 20) / 60));
+    const [slo, shi] = LEVEL_SECONDS.map((s) => s * battleLevels().length);
+    const lo = Math.max(1, Math.round((k * (1 + slo) / procs + 15) / 60));
+    const hi = Math.max(lo, Math.ceil((k * (3 + shi) / procs + 20) / 60));
     text = `${k} 局，預估 ${lo === hi ? lo : `${lo}～${hi}`} 分鐘` + (procs > 1 ? `（同時跑 ${procs} 個 Forge）` : "");
   }
   $("#bt-estimate").textContent = text;
@@ -3099,17 +3109,22 @@ async function loadPilotOptions() {
     const data = await api("/api/pilot/profiles");
     pilotProfiles = data.profiles;
     pilotServers = data.servers || {};
+    forgeLevels = data.forge_levels || [];
   } catch {
     pilotProfiles = [];
     pilotServers = {};
+    forgeLevels = [];
   }
   for (const [id, key] of [["#battle-mine-pilot", "deckanvil.minePilot"], ["#battle-opp-pilot", "deckanvil.oppPilot"]]) {
     const sel = $(id);
     const keep = sel.value || store(key) || "forge";
     sel.replaceChildren(
-      el("option", { value: "forge", text: "Forge AI" }),
-      id === "#battle-mine-pilot" ? el("option", { value: "human", text: HUMAN_LABEL }) : "",
-      ...pilotProfiles.map((p) => el("option", { value: p.id, text: `LLM：${p.name}（${p.model}）` })),
+      el("option", { value: "forge", text: "Forge AI（快速）" }),
+      ...(id === "#battle-mine-pilot" ? [el("option", { value: "human", text: HUMAN_LABEL })] : []),
+      ...(forgeLevels.length ? [el("optgroup", { label: "Forge AI 的程度（先試算再出手，較慢）" },
+        ...forgeLevels.map((x) => el("option", { value: x.id, text: x.label })))] : []),
+      ...(pilotProfiles.length ? [el("optgroup", { label: "LLM" },
+        ...pilotProfiles.map((p) => el("option", { value: p.id, text: `LLM：${p.name}（${p.model}）` })))] : []),
     );
     sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "forge";
   }
@@ -3119,8 +3134,8 @@ async function loadPilotOptions() {
 function updatePilotNote() {
   const human = battleHuman();
   const opp = $("#battle-opp-pilot");
-  for (const o of opp.options) o.disabled = human && o.value !== "forge";
-  if (human) opp.value = "forge";
+  for (const o of opp.options) o.disabled = human && !isForgeValue(o.value);
+  if (human && !isForgeValue(opp.value)) opp.value = "forge";
   const llm = battleLlmIds();
   const note = $("#battle-pilot-note");
   const games = $("#battle-games");
@@ -3130,7 +3145,9 @@ function updatePilotNote() {
     games.value = 1;
     syncGames();
     note.hidden = false;
-    note.textContent = "按「開始對打」就進牌桌，由你在網頁上打我方的牌，對手是 Forge AI。打完一樣會存成回放。";
+    note.textContent = "按「開始對打」就進牌桌，由你在網頁上打我方的牌，對手是 " +
+      (opp.value === "forge" ? "Forge AI。" : `${forgeLevels.find((x) => x.id === opp.value)?.label}，它試算的時候要等幾秒。`) +
+      "打完一樣會存成回放。";
     return;
   }
   if (games.dataset.before) {
@@ -3142,6 +3159,15 @@ function updatePilotNote() {
   if (Number(games.value) > Number(games.max)) games.value = games.max;
   if (llm.length && Number(games.value) > 3 && !games.dataset.touched) games.value = 1;
   syncGames();
+  const levelNote = battleLevels().length
+    ? "選了程度的 Forge AI 會先把幾種打法各試打幾次再決定，每一方每局多花約 " + LEVEL_SECONDS.join("～") +
+      " 秒；試算有時間限制，所以同一個種子重跑不一定一樣。「快速」不試算。"
+    : "";
+  if (!llm.length && levelNote) {
+    note.hidden = false;
+    note.textContent = levelNote;
+    return;
+  }
   if (!llm.length) {
     // 還沒有任何 LLM 駕駛時提示去哪裡新增
     note.hidden = pilotProfiles.length > 0;
@@ -3163,7 +3189,7 @@ function updatePilotNote() {
     (par === 1 ? "要同時跑好幾局，到「設定 → LLM 駕駛」調「同時跑幾局」。" : "") +
     (claude ? "Claude API 按用量計費，Sonnet 5.5 每一方一局約 $1。" : "") +
     (seats === 2 ? "兩邊都是 LLM，每局要問的決策多一倍、兩邊輪流問，時間加倍（已經算進預估）。" : "") +
-    (stopNote(profs) ? stopNote(profs) + "。" : "");
+    (stopNote(profs) ? stopNote(profs) + "。" : "") + levelNote;
 }
 
 ["#battle-mine-pilot", "#battle-opp-pilot"].forEach((id) => $(id).addEventListener("change", updatePilotNote));
@@ -3312,7 +3338,7 @@ async function followBattle(job) {
     $("#battle-msg").textContent =
       job.status !== "done" ? `失敗：${job.message}`
       : !job.run_id ? job.message
-      : `${stopped ? job.message : "完成"}：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；填同一個種子可重跑出相同結果）${job.warning ? `　⚠ ${job.warning}` : ""}`;
+      : `${stopped ? job.message : "完成"}：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；${job.pilots.some((p) => isForgePilot(p) && p !== "Forge AI") ? "有 Forge AI 會試算，同一個種子重跑不一定一樣" : "填同一個種子可重跑出相同結果"}）${job.warning ? `　⚠ ${job.warning}` : ""}`;
     battleOutput = job.output;
     renderBattleOutput();
     if (job.status === "done" && job.run_id) {
@@ -3648,9 +3674,18 @@ function renderTnStructure() {
   const per = tnMatches(n, rounds, cut);
   const ok = tnPool.length && !bad && !unpicked && lostAt < 0 && !problem && eventsOk;
   $("#tn-estimate").textContent = ok
-    ? `每屆 ${per} 場比賽，${events} 屆共 ${per * events} 場；同時開 ${Math.min(parallelSetting(), per * events)} 個 Forge` + tnLlmEstimate(n, rounds, cut, per, events)
+    ? `每屆 ${per} 場比賽，${events} 屆共 ${per * events} 場；同時開 ${Math.min(parallelSetting(), per * events)} 個 Forge` +
+      (tnLlmEstimate(n, rounds, cut, per, events) || tnSearchEstimate(per * events))
     : "";
   $("#tn-start").disabled = !!tnJob || !ok;
+}
+
+// 打開「先試算」時的預估：每場 2～3 局，雙方都試算（每局的秒數見 LEVEL_SECONDS）。有 LLM 參賽時看 LLM 的就好，那個慢得多
+function tnSearchEstimate(matches) {
+  if (!$("#tn-search").checked) return "";
+  const procs = Math.min(parallelSetting(), matches);
+  const [lo, hi] = [2 * (1 + 2 * LEVEL_SECONDS[0]), 3 * (3 + 2 * LEVEL_SECONDS[1])].map((s) => Math.max(1, (matches * s) / procs / 60));
+  return `；先試算：預估 ${minutesText(lo, hi)}，同一個種子重跑不一定一樣`;
 }
 
 // 有 LLM 參賽者時的預估：每個 LLM 參賽者每輪最多一場，有 LLM 的比賽要等名額（設定 → LLM 駕駛的「同時跑幾局」）。
@@ -3708,6 +3743,11 @@ $("#tn-events").addEventListener("input", () => {
 });
 $("#tn-sideboard").checked = store("deckanvil.tourney.sideboard") === "1";
 $("#tn-sideboard").addEventListener("change", () => store("deckanvil.tourney.sideboard", $("#tn-sideboard").checked ? "1" : "0"));
+$("#tn-search").checked = store("deckanvil.tourney.search") === "1";
+$("#tn-search").addEventListener("change", () => {
+  store("deckanvil.tourney.search", $("#tn-search").checked ? "1" : "0");
+  renderTnStructure();
+});
 $("#tn-adv-toggle").addEventListener("click", (e) => {
   const open = e.currentTarget.getAttribute("aria-expanded") !== "true";
   e.currentTarget.setAttribute("aria-expanded", String(open));
@@ -3725,6 +3765,7 @@ $("#tn-start").addEventListener("click", async () => {
     top_cut: cut,
     events: Number($("#tn-events").value),
     sideboard: $("#tn-sideboard").checked,
+    search: $("#tn-search").checked,
     seed: seed ? Number(seed) : null,
     parallel: parallelSetting(),
   };
@@ -3845,7 +3886,7 @@ async function loadTnHistory() {
             el(
               "button",
               { type: "button", class: "tn-item", "data-id": x.id, onclick: () => openTournament(x.id) },
-              el("div", { class: "tn-item-head" }, el("span", { text: `${dayLabel(x.created)} ${timeLabel(x.created)}` }), el("span", { class: "muted small", text: `${x.players} 人・${tnShape(x)}・打完 ${x.events_done}／${x.events} 屆${x.sideboard ? "・換備牌" : ""}` }), tnStatusTag(x)),
+              el("div", { class: "tn-item-head" }, el("span", { text: `${dayLabel(x.created)} ${timeLabel(x.created)}` }), el("span", { class: "muted small", text: `${x.players} 人・${tnShape(x)}・打完 ${x.events_done}／${x.events} 屆${x.sideboard ? "・換備牌" : ""}${x.search ? "・先試算" : ""}` }), tnStatusTag(x)),
               el("div", { class: "muted small", text: x.decks.map((d) => `${d.name} ×${d.count}`).join("、") }),
               x.me ? el("div", { class: "small", text: `我用 ${x.me.deck_name}：平均第 ${x.me.avg_place.toFixed(1)} 名${x.me.top_cut !== null ? `・進決賽圈 ${tnPct(x.me.top_cut)}` : ""}・奪冠 ${tnPct(x.me.champion)}` }) : null,
             ),
@@ -3924,7 +3965,7 @@ function renderTnDetail() {
           "div",
           {},
           el("h2", { text: `店家賽 ${dayLabel(d.created)} ${timeLabel(d.created)}` }),
-          el("div", { class: "muted small", text: `${c.players} 人・${tnShape(c)}・打完 ${s.events}／${c.events} 屆・${c.sideboard ? "換備牌" : "不換備牌"}・亂數種子 ${c.seed}` }),
+          el("div", { class: "muted small", text: `${c.players} 人・${tnShape(c)}・打完 ${s.events}／${c.events} 屆・${c.sideboard ? "換備牌" : "不換備牌"}${c.search ? "・先試算" : ""}・亂數種子 ${c.seed}` }),
           el("div", { class: "muted small", text: d.decks.map((x) => `${x.name} ×${x.count}`).join("、") }),
         ),
         d.running ? null : el("button", { type: "button", id: "tn-delete", class: "danger", text: "刪除", title: "整個店家賽（含每場的回放）移到資源回收筒", onclick: deleteTournament }),

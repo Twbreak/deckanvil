@@ -44,19 +44,20 @@ from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
 from ..pilot.slots import LlmSlots
 from .tokens import TokenDB, token_info
-from . import appupdate, caches, forgesetup, prefetch, recorder, sysinfo, tourneyapi
+from . import appupdate, caches, forgesetup, prefetch, recorder, sysinfo, tourneyapi, tourneyrun
 from .play import ACTIONS as PLAY_ACTIONS
 from .play import PlayError, PlaySession
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, cover_key, describe_cover
 from .deckgroups import DeckGroups, GroupProblem
-from .runs import list_runs, load_replay, read_run, replay_gzip, valid_run_id
+from .runs import FORGE_AI, forge_pilot_label, list_runs, load_replay, read_run, replay_gzip, valid_run_id
 from .runs import _safe as safe_run_dir
 
 STATIC = Path(__file__).parent / "static"
 DECK_DIR = "decks"  # 牌組都放這裡；對打時雙方各自挑，沒有分我方／對手資料夾
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 HUMAN = "human"  # 我方駕駛選「我自己」：在網頁上自己打
+FORGE_LEVEL = "forge:"  # 駕駛是「forge:人格」：Forge AI 用這個人格（res/ai/*.ai），而且出手前先試算
 MAX_GAMES = 50
 MAX_BULK_GAMES = 1000  # 「設定 → 對打」打開大量對局後的上限（只限 Forge AI 對 Forge AI）
 MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘：每個同時名額（設定頁的「同時跑幾局」）最多 10 局
@@ -246,7 +247,8 @@ class BattleRequest(BaseModel):
     seed: int | None = None
     bulk: bool = False  # 設定頁打開了「大量對局」：局數上限提高到 MAX_BULK_GAMES，可以同時跑好幾個 Forge
     parallel: int = Field(1, ge=1, le=sysinfo.MAX_PARALLEL)  # 大量對局時最多同時開幾個 Forge
-    mine_pilot: str = "forge"  # "forge"、HUMAN（自己打）或 LLM 設定的 id（見 /api/pilot/profiles）
+    # "forge"、"forge:人格"（FORGE_LEVEL，出手前先試算）、HUMAN（自己打）或 LLM 設定的 id（見 /api/pilot/profiles）
+    mine_pilot: str = "forge"
     opp_pilot: str = "forge"
 
 
@@ -293,7 +295,7 @@ class Job:
     wins: list[int] = field(default_factory=lambda: [0, 0, 0])  # 我方勝、對手勝、平手
     seed: int | None = None  # 實際用的亂數種子（沒填時由伺服器隨機挑）
     output: list[str] = field(default_factory=list)
-    pilots: list[str] = field(default_factory=lambda: ["Forge AI", "Forge AI"])  # 我方、對手的駕駛
+    pilots: list[str] = field(default_factory=lambda: [FORGE_AI, FORGE_AI])  # 我方、對手的駕駛
     llm: bool = False  # 有任何一方是 LLM
     decisions: list = field(default_factory=list)  # LLM 決策（deckanvil.pilot.bridge.DecisionEvent），最新的在後面
     warning: str | None = None  # 完成了但有狀況，例如 LLM 連線中斷、提早結束
@@ -1036,7 +1038,10 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         problems: list[str] = []
         profiles = pilot_settings.load_profiles(root, problems)
         return {"profiles": with_servers(profiles), "servers": servers_info(profiles),
-                "path": str(pilot_settings.settings_path(root).relative_to(root)), "problems": problems}
+                "path": str(pilot_settings.settings_path(root).relative_to(root)), "problems": problems,
+                # 對打頁駕駛選單的 Forge AI 程度：Forge 裝了哪些人格就列哪些
+                "forge_levels": [{"id": FORGE_LEVEL + n, "label": forge_pilot_label(tourneyrun.AI_LABELS.get(n, n))}
+                                 for n in tourneyrun.ai_profiles(env)]}
 
     @app.put("/api/pilot/profiles")
     def save_pilot_profiles(body: PilotProfiles) -> dict:
@@ -1126,9 +1131,15 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             job.message = "停止中…"
         return asdict(job)
 
+    def forge_level(pilot_id: str) -> str | None:
+        """駕駛是 Forge AI 的哪個程度（人格）；原本的 Forge AI、LLM、自己打都是 None。"""
+        return pilot_id.removeprefix(FORGE_LEVEL) if pilot_id.startswith(FORGE_LEVEL) else None
+
     def pilot_label(pilot_id: str) -> str:
         if pilot_id == "forge":
-            return "Forge AI"
+            return FORGE_AI
+        if level := forge_level(pilot_id):
+            return forge_pilot_label(tourneyrun.AI_LABELS.get(level, level))
         if pilot_id == HUMAN:
             return "我自己"
         p = pilot_settings.find_profile(root, pilot_id)
@@ -1288,7 +1299,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         human = pilot_ids[0] == HUMAN
         if pilot_ids[1] == HUMAN:
             raise HTTPException(400, "自己打的時候請坐我方")
-        if human and pilot_ids[1] != "forge":
+        levels = {s: level for s, pid in pilot_ids.items() if (level := forge_level(pid)) is not None}
+        for level in levels.values():
+            if level not in tourneyrun.ai_profiles(env):
+                raise HTTPException(400, f"Forge 沒有「{level}」這個程度，請重新選駕駛")
+        if human and pilot_ids[1] != "forge" and 1 not in levels:
             raise HTTPException(400, "自己打的時候，對手目前只能選 Forge AI")
         if human and body.games != 1:
             raise HTTPException(400, "自己打的時候一次打一局")
@@ -1296,7 +1311,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             labels = [pilot_label(pilot_ids[0]), pilot_label(pilot_ids[1])]
         except pilot_settings.SettingsError as e:
             raise HTTPException(400, str(e)) from None
-        llm_seats = [s for s, pid in pilot_ids.items() if pid not in ("forge", HUMAN)]
+        llm_seats = [s for s, pid in pilot_ids.items() if pid not in ("forge", HUMAN) and s not in levels]
         profiles = {s: pilot_settings.find_profile(root, pilot_ids[s]) for s in llm_seats}
         keys = sorted({pilot_settings.server_key(p) for p in profiles.values()})  # 用到的 LLM 伺服器
         note = None
@@ -1392,10 +1407,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                                             on_game=on_game, on_output=on_output,
                                             cache_dir=root / "data" / "cache",
                                             out_dir=results / f"replay-{_stamp()}-{job.id}",
-                                            timeout=7200 if agents else 120,
+                                            timeout=7200 if agents else recorder.LEVEL_TIMEOUT if levels else 120,
                                             agents=agents or None, pilots=dict(enumerate(labels)),
                                             agent_factory=make_agents if agents else None,
                                             on_decision=on_decision, cancel=cancel, parallel=parallel,
+                                            levels=levels or None,
                                             **({"human": session} if session else {}))
                 free_slots()  # LLM 打完了，分析不需要名額
                 job.run_id = run.out_dir.name if run.games else None
