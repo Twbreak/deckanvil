@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from deckanvil.forge import ForgeEnv
 from deckanvil.replaylog import ensure_text_log, game_files, replay_ids, write_text_log, read_game_text
 from deckanvil.scryfall import CardDB
+from deckanvil.viewer.forgeai import ForgeAi
 from deckanvil.viewer import forgebench, recorder, sysinfo
 from deckanvil.viewer.recorder import RecordedGame, record_games, recorder_command, split_games
 from deckanvil.viewer.runs import is_forge_pilot, read_run
@@ -100,14 +101,16 @@ def test_every_recorder_process_checks_attackers_in_order(tmp_path: Path):
 def test_forge_levels_reach_every_forge_and_run_json(tmp_path: Path, monkeypatch):
     env, deck = _fake_env(tmp_path, monkeypatch)
     kw = {"games": 20, "db": CardDB(tmp_path / "cards.json"), "seed": 1, "cache_dir": tmp_path / "cache", "parallel": 2}
-    run = record_games(env, deck, deck, out_dir=tmp_path / "level", levels={1: "Hardest"}, **kw)
+    run = record_games(env, deck, deck, out_dir=tmp_path / "level", forge_ai={1: ForgeAi("Hardest")}, **kw)
     assert len(FakeForge.started) == 2
-    for cmd in FakeForge.started:  # 只有選了程度的座位有；放在牌組前面
-        assert cmd.count("--ai") == 1 and cmd[cmd.index("--ai") + 1] == "1=Hardest" and cmd[-1].endswith("a.dck")
-    assert json.loads((run.out_dir / "run.json").read_text(encoding="utf-8"))["forge_levels"] == {"1": "Hardest"}
+    for cmd in FakeForge.started:  # 只有選了難度的座位有；放在牌組前面
+        assert cmd.count("--ai") == 1 and cmd[cmd.index("--ai") + 1] == "1=Default@Hardest" and cmd[-1].endswith("a.dck")
+        assert cmd[cmd.index("--search") + 1] == "1=max" and "--ai-dir" in cmd
+    meta = json.loads((run.out_dir / "run.json").read_text(encoding="utf-8"))
+    assert meta["forge_levels"] == {"1": "Hardest"} and meta["forge_styles"] == {"1": "Default"}
     FakeForge.started = []
     run = record_games(env, deck, deck, out_dir=tmp_path / "plain", **kw)  # 沒選：指令跟以前一樣
-    assert all("--ai" not in cmd for cmd in FakeForge.started)
+    assert all(not {"--ai", "--ai-dir", "--search"} & set(cmd) for cmd in FakeForge.started)
     assert json.loads((run.out_dir / "run.json").read_text(encoding="utf-8"))["forge_levels"] is None
 
 

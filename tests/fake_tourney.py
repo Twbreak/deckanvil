@@ -95,7 +95,8 @@ class FakePool:
     instances: list[FakePool] = []
 
     def __init__(self, env, classes, workers, inbox: queue.Queue, timeout, *, matches: MatchQueue | None = None,
-                 open_bridge=None) -> None:
+                 open_bridge=None, ai_args=None) -> None:
+        self.ai_args = ai_args or []
         self.inbox = inbox
         self.workers = workers
         self.timeout = timeout

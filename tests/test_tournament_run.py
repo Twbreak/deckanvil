@@ -18,7 +18,8 @@ from fastapi.testclient import TestClient
 from deckanvil.forge import ForgeEnv
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer import tourneyrun
-from deckanvil.viewer.runs import _safe, load_replay, read_run
+from deckanvil.viewer.forgeai import ForgeAi
+from deckanvil.viewer.runs import _safe, is_forge_pilot, load_replay, read_run
 from deckanvil.viewer.server import create_app
 from deckanvil.viewer.tourneyrun import ForgePool, TourneyConfig, TourneyRunner, list_tournaments, new_job, run_job
 
@@ -45,17 +46,17 @@ def project(tmp_path: Path) -> Path:
 
 def make_runner(project: Path, counts=(3, 3, 3), me="decks/green.txt", rounds=5, cut=4, events=3, sideboard=True,
                 pool=FakePool, parallel=2, ai=None, pilots=None, slots=None, make_backend=None,
-                search=False) -> TourneyRunner:
-    """counts：紅、藍、綠各幾個人；me 那副的第一個人排第一（「我」）。ai：每個人的人格（照排好的順序），預設都是 Default。
-    pilots：每個人的 LLM 駕駛設定（照排好的順序，None 是 Forge 人格）；slots、make_backend 交給 TourneyRunner。"""
+                levels=None) -> TourneyRunner:
+    """counts：紅、藍、綠各幾個人；me 那副的第一個人排第一（「我」）。ai、levels：每個人的風格、難度（照排好的順序），預設都是 Default、Fast。
+    pilots：每個人的 LLM 駕駛設定（照排好的順序，None 是 Forge AI）；slots、make_backend 交給 TourneyRunner。"""
     files = ("red.txt", "blue.txt", "green.txt")
     people = [f"decks/{f}" for f, n in zip(files, counts) for _ in range(n)]
     if me in people:
         people.insert(0, people.pop(people.index(me)))
-    ai = ai or ["Default"] * len(people)
+    ai = [ForgeAi(*x) for x in zip(levels or ["Fast"] * len(people), ai or ["Default"] * len(people))]
     pilots = pilots or [None] * len(people)
     players = [(rel, project / rel, a, pp) for rel, a, pp in zip(people, ai, pilots)]
-    cfg = TourneyConfig.build(players, rounds, cut, events, sideboard, seed=11, parallel=parallel, search=search)
+    cfg = TourneyConfig.build(players, rounds, cut, events, sideboard, seed=11, parallel=parallel)
     job = new_job(cfg, "abc12345", "20261211-120000")
     env = ForgeEnv(project / "forge", project / "forge-user")
     (project / "forge").mkdir(exist_ok=True)
@@ -110,52 +111,61 @@ def test_whole_run_is_saved_with_replays_for_every_match(project: Path):
 
 
 @feature("tournament.ai")
-def test_every_seat_plays_with_its_own_personality(project: Path):
+def test_every_seat_plays_with_its_own_style(project: Path):
     FakePool.instances = []
-    ai = ["Reckless", "Cautious", "Default", "Hard", "Reckless", "Default", "Experimental", "Cautious", "Hardest"]
+    ai = ["Reckless", "Cautious", "Default", "Zany", "Reckless", "Default", "Experimental", "Cautious", "Default"]
     runner = make_runner(project, events=2, ai=ai)
     run_job(runner)
     assert runner.job.status == "done", runner.job.message
     data = saved(runner)
     assert [e["ai"] for e in data["entrants"]] == ai
-    assert data["config"]["lineup"][0] == {"deck": "decks/green.txt", "ai": "Reckless"}
+    assert data["config"]["lineup"][0] == {"deck": "decks/green.txt", "ai": "Reckless", "level": "Fast"}
     assert [x["ai"] for x in data["config"]["lineup"]] == ai
     assert {r["player"]: r["ai"] for r in data["events"][0]["rows"]} == dict(enumerate(ai))
     submitted = FakePool.instances[-1].submitted
     assert submitted
-    for _, job in submitted:  # 每一場送給 Forge 的都是雙方自己的人格
+    for _, job in submitted:  # 每一場送給 Forge 的都是雙方自己的風格
         p = runner.events[job.event].pairing(job.pairing)
         assert job.payload(120)["ai"] == [ai[p.players[0]], ai[p.players[1]]]
         meta = json.loads((job.out_dir / "run.json").read_text(encoding="utf-8"))
         assert meta["tournament"]["ai"] == [ai[p.players[0]], ai[p.players[1]]]
-        assert meta["pilots"] == {"0": "Forge AI", "1": "Forge AI"}  # 不是 LLM 駕駛
+        assert all(is_forge_pilot(x) for x in meta["pilots"].values())  # 不是 LLM 駕駛
+        assert job.payload(120)["search"] == {} and meta["forge_levels"] is None
 
 
-@feature("tournament.search")
+@feature("tournament.level")
 @pytest.mark.parametrize("search", [False, True])
-def test_search_reaches_every_forge_seat_but_not_llms(project: Path, search):
+def test_everyone_plays_at_their_own_level_except_llms(project: Path, search):
     from deckanvil.pilot.backends import ForgeBackend
 
     FakePool.instances = []
-    ai = ["Hardest", "Cautious", *["Default"] * 7]
+    ai = ["Default", "Cautious", "Reckless", *["Default"] * 6]
+    levels = ["Hardest", "Hard", "Hard", "Normal", *["Fast"] * 5] if search else None
+    modes = {0: "max", 2: "on", 3: "on"} if search else {}  # 參賽者 → 怎麼試算；玩家 2 是 LLM，沒有難度
     llm = {"id": "x", "name": "測試", "backend": "forge", "model": "m"}
-    runner = make_runner(project, events=1, ai=ai, pilots=[None, llm, *[None] * 7], search=search,
+    runner = make_runner(project, events=1, ai=ai, levels=levels, pilots=[None, llm, *[None] * 7],
                          make_backend=lambda p, unload: ForgeBackend())
     run_job(runner)
     assert runner.job.status == "done", runner.job.message
-    assert saved(runner)["config"]["search"] is search
-    assert list_tournaments(project / "results")[0]["search"] is search
+    data = saved(runner)
+    assert data["config"]["search"] is search and list_tournaments(project / "results")[0]["search"] is search
+    assert [e.get("level") for e in data["entrants"]][:4] == (["Hardest", None, "Hard", "Normal"] if search
+                                                             else ["Fast", None, "Fast", "Fast"])
+    pool = FakePool.instances[-1]
+    assert bool(pool.ai_args) is search  # 有人會試算才要換設定檔的資料夾
     seen = set()
-    for _, job in FakePool.instances[-1].submitted:
+    for _, job in pool.submitted:
         players = runner.events[0].pairing(job.pairing).players
-        forge = [s for s in (0, 1) if players[s] != 1] if search else []  # 玩家 2 是 LLM
         payload = job.payload(120)
-        assert payload["search"] == forge
-        assert payload["timeout"] == (7200 if 1 in players else 600 if search else 120)
+        assert payload["search"] == {str(s): modes[p] for s, p in enumerate(players) if p in modes}
+        assert payload["ai"] == [f"{ai[p]}@{levels[p]}" if p in modes else ai[p] for p in players]
+        assert payload["timeout"] == (7200 if 1 in players else 600 if payload["search"] else 120)
         meta = json.loads((job.out_dir / "run.json").read_text(encoding="utf-8"))
-        assert meta["forge_levels"] == ({str(s): ai[players[s]] for s in forge} or None)
+        assert meta["forge_levels"] == ({str(s): levels[p] for s, p in enumerate(players) if p in modes} or None)
+        assert meta["tournament"]["ai"] == [ai[p] for p in players]
         seen |= set(meta["pilots"].values())
-    assert seen == {"測試（m）"} | ({"Forge AI・最難", "Forge AI・預設"} if search else {"Forge AI"})
+    assert seen == {"測試（m）", "Forge AI"} | ({"Forge AI・最難", "Forge AI・困難・莽撞", "Forge AI・普通"} if search
+                                             else {"Forge AI・快速・莽撞"})
 
 
 def themed_deck(name: str, spells: list[tuple[int, str]], land: str = "Mountain") -> str:
@@ -173,7 +183,7 @@ def test_similar_decks_share_a_theme(project: Path):
                     ("ctl.txt", themed_deck("Control", control, "Island"))):
         (project / "decks" / f).write_text(text, encoding="utf-8")
     order = ["burn", "ctl", "burn2", "burn2", "ctl", "burn2"]
-    players = [(f"decks/{x}.txt", project / "decks" / f"{x}.txt", "Default") for x in order]
+    players = [(f"decks/{x}.txt", project / "decks" / f"{x}.txt", ForgeAi()) for x in order]
     cfg = TourneyConfig.build(players, 0, 6, 1, False, seed=3)
     assert [d for d, _ in cfg.decks] == ["decks/burn.txt", "decks/ctl.txt", "decks/burn2.txt"]
     assert cfg.counts() == [1, 2, 3] and cfg.me == "decks/burn.txt"
@@ -288,8 +298,8 @@ def client(project: Path, monkeypatch) -> TestClient:
     return c
 
 
-def people(*decks: str, ai: str = "Default") -> list[dict]:
-    return [{"deck": f"decks/{d}.txt" if d else "", "ai": ai} for d in decks]
+def people(*decks: str, ai: str = "Default", level: str = "Fast") -> list[dict]:
+    return [{"deck": f"decks/{d}.txt" if d else "", "ai": ai, "level": level} for d in decks]
 
 
 def body(**kw) -> dict:
@@ -304,7 +314,8 @@ def body(**kw) -> dict:
     ({"players": people("red", "red", "blue", "blue")}, "5～64"),
     ({"players": people(*["red"] * 65)}, "5～64"),
     ({"players": people("red", "red", "", "blue", "blue")}, "玩家 3：還沒選牌組"),
-    ({"players": people(*["red"] * 9, ai="Reckless")}, "我：Forge 沒有「Reckless」這個人格"),
+    ({"players": people(*["red"] * 9, ai="Reckless")}, "我：Forge 沒有「Reckless」這個風格"),
+    ({"players": people(*["red"] * 9, level="Impossible")}, "我：沒有「Impossible」這個難度"),
     ({"players": people(*["red"] * 8, "tiny")}, "decks/tiny.txt："),
     ({"top_cut": 2}, "決賽圈只能是"),
     ({"events": 0}, "屆數"),
@@ -334,13 +345,13 @@ def test_start_follow_detail_and_delete(client: TestClient, project: Path):
 
 
 @feature("tournament.ai")
-def test_personality_list_and_start_with_personalities(client: TestClient, project: Path):
-    assert client.get("/api/tournament-ai").json() == [{"id": "Default", "label": "預設"}]  # 找不到 Forge：只有預設
+def test_style_list_and_start_with_styles(client: TestClient, project: Path):
+    assert client.get("/api/forge-ai").json()["styles"] == [{"id": "Default", "label": "預設"}]  # 找不到 Forge：只有預設
     ai_dir = project / "no-forge" / "res" / "ai"
     ai_dir.mkdir(parents=True)
     for n in ("Reckless", "Default", "Zany", "Cautious"):
         (ai_dir / f"{n}.ai").write_text("PLAY_AGGRO=false\n", encoding="utf-8")
-    assert client.get("/api/tournament-ai").json() == [
+    assert client.get("/api/forge-ai").json()["styles"] == [
         {"id": "Default", "label": "預設"}, {"id": "Cautious", "label": "謹慎"}, {"id": "Reckless", "label": "莽撞"},
         {"id": "Zany", "label": "Zany"}]
     players = people("blue", *["red"] * 4, *["blue"] * 4)
@@ -353,7 +364,7 @@ def test_personality_list_and_start_with_personalities(client: TestClient, proje
         time.sleep(0.05)
     d = client.get(f"/api/tournaments/{j['tournament']}").json()
     assert [e["ai"] for e in d["entrants"]] == [p["ai"] for p in players]
-    assert d["entrants"][0] == {"name": "我", "deck": 0, "me": True, "ai": "Reckless"}
+    assert d["entrants"][0] == {"name": "我", "deck": 0, "me": True, "ai": "Reckless", "level": "Fast"}
     assert [x["name"] for x in d["decks"]] == ["Test Blue", "Test Red"] and [x["count"] for x in d["decks"]] == [5, 4]
     assert d["themes"] == [{"decks": [0], "rep": 0}, {"decks": [1], "rep": 1}]
 

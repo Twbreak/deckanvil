@@ -453,7 +453,7 @@ function deckCover(run, d) {
   return null;
 }
 
-// 對打頁的結果有 LLM 駕駛，或 Forge AI 選了程度時，寫出這副牌是誰打的（鏡像對局時特別需要）
+// 對打頁的結果有 LLM 駕駛，或 Forge AI 選了難度、風格時，寫出這副牌是誰打的（鏡像對局時特別需要）
 function pilotOf(run, d) {
   const pilots = run?.kind === "replay" ? run.pilots || [] : [];
   if (!pilots.some((x) => x && x !== "Forge AI") || d.seats?.length !== 1) return null;
