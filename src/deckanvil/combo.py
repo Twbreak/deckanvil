@@ -418,6 +418,17 @@ def observe(claim: dict, start: dict, now: dict) -> int:
     raise ValueError(f"不認得的宣稱：{claim['type']}")
 
 
+def forge_deck(runner: Runner, cards: list[dict]) -> tuple[list[dict], list[str]]:
+    """這些牌在 Forge 裡的資料（名稱、張數、費用、類別、規則敘述，跟正式對局開局時給駕駛的一樣）和 Forge 沒有的牌。"""
+    runner.send({"type": "start", "human": False, "state": _lines({}, {}), "deck": cards})
+    runner.send({"type": "settle", "n": 0})
+    hello = next((m for m in runner.receive("settled", 0) if m["type"] == "hello"), None)
+    runner.send({"type": "stop"})
+    if hello is None:
+        raise TrialError(f"Forge 沒有回報牌表（看 {runner.log}）")
+    return hello["deck"], list(hello.get("missing") or [])
+
+
 def _idle(q: dict) -> dict:
     """不用問駕駛的題目：對手什麼都不做；自己只能讓過的時點。"""
     return {"attack": {"attacks": []}, "block": {"blocks": []}}.get(q["kind"], {"action": "pass"})

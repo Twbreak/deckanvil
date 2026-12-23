@@ -472,6 +472,16 @@ deckanvil combo-check jobs/combo-try.json
 
 任務檔是 JSON（`deckanvil-combo-job/1`），寫起始盤面、宣稱的結果、照著打的步驟。格式、沒通過的原因、限制見 [docs/combo-check.md](combo-check.md)。
 
+## 開局前的小抄（cheatsheet）
+
+讓駕駛模型自己看牌表提出組合技，每一條都由它在 Forge 裡自己打成一次，通過的才寫進小抄。
+
+```powershell
+deckanvil cheatsheet decks/my-deck.txt --pilot profile:abc12345
+```
+
+流程、結果格式、限制見 [docs/cheatsheet.md](cheatsheet.md)。小抄還沒有接進對局的 prompt。
+
 ## 評測駕駛（eval）
 
 拿一份固定的評測組（受測牌組 × 對手牌組、局數、種子）評測一個駕駛：勝率和 95% 信賴區間、合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。換不同駕駛跑，輸出格式一樣，可以直接比較。

@@ -315,6 +315,40 @@ def cmd_combo_check(args: argparse.Namespace) -> int:
     return 0 if state["passed"] == state["total"] else 1
 
 
+def cmd_cheatsheet(args: argparse.Namespace) -> int:
+    import re
+
+    from .cheatsheet import SheetError, make_sheet, profile_ask
+    from .combo import TrialError
+    from .evaluate import load_pilot
+    from .rollout import JobError, make_backend
+
+    try:
+        pilot = load_pilot(args.pilot)
+        if pilot.profile is None:
+            raise JobError("--pilot 要是 profile:<網頁設定的 id>，或駕駛設定 JSON 檔")
+        ask = profile_ask(pilot.profile)
+        if not args.deck.is_file():
+            raise JobError(f"找不到牌表 {args.deck}")
+        out = Path(args.out) if args.out else Path("results") / (
+            f"cheatsheet-{args.deck.stem}-" + re.sub(r"[^\w.-]+", "-", pilot.name))
+        env = _env(args)
+        _ = env.jar
+        state = make_sheet(args.deck, env, ask, lambda: make_backend(pilot.profile), out, max_combos=args.max_combos,
+                           javac=args.javac, log=lambda s: print(s, flush=True))
+    except JobError as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 2
+    except (SheetError, TrialError) as e:
+        print(f"錯誤：小抄寫不出來：{e}", file=sys.stderr)
+        return 1
+    print()
+    print(state["text"] or "（沒有通過試打的組合，小抄是空的）")
+    print(f"\n通過 {len(state['combos'])} 條，沒過 {len(state['rejected'])} 次，{state['seconds']} 秒。"
+          f"結果：{out}（cheatsheet.json、cheatsheet.txt；每次試打的紀錄在 trials/）")
+    return 0
+
+
 def _rate_ci(r: dict) -> tuple[str, str]:
     if r["win_rate"] is None:
         return "-", "-"
@@ -829,6 +863,16 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     forge_args(cc)
     cc.set_defaults(func=cmd_combo_check)
+    cs = sub.add_parser("cheatsheet", help="（進階）開局前的小抄：駕駛模型自己看牌表提出組合技，每一條都在 Forge 裡"
+                                           "自己打成一次，通過的才寫進小抄")
+    cs.add_argument("deck", type=Path, help="牌表")
+    cs.add_argument("--pilot", required=True, help="寫小抄的駕駛：profile:<網頁設定的 id>，或駕駛設定 JSON 檔")
+    cs.add_argument("--max-combos", type=int, default=5, help="最多提幾條（預設 5）")
+    cs.add_argument("--out", help="結果資料夾（預設 results/cheatsheet-<牌表檔名>-<駕駛名稱>）")
+    cs.add_argument("--xmx", default="3g", help="Java 的記憶體上限（預設 3g）")
+    cs.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
+    forge_args(cs)
+    cs.set_defaults(func=cmd_cheatsheet)
     ev = sub.add_parser("eval", help="（進階）用固定的評測組評測一個駕駛：勝率、合法率、重問率、退回 Forge AI 的比例、"
                                      "秒數和費用；換不同駕駛跑，輸出格式一樣，可以直接比較")
     ev.add_argument("bench", type=Path, help="評測組（deckanvil-bench/1 的 JSON，格式見 docs/eval.md）")
@@ -885,7 +929,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 # 訓練、研究用的指令：任務檔和結果常放在別的專案（例如訓練專案），沒有指定 --home 時照舊用目前資料夾
-CWD_COMMANDS = {"rollout", "branch", "eval", "compare", "combo-check"}
+CWD_COMMANDS = {"rollout", "branch", "eval", "compare", "combo-check", "cheatsheet"}
 PATH_DEFAULTS = {"forge_dir": Path("forge"), "user_dir": Path("forge-user"), "cards_cache": Path("data/cache/cards.json")}
 
 
