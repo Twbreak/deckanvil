@@ -71,7 +71,7 @@ function fsContent(s) {
 }
 
 function renderForgeSetup(s) {
-  if (s.installed && fsInstalled === false) loadPilotOptions(); // 剛裝好：對打頁的程度選單要看 Forge 有哪些人格
+  if (s.installed && fsInstalled === false) loadPilotOptions(); // 剛裝好：對打頁的風格選單要看 Forge 有哪些
   fsInstalled = s.installed;
   document.querySelectorAll("[data-forge-setup]").forEach((host) => {
     const content = fsContent(s);

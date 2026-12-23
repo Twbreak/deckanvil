@@ -58,7 +58,8 @@ import java.util.zip.GZIPOutputStream;
  * 用法（工作目錄必須是 Forge 安裝資料夾，才會讀到 forge.profile.properties）：
  *   java -cp forge-gui-desktop-...jar;tools/forge-events/build ReplayRecorder \
  *        --out out_dir --games N [--first F --step K | --only G1,G2,...] [--seed S] [--timeout SEC]
- *        [--bridge host:port --agent 0 [--agent 1] [--stops SEAT=SPEC]...] [--ai SEAT=人格]... deckA.dck deckB.dck
+ *        [--bridge host:port --agent 0 [--agent 1] [--stops SEAT=SPEC]...]
+ *        [--ai-dir DIR] [--ai SEAT=設定檔]... [--search SEAT=on|max]... deckA.dck deckB.dck
  *
  * --first／--step：這個行程跑第 F、F+K、F+2K… 局（共 N 局），讓好幾個 Forge 行程平行錄同一批；
  * 局號決定檔名和亂數：第 g 局的亂數種子是 gameSeed(S, g)，不管拆成幾個行程，同一局都打得一模一樣。
@@ -67,8 +68,9 @@ import java.util.zip.GZIPOutputStream;
  * --agent 指定由外部 agent（LLM）駕駛的座位，決策透過 --bridge 問 Python 端（tools/agent-pilot 的
  * deckanvil.pilot.AgentSeats）；沒給就是雙方都是 Forge AI。
  *
- * --ai：這個座位的 Forge AI 用指定的人格（res/ai/*.ai 的檔名），而且出手前先試算（見 {@link #searchFirst}）。
- * 沒指定的座位照舊：Forge 偏好設定裡的人格、不試算。
+ * --ai：這個座位的 Forge AI 用哪一個設定檔（.ai 的檔名）；--search：這個座位出手前先試算（見 {@link #searchFirst}）。
+ * --ai-dir：設定檔從這個資料夾載入，不用 Forge 的 res/ai（難度和風格由 Python 端的 viewer/forgeai.py 合併好）。
+ * 沒指定的座位照舊：Forge 偏好設定裡的設定檔、不試算。
  *
  * 每局寫一個 game-XXX.json.gz（schema 見 docs/replay-schema.md），並在 stdout 印一行
  * REPLAY<TAB>局號<TAB>檔名<TAB>勝方座位或-<TAB>回合數<TAB>毫秒<TAB>步數。
@@ -79,7 +81,8 @@ import java.util.zip.GZIPOutputStream;
  *    "bridge": "127.0.0.1:port", "agents": [{"seat": 0, "stops": "own:MAIN1,..."}]}
  * 同一個 Match 連打到有人贏 winsNeeded 局或打滿 maxGames 局（第二局起由上一局的輸家先手）。
  * sideboard：第二局起雙方用 Forge 的 SideboardAdvisor 看對手牌組換備牌（LLM 座位也一樣，不問 LLM）。
- * search（選填）：這些座位的 Forge AI 出手前先試算（見 {@link #searchFirst}），例如 [0, 1]。
+ * ai（選填）：雙方的 AI 設定檔名稱。search（選填）：這些座位的 Forge AI 出手前先試算（見 {@link #searchFirst}），
+ * 例如 {"0": "on", "1": "max"}。--ai-dir 在開 --serve 的時候給。
  * first：第一局由哪個座位先手（決賽圈的高種子）；-1 是擲硬幣。
  * bridge／agents（選填）：這場有 LLM 駕駛，agents 列出的座位透過 bridge 問 Python 端（每場一條連線，打完送 bye）。
  * 開下一局前 bridge 已經斷線就不再打，這場回報 error「LLM 連線中斷」，已經打完的局照算。
@@ -102,7 +105,9 @@ public class ReplayRecorder {
         boolean serve = false;
         java.util.Set<Integer> agentSeats = new java.util.TreeSet<>();
         java.util.Map<Integer, deckanvil.pilot.StopPoints> agentStops = new java.util.HashMap<>();
-        Map<Integer, String> levels = new java.util.TreeMap<>();
+        Map<Integer, String> profiles = new java.util.TreeMap<>();
+        Map<Integer, String> search = new java.util.TreeMap<>();
+        String aiDir = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--serve" -> serve = true;
@@ -119,7 +124,9 @@ public class ReplayRecorder {
                 case "--bridge" -> bridgeAddr = args[++i];
                 case "--agent" -> agentSeats.add(Integer.parseInt(args[++i]));
                 case "--stops" -> AgentSeats.parseStopsArg(args[++i], agentStops);
-                case "--ai" -> parseLevel(args[++i], levels);
+                case "--ai" -> parseSeat("--ai", args[++i], profiles);
+                case "--search" -> parseSeat("--search", args[++i], search);
+                case "--ai-dir" -> aiDir = args[++i];
                 default -> decks.add(args[i]);
             }
         }
@@ -130,6 +137,7 @@ public class ReplayRecorder {
         System.setProperty("java.awt.headless", "true");
         GuiBase.setInterface(new GuiDesktop());
         FModel.initialize(null, null);
+        loadProfiles(aiDir);
         if (serve) {
             serveMatches();
             System.exit(0);
@@ -164,7 +172,7 @@ public class ReplayRecorder {
                 String deckName = loaded.get(i).getName();
                 LobbyPlayer lp = agents != null ? agents.lobbyPlayer(i, deckName)
                         : GamePlayerUtil.createAiPlayer("Ai(" + (i + 1) + ")-" + deckName, i);
-                if (levels.containsKey(i)) ((LobbyPlayerAi) lp).setAiProfile(levels.get(i));
+                if (profiles.containsKey(i)) ((LobbyPlayerAi) lp).setAiProfile(profiles.get(i));
                 rp.setPlayer(lp);
                 players.add(rp);
             }
@@ -173,7 +181,7 @@ public class ReplayRecorder {
             rules.setGamesPerMatch(1);
             Match match = new Match(rules, players, "Replay");
             Game game = match.createGame();
-            searchFirst(game, levels.keySet());
+            searchFirst(game, search);
             Recorder rec = new Recorder(game, loaded);
             game.getGameLog().addObserver(rec);
             game.setNoGUIUser();
@@ -215,31 +223,35 @@ public class ReplayRecorder {
         System.exit(0);
     }
 
-    // ------------------------------------------------------------------ Forge AI 的程度（--ai，PlayGame、店家賽也用）
+    // ------------------------------------------------------------------ Forge AI 的難度和風格（PlayGame、店家賽也用）
 
-    /** 「座位=人格」加進 levels。 */
-    static void parseLevel(String arg, Map<Integer, String> levels) {
+    /** 「座位=值」（--ai、--search）加進 out。 */
+    static void parseSeat(String option, String arg, Map<Integer, String> out) {
         int eq = arg.indexOf('=');
-        if (eq < 1 || eq == arg.length() - 1) throw new IllegalArgumentException("--ai 要寫成 座位=人格：" + arg);
-        levels.put(Integer.parseInt(arg.substring(0, eq)), arg.substring(eq + 1));
+        if (eq < 1 || eq == arg.length() - 1) throw new IllegalArgumentException(option + " 要寫成 座位=值：" + arg);
+        out.put(Integer.parseInt(arg.substring(0, eq)), arg.substring(eq + 1));
+    }
+
+    /** --ai-dir：AI 設定檔改從這個資料夾載入（Python 端合併好難度和風格的那一份），取代 Forge 的 res/ai。 */
+    static void loadProfiles(String dir) {
+        if (dir != null) forge.ai.AiProfileUtil.loadAllProfiles(dir.endsWith(File.separator) ? dir : dir + File.separator);
     }
 
     /**
      * 讓這些座位的 Forge AI 出手前先試算（Flat Monte Carlo）：挑幾個候選打法，重洗看不到的牌，各試打幾次再選。
-     * 用最強的設定，跟在 Forge 桌面版選同一個人格一樣（HostedMatch 對整局打開 AI_FLAT_MONTE_CARLO 和 _MAX）；
+     * modes：座位 → on（試算的量照 AI 設定檔）或 max（至少用 Forge 最強的量，跟桌面版 HostedMatch 一樣）。
      * 這裡逐座位設，另一方可以不試算。createGame 之後、startGame 之前呼叫（調度也會用到）。
-     * 試算有時間上限（每個決定 1.5 秒、每回合 6 秒），所以同一個種子重跑不保證一樣。
-     * 用反射呼叫：這是 Forge 2.0.16 才有的功能，之後可能改名；改了只有選程度的對打不能用，不會讓整個錄製器編譯不過。
+     * 試算有時間上限（max 是每個決定 1.5 秒、每回合 6 秒），所以同一個種子重跑不保證一樣。
+     * 用反射呼叫：這是 Forge 2.0.16 才有的功能，之後可能改名；改了只有會試算的難度不能用，不會讓整個錄製器編譯不過。
      */
-    static void searchFirst(Game game, java.util.Collection<Integer> seats) throws Exception {
-        for (int seat : seats) {
-            Object ai = ((PlayerControllerAi) game.getRegisteredPlayers().get(seat).getController()).getAi();
-            for (String setter : List.of("setFlatMonteCarloOverride", "setFlatMonteCarloMaxOverride")) {
-                try {
-                    ai.getClass().getMethod(setter, Boolean.class).invoke(ai, true);
-                } catch (NoSuchMethodException e) {
-                    throw new IllegalStateException("這一版 Forge 的 AI 不會試算：對打請改選「Forge AI（快速）」，店家賽請關掉「先試算」", e);
-                }
+    static void searchFirst(Game game, Map<Integer, String> modes) throws Exception {
+        for (var mode : modes.entrySet()) {
+            Object ai = ((PlayerControllerAi) game.getRegisteredPlayers().get(mode.getKey()).getController()).getAi();
+            try {
+                ai.getClass().getMethod("setFlatMonteCarloOverride", Boolean.class).invoke(ai, true);
+                ai.getClass().getMethod("setFlatMonteCarloMaxOverride", Boolean.class).invoke(ai, mode.getValue().equals("max"));
+            } catch (NoSuchMethodException e) {
+                throw new IllegalStateException("這一版 Forge 的 AI 不會試算，請把難度改成「快速」", e);
             }
         }
     }
@@ -325,8 +337,8 @@ public class ReplayRecorder {
         for (int i = 0; i < decks.size(); i++) {
             String deckName = decks.get(i).getName();
             String name = "Ai(" + (i + 1) + ")-" + deckName;
-            // 人格（AI 設定檔，res/ai/*.ai）：有指定就用指定的，沒有就跟一般對打一樣用 Forge 偏好設定裡選的那個；
-            // LLM 座位的人格是它交給 Forge AI 的決策用的
+            // AI 設定檔：有指定就用指定的，沒有就跟一般對打一樣用 Forge 偏好設定裡選的那個；
+            // LLM 座位的設定檔是它交給 Forge AI 的決策用的
             String profile = ai != null && i < ai.size() && !ai.get(i).isJsonNull() ? ai.get(i).getAsString()
                     : ((LobbyPlayerAi) GamePlayerUtil.createAiPlayer(name, i)).getAiProfile();
             LobbyPlayerAi lp = agents != null && agents.isAgent(i)
@@ -342,8 +354,10 @@ public class ReplayRecorder {
         rules.setGamesPerMatch(3);
         Match match = new Match(rules, players, "Tournament");
 
-        List<Integer> search = new ArrayList<>();
-        if (job.has("search")) for (var s : job.getAsJsonArray("search")) search.add(s.getAsInt());
+        Map<Integer, String> search = new java.util.TreeMap<>();
+        if (job.has("search")) {
+            for (var s : job.getAsJsonObject("search").entrySet()) search.put(Integer.parseInt(s.getKey()), s.getValue().getAsString());
+        }
 
         int[] wins = {0, 0};
         int draws = 0;

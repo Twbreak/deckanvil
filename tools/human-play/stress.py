@@ -1,10 +1,11 @@
 """自己打（對打頁的「我自己」）的實測：機器人在無頭瀏覽器裡用真的網頁跟真的 Forge 打，檢查會不會卡住、
 網頁有沒有錯誤或整頁捲動、有沒有送出玩家看不到的牌、被擋住的攻擊者有沒有打到玩家、打完的回放打不打得開。改了 src/deckanvil/java/human-play 或升級 Forge 之後跑。
 
-uv run python tools/human-play/stress.py [--port 8800] [--level Hardest] [我的牌組.txt:對手.txt[:種子] …]
+uv run python tools/human-play/stress.py [--port 8800] [--level Hardest] [--style Reckless] [我的牌組.txt:對手.txt[:種子] …]
 
 牌組是 decks/ 裡的檔名（或完整路徑），不給就用內建的幾組。用臨時的專案資料夾，不會動到 results/；牌組會照一般對打裝進 forge-user/
-（--forge-dir、--user-dir 可以換）。--level：對手用 Forge AI 的哪個程度（res/ai 的檔名），不給就是「快速」。
+（--forge-dir、--user-dir 可以換）。--level、--style：對手的難度（Fast、Normal、Hard、Hardest）和風格
+（forge/res/ai 的檔名），不給就是快速、預設。
 """
 
 import argparse
@@ -82,7 +83,7 @@ def blocked_hits(replay_file: Path, texts: dict) -> list[str]:
     return out
 
 
-def play(browser: Browser, url: str, project: Path, spec: str, size: tuple[int, int], seen: dict, level: str | None = None) -> bool:
+def play(browser: Browser, url: str, project: Path, spec: str, size: tuple[int, int], seen: dict, level: str, style: str) -> bool:
     mine, opp, *seed = spec.split(":")
     for f in (Path(mine), Path(opp)):  # 也可以給別處的牌組檔
         if f.is_absolute():
@@ -110,8 +111,8 @@ def play(browser: Browser, url: str, project: Path, spec: str, size: tuple[int, 
     page.click('[data-tab="battle"]')
     page.wait_for_selector("#bt-mine-deck .bt-name")
     page.select_option("#battle-mine-pilot", "human")
-    if level:
-        page.select_option("#battle-opp-pilot", f"forge:{level}")
+    page.select_option("#battle-opp-level", level)
+    page.select_option("#battle-opp-style", style)
     page.click("#bt-adv-toggle")
     page.fill("#battle-seed", seed[0] if seed else "1")
     page.click("#battle-start")
@@ -157,7 +158,8 @@ def play(browser: Browser, url: str, project: Path, spec: str, size: tuple[int, 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8800)
-    ap.add_argument("--level")
+    ap.add_argument("--level", default="Fast")
+    ap.add_argument("--style", default="Default")
     ap.add_argument("--forge-dir", type=Path, default=REPO / "forge")
     ap.add_argument("--user-dir", type=Path, default=REPO / "forge-user")
     ap.add_argument("games", nargs="*")
@@ -182,7 +184,7 @@ def main() -> int:
                     break
                 except Exception:
                     time.sleep(0.5)
-            ok = [play(browser, url, project, spec, SIZES[n % len(SIZES)], seen, args.level) for n, spec in enumerate(args.games or DEFAULT)]
+            ok = [play(browser, url, project, spec, SIZES[n % len(SIZES)], seen, args.level, args.style) for n, spec in enumerate(args.games or DEFAULT)]
             browser.close()
     finally:
         server.terminate()

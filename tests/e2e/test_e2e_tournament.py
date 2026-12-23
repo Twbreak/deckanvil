@@ -56,12 +56,16 @@ def ai_select(page: Page, k: int):
     return player(page, k).locator("select").nth(1)
 
 
+def level_select(page: Page, k: int):
+    return player(page, k).locator("select").nth(2)
+
+
 def lineup_values(page: Page, which: int = 0) -> list[str]:
     return [r.locator("select").nth(which).input_value() for r in page.locator("#tn-lineup tr").all()]
 
 
 def make_ai(site: Site, *names: str) -> None:
-    """假的 Forge 人格檔（res/ai/*.ai），人格選單照這些列。"""
+    """假的 Forge 設定檔（res/ai/*.ai），風格選單照這些列。"""
     d = site.root / "no-forge" / "res" / "ai"
     d.mkdir(parents=True, exist_ok=True)
     for n in names:
@@ -190,7 +194,7 @@ def test_lineup_rows_follow_the_count_and_old_settings_move_over(page: Page):
 
 
 @feature("tournament.random")
-def test_random_buttons_deal_decks_and_personalities_to_everyone(page: Page, site: Site):
+def test_random_buttons_deal_decks_and_styles_to_everyone(page: Page, site: Site):
     make_ai(site, "Default", "Reckless", "Cautious")
     open_tournament(page)
     add_deck(page, "red.txt")
@@ -253,29 +257,64 @@ def wait_done(page: Page) -> None:
     expect(page.locator("#tn-msg")).to_contain_text(re.compile("完成 |已停止"), timeout=20000)
 
 
-@feature("tournament.search")
-def test_search_switch_is_off_until_chosen(page: Page, forge, site: Site):
+@feature("tournament.level")
+def test_everyone_can_have_their_own_level(page: Page, forge, site: Site):
+    make_ai(site, "Default", "Reckless", "Hard", "Hardest")
     setup(page, ["blue"] + ["red"] * 4 + ["blue"] * 4)
     page.fill("#tn-events", "2")
-    switch, estimate = page.get_by_label("先試算（較慢）"), page.locator("#tn-estimate")
-    expect(switch).not_to_be_checked()  # 預設關閉：跟以前一樣快
+    every, estimate = page.get_by_label("全部難度"), page.locator("#tn-estimate")
+    assert lineup_values(page, 2) == ["Fast"] * 9  # 預設都是快速：跟以前一樣快
+    expect(level_select(page, 0).locator("option")).to_have_text(["快速", "普通", "困難", "最難"])
+    expect(ai_select(page, 0).locator("optgroup").first.locator("option")).to_have_text(["預設", "莽撞"])  # 困難、最難是難度
     expect(estimate).to_contain_text("2 屆共 46 場")
     expect(estimate).not_to_contain_text("先試算")
-    switch.check()
-    expect(estimate).to_contain_text("先試算：預估 6～33 分鐘，同一個種子重跑不一定一樣")
+    every.select_option(label="最難")  # 一次設定每個人
+    assert lineup_values(page, 2) == ["Hardest"] * 9
+    expect(estimate).to_contain_text("有人會先試算：預估 6～33 分鐘，同一個種子重跑不一定一樣")
+    page.fill("#tn-count", "10")  # 大家都一樣時，新來的人也一樣
+    assert lineup_values(page, 2) == ["Hardest"] * 10
+    page.fill("#tn-count", "9")
+    every.select_option(label="快速")
+    level_select(page, 0).select_option(label="最難")
+    level_select(page, 1).select_option(label="普通")
+    ai_select(page, 1).select_option("Reckless")
+    expect(every.locator("option:checked")).to_have_text("各自選")
     page.reload()  # 會記住
     open_tournament(page)
-    expect(switch).to_be_checked()
+    expect(page.locator("#tn-lineup tr")).to_have_count(9)
+    levels = ["Hardest", "Normal"] + ["Fast"] * 7
+    assert lineup_values(page, 2) == levels
     page.fill("#tn-events", "1")
     with page.expect_request(lambda r: r.url.endswith("/api/tournaments") and r.method == "POST") as req:
         page.click("#tn-start")
-    assert req.value.post_data_json["search"] is True
+    assert [p["level"] for p in req.value.post_data_json["players"]] == levels
     wait_done(page)
-    assert all(job.search for _, job in forge.instances[-1].submitted)
     page.click("#tn-view")
     expect(page.locator("#tn-detail .tn-head")).to_contain_text("不換備牌・先試算・亂數種子")
+    event = page.locator("#tn-event")
+    expect(event.locator("table thead")).to_contain_text("難度・風格")
+    expect(event.locator("table tbody tr.me")).to_contain_text("最難・預設")
+    expect(event.locator("table tbody tr", has_text="玩家 2")).to_contain_text("普通・莽撞")
+    expect(event.locator("table tbody tr", has_text="玩家 3")).to_contain_text("快速・預設")
     page.locator("#tn-detail .back-link").click()
     expect(page.locator("#tn-list .tn-item")).to_contain_text("打完 1／1 屆・先試算")
+
+
+@feature("tournament.level", "tournament.ai")
+def test_old_setup_with_one_search_switch_is_converted(page: Page, site: Site):
+    """以前困難、最難是風格選單裡的一種，試算是整場一個「先試算」開關。"""
+    make_ai(site, "Default", "Reckless", "Hard", "Hardest")
+    old = [{"deck": "decks/red.txt", "ai": x, "pilot": None} for x in ("Reckless", "Hard", "Hardest", "Default", "Default")]
+    for switch, levels in (("1", ["Hardest", "Hard", "Hardest", "Hardest", "Hardest"]), ("0", ["Fast"] * 5)):
+        page.evaluate("""([lineup, on]) => {
+            localStorage.setItem('deckanvil.tourney.pool', '["decks/red.txt"]');
+            localStorage.setItem('deckanvil.tourney.lineup', JSON.stringify(lineup));
+            localStorage.setItem('deckanvil.tourney.search', on); }""", [old, switch])
+        page.reload()
+        open_tournament(page)
+        expect(page.locator("#tn-lineup tr")).to_have_count(5)
+        assert lineup_values(page, 1) == ["Reckless"] + ["Default"] * 4
+        assert lineup_values(page, 2) == levels
 
 
 @feature("tournament.start", "tournament.sideboard", "tournament.summary", "tournament.events")
@@ -291,8 +330,8 @@ def test_start_follow_and_read_the_results(page: Page, forge, errors, site: Site
         page.click("#tn-start")
     body = req.value.post_data_json
     lineup = ["blue"] + ["red"] * 4 + ["blue"] * 4
-    assert body == {"players": [{"deck": f"decks/{d}.txt", "ai": "Default", "pilot": "forge"} for d in lineup],
-                    "swiss_rounds": 5, "top_cut": 4, "events": 2, "sideboard": True, "search": False, "seed": 42, "parallel": 3}
+    assert body == {"players": [{"deck": f"decks/{d}.txt", "ai": "Default", "level": "Fast", "pilot": "forge"} for d in lineup],
+                    "swiss_rounds": 5, "top_cut": 4, "events": 2, "sideboard": True, "seed": 42, "parallel": 3}
     wait_done(page)
     expect(page.locator("#tn-msg")).to_contain_text("完成 2 屆")
     expect(page.locator("#tn-msg")).to_contain_text("亂數種子 42")
@@ -607,10 +646,10 @@ def test_deck_share_pies_fold_small_decks_into_others(page: Page, site: Site):
 
 
 @feature("tournament.ai", "tournament.events")
-def test_personalities_are_listed_sent_and_shown(page: Page, forge, site: Site):
+def test_styles_are_listed_sent_and_shown(page: Page, forge, site: Site):
     make_ai(site, "Reckless", "Default", "Cautious")
     setup(page, ["red"] * 3 + ["blue"] * 2)
-    expect(ai_select(page, 0).locator('optgroup[label="Forge 人格"] option')).to_have_text(["預設", "謹慎", "莽撞"])
+    expect(ai_select(page, 0).locator('optgroup[label="Forge AI 的風格"] option')).to_have_text(["預設", "謹慎", "莽撞"])
     ai_select(page, 0).select_option("Reckless")
     ai_select(page, 3).select_option("Cautious")
     page.fill("#tn-events", "1")
@@ -621,7 +660,7 @@ def test_personalities_are_listed_sent_and_shown(page: Page, forge, site: Site):
     wait_done(page)
     page.click("#tn-view")
     event = page.locator("#tn-event")
-    expect(event.locator("table thead")).to_contain_text("人格")
+    expect(event.locator("table thead")).to_contain_text("風格")
     expect(event.locator("table tbody tr.me")).to_contain_text("莽撞")
     expect(event.locator("table tbody tr", has_text="玩家 4")).to_contain_text("謹慎")
     page.locator("#tn-round-chips button").first.click()
@@ -732,7 +771,7 @@ def test_llm_pilots_can_enter_the_tournament(page: Page, forge, llm, site: Site)
     FakePool.delay = 0.3
     with page.expect_request(lambda r: r.url.endswith("/api/tournaments") and r.method == "POST") as req:
         page.click("#tn-start")
-    assert req.value.post_data_json["players"][1] == {"deck": "decks/red.txt", "ai": "Default", "pilot": "local"}
+    assert req.value.post_data_json["players"][1] == {"deck": "decks/red.txt", "ai": "Default", "level": "Fast", "pilot": "local"}
     assert req.value.post_data_json["players"][0]["pilot"] == "forge"
     expect(page.locator("#tn-msg")).to_contain_text("等 LLM 名額（對打用了 2 個）", timeout=10000)
     slots.release([VLLM["base_url"]], 2, "對打")
@@ -742,7 +781,7 @@ def test_llm_pilots_can_enter_the_tournament(page: Page, forge, llm, site: Site)
     assert slots.usage() == {}
     page.click("#tn-view")
     event = page.locator("#tn-event")
-    expect(event.locator("table thead")).to_contain_text("人格")
+    expect(event.locator("table thead")).to_contain_text("風格")
     expect(event.locator("table tbody tr", has_text="玩家 2")).to_contain_text("LLM：本機 vLLM")
     page.locator("#tn-round-chips button").first.click()
     expect(page.locator("#tn-pairings")).to_contain_text("（Test Red・LLM：本機 vLLM）")
@@ -761,6 +800,6 @@ def test_deleted_pilot_blocks_start(page: Page, forge, llm, site: Site):
     expect(select.locator("option:checked")).to_have_text("找不到的駕駛")
     expect(page.locator("#tn-structure")).to_have_text("玩家 3選的 LLM 駕駛找不到了（可能被刪掉了），請重新選")
     expect(page.locator("#tn-start")).to_be_disabled()
-    select.select_option("Default")  # 換回 Forge 人格就能開始
+    select.select_option("Default")  # 換回 Forge AI 就能開始
     expect(select).not_to_have_class(re.compile("missing"))
     expect(page.locator("#tn-start")).to_be_enabled()

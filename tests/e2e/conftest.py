@@ -166,12 +166,12 @@ ZHT = {
 }
 
 
-def add_forge_levels(root: Path, *names: str) -> None:
-    """假的 Forge 裝了哪些人格（對打頁的程度、店家賽的人格都看 res/ai）。"""
+def add_forge_styles(root: Path, *names: str) -> None:
+    """假的 Forge 裝了哪些設定檔（對打頁和店家賽的風格選單看 res/ai）。"""
     ai = root / "no-forge" / "res" / "ai"
     ai.mkdir(parents=True, exist_ok=True)
     for n in names:
-        (ai / f"{n}.ai").write_text("", encoding="utf-8")
+        (ai / f"{n}.ai").write_text("PLAY_AGGRO=false\nFLAT_MC_TURN_BUDGET_MS=2000\n", encoding="utf-8")
 
 
 def build_project(root: Path) -> Path:
