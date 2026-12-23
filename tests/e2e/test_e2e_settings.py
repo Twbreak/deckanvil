@@ -172,6 +172,15 @@ def test_openai_compatible_pilot(page: Page, site: Site):
     assert saved["name"] == "local-model（OpenAI 相容）"
 
 
+@feature("settings.pilot", "replay.step")
+def test_sliders_reach_both_ends(page: Page):
+    """拉桿（停點、回放的步驟）沒有內距和邊框，拉到底時圓點貼齊兩端，不會留空。"""
+    for slider in ("#pf-stops", "#slider"):
+        box = page.locator(slider).evaluate(
+            "e => { const s = getComputedStyle(e); return [s.paddingLeft, s.paddingRight, s.borderLeftWidth, s.borderRightWidth]; }")
+        assert box == ["0px"] * 4, slider
+
+
 @feature("settings.pilot", "pilot.sampling", "pilot.hide_opponent")
 def test_saving_keeps_hand_written_sampling(page: Page, site: Site):
     """表單沒有取樣參數和 hide_opponent 這些欄位；手動寫進設定檔的，從網頁改別的欄位再儲存時要留著。"""
