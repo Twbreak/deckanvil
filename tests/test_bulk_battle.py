@@ -256,18 +256,45 @@ def test_parse_size():
 
 
 def test_recommend_takes_the_tighter_of_cpu_and_memory():
-    assert sysinfo.recommend(12, 32 * GiB, 18 * GiB, 3 * GiB)[0] == 5  # 記憶體：(18-2)/3
+    assert sysinfo.recommend(12, 32 * GiB, 5 * GiB, 3 * GiB)[0] == 3  # 記憶體：(5-2)/1
     assert sysinfo.recommend(4, 64 * GiB, 60 * GiB, 3 * GiB)[0] == 2  # CPU：4/2
     assert sysinfo.recommend(64, 256 * GiB, 200 * GiB, 3 * GiB)[0] == sysinfo.MAX_PARALLEL
-    assert sysinfo.recommend(8, 8 * GiB, 3 * GiB, 3 * GiB)[0] == 1  # 記憶體很緊也至少一個
-    best, reasons = sysinfo.recommend(8, 16 * GiB, None, 2 * GiB)  # 讀不到可用量：用總量的一半
-    assert best == 3 and "總量的一半" in reasons[1]
+    assert sysinfo.recommend(8, 8 * GiB, 2 * GiB, 3 * GiB)[0] == 1  # 記憶體很緊也至少一個
+    best, reasons = sysinfo.recommend(16, 8 * GiB, None, 2 * GiB)  # 讀不到可用量：用總量的一半
+    assert best == 2 and "總量的一半" in reasons[1]
     assert sysinfo.recommend(8, None, None, None)[0] == 4  # 什麼都讀不到：只看 CPU
+
+
+def test_memory_cap_estimates_one_gb_per_forge_not_xmx():
+    """-Xmx 只是上限，Forge 實際用不到：照 3 GB 算的話 16 GB 的電腦只會建議 2 個。"""
+    n, why = sysinfo.memory_cap(16 * GiB, None, 3 * GiB)
+    assert n == 6 and "每個 Forge 估 1 GB" in why
+    assert sysinfo.memory_cap(32 * GiB, 18 * GiB, None)[0] == 16  # 沒設 -Xmx 也一樣
+    n, why = sysinfo.memory_cap(16 * GiB, 5 * GiB, 512 << 20)  # -Xmx 設得比 1 GB 小：照 -Xmx
+    assert n == 6 and "最多用 0.5 GB" in why
+    assert sysinfo.memory_cap(None, None, 3 * GiB)[0] is None
+
+
+def test_recommend_stops_at_performance_cores():
+    """Apple 晶片：超過效能核心的數量不會更快（M4 實測）；效能核心比一半多時還是留一半給系統。"""
+    best, reasons = sysinfo.recommend(10, 16 * GiB, None, 3 * GiB, perf_cores=4)
+    assert best == 4 and "4 個效能核心" in reasons[0]
+    best, reasons = sysinfo.recommend(10, 32 * GiB, None, 3 * GiB, perf_cores=8)
+    assert best == 5 and "留一半" in reasons[0]
+    assert sysinfo.recommend(12, 32 * GiB, 20 * GiB, 3 * GiB, perf_cores=None)[0] == 6  # 其他電腦：沒有這一條
+
+
+def test_performance_cores_only_on_apple_silicon(monkeypatch):
+    monkeypatch.setattr(sysinfo.sys, "platform", "win32")
+    assert sysinfo.performance_cores() is None
+    monkeypatch.setattr(sysinfo.sys, "platform", "linux")
+    assert sysinfo.performance_cores() is None
 
 
 def test_resources_api(client: TestClient):  # noqa: F811
     r = client.get("/api/system/resources").json()
     assert r["cpus"] >= 1 and 1 <= r["recommended"] <= r["max"] == sysinfo.MAX_PARALLEL
+    assert r["performance_cores"] is None or 1 <= r["performance_cores"] <= r["cpus"]
     assert r["forge_xmx"] == 3 * GiB and r["reasons"]
 
 

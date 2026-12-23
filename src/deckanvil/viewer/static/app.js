@@ -3021,7 +3021,7 @@ $("#sysc-ok").addEventListener("click", async () => {
     const gb = (b) => (b === null || b === undefined ? "讀不到" : `${(b / 2 ** 30).toFixed(1)} GB`);
     box.replaceChildren(
       el("b", { text: `已設定成同時跑 ${r.recommended} 個 Forge` }),
-      el("div", { class: "muted", text: `CPU ${r.cpus} 個邏輯處理器・記憶體 ${gb(r.memory_total)}（目前可用 ${gb(r.memory_available)}）・每個 Forge 最多用 ${gb(r.forge_xmx)}` }),
+      el("div", { class: "muted", text: `CPU ${r.cpus} 個邏輯處理器・記憶體 ${gb(r.memory_total)}（目前可用 ${gb(r.memory_available)}）・每個 Forge 的上限 ${gb(r.forge_xmx)}` }),
       el("ul", {}, ...r.reasons.map((t) => el("li", { text: t }))),
       el("div", { class: "muted", text: "可用記憶體會隨開著的程式變動：要邊跑邊做別的事，可以自己再調低。" }),
     );

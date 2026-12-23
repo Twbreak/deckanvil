@@ -258,7 +258,7 @@ def test_detect_capacity(page: Page, site: Site, monkeypatch, errors):
                         if profile["backend"] == "claude" else capacity.ServerInfo(
                             "vllm", kv_tokens=200_000, max_model_len=32768, running=2, waiting=0))
     monkeypatch.setattr(sysinfo, "forge_memory_cap",
-                        lambda xmx: (6, "可用記憶體 20.0 GB，保留 2 GB、每個 Forge 最多用 3 GB → 最多 6 個"))
+                        lambda xmx: (6, "可用記憶體 20.0 GB，保留 2 GB、每個 Forge 估 1 GB（實測約 0.5 GB） → 最多 6 個"))
 
     def fake_level(profile, n, system, user, **kw):
         import time
