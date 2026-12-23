@@ -5,8 +5,9 @@
 - `forge-events/`：對局錄製器、分支重跑
 - `agent-pilot/`：LLM 駕駛的控制器
 - `human-play/`：自己打
+- `scenario/`：擺指定的盤面、一題一題問（組合技試打 `deckanvil combo-check`、規則情境測試 `tests/rules`）。另外編譯，改它不會換掉錄製器的版本代號
 
-**改任何一個字（包括註解）都會換掉錄製器的版本代號**，跑到一半的 `deckanvil branch` 會接不上，所以搬家時註解裡的舊路徑 `tools/…` 沒有改。只有開發時用的 Java 在 `tools/rules-scenarios/`。
+**改任何一個字（包括註解）都會換掉錄製器的版本代號**，跑到一半的 `deckanvil branch` 會接不上，所以搬家時註解裡的舊路徑 `tools/…` 沒有改。
 
 # forge-events：Forge 對局錄製器
 

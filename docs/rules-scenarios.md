@@ -8,7 +8,7 @@ Forge 是被測的對象之一，不是標準答案。這裡不替 Forge 的每�
 |---|---|
 | `tests/rules/test_*.py` | 情境 |
 | `tests/rules/rulestable.py` | 情境用的牌桌：擺盤面、動作、查盤面 |
-| `tools/rules-scenarios/src/ScenarioRunner.java` | Forge 端：擺盤面，把我們的控制器問的每一題轉給情境 |
+| `src/deckanvil/java/scenario/ScenarioRunner.java` | Forge 端：擺盤面，把我們的控制器問的每一題轉給情境。組合技試打（[combo-check.md](combo-check.md)）也用它 |
 
 ## 怎麼跑
 

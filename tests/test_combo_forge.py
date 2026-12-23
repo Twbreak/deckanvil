@@ -1,0 +1,92 @@
+"""組合技試打用真的 Forge 驗收：已知成立和已知不成立的組合技，判定都要正確。
+
+沒有設定 DECKANVIL_FORGE_DIR 就略過。跟規則情境測試一樣，什麼都不寫進 Forge 資料夾、forge-user/ 或 data/cache/。
+
+    $env:DECKANVIL_FORGE_DIR = "D:\\code\\mtg-test\\forge"; uv run pytest tests/test_combo_forge.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from deckanvil import combo, schemas
+from deckanvil.pilot import records
+
+BOLT = {"hand": ["Lightning Bolt"], "battlefield": ["Mountain"]}
+COMBOS = [
+    # 成立
+    {"name": "bolt", "me": BOLT, "claims": [{"type": "opp_life_lost", "at_least": 3}],
+     "steps": [{"play": "Lightning Bolt", "targets": ["opp"]}]},
+    {"name": "growth-attack", "me": {"hand": ["Giant Growth"], "battlefield": ["Forest", "Grizzly Bears"]},
+     "claims": [{"type": "opp_life_lost", "at_least": 5}, {"type": "power", "name": "Grizzly Bears", "at_least": 5}],
+     "steps": [{"play": "Giant Growth", "targets": ["Grizzly Bears"]}, {"attack": ["Grizzly Bears"]}]},
+    {"name": "lethal", "me": {"hand": ["Lightning Bolt"], "battlefield": ["Mountain"]}, "opp": {"life": 3},
+     "claims": [{"type": "win"}], "steps": [{"play": "Lightning Bolt", "targets": ["opp"]}]},
+    # 不成立
+    {"name": "bolt-claims-too-much", "me": BOLT, "claims": [{"type": "opp_life_lost", "at_least": 4}],
+     "steps": [{"play": "Lightning Bolt", "targets": ["opp"]}]},
+    {"name": "not-enough-mana", "me": {"hand": ["Lightning Bolt", "Lightning Bolt"], "battlefield": ["Mountain"]},
+     "claims": [{"type": "opp_life_lost", "at_least": 6}],
+     "steps": [{"play": "Lightning Bolt", "targets": ["opp"]}, {"play": "Lightning Bolt", "targets": ["opp"]}]},
+    {"name": "trigger-target-not-chosen",
+     "me": {"hand": ["Flametongue Kavu"], "battlefield": ["Mountain"] * 4},
+     "opp": {"battlefield": ["Grizzly Bears", "Craw Wurm"]},
+     "claims": [{"type": "left_battlefield", "name": "Grizzly Bears", "side": "opp"}],
+     "steps": [{"play": "Flametongue Kavu"}]},
+    {"name": "no-such-card", "me": {"hand": ["Lightning Bolt of Doom"], "battlefield": ["Mountain"]},
+     "claims": [{"type": "opp_life_lost", "at_least": 3}], "steps": []},
+]
+EXPECTED = {"bolt": None, "growth-attack": None, "lethal": None, "bolt-claims-too-much": "claims",
+            "not-enough-mana": "script", "trigger-target-not-chosen": "incomplete", "no-such-card": "setup"}
+
+
+def _link(src: Path, dst: Path) -> None:
+    try:
+        dst.symlink_to(src, target_is_directory=src.is_dir())
+    except OSError:
+        (shutil.copytree if src.is_dir() else shutil.copy2)(src, dst)
+
+
+@pytest.fixture(scope="module")
+def state(tmp_path_factory):
+    real = os.environ.get("DECKANVIL_FORGE_DIR")
+    if not real:
+        pytest.skip("沒有設定 DECKANVIL_FORGE_DIR（真的 Forge 才跑）")
+    from deckanvil.forge import ForgeEnv
+
+    tmp = tmp_path_factory.mktemp("combo")
+    home = tmp / "forge"
+    home.mkdir()
+    for f in Path(real).resolve().iterdir():
+        if f.name != "forge.profile.properties":
+            _link(f, home / f.name)
+    env = ForgeEnv(home, tmp / "forge-user")
+    env.write_profile()
+    job = combo.parse_job({"schema": schemas.COMBO_JOB, "combos": COMBOS}, tmp, out="out")
+    return combo.check_combos(job, env, lambda c: combo.ScriptBackend(c.steps), cache_dir=tmp / "cache",
+                              log=lambda s: None), tmp / "out"
+
+
+def test_known_combos_are_judged_correctly(state):
+    data, _ = state
+    got = {c["name"]: c["reason"] for c in data["combos"]}
+    assert got == EXPECTED, json.dumps([{k: c[k] for k in ("name", "status", "reason", "detail")}
+                                        for c in data["combos"]], ensure_ascii=False, indent=1)
+    assert data["passed"] == 3 and data["total"] == 7
+
+
+def test_result_uses_what_forge_observed(state):
+    data, out = state
+    by = {c["name"]: c for c in data["combos"]}
+    assert [c["observed"] for c in by["bolt-claims-too-much"]["claims"]] == [3]
+    assert [c["observed"] for c in by["growth-attack"]["claims"]] == [5, 5]  # 力量只在這個回合是 5，回合中的盤面也算
+    assert "Flametongue Kavu" in by["trigger-target-not-chosen"]["detail"]
+    assert "Lightning Bolt of Doom" in by["no-such-card"]["detail"]
+    # 每次試打的紀錄跟訓練檔同一個格式，讀得回來
+    run = records.read_game(out / "trials" / by["bolt"]["record"])
+    assert [d["answer"]["action"] for d in run["decisions"]][0].startswith("a")

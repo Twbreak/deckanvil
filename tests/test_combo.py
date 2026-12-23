@@ -1,0 +1,170 @@
+"""組合技試打 deckanvil combo-check：任務檔、照步驟打、每一種沒通過的原因、輸出格式。
+
+不開 Forge：Java 端用 tests/fake_scenario.py 這個真的子行程代替。真的 Forge 在 test_combo_forge.py。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from deckanvil import cli, combo, schemas
+from deckanvil.combo import Combo, JobError, ScriptBackend, parse_job, run_trial
+from deckanvil.forge import ForgeEnv
+from deckanvil.pilot import records
+from deckanvil.pilot.backends import Backend, Decision
+from featuremark import feature
+
+FAKE = [sys.executable, str(Path(__file__).with_name("fake_scenario.py"))]
+BOLT = {"hand": ["Lightning Bolt"], "battlefield": ["Mountain"]}
+HIT = [{"play": "Lightning Bolt", "targets": ["opp"]}]
+LOST3 = [{"type": "opp_life_lost", "at_least": 3}]
+
+
+def job(*combos: dict, **kw) -> dict:
+    return {"schema": schemas.COMBO_JOB, "combos": list(combos), **kw}
+
+
+@pytest.fixture
+def runner(tmp_path: Path):
+    r = combo.Runner(FAKE, tmp_path, tmp_path / "forge.log")
+    yield r
+    r.close()
+
+
+class Fixed(Backend):
+    """每一題都給同一個答案。"""
+
+    name = "fixed"
+
+    def __init__(self, answer: dict, stops: list[str] | None = None):
+        self.answer, self.stops, self.seen = answer, stops, []
+
+    def start_game(self, hello: dict) -> None:
+        self.hello = hello
+        self._open_game(hello)
+
+    def decide(self, req: dict) -> Decision:
+        self.seen.append(self.notes)
+        return Decision(dict(self.answer), reason="固定", response={"content": "想了一下"})
+
+
+def trial(runner, me: dict, steps: list[dict] | None, claims: list[dict], backend: Backend | None = None, **kw) -> dict:
+    opp = kw.pop("opp", {})
+    return run_trial(runner, Combo("x", me, opp, claims, steps, kw.pop("goal", None)), backend or ScriptBackend(steps), **kw)
+
+
+@feature("cli.combo_check")
+def test_script_plays_the_combo_and_forge_checks_the_claim(runner, tmp_path):
+    r = trial(runner, BOLT, HIT, LOST3, record=tmp_path / "t.pilot.jsonl.gz")
+    assert (r["status"], r["reason"], r["decisions"]) == ("pass", None, 1)
+    assert r["claims"] == [{"type": "opp_life_lost", "at_least": 3, "observed": 3, "ok": True}]
+    step = r["steps"][0]
+    assert step["choice"].startswith("Lightning Bolt") and step["status"] == "ok" and not step["auto"]
+    assert step["board"]["players"][1]["life"] == 17 and step["board"]["players"][0]["graveyard"] == ["Lightning Bolt"]
+    # 只能讓過的時點不問駕駛
+    assert [s["auto"] for s in r["steps"]] == [False, True]
+    # 紀錄跟訓練檔同一個格式
+    run = records.read_game(tmp_path / "t.pilot.jsonl.gz")
+    assert run["decisions"][0]["answer"] == {"action": "a1", "targets": [["p1"]]}
+    assert run["starts"][0]["hello"]["deck"][0]["name"] == "Lightning Bolt"
+
+
+@feature("cli.combo_check")
+def test_claim_that_did_not_happen_fails_with_what_forge_saw(runner):
+    r = trial(runner, BOLT, HIT, [{"type": "opp_life_lost", "at_least": 4}, {"type": "life_gained"}])
+    assert (r["status"], r["reason"]) == ("fail", "claims")
+    assert [(c["observed"], c["ok"]) for c in r["claims"]] == [(3, False), (0, False)]
+    assert "要至少 4，實際 3" in r["detail"]
+
+
+@feature("cli.combo_check")
+def test_reasons_a_trial_does_not_pass(runner):
+    two = {"hand": ["Lightning Bolt", "Lightning Bolt"], "battlefield": ["Mountain"]}
+    r = trial(runner, two, HIT * 2, LOST3)
+    assert r["reason"] == "script" and "1 個步驟" in r["detail"]  # 法術力不夠打第二張
+
+    r = trial(runner, {"hand": ["Trigger Bolt"], "battlefield": ["Mountain"]}, [{"play": "Trigger Bolt", "targets": ["opp"]}], LOST3)
+    assert r["reason"] == "incomplete" and "chooseTargetsFor" in r["detail"]  # Forge AI 代選了
+
+    r = trial(runner, {"hand": ["Missing Bolt"], "battlefield": ["Mountain"]}, [], LOST3)
+    assert r["reason"] == "setup" and "Missing Bolt" in r["detail"]
+
+    r = trial(runner, BOLT, None, LOST3, Fixed({"action": "a9"}))
+    assert r["reason"] == "rejected" and [s["status"] for s in r["steps"]] == ["retry", "fallback"]
+
+    r = trial(runner, BOLT, None, LOST3, Fixed({"delegate": True, "reason": "不知道"}))
+    assert r["reason"] == "delegated" and "不知道" in r["detail"]
+
+    free = {"hand": ["Free Bolt"]}
+    r = trial(runner, free, None, LOST3, Fixed({"action": "a1", "targets": [["p0"]]}), max_decisions=5)
+    assert r["reason"] == "too_long" and r["decisions"] == 5
+
+
+@feature("cli.combo_check")
+def test_win_and_driver_sees_the_goal_and_its_own_stops(runner):
+    b = Fixed({"action": "a1", "targets": [["p1"]]}, stops=["own:MAIN1"])
+    r = trial(runner, {"hand": ["Free Bolt"]}, None, [{"type": "win"}], b, opp={"life": 6}, goal="示範：Free Bolt 打兩次")
+    assert r["status"] == "pass" and r["decisions"] == 2 and r["steps"][-1]["board"]["winner"] == 0
+    assert b.seen[0] == "示範：Free Bolt 打兩次" and b.hello["stops"] == "own:MAIN1"
+
+
+def test_observe():
+    def board(mine=(), theirs=(), life=(20, 20), library=10):
+        return {"over": False, "players": [{"life": life[0], "battlefield": list(mine), "library": [0] * 10},
+                                           {"life": life[1], "battlefield": list(theirs), "library": [0] * library}]}
+    bear = {"name": "Bear", "power": 2, "counters": {"P1P1": 2}}
+    start, now = board(theirs=[bear, bear]), board(mine=[{**bear, "power": 5}, bear], theirs=[bear], library=7)
+    seen = {t: combo.observe({"type": t, "name": "Bear", "counter": "P1P1", **kw}, start, now) for t, kw in (
+        ("opp_library_lost", {}), ("on_battlefield", {}), ("left_battlefield", {"side": "opp"}), ("power", {}),
+        ("counters", {}), ("win", {}))}
+    assert seen == {"opp_library_lost": 3, "on_battlefield": 2, "left_battlefield": 1, "power": 5, "counters": 2, "win": 0}
+
+
+@pytest.mark.parametrize("raw, message", [
+    ({}, "schema"),
+    (job(), "至少一個"),
+    (job({"name": "a", "me": BOLT}), "claims"),
+    (job({"name": "a", "me": BOLT, "claims": [{"type": "wins"}]}), "type"),
+    (job({"name": "a", "me": BOLT, "claims": [{"type": "power"}]}), "name"),
+    (job({"name": "a", "me": {"deck": []}, "claims": LOST3}), "不認得 deck"),
+    (job({"name": "a", "me": BOLT, "claims": LOST3, "steps": [{"cast": "x"}]}), "play"),
+    (job({"name": "a", "me": BOLT, "claims": LOST3}, {"name": "a", "me": BOLT, "claims": LOST3}), "重複"),
+    (job({"name": "a", "me": BOLT, "claims": LOST3}, deck="nope.txt"), "找不到牌表"),
+])
+def test_job_errors_say_what_is_wrong(tmp_path, raw, message):
+    with pytest.raises(JobError, match=message):
+        parse_job(raw, tmp_path)
+
+
+@feature("cli.combo_check")
+def test_cli(tmp_path, monkeypatch, capsys):
+    forge = tmp_path / "forge"
+    forge.mkdir()
+    (forge / "forge-gui-desktop-2.0.16-jar-with-dependencies.jar").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(combo, "open_runner", lambda env, cards, out, **kw: combo.Runner(FAKE, tmp_path, out / "forge.log"))
+    monkeypatch.setattr(combo, "_environment", lambda env: {"forge": "fake"})
+    (tmp_path / "deck.txt").write_text("Deck\n4 Lightning Bolt\n20 Mountain\n", encoding="utf-8")
+    (tmp_path / "try.json").write_text(json.dumps(job(
+        {"name": "bolt", "me": BOLT, "claims": LOST3, "steps": HIT},
+        {"name": "too-much", "me": BOLT, "claims": [{"type": "opp_life_lost", "at_least": 9}], "steps": HIT},
+        deck="deck.txt")), encoding="utf-8")
+    args = ["combo-check", "try.json", "--forge-dir", "forge", "--user-dir", "user"]
+    assert cli.main(args) == 1  # 有沒通過的
+    text = capsys.readouterr().out
+    assert "bolt：通過" in text and "too-much：沒通過（claims）" in text and "通過 1／2" in text
+    state = json.loads((tmp_path / "results" / "combo-try" / "combo.json").read_text(encoding="utf-8"))
+    assert state["schema"] == schemas.COMBO and (state["passed"], state["total"]) == (1, 2)
+    assert state["pilot"]["backend"] == "script" and state["job"]["deck"] == "deck.txt"
+    assert [c["record"] for c in state["combos"]] == ["trial-000.pilot.jsonl.gz", "trial-001.pilot.jsonl.gz"]
+    run = records.read_game(tmp_path / "results" / "combo-try" / "trials" / "trial-000.pilot.jsonl.gz")
+    assert {c["name"]: c["count"] for c in run["starts"][0]["hello"]["deck"]} == {"Lightning Bolt": 4, "Mountain": 20}
+
+    (tmp_path / "nosteps.json").write_text(json.dumps(job({"name": "bolt", "me": BOLT, "claims": LOST3})), encoding="utf-8")
+    assert cli.main(["combo-check", "nosteps.json", "--forge-dir", "forge"]) == 2 and "steps" in capsys.readouterr().err
+    (tmp_path / "try.json").write_text("{}", encoding="utf-8")
+    assert cli.main(args) == 2 and "schema" in capsys.readouterr().err

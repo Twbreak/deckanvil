@@ -35,6 +35,8 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-branch` | `branch.json` | `branch.py` | 分支重跑：種子、執行環境、每一局能不能重打、每一題能不能用和原因、耗時。見 [branch.md](branch.md) |
 | `deckanvil-playout` | `playouts.jsonl` | `branch.py` | 分支重跑的每一次：題目、候選、第幾次發牌、誰贏、怎麼結束、失敗原因。見 [branch.md](branch.md) |
 | `deckanvil-branch-job` | 任務檔（使用者寫的） | — | 分支重跑的輸入：哪些決策、哪些候選打法、每個打幾次。見 [branch.md](branch.md) |
+| `deckanvil-combo` | `combo.json` | `combo.py` | 組合技試打：每個組合技通過或沒通過、原因、宣稱的結果 Forge 看到多少、每一題之後的盤面。見 [combo-check.md](combo-check.md) |
+| `deckanvil-combo-job` | 任務檔（使用者寫的） | — | 組合技試打的輸入：起始盤面、宣稱的結果、照著打的步驟。見 [combo-check.md](combo-check.md) |
 | `deckanvil-decide` | 不是檔案，是 HTTP 請求（`/start_game`、`/decide`、`/end_game`）的 `schema` | `pilot/http_policy.py` | 送給外部策略伺服器的請求和它的回應。見 [policy-server.md](policy-server.md) |
 | `deckanvil-prompt` | 不是檔案，記在 `prompt_version` 欄位 | `pilot/prompt.py` | 送給模型的文字和答案格式是哪一版，見上面的「prompt 格式版本」 |
 | `deckanvil-tournament` | `tournament.json` | `viewer/tourneyrun.py` | 店家賽：設定、參賽者、每一屆的配對和名次、很多屆的彙整、執行環境（`environment`） |
@@ -68,6 +70,8 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-branch-job/1` | 2026-12-14 | 第一版 |
 | `deckanvil-branch/1` | 2026-12-14 | 第一版 |
 | `deckanvil-playout/1` | 2026-12-14 | 第一版 |
+| `deckanvil-combo-job/1` | 2026-12-23 | 第一版 |
+| `deckanvil-combo/1` | 2026-12-23 | 第一版 |
 | `deckanvil-decide/1` | 2026-12-12 | 第一版。2026-12-13：`actions` 多 `x`、`modes`，`targets` 多 `divide`、`depends_on_x`，候選多 `x` 和堆疊的代號 `s1`、`s2`…，回答多 `modes`、`x`（見 [policy-server.md](policy-server.md)） |
 | `deckanvil-prompt/1` | 2026-12-12 | 第一版。文字跟 2026-12-11 開始存訓練檔時一樣，所以沒有 `prompt_version` 的舊紀錄也是這一版 |
 | `deckanvil-prompt/2` | 2026-12-12 | 系統提示拿掉寫死的「對手由 Forge 內建 AI 操作」，對手的身分只寫在牌組段落（以前 LLM 對 LLM 時兩邊互相矛盾）。多了選填的 `hide_opponent`，打開時對手的牌組名稱、身分、玩家名稱都不出現。沒打開時，牌組段落和每題的 prompt 跟第 1 版一樣，只有系統提示少了那一句 |

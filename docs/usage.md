@@ -462,6 +462,16 @@ deckanvil branch jobs/branch-try.json
 
 任務檔是 JSON（`deckanvil-branch-job/1`），寫哪幾局的哪幾個決策、要比哪些打法、每種打幾次。中斷後再執行會接著跑。格式、Python 用法、限制見 [docs/branch.md](branch.md)。
 
+## 組合技試打（combo-check）
+
+擺一個指定的盤面，讓駕駛（照寫好的步驟，或 LLM）在 Forge 裡把組合技打出來，由 Forge 的盤面檢查宣稱的結果有沒有發生。
+
+```powershell
+deckanvil combo-check jobs/combo-try.json
+```
+
+任務檔是 JSON（`deckanvil-combo-job/1`），寫起始盤面、宣稱的結果、照著打的步驟。格式、沒通過的原因、限制見 [docs/combo-check.md](combo-check.md)。
+
 ## 評測駕駛（eval）
 
 拿一份固定的評測組（受測牌組 × 對手牌組、局數、種子）評測一個駕駛：勝率和 95% 信賴區間、合法率、重問率、退回 Forge AI 的比例、每個決策的秒數和費用。換不同駕駛跑，輸出格式一樣，可以直接比較。
