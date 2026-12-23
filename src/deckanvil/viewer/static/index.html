@@ -488,6 +488,16 @@
           </div>
           <p class="hint">每個 Forge 約用 0.5 GB 記憶體，CPU 用一到兩個核心。每個 Forge 至少分到 10 局，所以 20 局以下只會開一個。</p>
           <div id="sys-result" class="sys-result" role="status" hidden></div>
+          <div id="sys-bench" class="sys-result" hidden>
+            <div class="sys-bench-head"><span id="sys-bench-msg" role="status"></span>
+              <button type="button" id="sys-bench-stop" hidden>停止</button></div>
+            <table id="sys-bench-levels" class="cap-levels small" hidden>
+              <thead><tr><th>同時幾個</th><th title="從第一局打完到最後一局打完，每秒打完幾局">每秒打完幾局</th><th title="照每秒打完的步數比，不受局的長短影響">相對 1 個</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <ul id="sys-bench-reasons" hidden></ul>
+          </div>
+          <p id="sys-bench-last" class="hint" hidden></p>
         </div>
         <h3 class="llm-slots-title">LLM 同時跑幾局</h3>
         <p class="hint">有 LLM 駕駛的對打和店家賽，每台 LLM 伺服器同時最多這麼多局用到它（對打和店家賽加起來）；有 LLM 的對打一次最多「同時局數 × 10」局。在 <button type="button" id="llm-slots-edit" class="link">設定 → LLM 駕駛</button> 調整或偵測。</p>
@@ -676,11 +686,13 @@ Sideboard
   <h2 id="sysc-title">讀取這台電腦的配置？</h2>
   <p class="small">為了算出建議同時跑幾個 Forge，會讀取執行 DeckAnvil 的這台電腦的：</p>
   <ul class="small">
-    <li>CPU 邏輯處理器的數量（Apple 晶片另外讀效能核心的數量）</li>
+    <li>CPU 的實體核心和邏輯處理器數量（Apple 晶片另外讀效能核心的數量）</li>
     <li>記憶體總量和目前可用的量</li>
     <li>Forge 的記憶體上限設定（-Xmx）</li>
   </ul>
-  <p class="muted small">只用來算建議值並顯示在這一頁，不會存檔，也不會傳到網路上。</p>
+  <label class="opt-row small"><input type="checkbox" id="sysc-bench">
+    <span>實際開 Forge 測一次：用內建的兩副測試牌組，同時 1、2、3、4、6、8 個 Forge 各打一小段，到每秒打完的局數不再明顯增加為止，設成最划算的那個數量。約 3～5 分鐘，這段時間 CPU 會很忙，也不能開對打和店家賽。</span></label>
+  <p class="muted small">讀到的配置只用來算建議值並顯示在這一頁，不會存檔，也不會傳到網路上。實測的結果（時間和幾個最快）只記在這個瀏覽器裡。</p>
   <div class="rgc-actions">
     <button type="button" id="sysc-cancel">取消</button>
     <button type="button" id="sysc-ok" class="primary">同意並讀取</button>
