@@ -13,8 +13,8 @@ from fastapi.testclient import TestClient
 from deckanvil.forge import ForgeEnv
 from deckanvil.replaylog import ensure_text_log, game_files, replay_ids, write_text_log, read_game_text
 from deckanvil.scryfall import CardDB
-from deckanvil.viewer import recorder, sysinfo
-from deckanvil.viewer.recorder import record_games, recorder_command, split_games
+from deckanvil.viewer import forgebench, recorder, sysinfo
+from deckanvil.viewer.recorder import RecordedGame, record_games, recorder_command, split_games
 from deckanvil.viewer.runs import is_forge_pilot, read_run
 from deckanvil.viewer.tourneyrun import ForgePool
 
@@ -256,18 +256,235 @@ def test_parse_size():
 
 
 def test_recommend_takes_the_tighter_of_cpu_and_memory():
-    assert sysinfo.recommend(12, 32 * GiB, 18 * GiB, 3 * GiB)[0] == 5  # 記憶體：(18-2)/3
+    assert sysinfo.recommend(12, 32 * GiB, 5 * GiB, 3 * GiB)[0] == 3  # 記憶體：(5-2)/1
     assert sysinfo.recommend(4, 64 * GiB, 60 * GiB, 3 * GiB)[0] == 2  # CPU：4/2
     assert sysinfo.recommend(64, 256 * GiB, 200 * GiB, 3 * GiB)[0] == sysinfo.MAX_PARALLEL
-    assert sysinfo.recommend(8, 8 * GiB, 3 * GiB, 3 * GiB)[0] == 1  # 記憶體很緊也至少一個
-    best, reasons = sysinfo.recommend(8, 16 * GiB, None, 2 * GiB)  # 讀不到可用量：用總量的一半
-    assert best == 3 and "總量的一半" in reasons[1]
+    assert sysinfo.recommend(8, 8 * GiB, 2 * GiB, 3 * GiB)[0] == 1  # 記憶體很緊也至少一個
+    best, reasons = sysinfo.recommend(16, 8 * GiB, None, 2 * GiB)  # 讀不到可用量：用總量的一半
+    assert best == 2 and "總量的一半" in reasons[1]
     assert sysinfo.recommend(8, None, None, None)[0] == 4  # 什麼都讀不到：只看 CPU
+
+
+def test_memory_cap_estimates_one_gb_per_forge_not_xmx():
+    """-Xmx 只是上限，Forge 實際用不到：照 3 GB 算的話 16 GB 的電腦只會建議 2 個。"""
+    n, why = sysinfo.memory_cap(16 * GiB, None, 3 * GiB)
+    assert n == 6 and "每個 Forge 估 1 GB" in why
+    assert sysinfo.memory_cap(32 * GiB, 18 * GiB, None)[0] == 16  # 沒設 -Xmx 也一樣
+    n, why = sysinfo.memory_cap(16 * GiB, 5 * GiB, 512 << 20)  # -Xmx 設得比 1 GB 小：照 -Xmx
+    assert n == 6 and "最多用 0.5 GB" in why
+    assert sysinfo.memory_cap(None, None, 3 * GiB)[0] is None
+
+
+def test_recommend_stops_at_performance_cores():
+    """Apple 晶片：超過效能核心的數量不會更快（M4 實測）；效能核心比一半多時還是留一半給系統。"""
+    best, reasons = sysinfo.recommend(10, 16 * GiB, None, 3 * GiB, perf_cores=4)
+    assert best == 4 and "4 個效能核心" in reasons[0]
+    best, reasons = sysinfo.recommend(10, 32 * GiB, None, 3 * GiB, perf_cores=8)
+    assert best == 5 and "留一半" in reasons[0]
+    assert sysinfo.recommend(12, 32 * GiB, 20 * GiB, 3 * GiB, perf_cores=None)[0] == 6  # 其他電腦：沒有這一條
+
+
+def test_recommend_uses_two_thirds_of_physical_cores():
+    """一般 CPU：實測（6 核 12 緒）4 個之後幾乎不再變快，抓實體核心的三分之二；讀不到實體核心時照舊用邏輯處理器的一半。"""
+    best, reasons = sysinfo.recommend(12, 32 * GiB, 20 * GiB, 3 * GiB, physical=6)
+    assert best == 4 and "6 個實體核心（12 個邏輯處理器）" in reasons[0]
+    assert sysinfo.cpu_cap(8, physical=8)[0] == 5  # 沒有超執行緒
+    assert sysinfo.cpu_cap(2, physical=1)[0] == 1
+    assert sysinfo.cpu_cap(32, physical=16)[0] == 10  # 上限 8 個由 recommend 套
+    assert sysinfo.recommend(32, 64 * GiB, 60 * GiB, 3 * GiB, physical=16)[0] == sysinfo.MAX_PARALLEL
+    assert sysinfo.cpu_cap(12, physical=None)[0] == 6
+    assert sysinfo.cpu_cap(10, physical=10, perf_cores=4)[0] == 4  # Apple 晶片：照效能核心，不套三分之二
+    # 只能用 2 個邏輯處理器（容器、CPU 親和性），實體核心卻讀到整台的 16 個：不能照 16 個算
+    n, why = sysinfo.cpu_cap(2, physical=16)
+    assert n == 1 and "實體核心" not in why
+
+
+def test_count_cpuinfo_cores():
+    block = "processor\t: {p}\nphysical id\t: 0\ncore id\t\t: {c}\n"
+    text = "\n".join(block.format(p=p, c=p // 2) for p in range(8))  # 4 核 8 緒
+    assert sysinfo.count_cpuinfo_cores(text) == 4
+    assert sysinfo.count_cpuinfo_cores("processor\t: 0\nBogoMIPS\t: 48.00\n") is None  # ARM 沒有 core id
+
+
+def test_physical_cores_is_read_or_none():
+    n = sysinfo.physical_cores()
+    assert n is None or 1 <= n <= (sysinfo.os.cpu_count() or 1)
+
+
+# ------------------------------------------------------------------ 實測同時開幾個 Forge 最快
+
+
+def _level(n: int, steps_s: float) -> forgebench.Level:
+    return forgebench.Level(n, n * 15, 20.0, round(steps_s / 40, 2), steps_s)
+
+
+def test_bench_levels_to_test():
+    assert forgebench.levels_to_test(8) == [1, 2, 3, 4, 6, 8]
+    assert forgebench.levels_to_test(5) == [1, 2, 3, 4, 5]  # 上限本身也測
+    assert forgebench.levels_to_test(1) == [1] and forgebench.levels_to_test(0) == [1]
+    assert forgebench.GAMES_PER_FORGE >= recorder.MIN_GAMES_PER_PROCESS  # 不然 split_games 不會真的開那麼多個
+
+
+def test_bench_measure_adds_up_each_forge_without_its_first_game():
+    # 兩個 Forge（局號 0、2、4 和 1、3、5）；第二個晚 20 秒才開起來，各自算才不會被頭尾時間拖低
+    games = [(100.0, 0, 30), (104.0, 2, 40), (110.0, 4, 60), (120.0, 1, 30), (125.0, 3, 50), (130.0, 5, 50)]
+    lv = forgebench.measure(2, games)
+    assert (lv.n, lv.games, lv.seconds) == (2, 6, 30.0)
+    assert lv.games_s == 0.4 and lv.steps_s == 20.0  # 每個 Forge 第一局不算：2 局 100 步 10 秒，兩個加起來
+    with pytest.raises(RuntimeError, match="第 2 個只打完 1 局"):
+        forgebench.measure(2, games[:4])
+
+
+def test_bench_pick_stops_when_gain_is_small():
+    todo = [1, 2, 3, 4, 6]
+    # 這台 Ryzen 5 5600X 實測的比例：1、1.7、2.1、2.5、2.6 倍
+    best, reasons = forgebench.pick([_level(1, 100), _level(2, 170), _level(3, 210), _level(4, 250), _level(6, 260)], todo)
+    assert best == 4 and "同時 4 個最划算" in reasons[0] and "2.5 倍" in reasons[0]
+    assert reasons[1] == "同時 6 個是 1 個的 2.6 倍，4 個是 2.5 倍：多開 2 個至少要多 0.4 倍才划算"
+    # 同一台電腦重測量到過的兩頭：3 → 4 個只多 0.3 倍（門檻 0.2）、4 → 6 個多到 0.29 倍（門檻 0.4），都還是 4 個
+    assert forgebench.pick([_level(1, 100), _level(2, 180), _level(3, 240), _level(4, 270), _level(6, 299)], todo)[0] == 4
+    best, reasons = forgebench.pick([_level(1, 100), _level(2, 180), _level(3, 240), _level(4, 250)], todo)
+    assert best == 3 and reasons[1] == "同時 4 個是 1 個的 2.5 倍，3 個是 2.4 倍：多開 1 個至少要多 0.2 倍才划算"
+    best, reasons = forgebench.pick([_level(1, 100), _level(2, 90)], todo)
+    assert best == 1 and "同時 2 個比 1 個慢" in reasons[1]
+    best, reasons = forgebench.pick([_level(n, 100 * n) for n in todo], todo)
+    assert best == 6 and "測到上限 6 個都還在變快" in reasons[1]
+    assert forgebench.pick([_level(1, 100)], [1]) == (1, ["同時 1 個最划算：每秒打完 2.5 局"])
+
+
+def _fake_bench(monkeypatch, tmp_path: Path, speeds: dict[int, float]):
+    """不開 Forge：每一級回報 speeds[n] 的速度。回傳（env, 每次呼叫的參數）。"""
+    env = ForgeEnv(tmp_path / "no-forge", tmp_path / "forge-user")
+    calls: list[dict] = []
+
+    def install(env_, cache_dir, work):
+        (env_.deck_dir("Constructed")).mkdir(parents=True, exist_ok=True)
+        for stem, _ in forgebench.DECKS:
+            (env_.deck_dir("Constructed") / f"{stem}.dck").write_text("x", encoding="utf-8")
+        return [work / "a.txt", work / "b.txt"], [("紅", "a.dck"), ("綠", "b.dck")]
+
+    def record(env_, mine, opponent, *, games, out_dir, parallel, on_game, cancel, **kw):
+        calls.append({"games": games, "parallel": parallel, "seed": kw["seed"], "forge_decks": kw["forge_decks"],
+                      "out_dir": out_dir})
+        out_dir.mkdir(parents=True)
+        for i in range(games):
+            on_game(RecordedGame(index=i, file=f"game-{i:03d}.json.gz", winner=0, turns=5, ms=900, steps=40))
+
+    monkeypatch.setattr(forgebench, "install_decks", install)
+    monkeypatch.setattr(forgebench, "measure", lambda n, games: _level(n, speeds[n]))
+    return env, calls, record
+
+
+def test_bench_run_job(monkeypatch, tmp_path: Path):
+    import threading
+
+    env, calls, record = _fake_bench(monkeypatch, tmp_path, {1: 100, 2: 170, 3: 210, 4: 215, 6: 300})
+    job = forgebench.BenchJob("j1", cap=6)
+    forgebench.run_job(job, env, cache_dir=tmp_path / "cache", cancel=threading.Event(), record=record)
+    assert job.status == "done" and job.recommended == 3 and job.time
+    assert [lv["n"] for lv in job.levels] == [1, 2, 3, 4]  # 4 個沒有明顯變快就停，不測 6 個
+    # 先暖機（不算成績）；4 個沒有變快，再測一次確認才停
+    assert [(c["parallel"], c["games"]) for c in calls] == [(1, 10), (1, 15), (2, 30), (3, 45), (4, 60), (4, 60)]
+    assert {c["seed"] for c in calls} == {forgebench.SEED} and calls[0]["forge_decks"] == (("紅", "a.dck"), ("綠", "b.dck"))
+    # 回放寫在暫存資料夾、測完就刪；forge-user 裡的測試牌組也刪掉
+    assert not calls[0]["out_dir"].parent.exists()
+    assert not list(env.deck_dir("Constructed").glob("*.dck"))
+
+
+def test_bench_retries_a_level_that_was_slowed_down_once(monkeypatch, tmp_path: Path):
+    """某一級剛好被別的程式拖慢（量到過 2 個比 1 個慢）：再測一次，取比較快的那次，不會就這樣停在 1 個。"""
+    import threading
+
+    env, calls, record = _fake_bench(monkeypatch, tmp_path, {})
+    seen: list[int] = []
+
+    def measure(n, games):
+        seen.append(n)
+        slow_once = n == 2 and seen.count(2) == 1
+        return _level(n, 90 if slow_once else {1: 100, 2: 180, 3: 185}[n])
+
+    monkeypatch.setattr(forgebench, "measure", measure)
+    job = forgebench.BenchJob("j4", cap=3)
+    forgebench.run_job(job, env, cache_dir=tmp_path / "cache", cancel=threading.Event(), record=record)
+    assert seen == [1, 2, 2, 3, 3] and job.recommended == 2
+    assert [(lv["n"], lv["steps_s"]) for lv in job.levels] == [(1, 100), (2, 180), (3, 185)]
+
+
+def test_bench_run_job_stopped_and_error(monkeypatch, tmp_path: Path):
+    import threading
+
+    env, calls, record = _fake_bench(monkeypatch, tmp_path, {1: 100, 2: 170})
+    cancel = threading.Event()
+
+    def stop_on_second(*a, **kw):
+        record(*a, **kw)
+        if kw["parallel"] == 2:
+            cancel.set()
+
+    job = forgebench.BenchJob("j2", cap=4)
+    forgebench.run_job(job, env, cache_dir=tmp_path / "cache", cancel=cancel, record=stop_on_second)
+    assert job.status == "stopped" and job.recommended is None and len(job.levels) == 1
+
+    def boom(*a, **kw):
+        raise RuntimeError("Forge 開不起來")
+
+    job = forgebench.BenchJob("j3", cap=4)
+    forgebench.run_job(job, env, cache_dir=tmp_path / "cache", cancel=threading.Event(), record=boom)
+    assert job.status == "error" and job.message == "Forge 開不起來"
+
+
+def test_bench_decks_are_legal_sixty_card_lists(tmp_path: Path):
+    from deckanvil.deck import parse_deck
+    from deckanvil.forge import deck_size_problem
+
+    for stem, text in forgebench.DECKS:
+        path = tmp_path / f"{stem}.txt"
+        path.write_text(text, encoding="utf-8")
+        deck = parse_deck(path)
+        assert deck_size_problem(deck) is None and sum(e.count for e in deck.main) == 60
+        assert all(e.count <= 4 or e.name in ("Mountain", "Forest") for e in deck.main)
+
+
+def test_bench_api_and_battles_exclude_each_other(client: TestClient, monkeypatch):  # noqa: F811
+    import threading
+
+    gate, started = threading.Event(), threading.Event()
+
+    def slow_job(job, env, *, cache_dir, cancel):
+        started.set()
+        gate.wait(10)
+        job.status, job.message = ("stopped", "已停止，沒有改設定") if cancel.is_set() else ("done", "完成")
+
+    monkeypatch.setattr(forgebench, "run_job", slow_job)
+    job = client.post("/api/system/benchmark").json()
+    assert job["status"] == "running" and 1 <= job["cap"] <= sysinfo.MAX_PARALLEL
+    assert started.wait(5)
+    assert client.post("/api/system/benchmark").status_code == 409  # 同時只測一次
+    body = {"mine": "decks/mine.txt", "opponent": "decks/opp.txt", "games": 1}
+    r = client.post("/api/battles", json=body)
+    assert r.status_code == 409 and "正在實測" in r.json()["detail"]
+    assert client.post(f"/api/system/benchmark/{job['id']}/cancel").status_code == 200
+    gate.set()
+    for _ in range(50):
+        if client.get(f"/api/system/benchmark/{job['id']}").json()["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert client.get(f"/api/system/benchmark/{job['id']}").json()["status"] == "stopped"
+    assert client.get("/api/system/benchmark/nope").status_code == 404
+
+
+def test_performance_cores_only_on_apple_silicon(monkeypatch):
+    monkeypatch.setattr(sysinfo.sys, "platform", "win32")
+    assert sysinfo.performance_cores() is None
+    monkeypatch.setattr(sysinfo.sys, "platform", "linux")
+    assert sysinfo.performance_cores() is None
 
 
 def test_resources_api(client: TestClient):  # noqa: F811
     r = client.get("/api/system/resources").json()
     assert r["cpus"] >= 1 and 1 <= r["recommended"] <= r["max"] == sysinfo.MAX_PARALLEL
+    assert r["performance_cores"] is None or 1 <= r["performance_cores"] <= r["cpus"]
+    assert r["physical_cores"] is None or 1 <= r["physical_cores"]
     assert r["forge_xmx"] == 3 * GiB and r["reasons"]
 
 

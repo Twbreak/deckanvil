@@ -357,7 +357,7 @@ def test_stop_reason_queue_and_latency():
 
 # ---------------------------------------------------------------- 建議值
 
-MEM5 = (5, "可用記憶體 17.0 GB，保留 2 GB、每個 Forge 最多用 3 GB → 最多 5 個")
+MEM5 = (5, "可用記憶體 17.0 GB，保留 2 GB、每個 Forge 估 1 GB（實測約 0.5 GB） → 最多 5 個")
 HISTORY = {"count": 777, "p90_total": 6495, "p90_output": 3709}
 
 

@@ -10,10 +10,12 @@ import io
 import json
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+import pytest
 from conftest import CARDS, PNG, Site, open_tab
 from featuremark import feature
 from playwright.sync_api import Page, expect
@@ -217,6 +219,90 @@ def test_detect_hardware_sets_parallel(page: Page):
     assert page.evaluate("localStorage.getItem('deckanvil.parallel')") == n
 
 
+def fake_bench(monkeypatch, speeds: dict[int, float], gate: threading.Event | None = None) -> None:
+    """不開 Forge 的實測：每一級回報 speeds[n]（每秒步數）；gate 設了才打完第一級。"""
+    from deckanvil.viewer import forgebench, sysinfo
+    from deckanvil.viewer.recorder import RecordedGame
+
+    def record(env, mine, opponent, *, games, on_game, cancel, **kw):
+        for i in range(games):
+            on_game(RecordedGame(index=i, file=f"game-{i:03d}.json.gz", winner=0, turns=5, ms=900, steps=40))
+        if gate is not None:
+            while not gate.wait(0.05) and not cancel.is_set():
+                pass
+        else:
+            time.sleep(0.3)
+
+    real = forgebench.run_job
+    monkeypatch.setattr(forgebench, "install_decks", lambda env, cache_dir, work: (
+        [work / "a.txt", work / "b.txt"], [("紅", "a.dck"), ("綠", "b.dck")]))
+    monkeypatch.setattr(forgebench, "measure", lambda n, games: forgebench.Level(
+        n, len(games), 20.0, round(speeds[n] / 40, 2), speeds[n]))
+    monkeypatch.setattr(forgebench, "run_job", lambda job, env, **kw: real(job, env, record=record, **kw))
+    monkeypatch.setattr(sysinfo, "cpu_count", lambda: 12)
+    monkeypatch.setattr(sysinfo, "forge_memory_cap", lambda xmx: (6, "記憶體夠 6 個"))
+
+
+@feature("settings.sysinfo.bench")
+def test_benchmark_sets_parallel_to_the_measured_best(page: Page, monkeypatch):
+    """勾了實測：先照配置設好，再一級一級測，停在不再明顯變快的那一級，設成之前最快的數量並記住。"""
+    fake_bench(monkeypatch, {1: 100, 2: 170, 3: 210, 4: 250, 6: 260})
+    open_sub(page, "battle")
+    page.check("#opt-bulk")
+    expect(page.locator("#sys-bench-last")).to_be_hidden()  # 還沒測過
+    page.click("#sys-detect")
+    expect(page.locator("#sysc-bench")).not_to_be_checked()  # 要自己勾才會開 Forge
+    expect(page.locator("#sys-consent")).to_contain_text("約 3～5 分鐘")
+    expect(page.locator("#sys-consent")).to_contain_text("不能開對打和店家賽")
+    page.check("#sysc-bench")
+    page.click("#sysc-ok")
+    expect(page.locator("#sys-result")).to_contain_text("已設定成同時跑")  # 配置的建議值照樣先設好
+    expect(page.locator("#sys-bench-msg")).to_contain_text("實測中")
+    expect(page.locator("#sys-bench-msg")).to_contain_text("最多測到 6 個")
+    expect(page.locator("#sys-detect")).to_be_disabled()  # 測的時候不能再按一次
+    expect(page.locator("#sys-bench-msg")).to_have_text("已依實測設定成同時跑 4 個 Forge")
+    rows = page.locator("#sys-bench-levels tbody tr")
+    expect(rows).to_have_count(5)  # 1、2、3、4、6：6 個沒有明顯變快
+    expect(rows.nth(0)).to_contain_text("1.0 倍")
+    expect(rows.nth(3)).to_contain_text("6.25")  # 每秒打完幾局
+    expect(rows.nth(3)).to_contain_text("2.5 倍")
+    expect(page.locator("#sys-bench-reasons")).to_contain_text("同時 6 個是 1 個的 2.6 倍，4 個是 2.5 倍：多開 2 個至少要多 0.4 倍才划算")
+    expect(page.locator("#sys-bench-stop")).to_be_hidden()
+    expect(page.locator("#sys-detect")).to_be_enabled()
+    expect(page.locator("#opt-parallel")).to_have_value("4")
+    assert page.evaluate("localStorage.getItem('deckanvil.parallel')") == "4"
+    expect(page.locator("#sys-bench-last")).to_contain_text("同時 4 個 Forge 最划算")
+    page.reload()  # 上次實測的結果記在瀏覽器裡
+    open_sub(page, "battle")
+    expect(page.locator("#sys-bench-last")).to_contain_text("上次實測")
+    expect(page.locator("#sys-bench-last")).to_contain_text("同時 4 個 Forge 最划算")
+    expect(page.locator("#opt-parallel")).to_have_value("4")
+
+
+@feature("settings.sysinfo.bench")
+def test_benchmark_can_be_stopped_and_blocks_battles(page: Page, site: Site, monkeypatch, errors):
+    """實測中不能開對打；按「停止」就停，同時跑幾個維持配置算出來的數量。"""
+    gate = threading.Event()
+    fake_bench(monkeypatch, {1: 100, 2: 170, 3: 210, 4: 250, 6: 260}, gate)
+    open_sub(page, "battle")
+    page.check("#opt-bulk")
+    page.click("#sys-detect")
+    page.check("#sysc-bench")
+    page.click("#sysc-ok")
+    expect(page.locator("#sys-bench-msg")).to_contain_text("暖機")
+    before = page.locator("#opt-parallel").input_value()
+    req = urllib.request.Request(site.url + "api/battles", method="POST", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"mine": "decks/red.txt", "opponent": "decks/blue.txt", "games": 1}).encode())
+    with pytest.raises(urllib.error.HTTPError) as blocked:
+        urllib.request.urlopen(req)
+    assert blocked.value.code == 409 and "正在實測" in json.loads(blocked.value.read())["detail"]
+    page.click("#sys-bench-stop")
+    expect(page.locator("#sys-bench-msg")).to_have_text("實測已停止，沒有改設定")
+    expect(page.locator("#opt-parallel")).to_have_value(before)
+    expect(page.locator("#sys-bench-last")).to_be_hidden()
+    expect(page.locator("#sys-detect")).to_be_enabled()
+
+
 def add_openai_pilot(page: Page) -> None:
     open_sub(page, "pilot")
     page.click("#pilot-new")
@@ -267,7 +353,7 @@ def test_detect_capacity(page: Page, site: Site, monkeypatch, errors):
                         if profile["backend"] == "claude" else capacity.ServerInfo(
                             "vllm", kv_tokens=200_000, max_model_len=32768, running=2, waiting=0))
     monkeypatch.setattr(sysinfo, "forge_memory_cap",
-                        lambda xmx: (6, "可用記憶體 20.0 GB，保留 2 GB、每個 Forge 最多用 3 GB → 最多 6 個"))
+                        lambda xmx: (6, "可用記憶體 20.0 GB，保留 2 GB、每個 Forge 估 1 GB（實測約 0.5 GB） → 最多 6 個"))
 
     def fake_level(profile, n, system, user, **kw):
         import time

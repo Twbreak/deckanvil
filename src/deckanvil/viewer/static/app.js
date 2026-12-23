@@ -2988,9 +2988,77 @@ function renderBulkSettings() {
     sel.replaceChildren(...Array.from({ length: MAX_PARALLEL }, (_, i) => el("option", { value: String(i + 1), text: `${i + 1} 個` })));
   }
   sel.value = String(parallelSetting());
-  sel.disabled = $("#sys-detect").disabled = !on;
+  sel.disabled = !on;
+  $("#sys-detect").disabled = !on || benchRunning;
   $("#bulk-opts").classList.toggle("off", !on);
+  renderBenchLast();
 }
+
+// 上次實測的結果只記在這個瀏覽器（localStorage）
+function renderBenchLast() {
+  let last = null;
+  try {
+    last = JSON.parse(store("deckanvil.parallel.bench") || "null");
+  } catch {
+    last = null;
+  }
+  const p = $("#sys-bench-last");
+  p.hidden = !(last && last.recommended && last.time);
+  if (!p.hidden) p.textContent = `上次實測（${last.time.slice(0, 16).replace("T", " ")}）：同時 ${last.recommended} 個 Forge 最划算。`;
+}
+
+let benchJobId = null;
+let benchRunning = false;
+function benchRender(job) {
+  const running = job.status === "running";
+  $("#sys-bench").hidden = false;
+  $("#sys-bench").classList.toggle("err", job.status === "error");
+  $("#sys-bench-stop").hidden = !running;
+  const base = job.levels[0];
+  $("#sys-bench-levels").hidden = !job.levels.length;
+  $("#sys-bench-levels tbody").replaceChildren(...job.levels.map((lv) => el("tr", {},
+    el("td", { text: String(lv.n) }), el("td", { text: lv.games_s.toFixed(2) }),
+    el("td", { text: `${(lv.steps_s / base.steps_s).toFixed(1)} 倍` }))));
+  const reasons = $("#sys-bench-reasons");
+  reasons.hidden = job.status !== "done";
+  reasons.replaceChildren(...(job.reasons || []).map((t) => el("li", { text: t })));
+  const msg = $("#sys-bench-msg");
+  if (running) msg.textContent = `實測中：${job.message}（最多測到 ${job.cap} 個）`;
+  else if (job.status === "done") msg.replaceChildren(el("b", { text: `已依實測設定成同時跑 ${job.recommended} 個 Forge` }));
+  else if (job.status === "stopped") msg.textContent = "實測" + job.message;
+  else msg.textContent = "實測失敗：" + job.message;
+}
+
+async function runBench() {
+  benchRunning = true;
+  renderBulkSettings();
+  try {
+    let job = await api("/api/system/benchmark", { method: "POST" });
+    benchJobId = job.id;
+    while (job.status === "running") {
+      benchRender(job);
+      await new Promise((r) => setTimeout(r, 700));
+      job = await api(`/api/system/benchmark/${job.id}`);
+    }
+    if (job.status === "done") {
+      store("deckanvil.parallel", String(job.recommended));
+      store("deckanvil.parallel.bench", JSON.stringify({ time: job.time, recommended: job.recommended }));
+      syncGames();
+    }
+    benchRender(job);
+  } catch (e) {
+    benchRender({ status: "error", message: e.message, levels: [], reasons: [] });
+  } finally {
+    benchJobId = null;
+    benchRunning = false;
+    renderBulkSettings();
+  }
+}
+$("#sys-bench-stop").addEventListener("click", async (e) => {
+  if (!benchJobId) return;
+  e.currentTarget.hidden = true;
+  await api(`/api/system/benchmark/${benchJobId}/cancel`, { method: "POST" }).catch(() => {});
+});
 
 $("#opt-bulk").addEventListener("change", (e) => {
   store("deckanvil.bulk", e.currentTarget.checked ? "1" : "0");
@@ -3003,12 +3071,15 @@ $("#opt-parallel").addEventListener("change", (e) => {
 });
 // 讀電腦配置前先問：按「同意並讀取」才呼叫 API
 $("#sys-detect").addEventListener("click", () => {
+  $("#sysc-bench").checked = false;
   $("#sys-consent").showModal();
   $("#sysc-cancel").focus();
 });
 $("#sysc-cancel").addEventListener("click", () => $("#sys-consent").close());
 $("#sysc-ok").addEventListener("click", async () => {
   $("#sys-consent").close();
+  const bench = $("#sysc-bench").checked;
+  $("#sys-bench").hidden = true;
   const box = $("#sys-result");
   box.hidden = false;
   box.classList.remove("err");
@@ -3021,10 +3092,11 @@ $("#sysc-ok").addEventListener("click", async () => {
     const gb = (b) => (b === null || b === undefined ? "讀不到" : `${(b / 2 ** 30).toFixed(1)} GB`);
     box.replaceChildren(
       el("b", { text: `已設定成同時跑 ${r.recommended} 個 Forge` }),
-      el("div", { class: "muted", text: `CPU ${r.cpus} 個邏輯處理器・記憶體 ${gb(r.memory_total)}（目前可用 ${gb(r.memory_available)}）・每個 Forge 最多用 ${gb(r.forge_xmx)}` }),
+      el("div", { class: "muted", text: `CPU ${r.physical_cores ? `${r.physical_cores} 個實體核心、` : ""}${r.cpus} 個邏輯處理器・記憶體 ${gb(r.memory_total)}（目前可用 ${gb(r.memory_available)}）・每個 Forge 的上限 ${gb(r.forge_xmx)}` }),
       el("ul", {}, ...r.reasons.map((t) => el("li", { text: t }))),
       el("div", { class: "muted", text: "可用記憶體會隨開著的程式變動：要邊跑邊做別的事，可以自己再調低。" }),
     );
+    if (bench) runBench();
   } catch (e) {
     box.classList.add("err");
     box.textContent = "讀取失敗：" + e.message;

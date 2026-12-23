@@ -72,6 +72,8 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
     def start(body: TourneyRequest) -> dict:
         if app.state.forge_busy():
             raise HTTPException(409, "Forge 正在安裝或更新，等它完成再開始")
+        if app.state.bench_busy():
+            raise HTTPException(409, "正在實測同時跑幾個 Forge（設定 → 對打），等它測完再開始")
         if not body.players:
             raise HTTPException(400, "還沒有參賽者")
         if problem := structure_problem(len(body.players), body.swiss_rounds, body.top_cut):

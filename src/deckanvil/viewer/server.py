@@ -44,7 +44,7 @@ from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
 from ..pilot.slots import LlmSlots
 from .tokens import TokenDB, token_info
-from . import appupdate, caches, forgesetup, prefetch, recorder, sysinfo, tourneyapi, tourneyrun
+from . import appupdate, caches, forgebench, forgesetup, prefetch, recorder, sysinfo, tourneyapi, tourneyrun
 from .play import ACTIONS as PLAY_ACTIONS
 from .play import PlayError, PlaySession
 from .runimport import ImportProblem, import_zip
@@ -58,6 +58,7 @@ DECK_DIR = "decks"  # 牌組都放這裡；對打時雙方各自挑，沒有分�
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 HUMAN = "human"  # 我方駕駛選「我自己」：在網頁上自己打
 FORGE_LEVEL = "forge:"  # 駕駛是「forge:人格」：Forge AI 用這個人格（res/ai/*.ai），而且出手前先試算
+BENCH_BUSY = "正在實測同時跑幾個 Forge（設定 → 對打），等它測完再開始"
 MAX_GAMES = 50
 MAX_BULK_GAMES = 1000  # 「設定 → 對打」打開大量對局後的上限（只限 Forge AI 對 Forge AI）
 MAX_LLM_GAMES = 10  # LLM 一局要 10～20 分鐘：每個同時名額（設定頁的「同時跑幾局」）最多 10 局
@@ -1286,10 +1287,54 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         """這台電腦的 CPU、記憶體和建議的 Forge 平行數量。網頁要先問過使用者、對方同意才會呼叫。"""
         return sysinfo.resources(env.xmx)
 
+    bench_jobs: dict[str, forgebench.BenchJob] = {}
+    bench_cancels: dict[str, threading.Event] = {}
+
+    def bench_running() -> bool:
+        return any(j.status == "running" for j in bench_jobs.values())
+
+    app.state.bench_busy = bench_running  # 實測中：不能開對局（會搶 CPU，也共用 forge-user 的卡片載入設定）
+
+    @app.post("/api/system/benchmark")
+    def start_benchmark() -> dict:
+        """實測同時開幾個 Forge 最快（背景執行，用 GET 查進度）。網頁要先問過使用者、對方勾了實測才會呼叫。"""
+        if app.state.forge_busy():
+            raise HTTPException(409, "Forge 正在安裝或更新，等它完成再測")
+        if battling():
+            raise HTTPException(409, "有對打或店家賽在跑，等它打完再測：同時跑的話測出來的數字不準")
+        cap = min(sysinfo.MAX_PARALLEL, sysinfo.cpu_count(), sysinfo.forge_memory_cap(env.xmx)[0] or sysinfo.MAX_PARALLEL)
+        job = forgebench.BenchJob(uuid.uuid4().hex[:8], cap)
+        cancel = threading.Event()
+        with lock:
+            if bench_running():
+                raise HTTPException(409, "已經在實測了，等它跑完")
+            bench_jobs[job.id] = job
+            bench_cancels[job.id] = cancel
+        threading.Thread(target=forgebench.run_job, args=(job, env),
+                         kwargs={"cache_dir": root / "data" / "cache", "cancel": cancel}, daemon=True).start()
+        return job.to_json()
+
+    @app.get("/api/system/benchmark/{job_id}")
+    def benchmark_status(job_id: str) -> dict:
+        job = bench_jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "找不到這次實測")
+        return job.to_json()
+
+    @app.post("/api/system/benchmark/{job_id}/cancel")
+    def cancel_benchmark(job_id: str) -> dict:
+        job = bench_jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "找不到這次實測")
+        bench_cancels[job_id].set()
+        return job.to_json()
+
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:
         if app.state.forge_busy():
             raise HTTPException(409, "Forge 正在安裝或更新，等它完成再開始")
+        if app.state.bench_busy():
+            raise HTTPException(409, BENCH_BUSY)
         mine, opp = deck_path(body.mine), deck_path(body.opponent)
         for rel, p in ((body.mine, mine), (body.opponent, opp)):
             problem = deck_size_problem(parse_deck(p))
