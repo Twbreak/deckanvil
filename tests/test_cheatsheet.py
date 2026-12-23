@@ -18,7 +18,7 @@ from deckanvil.pilot.backends import Backend, Decision
 from featuremark import feature
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_scenario.py"))]
-DECK = {"Lightning Bolt": 4, "Mountain": 20}
+DECK = {"Lightning Bolt": 4, "Trigger Bolt": 4, "Mountain": 20}
 LOST3 = [{"type": "opp_life_lost", "at_least": 3}]
 GOOD = {"name": "打臉", "hand": ["Lightning Bolt"], "battlefield": ["Mountain"], "how": "Bolt 打對手", "claims": LOST3}
 TOO_MUCH = {**GOOD, "name": "打很大", "claims": [{"type": "opp_life_lost", "at_least": 9}]}
@@ -43,7 +43,7 @@ class FirstAction(Backend):
 def proj(tmp_path, monkeypatch):
     monkeypatch.setattr(combo, "open_runner", lambda env, cards, out, **kw: combo.Runner(FAKE, tmp_path, out / "forge.log"))
     monkeypatch.setattr(combo, "_environment", lambda env: None)
-    (tmp_path / "deck.txt").write_text("About\nName Burn\n\nDeck\n4 Lightning Bolt\n20 Mountain\n", encoding="utf-8")
+    (tmp_path / "deck.txt").write_text("About\nName Burn\n\nDeck\n4 Lightning Bolt\n4 Trigger Bolt\n20 Mountain\n", encoding="utf-8")
     return tmp_path
 
 
@@ -90,16 +90,30 @@ def test_failed_combos_get_one_rewrite_with_the_reason(proj):
     # 重寫後還是沒過就丟掉，不再問第三次；重寫的回答壞掉也不影響已經通過的
     state, asked, _ = sheet(proj, [GOOD, TOO_MUCH], [TOO_MUCH])
     assert [e["name"] for e in state["combos"]] == ["打臉"] and len(asked) == 2 and len(state["rejected"]) == 2
-    state, _, log = sheet(proj, [GOOD, TOO_MUCH], "抱歉我不知道")
+    state, _, log = sheet(proj, [GOOD, TOO_MUCH], "抱歉我不知道", "還是不知道")
     assert [e["name"] for e in state["combos"]] == ["打臉"] and any("重寫沒有成功" in x for x in log)
+
+
+@feature("cli.cheatsheet")
+def test_choices_forge_made_are_allowed_and_noted(proj):
+    state, _, _ = sheet(proj, [{**GOOD, "name": "代選", "hand": ["Trigger Bolt"]}, GOOD])
+    assert [e["name"] for e in state["combos"]] == ["代選", "打臉"]
+    assert state["combos"][0]["forge_chose"] == [{"method": "chooseTargetsFor", "result": "Grizzly Bears"}]
+    one, two = state["text"].split("2. 打臉")
+    assert "註：試打時異能的目標是遊戲引擎替你決定的" in one and "註：" not in two
 
 
 @feature("cli.cheatsheet")
 def test_empty_sheet_and_unusable_answer(proj):
     state, asked, _ = sheet(proj, [])
     assert state["combos"] == [] and state["text"] == "" and len(asked) == 1
-    with pytest.raises(SheetError, match="JSON"):
-        sheet(proj, "我覺得這副牌沒有組合")
+    # 回答讀不出來就再問一次；兩次都不行才放棄，原文留在 asks.json
+    state, asked, log = sheet(proj, '{"combos": [{"name": "被截斷', [GOOD])
+    assert [e["name"] for e in state["combos"]] == ["打臉"] and len(asked) == 2 and any("再問一次" in x for x in log)
+    with pytest.raises(SheetError, match="asks.json"):
+        sheet(proj, "我覺得這副牌沒有組合", "還是沒有")
+    saved = json.loads((proj / "out" / "asks.json").read_text(encoding="utf-8"))
+    assert [a["response"] for a in saved] == ["我覺得這副牌沒有組合", "還是沒有"]
 
 
 @pytest.mark.parametrize("change, message", [
@@ -123,6 +137,9 @@ def test_static_check_accepts_and_sets_the_goal():
     c, problem = check_proposal(GOOD, DECK)
     assert problem is None and c.me == {"hand": ["Lightning Bolt"], "battlefield": ["Mountain"]} and c.opp == {}
     assert "Bolt 打對手" in c.goal and "試打" in c.goal
+    # 這個種類用不到的欄位不算錯
+    c, problem = check_proposal({**GOOD, "claims": [{"type": "opp_life_lost", "at_least": 3, "name": "", "counter": "P1P1"}]}, DECK)
+    assert problem is None and c.claims == LOST3
 
 
 def test_parse_proposals_tolerates_wrapping_text():

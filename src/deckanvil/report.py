@@ -242,10 +242,14 @@ def _ollama_think(profile: dict) -> bool | str | None:
     return profile["effort"] != "low"
 
 
-def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None]) -> dict:
+def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None], *,
+                max_tokens: int = OUTPUT_TOKENS * 2, schema: dict | None = None) -> dict:
+    """schema：回答要符合的 JSON schema（Ollama 的 format）。max_tokens 包含思考。"""
     body = {"model": profile["model"], "stream": True,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "options": {"num_ctx": num_ctx(profile), "num_predict": OUTPUT_TOKENS * 2}}
+            "options": {"num_ctx": num_ctx(profile), "num_predict": max_tokens}}
+    if schema is not None:
+        body["format"] = schema
     think = _ollama_think(profile)
     if think is not None:
         body["think"] = think
@@ -290,7 +294,8 @@ def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[st
     return {"text": "".join(text), "usage": usage, "cost": 0.0, "truncated": truncated}
 
 
-def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None]) -> dict:
+def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None], *,
+                max_tokens: int = OUTPUT_TOKENS * 2) -> dict:
     """OpenAI 相容伺服器（LM Studio、llama-server…），用串流邊寫邊顯示。"""
     from .pilot import openai_compat as oc
 
@@ -299,7 +304,7 @@ def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[st
         raise ReportError(oc.OLLAMA_HINT)
     body = {"model": profile["model"], "stream": True, "stream_options": {"include_usage": True},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "max_tokens": OUTPUT_TOKENS * 2, "reasoning_effort": oc.reasoning_effort(profile.get("effort") or "medium")}
+            "max_tokens": max_tokens, "reasoning_effort": oc.reasoning_effort(profile.get("effort") or "medium")}
     text, thinking, usage, truncated = [], 0, {}, False
     timeout = max(float(profile.get("timeout") or 300), 300)
     try:

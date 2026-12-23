@@ -80,6 +80,20 @@ def test_known_combos_are_judged_correctly(state):
     assert data["passed"] == 3 and data["total"] == 7
 
 
+def test_not_strict_lets_forge_choices_through_and_records_them(state):
+    _, out = state
+    tmp = out.parent
+    kavu = next(c for c in COMBOS if c["name"] == "trigger-target-not-chosen")
+    job = combo.parse_job({"schema": schemas.COMBO_JOB, "strict": False, "combos": [
+        {**kavu, "claims": [{"type": "on_battlefield", "name": "Flametongue Kavu"}]}]}, tmp, out="out-loose")
+    from deckanvil.forge import ForgeEnv
+    data = combo.check_combos(job, ForgeEnv(tmp / "forge", tmp / "forge-user"), lambda c: combo.ScriptBackend(c.steps),
+                              cache_dir=tmp / "cache", log=lambda s: None)
+    c = data["combos"][0]
+    assert c["status"] == "pass", c["detail"]
+    assert [x["method"] for x in c["forge_chose"]] == ["triggerTargets"] and "Flametongue Kavu" in c["forge_chose"][0]["result"]
+
+
 def test_result_uses_what_forge_observed(state):
     data, out = state
     by = {c["name"]: c for c in data["combos"]}

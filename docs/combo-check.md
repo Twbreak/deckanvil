@@ -3,7 +3,7 @@
 擺一個指定的盤面，讓駕駛在 Forge 裡把組合技打出來，再由 Forge 的盤面檢查宣稱的結果有沒有發生。
 
 - **Forge 是裁判**：駕駛只能從 Forge 列的合法動作裡選；結果只看盤面，不看駕駛怎麼說。
-- **沒有人代選**：Forge AI 替駕駛做了任何選擇，這次試打就算「步驟不完整」，不算通過。
+- **沒有人代選**：Forge AI 替駕駛做了任何選擇，這次試打就算「步驟不完整」，不算通過。任務檔寫 `"strict": false` 時放行，選了什麼記在結果裡（寫小抄時用這個）。
 - **駕駛可以換**：照任務檔寫好的步驟打（`--pilot script`），或交給 LLM 駕駛示範，跟正式對局用同一套決策流程和 prompt。
 
 用途：開局前讓駕駛模型自己寫小抄時，只有通過試打的組合技才寫進去（第二階段）；也是 [training-interface.md](training-interface.md) C2「組合技驗證」的第一步。
@@ -45,6 +45,7 @@ state = combo.check_combos(job, ForgeEnv(anvil / "forge", anvil / "forge-user"),
   "schema": "deckanvil-combo-job/1",
   "deck": "decks/my-deck.txt",   // 選填：駕駛看到的牌表（跟正式對局一樣寫在系統提示裡）。沒寫就是盤面上我方的牌
   "max_decisions": 60,           // 選填：每個組合技最多問駕駛幾題，預設 60
+  "strict": true,                // 選填：Forge AI 替駕駛做了選擇就算沒通過（預設）。false 時放行，記在結果的 forge_chose
   "out": "results/combo-try",    // 選填
   "combos": [
     {
@@ -94,6 +95,7 @@ state = combo.check_combos(job, ForgeEnv(anvil / "forge", anvil / "forge-user"),
 |---|---|
 | `status`、`reason`、`detail` | `pass` 或 `fail`；沒通過時的原因代號和給人看的說明 |
 | `claims` | 每個宣稱加上 `observed`（Forge 看到的數字，回合中最大的）和 `ok` |
+| `forge_chose` | Forge AI 替駕駛做的選擇：`method`（Forge 的方法名稱；觸發式異能的目標是 `triggerTargets`）和 `result` |
 | `decisions`、`seconds` | 問了駕駛幾題、花了幾秒 |
 | `steps` | 每一題：`seat`、`auto`（不用問駕駛的：對手、只能讓過的時點）、`kind`、`phase`、`choice`、`reason`、`status`（Forge 的判定）、`error`、`seconds`、`board`（那一題之後的盤面） |
 | `record` | `trials/` 底下那次試打的紀錄檔名 |
@@ -105,7 +107,7 @@ state = combo.check_combos(job, ForgeEnv(anvil / "forge", anvil / "forge-user"),
 | `reason` | 意思 |
 |---|---|
 | `claims` | 打完了，但宣稱的結果沒有發生 |
-| `incomplete` | 步驟不完整：Forge AI 替駕駛做了選擇（例如觸發式異能的目標、占卜） |
+| `incomplete` | 步驟不完整：Forge AI 替駕駛做了選擇（例如觸發式異能的目標、占卜）。`strict` 是 false 時不會有 |
 | `rejected` | 同一題的答案被 Forge 退回兩次 |
 | `delegated` | 駕駛沒有答（後端出錯、逾時、回答格式不對） |
 | `too_long` | 問了 `max_decisions` 題還沒打完 |

@@ -78,6 +78,7 @@ class ComboJob:
     out: Path
     deck: Path | None = None
     max_decisions: int = MAX_DECISIONS
+    strict: bool = True
     raw: dict = field(default_factory=dict)
 
 
@@ -130,7 +131,7 @@ def parse_job(raw: Any, root: Path = Path("."), *, name: str = "job", out: str |
     """任務檔的內容 → ComboJob。相對路徑從 root 算。"""
     if not isinstance(raw, dict) or raw.get("schema") != schemas.COMBO_JOB:
         raise JobError(f"任務檔的 schema 要是 {schemas.COMBO_JOB}")
-    if extra := set(raw) - {"schema", "out", "deck", "max_decisions", "combos"}:
+    if extra := set(raw) - {"schema", "out", "deck", "max_decisions", "strict", "combos"}:
         raise JobError(f"任務檔不認得 {'、'.join(sorted(extra))}")
     limit = raw.get("max_decisions", MAX_DECISIONS)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -170,7 +171,10 @@ def parse_job(raw: Any, root: Path = Path("."), *, name: str = "job", out: str |
             raise JobError(f"找不到牌表 {deck}")
     where = out or raw.get("out") or Path("results") / f"combo-{name}"
     where = Path(where)
-    return ComboJob(combos, where if where.is_absolute() else root / where, deck, limit, raw)
+    strict = raw.get("strict", True)
+    if not isinstance(strict, bool):
+        raise JobError("strict 要是 true 或 false")
+    return ComboJob(combos, where if where.is_absolute() else root / where, deck, limit, strict, raw)
 
 
 def load_job(path: Path, root: Path = Path("."), *, out: str | Path | None = None) -> ComboJob:
@@ -435,12 +439,14 @@ def _idle(q: dict) -> dict:
 
 
 def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict] | None = None,
-              max_decisions: int = MAX_DECISIONS, record: Path | None = None,
+              max_decisions: int = MAX_DECISIONS, record: Path | None = None, strict: bool = True,
               on_step: Callable[[dict], None] | None = None) -> dict:
     """試打一個組合技，回傳結果（combo.json 的 combos 裡的一項）。backend 的停點照它自己的設定（沒設定就每次都問）。
 
     只打我方這一個回合：輪到對手的回合、對局結束、或出了下面任何一種狀況就停。
-    status：pass 通過、fail 沒通過（reason 是原因的代號，detail 是給人看的說明）。"""
+    status：pass 通過、fail 沒通過（reason 是原因的代號，detail 是給人看的說明）。
+    strict：Forge AI 替駕駛做了選擇（駕駛在正式對局也不能選的：占卜、可選的觸發、觸發式異能的目標…）就算沒通過。
+    關掉時放行，選了什麼記在結果的 forge_chose。"""
     t0 = time.monotonic()
     n = [0]
     last: dict[str, Any] = {}
@@ -470,6 +476,7 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
         last.update(got)
 
     steps: list[dict] = []
+    chosen: list[dict] = []  # Forge AI 替駕駛做的選擇
     lines: list[dict] = [{"type": "header", "schema": records.SCHEMA, "game": 0}]
 
     def done(status: str, reason: str | None, detail: str, claims: list[dict] | None = None) -> dict:
@@ -480,6 +487,7 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
         if record is not None and len(lines) > 1:
             records.write_game(record, lines)
         return {"name": combo.name, "status": status, "reason": reason, "detail": detail, "claims": claims or [],
+                "forge_chose": chosen,
                 "decisions": sum(1 for s in steps if not s["auto"]), "seconds": round(time.monotonic() - t0, 1),
                 "steps": steps, **({"record": record.name} if record is not None and len(lines) > 1 else {})}
 
@@ -559,13 +567,16 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
             on_step(step)
         if problem is None and not auto and outcome.get("status") == "fallback":
             problem = ("rejected", f"答案被 Forge 退回兩次：{outcome.get('error')}")
-        if problem is None and last["chose"]:
-            problem = ("incomplete", "步驟不完整，Forge AI 替駕駛做了選擇："
-                       + "；".join(f"{c['method']} → {c['result']}" for c in last["chose"]))
+        new = [{"method": c["method"], "result": c["result"]} for c in last["chose"]]
         # 觸發式異能的目標 Forge AI 直接選，不經過控制器，上面攔不到：從堆疊看。只有一個目標可以選的不算選擇
-        if problem is None and (picked := [s for s in last["board"]["stack"] if s["seat"] == 0 and s.get("trigger")
-                                           and 0 < s.get("targets", 0) < s.get("candidates", 0)]):
-            problem = ("incomplete", "步驟不完整，觸發式異能的目標是 Forge AI 選的：" + "；".join(s["text"] for s in picked))
+        new += [c for s in last["board"]["stack"] if s["seat"] == 0 and s.get("trigger")
+                and 0 < s.get("targets", 0) < s.get("candidates", 0)
+                and (c := {"method": "triggerTargets", "result": s["text"]}) not in chosen]  # 還在堆疊上的不重複記
+        chosen += new
+        if problem is None and strict and new:
+            problem = ("incomplete", "步驟不完整，Forge AI 替駕駛做了選擇：" + "；".join(
+                ("觸發式異能的目標（" + c["result"] + "）") if c["method"] == "triggerTargets"
+                else f"{c['method']} → {c['result']}" for c in new))
     if problem is None and (left := getattr(backend, "remaining", lambda: [])()):
         problem = ("script", f"還有 {len(left)} 個步驟沒有機會做，第一個是 {json.dumps(left[0], ensure_ascii=False)}")
 
@@ -605,7 +616,7 @@ def check_combos(job: ComboJob, env: ForgeEnv, make_backend: Callable[[Combo], B
             backend = make_backend(combo)
             pilot = pilot or {k: v for k, v in backend.config().items() if k != "instructions"}
             try:
-                r = run_trial(runner, combo, backend, deck=deck, max_decisions=job.max_decisions,
+                r = run_trial(runner, combo, backend, deck=deck, max_decisions=job.max_decisions, strict=job.strict,
                               record=job.out / "trials" / f"trial-{i:03d}{records.SUFFIX}",
                               on_step=lambda s: log(f"  {s['phase'] or '-'} {s['kind']} → {s['choice']}"
                                                     + (f"｜{s['error']}" if s["error"] else "")))

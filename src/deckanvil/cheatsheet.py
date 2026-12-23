@@ -67,7 +67,25 @@ REWRITE = """\
 
 %(failed)s"""
 
+# Forge AI 替駕駛做的選擇，小抄上怎麼稱呼。沒列到的寫 Forge 的方法名稱
+FORGE_CHOICES = {"arrangeForScry": "占卜", "arrangeForSurveil": "刺探", "confirmTrigger": "可選的觸發要不要用",
+                 "confirmAction": "可選的效果要不要用", "triggerTargets": "觸發式異能的目標",
+                 "chooseTargetsFor": "異能的目標", "orderSimultaneousSa": "觸發的順序",
+                 "orderAndPlaySimultaneousSa": "觸發的順序", "chooseSingleEntityForEffect": "效果要選的牌",
+                 "chooseCardsForEffect": "效果要選的牌", "chooseNumber": "數字", "chooseBinary": "二選一",
+                 "payManaOptional": "要不要付額外的費用", "assignCombatDamage": "戰鬥傷害的分配"}
+
 GOAL = "這是一次試打，不是正式對局。請在這個回合示範這個組合：%(how)s（用到 %(cards)s）。做完就讓過。"
+
+
+_NAMES = {"type": "array", "items": {"type": "string"}}
+# 提案的格式（Ollama 用它限制輸出，一定是合法的 JSON）。內容對不對由 check_proposal 檢查
+PROPOSAL_SCHEMA = {"type": "object", "required": ["combos"], "properties": {"combos": {"type": "array", "items": {
+    "type": "object", "required": ["name", "hand", "battlefield", "how", "claims"], "properties": {
+        "name": {"type": "string"}, "hand": _NAMES, "battlefield": _NAMES, "graveyard": _NAMES, "how": {"type": "string"},
+        "claims": {"type": "array", "items": {"type": "object", "required": ["type"], "properties": {
+            "type": {"type": "string", "enum": list(CLAIM_TYPES)}, "at_least": {"type": "integer"},
+            "name": {"type": "string"}, "counter": {"type": "string"}}}}}}}}}
 
 
 class SheetError(RuntimeError):
@@ -81,13 +99,18 @@ def profile_ask(profile: dict) -> Ask:
     """用駕駛設定裡的模型回答一個自由的問題（跟 AI 分析報告同一套呼叫方式）。"""
     from . import report
 
-    runners = {"ollama": report._run_ollama, "openai": report._run_openai, "claude": report._run_claude}
+    quiet = lambda text, status: None  # noqa: E731
+    # 思考也算在輸出上限裡：留給思考和答案的空間要夠，不然答案寫到一半被截斷
+    room = max(report.num_ctx(profile) - 4096, report.OUTPUT_TOKENS * 2)
+    runners = {"ollama": lambda s, u: report._run_ollama(profile, s, u, quiet, max_tokens=room, schema=PROPOSAL_SCHEMA),
+               "openai": lambda s, u: report._run_openai(profile, s, u, quiet, max_tokens=room),
+               "claude": lambda s, u: report._run_claude(profile, s, u, quiet)}
     if profile.get("backend") not in runners:
         raise JobError("寫小抄的駕駛要是本機模型（Ollama）、OpenAI 相容伺服器或 Claude API")
 
     def ask(system: str, user: str) -> dict:
         try:
-            return runners[profile["backend"]](profile, system, user, lambda text, status: None)
+            return runners[profile["backend"]](system, user)
         except report.ReportError as e:
             raise SheetError(str(e)) from None
     return ask
@@ -138,13 +161,19 @@ def check_proposal(raw: dict, deck: dict[str, int]) -> tuple[Combo | None, str |
     claims = raw.get("claims")
     if not isinstance(claims, list) or not claims:
         return None, "claims 至少要一項"
+    cleaned = []
     for c in claims:
         if not isinstance(c, dict) or c.get("type") not in CLAIM_TYPES or c.get("side", "me") != "me":
             return None, f"claims 的 type 只能是 {'、'.join(CLAIM_TYPES)}，而且只能看自己這邊"
+        # 這個種類用不到的欄位不算錯（輸出格式列了 name、counter，模型常常每一項都填）
+        need, _ = combo.CLAIMS[c["type"]]
+        c = {k: v for k, v in c.items() if k in ("type", "at_least", *need) and v not in ("", None)}
+        cleaned.append(c)
         try:
             combo._claim(c, "claims")
         except JobError as e:
             return None, str(e)
+    claims = cleaned
     how = raw.get("how")
     if not isinstance(how, str) or not how.strip():
         return None, "沒有 how"
@@ -178,6 +207,9 @@ def render(entries: list[dict]) -> str:
                         (("hand", "手上"), ("battlefield", "場上"), ("graveyard", "墳墓場")) if e["start"].get(z))
         lines += [f"{i}. {e['name']}", f"   需要：{need}", f"   打法：{' → '.join(e['played'])}",
                   f"   結果：{'、'.join(_result(c) for c in e['claims'])}"]
+        if e.get("forge_chose"):
+            kinds = "、".join(dict.fromkeys(FORGE_CHOICES.get(c["method"], c["method"]) for c in e["forge_chose"]))
+            lines.append(f"   註：試打時{kinds}是遊戲引擎替你決定的，正式對局也一樣，結果可能因此不同")
     return "\n".join(lines)
 
 
@@ -199,15 +231,28 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
     pilot: dict | None = None
     trials = 0
 
+    def save_asks() -> None:
+        write_atomic(out / "asks.json", json.dumps(asks, ensure_ascii=False, indent=1))
+
     def question(system: str, user: str) -> list[dict]:
-        t1 = time.monotonic()
-        got = ask(system, user)
-        asks.append({"user": user, "response": got.get("text", ""), "usage": got.get("usage") or {},
-                     "cost": got.get("cost") or 0.0, "truncated": bool(got.get("truncated")),
-                     "seconds": round(time.monotonic() - t1, 1)})
-        if not (got.get("text") or "").strip():
-            raise SheetError("模型沒有寫出任何內容")
-        return parse_proposals(got["text"], max_combos)
+        """問模型一次；回答讀不出來（不是 JSON、被截斷、空的）就再問一次。每次的原文都存在 asks.json。"""
+        for attempt in (1, 2):
+            t1 = time.monotonic()
+            got = ask(system, user)
+            asks.append({"user": user, "response": got.get("text", ""), "usage": got.get("usage") or {},
+                         "cost": got.get("cost") or 0.0, "truncated": bool(got.get("truncated")),
+                         "seconds": round(time.monotonic() - t1, 1)})
+            save_asks()
+            try:
+                if not (got.get("text") or "").strip():
+                    raise SheetError("模型沒有寫出任何內容")
+                return parse_proposals(got["text"], max_combos)
+            except SheetError as e:
+                why = f"{e}{'（輸出被截斷）' if got.get('truncated') else ''}"
+                if attempt == 2:
+                    raise SheetError(f"{why}。原文在 {out / 'asks.json'}") from None
+                log(f"回答讀不出來，再問一次：{why[:120]}")
+        raise AssertionError
 
     def attempt(proposals: list[dict], round_: int) -> list[dict]:
         """檢查並試打一批提案；回傳沒過的（提案原文加原因）。"""
@@ -228,7 +273,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
             log(f"{c.name}：試打中…")
             try:
                 r = combo.run_trial(runner, c, backend, deck=forge_cards, max_decisions=max_decisions,
-                                    record=out / "trials" / f"trial-{trials:03d}{records.SUFFIX}",
+                                    record=out / "trials" / f"trial-{trials:03d}{records.SUFFIX}", strict=False,
                                     on_step=lambda s: log(f"  {s['phase'] or '-'} {s['kind']} → {s['choice']}"
                                                           + (f"｜{s['error']}" if s["error"] else "")))
             finally:
@@ -239,7 +284,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
                 entries.append({"name": c.name, "start": c.me, "how": raw.get("how"), "claims": r["claims"],
                                 "played": [s["choice"] for s in r["steps"] if not s["auto"] and s["status"] == "ok"
                                            and not s["choice"].startswith(("讓過", "不攻擊", "不阻擋"))],
-                                "round": round_, "decisions": r["decisions"], "seconds": r["seconds"],
+                                "forge_chose": r["forge_chose"], "round": round_, "decisions": r["decisions"], "seconds": r["seconds"],
                                 "record": r.get("record")})
             else:
                 log(f"{c.name}：沒通過（{r['reason']}）{r['detail']}")

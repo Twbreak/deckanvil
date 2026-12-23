@@ -89,6 +89,10 @@ def test_reasons_a_trial_does_not_pass(runner):
 
     r = trial(runner, {"hand": ["Trigger Bolt"], "battlefield": ["Mountain"]}, [{"play": "Trigger Bolt", "targets": ["opp"]}], LOST3)
     assert r["reason"] == "incomplete" and "chooseTargetsFor" in r["detail"]  # Forge AI 代選了
+    # strict 關掉時放行，選了什麼記在結果裡
+    r = trial(runner, {"hand": ["Trigger Bolt"], "battlefield": ["Mountain"]}, [{"play": "Trigger Bolt", "targets": ["opp"]}],
+              LOST3, strict=False)
+    assert r["status"] == "pass" and r["forge_chose"] == [{"method": "chooseTargetsFor", "result": "Grizzly Bears"}]
 
     r = trial(runner, {"hand": ["Missing Bolt"], "battlefield": ["Mountain"]}, [], LOST3)
     assert r["reason"] == "setup" and "Missing Bolt" in r["detail"]
