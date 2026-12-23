@@ -143,6 +143,8 @@ def cpu_cap(cpus: int, physical: int | None = None, perf_cores: int | None = Non
     - M4（4 個效能核心、6 個節能核心）：4 個之後每秒打完的局數不再增加。Apple 晶片（perf_cores 是效能核心的
       數量）照原本的算法：邏輯處理器的一半，而且不超過效能核心的數量。
     讀不到實體核心數量時，用邏輯處理器的一半。Intel 大小核混合的 CPU 沒有量過，也照實體核心的三分之二。
+    cpus 是這個程式能用的邏輯處理器（算進 CPU 親和性）；比實體核心還少時（容器、被限制只能用幾個核心），
+    實體核心的數量是整台電腦的、不能用，也照邏輯處理器的一半。
     """
     if perf_cores:
         n = max(1, cpus // 2)
@@ -150,7 +152,7 @@ def cpu_cap(cpus: int, physical: int | None = None, perf_cores: int | None = Non
             return perf_cores, (f"{cpus} 個邏輯處理器，其中 {perf_cores} 個效能核心；實測超過效能核心的數量不會更快"
                                 f" → 最多 {perf_cores} 個")
         return n, f"{cpus} 個邏輯處理器，留一半給系統 → 最多 {n} 個"
-    if physical:
+    if physical and physical <= cpus:
         n = max(1, physical * 2 // 3)
         return n, (f"{physical} 個實體核心（{cpus} 個邏輯處理器）；實測開到實體核心的三分之二左右就不再變快"
                    f" → 最多 {n} 個")

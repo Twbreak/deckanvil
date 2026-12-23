@@ -294,6 +294,9 @@ def test_recommend_uses_two_thirds_of_physical_cores():
     assert sysinfo.recommend(32, 64 * GiB, 60 * GiB, 3 * GiB, physical=16)[0] == sysinfo.MAX_PARALLEL
     assert sysinfo.cpu_cap(12, physical=None)[0] == 6
     assert sysinfo.cpu_cap(10, physical=10, perf_cores=4)[0] == 4  # Apple 晶片：照效能核心，不套三分之二
+    # 只能用 2 個邏輯處理器（容器、CPU 親和性），實體核心卻讀到整台的 16 個：不能照 16 個算
+    n, why = sysinfo.cpu_cap(2, physical=16)
+    assert n == 1 and "實體核心" not in why
 
 
 def test_count_cpuinfo_cores():
