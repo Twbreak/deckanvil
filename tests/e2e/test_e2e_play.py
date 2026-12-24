@@ -11,6 +11,7 @@ import queue
 import re
 import socket
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from playwright.sync_api import Page, expect
 
 from deckanvil.viewer.forgeai import ForgeAi
 
-from conftest import Site, add_forge_styles, open_tab, wait_js
+from conftest import Held, Site, add_forge_styles, open_tab, wait_js
 from deckanvil.viewer import server as viewer_server
 from featuremark import feature
 from test_e2e_battle import FakeForge, open_battle
@@ -48,12 +49,15 @@ class FakeTable(FakeForge):
         self.over = threading.Event()
         self.got: queue.Queue = queue.Queue()
         self.conn: socket.socket | None = None
+        self.session = None  # 伺服器上的這一局（play.PlaySession）
+        self.frames = 0  # 送了幾格盤面
         self.out_dir: Path | None = None
 
     def __call__(self, env, mine, opponent, *, human=None, cancel=None, out_dir, **kw):
         if human is None:
             return super().__call__(env, mine, opponent, cancel=cancel, out_dir=out_dir, **kw)
         self.out_dir = out_dir
+        self.session, self.frames = human, 0
         self.over.clear()
         host, port = human.java_args()[1].split(":")
         human.start()
@@ -82,6 +86,7 @@ class FakeTable(FakeForge):
         self.conn.sendall((json.dumps(m) + "\n").encode())
 
     def state(self, log=(), **kw) -> None:
+        self.frames += 1
         self.send(type="state", state=state(**kw), log=[{"kind": k, "text": t} for k, t in log], card_texts={})
 
     def input(self, prompt: str = PRIORITY, **kw) -> None:
@@ -109,6 +114,14 @@ def table(site: Site, monkeypatch):
     monkeypatch.setattr(viewer_server.recorder, "record_games", fake)
     yield fake
     fake.over.set()
+
+
+def on_server(table: FakeTable) -> None:
+    """等伺服器收完目前送出的每一格盤面。"""
+    end = time.monotonic() + 8
+    while not (got := table.session.view(timeout=0)["frames"]) or got[-1]["n"] < table.frames - 1:
+        assert time.monotonic() < end, "伺服器沒有收到全部的盤面"
+        time.sleep(0.01)
 
 
 def sit_down(page: Page, table: FakeTable) -> None:
@@ -455,8 +468,10 @@ def test_steps_play_in_order_then_it_is_my_turn(page: Page, table: FakeTable):
     expect(page.locator("#play-stage .stack-item")).to_have_count(0)
 
     # 播放中按空白鍵是跳過，不會送出；播完再按才是主要按鈕
-    for n in range(2, 7):
-        opponent_casts(n)
+    # 每一格都進了網頁的佇列才按：網頁下一次問的時候會帶著它拿到的最後一格
+    with page.expect_request(lambda r: "/play?" in r.url and r.url.endswith(f"&frame={table.frames - 1}")):
+        for n in range(2, 7):
+            opponent_casts(n)
     expect(page.locator("#play-stage .stack-item")).to_have_count(1)
     page.evaluate("document.activeElement.blur()")
     page.keyboard.press("Space")
@@ -511,10 +526,16 @@ def test_creatures_that_die_together_leave_together(page: Page, table: FakeTable
     page.evaluate(WATCH)
     field = state()["battlefield"]
     grave = {**state()["opponent"], "graveyard": [{"id": 22, "name": "Opt"}, SCHOLAR]}
-    table.state(battlefield={**field, "opponent": field["opponent"][:1]}, opponent=grave)  # Forge 一張一張報
+    # Forge 一張一張報，幾乎同時。扣住網頁下一次的詢問，等兩格都到伺服器才放行，不靠兩格剛好多快送到
+    held = Held(page, "**/api/jobs/*/play?*", fetched=False)
+    table.input()  # 讓正在等的那一次先回來
+    held.wait()
+    table.state(battlefield={**field, "opponent": field["opponent"][:1]}, opponent=grave)
     table.state(battlefield={"you": field["you"][:1], "opponent": field["opponent"][:1]}, opponent=grave,
                 you={**state()["you"], "graveyard": [MAGE]})
     table.input()
+    on_server(table)
+    held.release()
     wait_js(page, "flights.length >= 2")  # 提示一開始就是「輪到你」，等它不代表已經重畫
     page.wait_for_timeout(300)  # 多飛的也要抓到
     flights = page.evaluate("flights")

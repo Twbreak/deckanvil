@@ -182,6 +182,13 @@ def section(page: Page, name: str):
     return page.locator(".dg", has=page.locator(".dg-name", has_text=re.compile(f"^{re.escape(name)}$")))
 
 
+def drag_deck(page: Page, name: str, group: str) -> None:
+    """把牌組卡片拖到分組。先等封面的卡牌資料讀回來、清單重畫過：按下去的瞬間卡片被換掉時，
+    Playwright 會重試，但不會先放開滑鼠，之後的拖曳和點擊網頁都收不到。"""
+    wait_js(page, "decks.length && decks.every((d) => !d.cover || d.cover in cardInfo)")
+    card(page, name).drag_to(section(page, group))
+
+
 @feature("decks.group.create", "decks.group.rename")
 def test_create_and_rename_group(page: Page, site: Site):
     open_tab(page, "decks")
@@ -205,11 +212,11 @@ def test_create_and_rename_group(page: Page, site: Site):
 def test_drag_deck_into_group_and_back(page: Page, site: Site):
     open_tab(page, "decks")
     add_group(page, "控制")
-    card(page, "Test Blue").drag_to(section(page, "控制"))
+    drag_deck(page, "Test Blue", "控制")
     expect(section(page, "控制").locator(".dk")).to_have_count(1)
     expect(section(page, "控制")).to_contain_text("Test Blue")
     assert first_group_decks_on_disk(site, ["decks/blue.txt"]) == ["decks/blue.txt"]
-    card(page, "Test Blue").drag_to(section(page, "未分組"))
+    drag_deck(page, "Test Blue", "未分組")
     expect(section(page, "控制").locator(".dk")).to_have_count(0)
     assert first_group_decks_on_disk(site, []) == []
     assert (site.root / "decks" / "blue.txt").read_text(encoding="utf-8") == BLUE  # 分組不動牌組檔案
@@ -228,15 +235,18 @@ def test_change_group_from_deck_page(page: Page, site: Site):
 
 
 @feature("decks.group.collapse")
-def test_collapse_group_is_remembered(page: Page):
+def test_collapse_group_is_remembered(page: Page, site: Site):
     open_tab(page, "decks")
     add_group(page, "控制")
-    card(page, "Test Blue").drag_to(section(page, "控制"))
+    drag_deck(page, "Test Blue", "控制")
     section(page, "控制").locator(".dg-toggle").click()
     expect(section(page, "控制").locator(".dk")).to_have_count(0)
     expect(section(page, "控制").locator(".dg-n")).to_have_text("1")
+    in_group = lambda gs: [g["decks"] for g in gs] == [["decks/blue.txt"]]  # noqa: E731
+    assert in_group(disk_groups_become(site, in_group))  # 存檔在背景送：存好了才重新整理，不然還沒送出的會被取消
     page.reload()
     open_tab(page, "decks")
+    expect(section(page, "控制").locator(".dg-n")).to_have_text("1")  # 清單讀回來了，才看得出是收合而不是還沒畫
     expect(section(page, "控制").locator(".dk")).to_have_count(0)
     page.fill("#deck-search", "blue")  # 搜尋時收合的分組也會打開
     expect(section(page, "控制").locator(".dk")).to_have_count(1)
@@ -247,7 +257,7 @@ def test_reorder_and_delete_groups(page: Page, site: Site):
     open_tab(page, "decks")
     add_group(page, "甲")
     add_group(page, "乙")
-    card(page, "Test Red").drag_to(section(page, "甲"))
+    drag_deck(page, "Test Red", "甲")
     head = section(page, "乙").locator(".dg-head")
     head.hover()
     head.get_by_role("button", name="往上移").click()
@@ -307,7 +317,7 @@ def test_unsaved_changes_are_not_lost_silently(page: Page, site: Site):
 def test_save_as_keeps_original_and_group(page: Page, site: Site):
     open_tab(page, "decks")
     add_group(page, "控制")
-    card(page, "Test Blue").drag_to(section(page, "控制"))
+    drag_deck(page, "Test Blue", "控制")
     card(page, "Test Blue").click()
     page.click("#dd-edit")
     page.click("#deck-save-as")

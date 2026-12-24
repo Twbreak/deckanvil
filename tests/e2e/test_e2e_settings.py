@@ -553,7 +553,8 @@ def test_prefetch_can_be_stopped(page: Page, site: Site, monkeypatch):
     expect(page.locator("#prefetch-msg")).to_contain_text("下載卡圖 0／18 張")
     expect(page.locator("#prefetch-bar")).to_be_visible()
     expect(page.locator("#prefetch-start")).to_be_disabled()
-    page.click("#prefetch-cancel")
+    with page.expect_response("**/api/card-images/prefetch/cancel"):  # 伺服器收到停止才放行下載，不然會先全部下載完
+        page.click("#prefetch-cancel")
     hold.set()
     expect(page.locator("#prefetch-msg")).to_contain_text("已停止，處理了 1／18 張")
     expect(page.locator("#prefetch-bar")).to_be_hidden()

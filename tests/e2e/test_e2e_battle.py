@@ -75,6 +75,7 @@ def forge(site: Site, monkeypatch) -> FakeForge:
 def open_battle(page: Page) -> None:
     open_tab(page, "battle")
     expect(page.locator("#bt-mine-deck .bt-name")).to_be_visible()
+    expect(page.locator("#battle-opp-pilot")).to_have_value(re.compile("."))  # 駕駛、難度、風格的選單也讀回來了
 
 
 def chosen(page: Page) -> tuple[str, str]:
