@@ -138,7 +138,7 @@ class ForgeBackend(Backend):
 
 
 class PassBackend(Backend):
-    """不呼叫 LLM、什麼都不做的駕駛：拿到優先權一律讓過（不下地、不施放），不攻擊、不阻擋、留起手牌；
+    """不呼叫 LLM、什麼都不做的駕駛：拿到優先權一律讓過（不下地、不施放），不攻擊、不阻擋、留起手牌、可選的觸發不用；
     要選牌放到牌庫底時交給 Forge AI。明顯比任何正常駕駛弱，給評測和配對比較當「一定比較弱」的對照組。"""
 
     name = "pass"
@@ -153,6 +153,8 @@ class PassBackend(Backend):
             answer = {"blocks": []}
         elif kind == "priority" and any(a.get("id") == "pass" for a in req.get("actions") or []):
             answer = {"action": "pass"}
+        elif kind == "choose" and (no := [o["ref"] for o in req.get("options") or [] if o.get("ref") in ("no", "0")]):
+            answer = {"choices": no}  # 可選的觸發一律不用
         else:
             return Decision({"delegate": True, "reason": "pass 駕駛：交給 Forge AI"}, reason="交給 Forge AI")
         return Decision(answer, reason="pass 駕駛：什麼都不做")

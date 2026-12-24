@@ -172,3 +172,31 @@ def test_cli(tmp_path, monkeypatch, capsys):
     assert cli.main(["combo-check", "nosteps.json", "--forge-dir", "forge"]) == 2 and "steps" in capsys.readouterr().err
     (tmp_path / "try.json").write_text("{}", encoding="utf-8")
     assert cli.main(args) == 2 and "schema" in capsys.readouterr().err
+
+
+def _priority(*actions):
+    return {"kind": "priority", "seat": 0, "actions": [{"id": "pass", "text": "讓過"}, *actions]}
+
+
+@feature("pilot.optional_choices")
+def test_script_pays_optional_costs_and_answers_choices_in_order():
+    plain = {"id": "a1", "kind": "spell", "name": "Torch", "text": "2 damage", "cost": "{R}"}
+    paid = {**plain, "id": "a2", "optional_costs": ["Bargain (Sacrifice)"]}
+    bears = [{"ref": 7, "text": "Bear 2/2（你的，Battlefield）"}, {"ref": 8, "text": "Bear Cub 1/1（你的，Battlefield）"},
+             {"ref": 9, "text": "Bear 2/2（你的，Battlefield）"}]
+    choose = lambda *o, n=1: {"kind": "choose", "min": n, "max": n, "options": list(o)}  # noqa: E731
+
+    assert combo.ScriptBackend([{"play": "Torch"}]).decide(_priority(plain, paid)).answer["action"] == "a1"
+    b = combo.ScriptBackend([{"play": "Torch", "pay": "Bargain", "choose": ["Bear Cub", ["Bear", "Bear"], "yes"]}])
+    assert b.decide(_priority(plain)).answer == {"action": "pass"}  # 還不能付
+    assert b.decide(_priority(plain, paid)).answer["action"] == "a2"
+    assert b.decide(choose(*bears)).answer == {"choices": ["8"]}
+    assert b.decide(choose(*bears, n=2)).answer == {"choices": ["7", "9"]}
+    assert b.decide(choose({"ref": "yes", "text": "要"}, {"ref": "no", "text": "不要"})).answer == {"choices": ["yes"]}
+    assert b.decide(choose(*bears)).answer["delegate"]  # 沒寫的不猜
+
+
+@pytest.mark.parametrize("step, message", [({"pay": 1}, "pay"), ({"choose": "yes"}, "choose"), ({"choose": [1]}, "choose")])
+def test_step_errors(tmp_path, step, message):
+    with pytest.raises(JobError, match=message):
+        parse_job(job({"name": "a", "me": BOLT, "claims": LOST3, "steps": [{"play": "x", **step}]}), tmp_path)

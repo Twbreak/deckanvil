@@ -31,6 +31,8 @@ def choose(body: dict) -> dict:
         return {"attacks": [{"attacker": a["id"], "defender": a["can_attack"][0]} for a in req["attackers"]]}
     if kind == "block":
         return {"blocks": []}
+    if kind == "choose":  # 可選的觸發、付費時選哪些牌、法術力顏色：從第一個開始選最少的數量
+        return {"choices": [str(o["ref"]) for o in req["options"]][:req["min"]]}
     first = next((a for a in req["actions"] if a["id"] != "pass"), None)
     if first is None or req.get("error"):  # 有 error 是 Forge 不接受上一個回答、又問了一次
         return {"action": "pass"}

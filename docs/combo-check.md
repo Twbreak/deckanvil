@@ -63,7 +63,7 @@ state = combo.check_combos(job, ForgeEnv(anvil / "forge", anvil / "forge-user"),
 }
 ```
 
-**盤面**（`me`、`opp`）：`life`、`battlefield`、`hand`、`graveyard`、`exile`、`library`，沒寫的是空的（牌庫預設 10 張 Plains）。從我方第 3 回合的第一主階段開始，場上的牌沒有召喚失調。牌名後面可以接 Forge 的標記（`|Tapped`、`|SummonSick`、`|Counters:LOYALTY=3`…，見 [rules-scenarios.md](rules-scenarios.md)）。
+**盤面**（`me`、`opp`）：`life`、`battlefield`、`hand`、`graveyard`、`exile`、`library`，沒寫的是空的（牌庫預設 10 張 Plains）。從我方第 3 回合的第一主階段開始，場上的牌沒有召喚失調。牌名後面可以接 Forge 的標記（`|Tapped`、`|SummonSick`、`|Counters:LOYALTY=3`…，見 [rules-scenarios.md](rules-scenarios.md)）。戰場上的衍生物寫 `T:腳本名稱`，腳本在 Forge 的 `res/tokenscripts/`，例如 `T:c_a_treasure_sac` 是寶藏；在 `claims` 和 `steps` 裡用它在 Forge 的名稱（`Treasure Token`）。
 
 **宣稱的結果**（`claims`）：每一項從盤面算出一個數字，至少要 `at_least`（預設 1）。回合中任何一刻達到就算，所以「這回合力量變成 5」也查得到。
 
@@ -83,6 +83,8 @@ state = combo.check_combos(job, ForgeEnv(anvil / "forge", anvil / "forge-user"),
 | 寫法 | 說明 |
 |---|---|
 | `{"play": 牌名}` | 上地、施放或起動。有目標、模式、X 時加 `targets`、`modes`、`x`；同一張牌有好幾種打法時用 `text`（正規表達式）指定 |
+| `play` 加 `"pay": "Bargain"` | 有可選費用的牌要付哪一種（正規表達式，比對可選費用的文字）。沒寫就是不付 |
+| `play` 加 `"choose": ["Grizzly Bears", "yes"]` | 依序回答之後跳出來的選擇：付費時選哪張牌、要不要用可選的觸發（`yes`、`no`）、付幾次（`"2"`）、法術力顏色（`"R"`）。一題要選好幾個時寫陣列 |
 | `{"attack": [生物名稱…]}` | 宣告攻擊時讓這些生物攻擊對手 |
 
 `targets` 每組一項：`me`、`opp`、牌名（先找自己的戰場，再找對手的）、`me:牌名`、`opp:牌名`，同名的第二張寫 `牌名#2`；一組有好幾個目標寫陣列，分配點數寫 `{名稱: 點數}`。
@@ -121,12 +123,12 @@ Forge 沒回應、行程結束這類問題不是組合技的結果，會直接�
 - **只打我方這一個回合。** 輪到對手的回合就停；要跨回合的組合技驗不了。
 - **只證明「做得到」。** 不證明值得做，也不管對手有反制或擋牌時還成不成立。對手不會做任何事，也不阻擋。
 - **標準是 Forge。** Forge 的牌有 bug 時會照 Forge 的行為判定；正式對局也在同一個 Forge 裡打。
-- **靠 Forge AI 代選的組合技過不了。** 駕駛目前不能選的東西（觸發式異能的目標、可選的觸發、占卜、搜尋牌庫…）只要真的有得選，就是 `incomplete`。只有一個目標可以選的不算。
-  - 付費要橫置哪些地照設計交給 Forge，不算代選。費用裡的其他選擇（例如犧牲哪一隻）Forge AI 不經過控制器，攔不到。
+- **靠 Forge AI 代選的組合技過不了。** 駕駛目前不能選的東西（觸發式異能的目標、占卜、搜尋牌庫…）只要真的有得選，就是 `incomplete`。只有一個目標可以選的不算。
+  - 付費要橫置哪些地照設計交給 Forge，不算代選。費用裡要選牌的（犧牲哪一隻）2026-12-24 起會問駕駛；少數寫法特別的費用還是 Forge AI 選，而且攔不到（見 [agent-pilot.md](agent-pilot.md) 3.5）。
 - **無限迴圈還不會判。** 會停在 `max_decisions`，是 `too_long`。C2 的迴圈檢查（每圈回到同一個盤面）還沒做。
 - LLM 駕駛照它自己的停點問（跟正式對局一樣）；`script` 每次拿到優先權都問。
 - 會把 Forge 偏好設定裡的「只載入用到的卡片腳本」改成這次需要的值，跟其他對局指令一樣。
 
-## 驗收（2026-12-23，Forge 2.0.16）
+## 驗收（Forge 2.0.16）
 
-`tests/test_combo_forge.py` 用真的 Forge 跑 7 個已知的組合技，判定都正確：3 個成立（閃電擊、Giant Growth 加攻擊、致命傷害），4 個不成立（宣稱太多是 `claims`、法術力不夠是 `script`、觸發式異能的目標由 Forge AI 選是 `incomplete`、不存在的牌是 `setup`）。還沒用真的 LLM 駕駛跑過。
+`tests/test_combo_forge.py` 用真的 Forge 跑 15 個已知的組合技，判定都正確：9 個成立（閃電擊、Giant Growth 加攻擊、致命傷害，和 2026-12-24 開放給駕駛選的：犧牲哥布林換法術力、場上的寶藏、協商、枯萎、可選的觸發、付兩次的觸發），6 個不成立（不用可選的觸發和沒付協商是 `claims`，宣稱太多是 `claims`、法術力不夠是 `script`、觸發式異能的目標由 Forge AI 選是 `incomplete`、不存在的牌是 `setup`）。

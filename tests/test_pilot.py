@@ -1,3 +1,4 @@
+from featuremark import feature
 from deckanvil.pilot.backends import ForgeBackend, price
 from deckanvil.pilot.prompt import ANSWER_FIELDS, deck_block, render_request
 
@@ -66,7 +67,7 @@ def test_mulligan_at_turn_zero():
 
 
 def test_answer_fields_cover_kinds():
-    assert set(ANSWER_FIELDS) == {"mulligan", "tuck", "priority", "attack", "block"}
+    assert set(ANSWER_FIELDS) == {"mulligan", "tuck", "priority", "attack", "block", "choose"}
 
 
 def test_forge_backend_delegates():
@@ -81,3 +82,23 @@ def test_price():
              "cache_creation_input_tokens": 0}
     assert price("claude-sonnet-5-5", usage) == 2.0
     assert price("unknown-model", usage) == 0.0
+
+
+@feature("pilot.optional_choices")
+def test_choose_is_asked_answered_and_described():
+    from deckanvil.pilot.backends import Decision, PassBackend
+    from deckanvil.pilot.bridge import describe_choice
+    from deckanvil.pilot.prompt import answer_problem, render_actions
+
+    req = {"kind": "choose", "purpose": "trigger", "card": 5, "name": "Boggart Mischief", "text": "you may blight 1", "min": 1,
+           "max": 1, "options": [{"ref": "yes", "text": "要"}, {"ref": "no", "text": "不要"}]}
+    text = "\n".join(render_actions(req))
+    assert "Boggart Mischief" in text and "yes = 要" in text and "選 1 個" in text
+    assert answer_problem("choose", {"choices": ["yes"]}) is None and answer_problem("choose", {"choices": "yes"})
+    assert describe_choice(req, Decision({"choices": ["yes"]})) == "Boggart Mischief：要"
+    assert PassBackend().decide(req).answer == {"choices": ["no"]}
+
+    paid = {"kind": "priority", "actions": [{"id": "a1", "kind": "spell", "card": 6, "name": "Torch", "text": "2 damage",
+                                             "cost": "{R}", "optional_costs": ["Bargain"]}]}
+    assert "加付：Bargain" in render_actions(paid)[0]
+    assert "加付 Bargain" in describe_choice(paid, Decision({"action": "a1"}))

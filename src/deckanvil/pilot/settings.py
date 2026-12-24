@@ -50,6 +50,9 @@ STOP_LEVELS = [
     {"id": "full", "label": "完整", "points": ["all"],
      "description": "每次拿到優先權都問，包括抽牌步驟、戰鬥傷害、回應自己的咒語。所有合法的時機都用得到，決策次數約為精簡的 2.5～3 倍。"},
 ]
+# 不是時點，是 StopPoints 的開關：可選費用、付費時選哪一張、可選觸發、要犧牲東西的法術力異能也問駕駛。
+# 2026-12-24 以前的錄影沒有這一項，分支重跑時照當時的方式（由 Forge AI 決定）重打
+ASK_CHOICES = "choices"
 STOP_LEVEL_IDS = tuple(x["id"] for x in STOP_LEVELS)
 DEFAULT_STOPS = "minimal"
 # 給網頁顯示的停點名稱
@@ -79,9 +82,10 @@ def switches(x: dict, name: str) -> dict:
 
 
 def stop_points(level: str) -> list[str]:
+    """這個等級的停點，加上「可選費用、可選觸發、付費時選哪一張也要問」的開關（每個等級都開）。"""
     for x in STOP_LEVELS:
         if x["id"] == level:
-            return list(x["points"])
+            return [*x["points"], ASK_CHOICES]
     raise SettingsError(f"不認得的停點等級：{level}（可用 {'、'.join(STOP_LEVEL_IDS)}）")
 
 DEFAULT_PROFILES = [

@@ -434,6 +434,8 @@ def test_example_picks_modes_x_and_divides(example):
         "a3": {"action": "a3", "modes": [0] * 5, "targets": []},
         "a4": {"action": "a4", "x": 3, "targets": [["p1"] * 3]},
         "a5": {"action": "a5", "x": 2, "targets": [[41]]},
+        "a6": {"action": "a6", "targets": []},
+        "a7": {"action": "a7", "targets": []},
     }
     assert all(prompt.answer_problem("priority", a) is None for a in got.values())
 

@@ -72,9 +72,10 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-branch/1` | 2026-12-14 | 第一版 |
 | `deckanvil-playout/1` | 2026-12-14 | 第一版 |
 | `deckanvil-cheatsheet/1` | 2026-12-23 | 第一版 |
-| `deckanvil-combo-job/1` | 2026-12-23 | 第一版 |
-| `deckanvil-combo/1` | 2026-12-23 | 第一版 |
-| `deckanvil-decide/1` | 2026-12-12 | 第一版。2026-12-13：`actions` 多 `x`、`modes`，`targets` 多 `divide`、`depends_on_x`，候選多 `x` 和堆疊的代號 `s1`、`s2`…，回答多 `modes`、`x`（見 [policy-server.md](policy-server.md)） |
+| `deckanvil-combo-job/1` | 2026-12-23 | 第一版。2026-12-24：步驟多 `pay`、`choose`，盤面可以放衍生物（`T:腳本名稱`） |
+| `deckanvil-combo/1` | 2026-12-23 | 第一版。2026-12-24：盤面上的牌多 `token`（是不是衍生物） |
+| `deckanvil-decide/1` | 2026-12-12 | 第一版。2026-12-13：`actions` 多 `x`、`modes`，`targets` 多 `divide`、`depends_on_x`，候選多 `x` 和堆疊的代號 `s1`、`s2`…，回答多 `modes`、`x`（見 [policy-server.md](policy-server.md)）。2026-12-24：多一種 `kind`：`choose`，回答是 `choices`；`actions` 多 `optional_costs`、`mana_ability` |
 | `deckanvil-prompt/1` | 2026-12-12 | 第一版。文字跟 2026-12-11 開始存訓練檔時一樣，所以沒有 `prompt_version` 的舊紀錄也是這一版 |
 | `deckanvil-prompt/2` | 2026-12-12 | 系統提示拿掉寫死的「對手由 Forge 內建 AI 操作」，對手的身分只寫在牌組段落（以前 LLM 對 LLM 時兩邊互相矛盾）。多了選填的 `hide_opponent`，打開時對手的牌組名稱、身分、玩家名稱都不出現。沒打開時，牌組段落和每題的 prompt 跟第 1 版一樣，只有系統提示少了那一句 |
 | `deckanvil-prompt/3` | 2026-12-13 | 模式、X 值、分配點數、堆疊上的目標改由模型選：選項列出能選的模式（各有自己的目標組）、X、點數，答案格式多 `modes`、`x`，系統提示多了怎麼填的說明。「Forge 決定細節」只剩少數由對手或隨機決定的牌 |
+| `deckanvil-prompt/4` | 2026-12-24 | 多一種決策 `choose`（可選的觸發要不要用、付費時選哪些牌、法術力的顏色），答案格式多 `choices`。動作清單多了要犧牲東西的法術力異能（標「法術力異能」）和有付可選費用的打法（標「加付」），系統提示多了這三項的說明 |

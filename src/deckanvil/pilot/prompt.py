@@ -36,6 +36,20 @@ KINDS = {
     "priority": "你有優先權：選一個動作，或讓過",
     "attack": "宣告攻擊",
     "block": "宣告阻擋",
+    "choose": "從清單裡選",
+}
+# choose 決策在選什麼（request.purpose）
+PURPOSES = {
+    "trigger": "這個觸發要不要用",
+    "times": "要付幾次費用（付 0 次就是不用）",
+    "color": "要產生哪一種顏色的法術力",
+    "sacrifice": "付費用：要犧牲哪些",
+    "blight": "付費用（枯萎）：-1/-1 指示物放在哪個生物上",
+    "counter": "付費用：指示物放在哪一個上面",
+    "discard": "付費用：要棄哪些牌",
+    "exile": "付費用：要放逐哪些牌",
+    "return": "付費用：要移回手上的是哪些",
+    "tap": "付費用：要橫置哪些",
 }
 
 SYSTEM_PROMPT = """\
@@ -54,6 +68,8 @@ SYSTEM_PROMPT = """\
 - 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
 - 動作要選模式、X 值或目標時，清單會列出能選的，都由你選。只有標示「Forge 決定細節」的少數動作由引擎替你選，引擎覺得不適合時會拒絕執行。
 - 法術力由引擎自動支付，你不用指定橫置哪些地；但要自己判斷打完這張之後還剩多少法術力。
+- 要犧牲東西才能產生法術力的異能會列成動作（標示「法術力異能」）。起動後法術力會留在你的法術力池，這個階段結束前沒用掉就會消失，所以要用的時候才起動。
+- 同一張牌有可選的額外費用時，不付和付各是一個動作，標示「加付」的就是有付的。
 - 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
 - 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
 
@@ -76,6 +92,7 @@ SYSTEM_PROMPT = """\
 - cards：tuck 決策，要放到牌庫底的卡牌 id。
 - attacks：attack 決策，例如 [{"attacker": 12, "defender": "p1"}]。不攻擊就給 []。
 - blocks：block 決策，例如 [{"blocker": 30, "attacker": 12}]。不阻擋就給 []。
+- choices：choose 決策，填要選的選項等號左邊的代號（字串），例如 ["45"] 或 ["yes"]，個數照題目寫的。
 """
 
 ANSWER_SCHEMA: dict[str, Any] = {
@@ -107,8 +124,9 @@ ANSWER_SCHEMA: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
+        "choices": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["reason", "notes", "action", "modes", "x", "targets", "keep", "cards", "attacks", "blocks"],
+    "required": ["reason", "notes", "action", "modes", "x", "targets", "keep", "cards", "attacks", "blocks", "choices"],
     "additionalProperties": False,
 }
 
@@ -119,6 +137,7 @@ ANSWER_FIELDS = {
     "priority": ("action", "modes", "x", "targets"),
     "attack": ("attacks",),
     "block": ("blocks",),
+    "choose": ("choices",),
 }
 # 動作有模式、X 值要選時才需要的欄位，回答裡沒寫就不送；真的需要時 Java 端會要求重答
 OPTIONAL_FIELDS = ("modes", "x")
@@ -173,6 +192,10 @@ def answer_problem(kind: str, data: dict) -> str | None:
         if not isinstance(blocks, list) or not all(
                 isinstance(b, dict) and _is_int(b.get("blocker")) and _is_int(b.get("attacker")) for b in blocks):
             return "blocks 要是陣列，每項像 {\"blocker\": 20, \"attacker\": 12}"
+    elif kind == "choose":
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not all(isinstance(c, str) or _is_int(c) for c in choices):
+            return "choices 要是選項代號的陣列，例如 [\"45\"] 或 [\"yes\"]"
     return None
 
 
@@ -354,6 +377,10 @@ def render_actions(req: dict) -> list[str]:
                 s += f"，費用 {a['cost']}"
             if a.get("from") and a["from"] not in ("Hand", "Battlefield"):
                 s += f"（從 {a['from']}）"
+            if a.get("optional_costs"):
+                s += f"，加付：{'、'.join(a['optional_costs'])}"
+            if a.get("mana_ability"):
+                s += "（法術力異能）"
             s += f" — {a['text']}"
             if a.get("forge_decides_details"):
                 s += "（Forge 決定細節）"
@@ -386,6 +413,10 @@ def render_actions(req: dict) -> list[str]:
         out.append("可以阻擋的生物（can_block 是可以擋的攻擊者）：")
         for c in req.get("blockers", []):
             out.append(f"  - {_brief(c)}，可擋：{', '.join(f'[{a}]' for a in c.get('can_block', []))}")
+    elif kind == "choose":
+        out.append(f"[{req['card']}] {req['name']} — {req['text']}")
+        out.append(f"{PURPOSES.get(req['purpose'], req['purpose'])}。選 {_span(req['min'], req['max'])} 個：")
+        out += [f"  - {o['ref']} = {o['text']}" for o in req.get("options", [])]
     return out
 
 

@@ -19,6 +19,8 @@ import java.util.Set;
  *       例如 UPKEEP、MAIN1、COMBAT_DECLARE_ATTACKERS、END_OF_TURN）</li>
  *   <li>{@code stack:opp}／{@code stack:own}：堆疊最上面是對手／自己的咒語或異能</li>
  *   <li>{@code all}：每次拿到優先權都問</li>
+ *   <li>{@code choices}：不是時點，是開關。可選費用、付費時選哪一張、可選觸發、要犧牲東西的法術力異能也問 agent
+ *       （2026-12-24 加的）；沒寫就照以前由 Forge AI 決定，所以更早的錄影還能照原樣重打</li>
  * </ul>
  * 停點等級（精簡／加強／完整）定義在 Python 端 deckanvil.pilot.settings.STOP_LEVELS，用 --stops 傳進來。
  * 不管哪個等級，沒有「讓過」以外的合法動作時都不會問。
@@ -51,7 +53,7 @@ public final class StopPoints {
             if (p.isEmpty()) {
                 continue;
             }
-            if (!p.equals("all") && !p.equals("stack:opp") && !p.equals("stack:own")) {
+            if (!p.equals("all") && !p.equals("choices") && !p.equals("stack:opp") && !p.equals("stack:own")) {
                 int colon = p.indexOf(':');
                 String side = colon < 0 ? "" : p.substring(0, colon);
                 if (!side.equals("own") && !side.equals("opp")) {
@@ -72,6 +74,10 @@ public final class StopPoints {
 
     public Set<String> points() {
         return points;
+    }
+
+    public boolean asksChoices() {
+        return points.contains("choices");
     }
 
     /** 戰鬥中宣告攻擊之後的步驟：沒有進入戰鬥（沒有生物攻擊）時 Forge 會略過，這裡也不問。 */

@@ -118,10 +118,14 @@ def _claim(raw: Any, what: str) -> dict:
 def _step(raw: Any, what: str) -> dict:
     if not isinstance(raw, dict) or len(set(raw) & {"play", "attack"}) != 1:
         raise JobError(f"{what} 要有 play（牌名）或 attack（攻擊的生物名稱陣列）其中一個")
-    if extra := set(raw) - {"play", "attack", "targets", "x", "modes", "text"}:
+    if extra := set(raw) - {"play", "attack", "targets", "x", "modes", "text", "pay", "choose"}:
         raise JobError(f"{what} 不認得 {'、'.join(sorted(extra))}")
     if "play" in raw and not isinstance(raw["play"], str):
         raise JobError(f"{what} 的 play 要是牌名")
+    if not isinstance(raw.get("pay", ""), str):
+        raise JobError(f"{what} 的 pay 要是可選費用的文字，例如 \"Bargain\"")
+    if not (isinstance(c := raw.get("choose", []), list) and all(isinstance(x, (str, list)) for x in c)):
+        raise JobError(f"{what} 的 choose 要是陣列，依序回答付費和觸發時的選擇，例如 [\"Grizzly Bears\", \"yes\"]")
     if "attack" in raw and not (isinstance(raw["attack"], list) and all(isinstance(n, str) for n in raw["attack"])):
         raise JobError(f"{what} 的 attack 要是生物名稱的陣列")
     return raw
@@ -189,8 +193,11 @@ def load_job(path: Path, root: Path = Path("."), *, out: str | Path | None = Non
 
 # ---------------------------------------------------------------------- 照步驟打的駕駛
 
+TOKEN = "T:"  # 盤面裡的衍生物寫 Forge 的腳本名稱，例如 T:c_a_treasure_sac（res/tokenscripts/）
+
+
 def _bare(card: str) -> str:
-    """盤面寫法裡的牌名：去掉 Forge 的標記（|Tapped…）和第幾張（#2）。"""
+    """盤面寫法裡的牌名：去掉 Forge 的標記（|Tapped…）和第幾張（#2）。衍生物是 T:腳本名稱。"""
     return re.split(r"[|#]", card)[0].strip()
 
 
@@ -203,6 +210,7 @@ class ScriptBackend(Backend):
     def __init__(self, steps: list[dict]):
         self.steps = list(steps)
         self.at = 0
+        self.answers: list = []  # 已經做的步驟寫好的選擇（choose），還沒問到的
 
     def remaining(self) -> list[dict]:
         return self.steps[self.at:]
@@ -219,6 +227,9 @@ class ScriptBackend(Backend):
                                          for n in step["attack"]]}, reason="腳本")
         if kind == "block":
             return Decision({"blocks": []}, reason="腳本：不阻擋")
+        if kind == "choose" and self.answers:
+            want = self.answers.pop(0)
+            return Decision({"choices": self._choices(req, [want] if isinstance(want, str) else want)}, reason="腳本")
         if kind != "priority":
             return Decision({"delegate": True, "reason": f"腳本沒有寫 {kind} 怎麼選"}, error=f"腳本沒有寫 {kind} 怎麼選")
         if step is None or "play" not in step:
@@ -227,6 +238,11 @@ class ScriptBackend(Backend):
                  and ("text" not in step or re.search(step["text"], f"{a.get('text', '')} {a.get('cost', '')}"))]
         if not found:
             return Decision({"action": "pass"}, reason=f"腳本：現在還不能打 {step['play']}")
+        # 有可選費用的牌，不付和付各是一個動作：步驟沒寫 pay 就是不付
+        found = [a for a in found if (re.search(step["pay"], "、".join(a.get("optional_costs") or []))
+                                      if step.get("pay") else not a.get("optional_costs"))]
+        if not found:
+            return Decision({"action": "pass"}, reason=f"腳本：現在還不能這樣付 {step['play']}")
         if len({(a.get("text"), a.get("cost"), a.get("from")) for a in found}) == 1:
             found = found[:1]  # 同名的好幾張，打哪一張都一樣
         if len(found) > 1:
@@ -245,7 +261,20 @@ class ScriptBackend(Backend):
         if modes is not None:
             ans["modes"] = modes
         self.at += 1
+        self.answers += step.get("choose", [])
         return Decision(ans, reason="腳本")
+
+    @staticmethod
+    def _choices(req: dict, wanted: list[str]) -> list[str]:
+        """選項用代號（yes、R、2）或文字開頭的牌名指定；同名的選還沒選過的第一個。"""
+        out: list[str] = []
+        for w in wanted:
+            ref = next((str(o["ref"]) for o in req["options"] if str(o["ref"]) not in out
+                        and (str(o["ref"]) == w or re.match(re.escape(w) + r"(?=$|（| -?\d)", o["text"]))), None)
+            if ref is None:
+                raise ValueError(f"{w} 不在選項裡：{[o['text'] for o in req['options']]}")
+            out.append(ref)
+        return out
 
     def _refs(self, req: dict, slot: dict, want) -> list:
         """一組目標：名稱、名稱的陣列，或分配點數時的 {名稱: 點數}。"""
@@ -382,10 +411,6 @@ def _lines(me: dict, opp: dict) -> list[str]:
     return lines
 
 
-def _names(board: dict, seat: int, zone: str) -> list[str]:
-    return sorted(c["name"] for c in board["players"][seat][zone])
-
-
 def _snapshot(board: dict) -> dict:
     """留在結果裡的盤面：牌庫只記張數。"""
     return {"turn": board["turn"], "phase": board["phase"], "over": board["over"], "winner": board.get("winner"),
@@ -435,6 +460,9 @@ def forge_deck(runner: Runner, cards: list[dict]) -> tuple[list[dict], list[str]
 
 def _idle(q: dict) -> dict:
     """不用問駕駛的題目：對手什麼都不做；自己只能讓過的時點。"""
+    if q["kind"] == "choose":
+        refs = [str(o["ref"]) for o in q["options"]]
+        return {"choices": [r for r in refs if r in ("no", "0")] or refs[:q["min"]]}
     return {"attack": {"attacks": []}, "block": {"blocks": []}}.get(q["kind"], {"action": "pass"})
 
 
@@ -491,16 +519,19 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
                 "decisions": sum(1 for s in steps if not s["auto"]), "seconds": round(time.monotonic() - t0, 1),
                 "steps": steps, **({"record": record.name} if record is not None and len(lines) > 1 else {})}
 
-    wanted = Counter(_bare(c) for z in ZONES for c in combo.me.get(z, []))
+    wanted = Counter(b for z in ZONES for c in combo.me.get(z, []) if not (b := _bare(c)).startswith(TOKEN))
     cards = deck or [{"name": k, "count": v} for k, v in sorted(wanted.items())]
-    stops = ",".join(backend.stops) if backend.stops else "all"
+    stops = ",".join(backend.stops) if backend.stops else "all,choices"
     do({"type": "start", "human": False, "state": _lines(combo.me, combo.opp), "stops": stops, "deck": cards})
     start = last["board"]
     hello = last["hello"] or {}
     for seat, side in enumerate((combo.me, combo.opp)):
         for z in ZONES:
-            want = sorted(_bare(c) for c in side.get(z, DEFAULT_LIBRARY if z == "library" else []))
-            if (have := _names(start, seat, z)) != want:
+            want = sorted(TOKEN if (b := _bare(c)).startswith(TOKEN) else b
+                          for c in side.get(z, DEFAULT_LIBRARY if z == "library" else []))
+            # 衍生物的寫法是腳本名稱，跟盤面上的名稱不同，所以只核對數量
+            have = sorted(TOKEN if c.get("token") else c["name"] for c in start["players"][seat][z])
+            if have != want:
                 lost = sorted((Counter(want) - Counter(have)).elements())
                 return done("fail", "setup", f"{('我方', '對手')[seat]}的 {z} 擺不出來，Forge 沒有這些牌或寫法不對："
                                              f"{'、'.join(lost) or have}")
@@ -607,7 +638,7 @@ def check_combos(job: ComboJob, env: ForgeEnv, make_backend: Callable[[Combo], B
     job.out.mkdir(parents=True, exist_ok=True)
     deck = deck_cards(job.deck) if job.deck else None
     names = sorted({_bare(c) for combo in job.combos for side in (combo.me, combo.opp) for z in ZONES
-                    for c in side.get(z, [])} | set(DEFAULT_LIBRARY) | {c["name"] for c in deck or []})
+                    for c in side.get(z, []) if not c.startswith(TOKEN)} | set(DEFAULT_LIBRARY) | {c["name"] for c in deck or []})
     runner = open_runner(env, names, job.out, cache_dir=cache_dir, javac=javac)
     results = []
     pilot: dict | None = None

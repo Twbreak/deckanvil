@@ -69,6 +69,7 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 | 調度後放回牌庫底 | `tuckCardsViaMulligan(hand, n)` | 手牌 | 檢查剛好 n 張、都在手上 | `super` |
 | 主要動作（上地、施放、起動異能、讓過） | `chooseSpellAbilityToPlay()` | 見 3.3 | 見 3.3 | 整個決策交給 `super` |
 | 選模式、X 值、目標、分配點數（主動施放、起動時） | 併在上一列一起問（`ActionDetails`）；模式在施放時由 `chooseModeForAbility` 交出去 | 見 3.3 | 見 3.3 | 整個決策交給 `super` |
+| 可選的觸發、付費時選哪些牌、法術力的顏色 | `confirmTrigger`、`Payment`（`AiCostDecision` 的子類別）、`chooseColor` | 見 3.5 | 見 3.5 | `super` |
 | 宣告攻擊 | `declareAttackers(Player, Combat)` | 自己的生物逐一用 `CombatUtil.canAttack(card, defender)`，防禦方用 `combat.getDefenders()`（玩家、鵬洛客、戰役） | `combat.addAttacker(card, defender)`，再用 `CombatUtil.validateAttackers(combat)` 檢查「必須攻擊」等限制 | 清空後呼叫 `super` |
 | 宣告阻擋 | `declareBlockers(Player, Combat)` | 每個攻擊者 × 每個未橫置生物，用 `CombatUtil.canBlock(attacker, blocker, combat)` | `combat.addBlocker(...)`，再用 `CombatUtil.validateBlocks(combat, defender)`（回傳錯誤字串或 null） | 清空後呼叫 `super` |
 
@@ -81,7 +82,7 @@ CardCollection cards = ComputerUtilAbility.getAvailableCards(game, player);   //
 List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, player);
 List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(all, player); // 含替代費用版本
 // 逐一過濾：
-//   跳過法術力異能（sa.isManaAbility()）——付費交給 Forge
+//   跳過只要橫置、法術力或生命的法術力異能——付費交給 Forge。要犧牲東西的會列（3.5）
 //   sa.setActivatingPlayer(player)
 //   sa.checkRestrictions(host, player) && sa.isLegalAfterStack() && sa.canPlay()
 //   ComputerUtilCost.canPayCost(sa, player, false)      // 付得起
@@ -105,23 +106,38 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 列選項時不能影響對局：檢查付費時 Forge 會抽亂數，所以先換上另外的亂數；Forge AI 留在牌上的模式、目標、X，看完要放回去。這樣每題都交還給 Forge AI 的駕駛（`backend` 是 `forge`），打出來的對局跟沒列過選項時一樣。
 
-執行時呼叫 `ComputerUtil.handlePlayingSpellAbility(player, sa, null)`。這是 Forge AI 自己施放咒語用的函式，會處理移到堆疊、付費（自動選要橫置哪些地）、觸發。所以 LLM 只要決定「打什麼、指定什麼」，不用管法術力怎麼付。
+執行時呼叫 `ComputerUtil.handlePlayingSpellAbility(player, sa, null)`。這是 Forge AI 自己施放咒語用的函式，會處理移到堆疊、付費（自動選要橫置哪些地）、觸發。所以 LLM 只要決定「打什麼、指定什麼」，不用管法術力怎麼付。費用裡有牌要選（例如犧牲哪一個）時改走 `playWithRollback`，見 3.5。
 
 ### 3.4 第一階段先交給 Forge AI 的決策
 
 這些都繼承 `PlayerControllerAi`，不用寫任何程式。第二階段再依需要接管：
 
-- 觸發式異能的目標（`chooseTargetsFor`）、可選觸發（`confirmTrigger`）
+- 觸發式異能的目標（`chooseTargetsFor`）
 - 占卜、刺探（`arrangeForScry`、`arrangeForSurveil`）
 - 因手牌上限而棄牌（`chooseCardsToDiscardToMaximumHandSize`）、效果要求的棄牌
 - 搜尋牌庫（`chooseCardsForZoneChange`、`chooseSingleCardForZoneChange`）
-- 觸發式異能的模式（`chooseModeForAbility`）、額外費用（`chooseOptionalCosts`）
-- 「你可以……」類的確認（`confirmAction`）
+- 觸發式異能的模式（`chooseModeForAbility`）
+- 效果結算到一半的「你可以……」（`confirmAction`）、「除非支付……」（`payCostToPreventEffect`）
 - 戰鬥傷害分配、阻擋順序、法術力支付細節
 
 還有約 40 張牌（Forge 2.0.16 的牌庫裡）的模式或目標由對手或隨機決定，選單上標「Forge 決定細節」。駕駛只決定要不要打，細節由 Forge AI 用 `canPlaySa` 填，它覺得不值得打時還是會退回。
 
 依現有 log 的頻率估計，第二階段最值得接的是觸發目標、占卜／刺探和棄牌，每局合計約 3～10 次。
+
+### 3.5 可選費用、可選觸發、付費時的選擇（2026-12-24）
+
+以前這些由 Forge AI 決定，它覺得不划算就不做，駕駛想做也做不到。現在由停點裡的 `choices` 這個開關打開，每個停點等級都有：
+
+| 決定 | 怎麼問 |
+|---|---|
+| 要犧牲東西才能產生法術力的異能（寶藏、Bolg's Company） | 列成 `priority` 的動作（`mana_ability`）。能產生好幾種顏色時再問一題 `choose` |
+| 可選費用（協商、增幅、枯萎……） | 不付和付各列成一個動作，付的有 `optional_costs`。一張牌最多看三種可選費用 |
+| 付費用時選哪些牌（犧牲、棄牌、放逐、移回手上、橫置、放指示物） | 可以選的比要付的多時問 `choose`；剛好夠就不問 |
+| 可選的觸發 | 結算時問 `choose`：要或不要；可以付任意次的直接問付幾次。付不起就不問、不用 |
+
+- 舊的錄影停點裡沒有 `choices`，分支重跑時照以前的方式重打，所以還能用。
+- `ComputerUtil.handlePlayingSpellAbility` 寫死由 `AiCostDecision` 選牌，所以費用裡有東西要選時，`playWithRollback` 照它的流程重做一次，只換掉做決定的人。升級 Forge 時要對照這一段有沒有變。
+- **還是交給 Forge AI 的**：付法術力時用哪些來源（包括會不會自動犧牲寶藏來付）、寫法特別的費用（總和達到多少、同名、隨機，例如搭載）、移除指示物的對象、一次產生好幾點不同顏色法術力的分配。
 
 ## 4. 什麼時候問 LLM（優先權停點）
 
@@ -131,7 +147,8 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 不管哪個等級：
 
-- **沒有合法動作就不問**：清單裡只剩「讓過」時，直接讓過。
+- **沒有合法動作就不問**：清單裡只剩「讓過」時，直接讓過。場上有寶藏這類異能時就算有動作，每個停點都會問。
+- 可選的觸發、付費時選哪些牌（3.5）不是優先權，遇到就問。
 - 調度、宣告攻擊、宣告阻擋不是優先權，每次都會問。
 - 同一個優先權時點最多問 15 次，超過交給 Forge AI（避免無限迴圈）。
 

@@ -21,7 +21,7 @@ from . import combo, schemas
 from .combo import Combo
 from .deck import parse_deck
 from .fileio import write_atomic
-from .forge import ForgeEnv
+from .forge import ForgeEnv, deck_tokens
 from .pilot import records
 from .pilot.backends import Backend
 from .rollout import JobError
@@ -50,6 +50,7 @@ SYSTEM = """\
 
 規則：
 - 牌名要跟牌表完全一樣，每張牌用的張數不能超過牌表上的張數。手牌最多 %(hand)d 張，場上最多 %(battlefield)d 張。
+- 場上可以放這副牌做得出來的衍生物（牌表後面有列），一個寫一次，名稱照抄。手牌和墳墓場不行。
 - 法術力要夠：battlefield 裡的地要付得起這個回合要打的每一張牌。
 - claims 至少一項，type 只能是：
   - opp_life_lost：對手少幾點生命（at_least）
@@ -69,7 +70,7 @@ REWRITE = """\
 
 # Forge AI 替駕駛做的選擇，小抄上怎麼稱呼。沒列到的寫 Forge 的方法名稱
 FORGE_CHOICES = {"arrangeForScry": "占卜", "arrangeForSurveil": "刺探", "confirmTrigger": "可選的觸發要不要用",
-                 "confirmAction": "可選的效果要不要用", "triggerTargets": "觸發式異能的目標",
+                 "confirmAction": "可選的效果要不要用", "chooseOptionalCosts": "要不要付可選的費用", "triggerTargets": "觸發式異能的目標",
                  "chooseTargetsFor": "異能的目標", "orderSimultaneousSa": "觸發的順序",
                  "orderAndPlaySimultaneousSa": "觸發的順序", "chooseSingleEntityForEffect": "效果要選的牌",
                  "chooseCardsForEffect": "效果要選的牌", "chooseNumber": "數字", "chooseBinary": "二選一",
@@ -118,12 +119,20 @@ def profile_ask(profile: dict) -> Ask:
 
 # ---------------------------------------------------------------------- 提案和靜態檢查
 
-def deck_listing(cards: list[dict]) -> str:
+def deck_listing(cards: list[dict], tokens: dict[str, str] | None = None) -> str:
     lines = ["我的主牌（張數、名稱、費用、類別、規則敘述）："]
     for c in sorted(cards, key=lambda c: (str(c.get("type", "")).startswith("Basic"), c["name"])):
         text = (c.get("text") or "").replace("\n", " / ")
         lines.append(f"- {c['count']} {c['name']} {c.get('cost', '')} — {c.get('type', '')} — {text}")
+    if tokens:
+        lines.append(f"這副牌做得出來的衍生物：{'、'.join(sorted(tokens))}")
     return "\n".join(lines)
+
+
+def _token(name: str, tokens: dict[str, str]) -> str | None:
+    """模型寫的衍生物名稱（Treasure token、treasure 都收）→ Forge 的名稱；這副牌做不出來是 None。"""
+    key = lambda s: re.sub(r"\s+tokens?$", "", s.strip().lower())  # noqa: E731
+    return next((t for t in tokens if key(t) == key(name)), None)
 
 
 def parse_proposals(text: str, limit: int) -> list[dict]:
@@ -138,8 +147,10 @@ def parse_proposals(text: str, limit: int) -> list[dict]:
     return [c for c in data["combos"] if isinstance(c, dict)][:limit]
 
 
-def check_proposal(raw: dict, deck: dict[str, int]) -> tuple[Combo | None, str | None]:
-    """靜態檢查一條提案（不開 Forge）。回傳（可以試打的組合技, None）或（None, 原因）。deck 是牌名 → 張數。"""
+def check_proposal(raw: dict, deck: dict[str, int], tokens: dict[str, str] | None = None) -> tuple[Combo | None, str | None]:
+    """靜態檢查一條提案（不開 Forge）。回傳（可以試打的組合技, None）或（None, 原因）。deck 是牌名 → 張數，
+    tokens 是這副牌做得出來的衍生物（名稱 → Forge 的腳本）；場上的衍生物在盤面裡寫成 T:腳本名稱。"""
+    tokens = tokens or {}
     name = raw.get("name")
     if not isinstance(name, str) or not name.strip():
         return None, "沒有 name"
@@ -148,10 +159,17 @@ def check_proposal(raw: dict, deck: dict[str, int]) -> tuple[Combo | None, str |
         cards = raw.get(z, [])
         if not isinstance(cards, list) or not all(isinstance(c, str) for c in cards):
             return None, f"{z} 要是牌名的陣列"
-        zones[z] = [c.strip() for c in cards]
+        # 小模型有時會在牌名之間夾一段中文或日文（「打出的牌」），不是在寫牌，拿掉再看；拼錯的牌名不猜
+        zones[z] = [c.strip() for c in cards if c.strip() in deck or re.search(r"[A-Za-z]", c)]
+    # 衍生物換成 Forge 的名稱；同名的牌（真的有這張牌）優先
+    zones["battlefield"] = [c if c in deck else _token(c, tokens) or c for c in zones["battlefield"]]
     if not zones["hand"] and not zones["battlefield"]:
         return None, "hand 和 battlefield 都是空的"
     used = Counter(c for z in START_ZONES for c in zones[z])
+    made = {c for c in zones["battlefield"] if c in tokens and c not in deck}
+    used = Counter({c: n for c, n in used.items() if c not in made})
+    if moved := sorted(made & {c for z in ("hand", "graveyard") for c in zones[z]}):
+        return None, f"衍生物只能在場上：{'、'.join(moved)}"
     if unknown := sorted(c for c in used if c not in deck):
         return None, f"牌表裡沒有：{'、'.join(unknown)}"
     if over := sorted(c for c, n in used.items() if n > deck[c]):
@@ -168,6 +186,8 @@ def check_proposal(raw: dict, deck: dict[str, int]) -> tuple[Combo | None, str |
         # 這個種類用不到的欄位不算錯（輸出格式列了 name、counter，模型常常每一項都填）
         need, _ = combo.CLAIMS[c["type"]]
         c = {k: v for k, v in c.items() if k in ("type", "at_least", *need) and v not in ("", None)}
+        if isinstance(c.get("name"), str) and c["name"] not in deck:
+            c["name"] = _token(c["name"], tokens) or c["name"]
         cleaned.append(c)
         try:
             combo._claim(c, "claims")
@@ -179,7 +199,8 @@ def check_proposal(raw: dict, deck: dict[str, int]) -> tuple[Combo | None, str |
         return None, "沒有 how"
     how = re.sub(r"\s+", " ", how).strip()[:200]
     cards = "、".join(dict.fromkeys(c for z in ("hand", "battlefield", "graveyard") for c in zones[z]))
-    return Combo(name.strip()[:40], {z: zones[z] for z in START_ZONES if zones[z]}, {}, claims, None,
+    board = {**zones, "battlefield": [combo.TOKEN + tokens[c] if c in made else c for c in zones["battlefield"]]}
+    return Combo(name.strip()[:40], {z: board[z] for z in START_ZONES if board[z]}, {}, claims, None,
                  GOAL % {"how": how, "cards": cards}), None
 
 
@@ -187,6 +208,12 @@ def check_proposal(raw: dict, deck: dict[str, int]) -> tuple[Combo | None, str |
 
 def _count(cards: list[str]) -> str:
     return "、".join(f"{c}×{n}" if n > 1 else c for c, n in Counter(cards).items())
+
+
+def _start(me: dict, tokens: dict[str, str]) -> dict:
+    """起始條件，衍生物寫回名稱。"""
+    names = {combo.TOKEN + script: name for name, script in tokens.items()}
+    return {z: [names.get(c, c) for c in cards] for z, cards in me.items()}
 
 
 def _result(c: dict) -> str:
@@ -260,7 +287,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
         failed = []
         for raw in proposals:
             name = str(raw.get("name") or "（沒有名稱）")[:40]
-            c, problem = check_proposal(raw, counts)
+            c, problem = check_proposal(raw, counts, tokens)
             if c is not None and c.name in {e["name"] for e in entries}:
                 c, problem = None, "跟已經通過的組合同名"
             if c is None:
@@ -281,7 +308,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
             trials += 1
             if r["status"] == "pass":
                 log(f"{c.name}：通過")
-                entries.append({"name": c.name, "start": c.me, "how": raw.get("how"), "claims": r["claims"],
+                entries.append({"name": c.name, "start": _start(c.me, tokens), "how": raw.get("how"), "claims": r["claims"],
                                 "played": [s["choice"] for s in r["steps"] if not s["auto"] and s["status"] == "ok"
                                            and not s["choice"].startswith(("讓過", "不攻擊", "不阻擋"))],
                                 "forge_chose": r["forge_chose"], "round": round_, "decisions": r["decisions"], "seconds": r["seconds"],
@@ -298,16 +325,18 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
         if missing:
             raise JobError(f"Forge 沒有牌表裡的這些牌：{'、'.join(missing)}")
         counts = {c["name"]: c["count"] for c in forge_cards}
+        tokens = deck_tokens(env, counts)
+        deck_text = deck_listing(forge_cards, tokens)
         system = SYSTEM % {"hand": MAX_HAND, "battlefield": MAX_BATTLEFIELD, "max": max_combos}
         log("問模型：這副牌有哪些組合…")
-        failed = attempt(question(system, deck_listing(forge_cards)), 1)
+        failed = attempt(question(system, deck_text), 1)
         if failed:
             log(f"{len(failed)} 條沒過，請模型重寫一次…")
             listing = "\n\n".join(f"{json.dumps(f['proposal'], ensure_ascii=False)}\n沒通過的原因：{f['detail']}"
                                   + (f"\n你實際打的：{' → '.join(f['played'])}" if f.get("played") else "")
                                   for f in failed)
             rejected += failed
-            user = deck_listing(forge_cards) + "\n\n" + REWRITE % {"max": len(failed), "failed": listing}
+            user = deck_text + "\n\n" + REWRITE % {"max": len(failed), "failed": listing}
             try:
                 rejected += attempt(question(system, user)[:len(failed)], 2)
             except SheetError as e:  # 重寫失敗不影響已經通過的

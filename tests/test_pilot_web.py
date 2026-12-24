@@ -97,12 +97,12 @@ def test_stops_reach_java_args(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "_make_backend", lambda profile, keep_prompts: Backend())
     profile = settings.normalize({"backend": "ollama", "name": "x", "model": "m", "stops": "full"})
     backend = settings.make_backend(profile)
-    assert backend.stops == ["all"]
+    assert backend.stops == ["all", "choices"]  # choices：可選費用、可選觸發也問駕駛
     plain = Backend()  # 沒設定停點：不傳，Java 端用預設（精簡）
-    assert stop_args({1: backend, 0: plain}) == ["--stops", "1=all"]
+    assert stop_args({1: backend, 0: plain}) == ["--stops", "1=all,choices"]
     bridge = PilotBridge({1: backend}, tmp_path, accept_timeout=1)
     try:
-        assert bridge.java_args()[-2:] == ["--stops", "1=all"]
+        assert bridge.java_args()[-2:] == ["--stops", "1=all,choices"]
     finally:
         bridge.close()
 

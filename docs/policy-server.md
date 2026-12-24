@@ -96,7 +96,7 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 - `known_cards` 只看每一題的盤面（戰場、墳墓場、放逐區、秀出來的手牌、堆疊），衍生物不算。兩題之間出現又回到手牌或牌庫的牌不會在裡面，要看 `recent`。
 - `request` 是只有那個座位看得到的資訊，但有對手的玩家名稱、牌組名稱（`hello.players`）。訓練時不想讓模型看到，就要在組 prompt 時拿掉。
 
-`request.kind` 有五種，跟該回答的欄位：
+`request.kind` 有六種，跟該回答的欄位：
 
 | `kind` | 請求裡的選項 | 回答 |
 |---|---|---|
@@ -105,6 +105,21 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | `priority` | `actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`），要選模式、X 的見下面 | `{"action": "a2", "targets": [[45], ["p1"]]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |
 | `attack` | `attackers`（每個有 `can_attack`）、`defenders` | `{"attacks": [{"attacker": 12, "defender": "p1"}]}`，不攻擊是 `[]` |
 | `block` | `attackers`、`blockers`（每個有 `can_block`） | `{"blocks": [{"blocker": 20, "attacker": 12}]}`，不阻擋是 `[]` |
+| `choose` | `purpose`（在選什麼）、`text`、`min`、`max`、`options`（每個有 `ref` 和 `text`） | `{"choices": ["45"]}`，`min`～`max` 個 `ref` |
+
+**`choose`**（2026-12-24 加的）。以前由 Forge AI 決定的這些，現在會問：
+
+| `purpose` | 在選什麼 | `ref` |
+|---|---|---|
+| `trigger` | 可選的觸發要不要用（「你可以……」）。付不起費用的不問 | `yes`、`no` |
+| `times` | 可以付任意次的費用要付幾次 | `0`、`1`、`2`… |
+| `sacrifice`、`discard`、`exile`、`return`、`tap` | 付費用時要犧牲、棄掉、放逐、移回手上、橫置哪些牌 | 牌的 `id` |
+| `blight`、`counter` | 付費用時指示物放在哪一個上面 | 牌的 `id` |
+| `color` | 起動的法術力異能要產生哪一種顏色 | `W`、`U`、`B`、`R`、`G` |
+
+`priority` 的動作同時多了兩個欄位：`optional_costs`（這個打法加付了哪些可選費用；同一張牌不付和付各是一個動作）和 `mana_ability`（`true` 是要犧牲東西的法術力異能，起動後法術力留在 `state.you.mana_pool`，階段結束就消失）。只要橫置或付生命的法術力異能不列，付費時由 Forge 自動用。
+
+不認得 `choose` 的舊伺服器：回答裡沒有 `choices` 就當成沒答好，那一題交給 Forge AI，跟以前一樣。
 
 **模式、X、分配點數**（2026-12-13 加的）。`priority` 的動作有這些欄位時，回答要跟著寫：
 

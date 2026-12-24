@@ -55,7 +55,7 @@ import java.util.function.Supplier;
  * 用法：ScenarioRunner --link host:port。一個行程依序跑很多個情境。
  *
  * 收到：start{human,state[],stops?,deck?}、answer{…}（回答駕駛座位的問題）、settle{n}、stop；其他的照
- * {@link WebGui#receive}。stops 是駕駛座位的停點（預設 all，寫法見 StopPoints）；有 deck（[{name,count}]）時開局先送
+ * {@link WebGui#receive}。stops 是駕駛座位的停點（預設 all,choices，寫法見 StopPoints）；有 deck（[{name,count}]）時開局先送
  * hello{players,deck,missing}，格式跟正式對局的一樣，deck 是 0 號座位的牌表。
  * 送出：ready、駕駛座位的 decide／outcome（格式同 docs/agent-pilot.md）、played{problem}（駕駛選的動作執行完）、
  * forge_chose{seat,method,result}（Forge AI 替座位做了選擇）、WebGui 的訊息、settled{n,waiting,error,board}。
@@ -189,6 +189,9 @@ public class ScenarioRunner {
         if (who.getGame() != table.game) {
             return; // 上一個情境，或 Forge AI 試算用的複本
         }
+        if (((PlayerControllerAgent) who).takeAgentDecided()) {
+            return; // 問過駕駛了（停點有 choices 時的可選觸發、可選費用、法術力顏色），或沒得選
+        }
         boolean onlyOneWay = switch (method) {
             case "orderMoveToZoneList" -> count(args[0]) <= 1 || args[1] == ZoneType.Graveyard; // 墳墓場裡的順序
             case "orderSimultaneousSa", "orderAndPlaySimultaneousSa", "chooseCounterType",
@@ -292,7 +295,7 @@ public class ScenarioRunner {
         final List<Player> seats = new ArrayList<>();
         Game game;
         WebGui gui;
-        String stops = "all";
+        String stops = "all,choices";
         private Thread thread;
         private volatile Throwable error;
 
@@ -507,6 +510,7 @@ public class ScenarioRunner {
             JsonObject m = new JsonObject();
             m.addProperty("id", c.getId());
             m.addProperty("name", c.getName());
+            m.addProperty("token", c.isToken());
             m.addProperty("tapped", c.isTapped());
             m.addProperty("damage", c.getDamage());
             if (c.isCreature()) {

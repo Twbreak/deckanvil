@@ -199,7 +199,7 @@ def test_llm_seats_run_in_parallel_with_own_bridges(proj):
         meta = json.loads((d / "run.json").read_text(encoding="utf-8"))
         assert meta["pilot_stats"][str(seat)]["delegated"] == 6  # 兩次跑的決策加起來，從 decisions.jsonl 重算
         assert meta["pilot_config"][str(seat)]["backend"] == "forge"
-        assert meta["pilot_config"][str(seat)]["stops"] == ["all"]  # 任務檔的 stops: full
+        assert meta["pilot_config"][str(seat)]["stops"] == ["all", "choices"]  # 任務檔的 stops: full
         assert meta["pilots"][str(seat)] == "student（全部交給 Forge AI）" and meta["pilots"][str(1 - seat)] == "Forge AI"
 
 

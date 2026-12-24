@@ -3208,7 +3208,7 @@ $("#battle-cancel").addEventListener("click", async () => {
   }
 });
 
-const KIND_LABELS = { priority: "動作", mulligan: "調度", tuck: "放牌庫底", attack: "攻擊", block: "阻擋" };
+const KIND_LABELS = { priority: "動作", mulligan: "調度", tuck: "放牌庫底", attack: "攻擊", block: "阻擋", choose: "選擇" };
 const STATUS_LABELS = { retry: "引擎拒絕，重問", fallback: "兩次都不合法，交給 Forge AI", delegated: "交給 Forge AI" };
 
 function renderDecisions(list, pilots = ["", ""]) {

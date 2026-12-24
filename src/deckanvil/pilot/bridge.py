@@ -155,6 +155,8 @@ def _describe(req: dict, a: dict) -> str:
         if options and a.get("modes"):
             texts = {str(o.get("mode")): str(o.get("text")) for o in options}
             details += [texts.get(str(m), f"模式 {m}") for m in _items(a["modes"])]
+        if act.get("optional_costs"):
+            details.append("加付 " + "、".join(act["optional_costs"]))
         if act.get("x") is not None and a.get("x") is not None:
             details.append(f"X＝{a['x']}")
         if details:
@@ -190,6 +192,9 @@ def _describe(req: dict, a: dict) -> str:
             f"{bl.get(str(_field(x, 'blocker')), _field(x, 'blocker'))} 擋 "
             f"{at.get(str(_field(x, 'attacker')), _field(x, 'attacker'))}"
             for x in _items(a["blocks"]))
+    if kind == "choose":
+        names = {str(o.get("ref")): str(o.get("text")) for o in req.get("options", [])}
+        return f"{req.get('name')}：" + ("、".join(names.get(str(r), str(r)) for r in _items(a.get("choices"))) or "都不選")
     return json.dumps(a, ensure_ascii=False)
 
 
@@ -203,6 +208,8 @@ def _options(req: dict) -> list:
         return [f"{c['id']}:{c['name']}" for c in req.get("attackers", [])]
     if k == "block":
         return [f"{c['id']}:{c['name']}" for c in req.get("blockers", [])]
+    if k == "choose":
+        return [f"{o['ref']}:{o['text']}" for o in req.get("options", [])]
     return []
 
 

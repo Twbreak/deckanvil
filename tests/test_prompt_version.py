@@ -93,8 +93,18 @@ def _choice_actions() -> list[dict]:
          "targets": [{"slot": 0, "min": 0, "max": 2, "divide": 3, "depends_on_x": True, "candidates": [p1, bear]}]},
         {"id": "a5", "kind": "spell", "card": 39, "name": "Repeal", "cost": "{X}{U}", "from": "Hand", "text": "Bounce",
          "x": [0, 2], "targets": [{**one, "candidates": [{**bear, "x": [2]}]}]},
+        {"id": "a6", "kind": "spell", "card": 40, "name": "Torch the Tower", "cost": "{R}, Sacrifice an artifact", "from": "Hand",
+         "text": "2 damage", "optional_costs": ["Bargain (Sacrifice an artifact)", "Kicker {2}"]},
+        {"id": "a7", "kind": "ability", "card": 11, "name": "Bolg's Company", "cost": "{T}, Sacrifice another Goblin",
+         "from": "Battlefield", "text": "Add {B}{R}.", "mana_ability": True},
         {"id": "pass", "text": "讓過"},
     ]
+
+
+def _choose(purpose: str, low: int, high: int, options: list[tuple[str | int, str]]) -> dict:
+    return {"kind": "choose", "state": _busy_state(), "purpose": purpose, "card": 40, "name": "Torch the Tower",
+            "text": "Sacrifice an artifact", "min": low, "max": high,
+            "options": [{"ref": r, "text": t} for r, t in options]}
 
 
 def _requests() -> list[tuple[str, dict, str]]:
@@ -132,6 +142,9 @@ def _requests() -> list[tuple[str, dict, str]]:
         ("阻擋", {"kind": "block", "state": _busy_state(), "attackers": [dict(c, attacking="p0") for c in creatures],
                   "blockers": [{"id": 14, "name": "Wall", "pt": "0/4", "can_block": [11, 12]}]}, ""),
     ]
+    out += [(f"從清單裡選：{p}", _choose(p, 1, 1, [(11, "Goblin 1/1（你的，Battlefield）"), (13, "Chandra（你的，Battlefield）")]), "")
+            for p in prompt.PURPOSES]
+    out.append(("從清單裡選：可選的觸發", _choose("trigger", 1, 1, [("yes", "要"), ("no", "不要")]), ""))
     for phase in [*prompt.PHASES, "UNKNOWN"]:
         state = {"turn": 2, "active": "you", "phase": phase, "you": {"ref": "p0", "life": 20, "library": 50}}
         out.append((f"階段 {phase}", {"kind": "priority", "state": state, "actions": [{"id": "pass", "text": "讓過"}]}, ""))

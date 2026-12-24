@@ -19,6 +19,7 @@ import subprocess
 import threading
 import zipfile
 from collections import Counter
+from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -153,6 +154,46 @@ def _parse_card_script(text: str) -> tuple[str | None, list[str]]:
         elif line.startswith("AI:RemoveDeck:"):
             flags.add(line[len("AI:RemoveDeck:"):].strip())
     return name, sorted(flags)
+
+
+def deck_tokens(env: ForgeEnv, names: Iterable[str]) -> dict[str, str]:
+    """這些牌的卡片腳本會做出的衍生物：名稱（例如 Treasure Token）→ res/tokenscripts/ 的腳本名稱。
+
+    只看腳本裡寫明的 TokenScript$；關鍵字做出來的（例如調查的線索）不會列。讀不到檔案就少列，不算錯。"""
+    slug = lambda s: re.sub(r"[^a-z0-9]+", "_", s.lower().replace("'", "").replace(",", "")).strip("_")  # noqa: E731
+    wanted = {slug(n.split(" // ")[0]): n.split(" // ")[0] for n in names}
+    texts: list[str] = []
+
+    def is_wanted(filename: str, read: Callable[[], str]) -> None:
+        stem = filename.rsplit("/", 1)[-1].removesuffix(".txt")
+        # 雙面牌的檔名是兩面的名稱接起來，所以比開頭，再看第一行的名稱
+        parts = stem.split("_")
+        for i in range(len(parts), 0, -1):
+            if (name := wanted.get("_".join(parts[:i]))) is not None:
+                if _parse_card_script(text := read())[0] == name:
+                    texts.append(text)
+                return
+
+    folder = env.forge_dir / "res" / "cardsfolder"
+    for zp in folder.glob("*.zip"):
+        with zipfile.ZipFile(zp) as z:
+            for n in z.namelist():
+                if n.endswith(".txt"):
+                    is_wanted(n, lambda n=n: z.read(n).decode("utf-8", "replace"))
+    for p in [*folder.rglob("*.txt"), *custom_cards_dir(env).rglob("*.txt")]:
+        is_wanted(p.name, lambda p=p: p.read_text(encoding="utf-8", errors="replace"))
+    out: dict[str, str] = {}
+    for text in texts:
+        for scripts in re.findall(r"TokenScript\$ ([\w,]+)", text):
+            for script in scripts.split(","):
+                try:
+                    name = _parse_card_script((env.forge_dir / "res" / "tokenscripts" / f"{script}.txt")
+                                              .read_text(encoding="utf-8", errors="replace"))[0]
+                except OSError:
+                    continue
+                if name:
+                    out.setdefault(name, script)
+    return out
 
 
 def _stat_parts(path: Path) -> list[object]:

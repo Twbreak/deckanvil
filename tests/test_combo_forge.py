@@ -27,7 +27,45 @@ COMBOS = [
      "steps": [{"play": "Giant Growth", "targets": ["Grizzly Bears"]}, {"attack": ["Grizzly Bears"]}]},
     {"name": "lethal", "me": {"hand": ["Lightning Bolt"], "battlefield": ["Mountain"]}, "opp": {"life": 3},
      "claims": [{"type": "win"}], "steps": [{"play": "Lightning Bolt", "targets": ["opp"]}]},
+    # 以前駕駛沒得選、由 Forge AI 決定的（2026-12-24 開放）
+    {"name": "sacrifice-for-mana",  # 沒有地：犧牲哥布林換 {B}{R}，用 {R} 打 Bolt
+     "me": {"hand": ["Lightning Bolt"], "battlefield": ["Bolg's Company", "Raging Goblin", "Goblin Piker"]},
+     "claims": [{"type": "opp_life_lost", "at_least": 3}, {"type": "left_battlefield", "name": "Goblin Piker"}],
+     "steps": [{"play": "Bolg's Company", "choose": ["Goblin Piker"]}, {"play": "Lightning Bolt", "targets": ["opp"]}]},
+    {"name": "treasure-on-board",
+     "me": {"hand": ["Lightning Bolt"], "battlefield": ["T:c_a_treasure_sac"]},
+     "claims": [{"type": "opp_life_lost", "at_least": 3}],
+     "steps": [{"play": "Treasure Token", "choose": ["R"]}, {"play": "Lightning Bolt", "targets": ["opp"]}]},
+    {"name": "bargain",
+     "me": {"hand": ["Candy Grapple"], "battlefield": ["Swamp", "Swamp", "Swamp", "T:c_a_treasure_sac", "Ornithopter"]},
+     "opp": {"battlefield": ["Craw Wurm"]},
+     "claims": [{"type": "left_battlefield", "name": "Craw Wurm", "side": "opp"},
+                {"type": "left_battlefield", "name": "Ornithopter"}],
+     "steps": [{"play": "Candy Grapple", "pay": "Bargain", "choose": ["Ornithopter"], "targets": ["opp:Craw Wurm"]}]},
+    {"name": "optional-blight-cost",
+     "me": {"hand": ["Requiting Hex"], "battlefield": ["Swamp", "Grizzly Bears", "Hill Giant"]},
+     "opp": {"battlefield": ["Goblin Piker"]},
+     "claims": [{"type": "life_gained", "at_least": 2}, {"type": "counters", "name": "Hill Giant", "counter": "-1/-1"}],
+     "steps": [{"play": "Requiting Hex", "pay": "Blight", "choose": ["Hill Giant"], "targets": ["opp:Goblin Piker"]}]},
+    {"name": "optional-trigger",
+     "me": {"hand": ["Boggart Mischief"], "battlefield": ["Swamp"] * 3 + ["Grizzly Bears", "Hill Giant"]},
+     "claims": [{"type": "on_battlefield", "name": "Goblin Token", "at_least": 2},
+                {"type": "counters", "name": "Hill Giant", "counter": "-1/-1"}],
+     "steps": [{"play": "Boggart Mischief", "choose": ["yes", "Hill Giant"]}]},
+    {"name": "optional-trigger-paid-twice",
+     "me": {"hand": ["Bloodthirsty Adversary"], "battlefield": ["Mountain"] * 8},
+     "claims": [{"type": "power", "name": "Bloodthirsty Adversary", "at_least": 4}],
+     "steps": [{"play": "Bloodthirsty Adversary", "choose": ["2"]}]},
     # 不成立
+    {"name": "optional-trigger-declined",
+     "me": {"hand": ["Boggart Mischief"], "battlefield": ["Swamp"] * 3 + ["Grizzly Bears"]},
+     "claims": [{"type": "on_battlefield", "name": "Goblin Token"}],
+     "steps": [{"play": "Boggart Mischief", "choose": ["no"]}]},
+    {"name": "bargain-not-paid",  # 沒付協商只有 -3/-3
+     "me": {"hand": ["Candy Grapple"], "battlefield": ["Swamp", "Swamp", "Swamp", "Ornithopter"]},
+     "opp": {"battlefield": ["Craw Wurm"]},
+     "claims": [{"type": "left_battlefield", "name": "Craw Wurm", "side": "opp"}],
+     "steps": [{"play": "Candy Grapple", "targets": ["opp:Craw Wurm"]}]},
     {"name": "bolt-claims-too-much", "me": BOLT, "claims": [{"type": "opp_life_lost", "at_least": 4}],
      "steps": [{"play": "Lightning Bolt", "targets": ["opp"]}]},
     {"name": "not-enough-mana", "me": {"hand": ["Lightning Bolt", "Lightning Bolt"], "battlefield": ["Mountain"]},
@@ -41,7 +79,9 @@ COMBOS = [
     {"name": "no-such-card", "me": {"hand": ["Lightning Bolt of Doom"], "battlefield": ["Mountain"]},
      "claims": [{"type": "opp_life_lost", "at_least": 3}], "steps": []},
 ]
-EXPECTED = {"bolt": None, "growth-attack": None, "lethal": None, "bolt-claims-too-much": "claims",
+EXPECTED = {"bolt": None, "growth-attack": None, "lethal": None, "sacrifice-for-mana": None, "treasure-on-board": None,
+            "bargain": None, "optional-blight-cost": None, "optional-trigger": None, "optional-trigger-paid-twice": None,
+            "optional-trigger-declined": "claims", "bargain-not-paid": "claims", "bolt-claims-too-much": "claims",
             "not-enough-mana": "script", "trigger-target-not-chosen": "incomplete", "no-such-card": "setup"}
 
 
@@ -77,7 +117,7 @@ def test_known_combos_are_judged_correctly(state):
     got = {c["name"]: c["reason"] for c in data["combos"]}
     assert got == EXPECTED, json.dumps([{k: c[k] for k in ("name", "status", "reason", "detail")}
                                         for c in data["combos"]], ensure_ascii=False, indent=1)
-    assert data["passed"] == 3 and data["total"] == 7
+    assert data["passed"] == 9 and data["total"] == 15
 
 
 def test_not_strict_lets_forge_choices_through_and_records_them(state):
