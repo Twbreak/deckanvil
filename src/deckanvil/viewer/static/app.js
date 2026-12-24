@@ -219,13 +219,16 @@ const glText = $("#gl-text");
 let glSaved = "";
 
 async function loadGlossary() {
+  const before = glSaved;
   try {
     const g = await api("/api/glossary");
+    if (glSaved !== before) return; // 等回應時已經儲存、還原或載入過：這份可能是舊的
     $("#gl-path").textContent = g.path;
     if (glText.value === glSaved) glText.value = g.text; // 編輯中還沒存的內容不蓋掉
     glSaved = g.text;
     Translate.setGlossary(g.text);
-    $("#gl-msg").textContent = !g.default
+    if (glText.value !== glSaved) $("#gl-msg").textContent = "尚未儲存"; // 提示也不蓋掉
+    else $("#gl-msg").textContent = !g.default
       ? "讀不到內建的預設詞彙表：viewer 可能是更新前就開著的舊程式，請關掉再重新啟動。"
       : g.custom ? "目前用的是你改過的詞彙表" : "目前用的是內建的預設詞彙表";
   } catch (e) {
