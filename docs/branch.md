@@ -138,7 +138,7 @@ results/branch-try/
 | `not_found` | 那個座位沒有這個 `id` |
 | `unsupported_kind` | 不是出牌的決策（攻擊、阻擋等，第一版不支援） |
 | `stack_not_empty` | 堆疊上有東西（第一版不支援） |
-| `not_replayable` | 重打到這一題之前，就已經跟紀錄不一樣（例如那一局是舊版 DeckAnvil 錄的） |
+| `not_replayable` | 重打到這一題之前，就已經跟紀錄不一樣（例如那一局是舊版 DeckAnvil 錄的）。駕駛第 4 版 prompt 以前（沒有 `mana_sources`）錄的局都是這樣，要用當時的版本重打 |
 | `bad_deck` | 當時的牌表讀不到，或這個版本的 Forge 沒有那些牌 |
 
 `games` 是每一局照紀錄打完整局的檢查：`status` 是 `ok` 或 `diverged`，`at` 是從第幾筆決策開始不同（在那之前的題目仍然可以用），`same_result` 是勝負和回合數跟原局一不一樣。

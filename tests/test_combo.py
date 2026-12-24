@@ -172,3 +172,40 @@ def test_cli(tmp_path, monkeypatch, capsys):
     assert cli.main(["combo-check", "nosteps.json", "--forge-dir", "forge"]) == 2 and "steps" in capsys.readouterr().err
     (tmp_path / "try.json").write_text("{}", encoding="utf-8")
     assert cli.main(args) == 2 and "schema" in capsys.readouterr().err
+
+
+def _priority(*actions):
+    return {"kind": "priority", "seat": 0, "actions": [{"id": "pass", "text": "讓過"}, *actions]}
+
+
+@feature("cli.combo_check")
+def test_script_pays_optional_costs_and_answers_choices_in_order():
+    plain = {"id": "a1", "kind": "spell", "name": "Torch", "text": "2 damage", "cost": "{R}"}
+    paid = {**plain, "id": "a2", "text": "2 damage（選付：Bargain）", "cost": "{R}, Sacrifice an artifact"}
+    mana = {"mana_sources": [{"id": 4, "name": "Mountain", "colors": "R", "tapped": False}]}
+    bears = [{"id": 7, "name": "Bear"}, {"id": 8, "name": "Bear Cub"}, {"id": 9, "name": "Bear"}]
+    ask = lambda kind, **q: {"kind": kind, "seat": 0, "source": "Torch", **q}  # noqa: E731
+
+    b = combo.ScriptBackend([{"play": "Torch"}])
+    assert b.decide({**_priority(plain, paid), **mana}).answer == {"action": "a1", "targets": [], "pay": ["4:R"]}
+    b = combo.ScriptBackend([{"play": "Torch", "optional": "Bargain",
+                              "choose": ["Bear Cub", ["Bear", "Bear"], "yes", "2", "不支付", {"targets": ["opp"]}]}])
+    assert b.decide(_priority(plain)).answer == {"action": "pass"}  # 還不能付
+    assert b.decide({**_priority(plain, paid), **mana}).answer["action"] == "a2"
+    assert b.decide(ask("sacrifice", candidates=bears)).answer == {"cards": [8]}
+    assert b.decide(ask("effect", candidates=bears)).answer == {"cards": [7, 9]}
+    assert b.decide(ask("trigger")).answer == {"accept": True}
+    two = [{"id": i, "name": "Mountain", "colors": "R", "tapped": False} for i in (4, 5)]
+    assert b.decide(ask("trigger_choices", pay_cost="{R}", x=[0, 1, 2], mana_sources=two)).answer == {
+        "x": 2, "pay": ["4:R", "5:R"]}
+    options = {"options": [{"mode": 0, "text": "支付"}, {"mode": 1, "text": "不支付"}]}
+    assert b.decide(ask("effect_options", modes=options, pay_cost="{1}")).answer == {"modes": [1], "pay": []}
+    slot = {"min": 1, "max": 1, "candidates": [{"ref": "p1", "text": "對手"}]}
+    assert b.decide(ask("trigger_choices", targets=[slot])).answer == {"targets": [["p1"]]}
+    assert b.decide(ask("sacrifice", candidates=bears)).answer["delegate"]  # 沒寫的不猜
+
+
+@pytest.mark.parametrize("step, message", [({"optional": 1}, "optional"), ({"choose": "yes"}, "choose"), ({"choose": [1]}, "choose")])
+def test_step_errors(tmp_path, step, message):
+    with pytest.raises(JobError, match=message):
+        parse_job(job({"name": "a", "me": BOLT, "claims": LOST3, "steps": [{"play": "x", **step}]}), tmp_path)

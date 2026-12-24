@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from manapay import with_pay
+from deckanvil.pilot.manapay import with_pay
 
 ZONES = ("battlefield", "hand", "graveyard", "exile", "library")
 WAIT = 60  # 秒：等 Forge 停下來問下一題的上限

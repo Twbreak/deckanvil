@@ -11,7 +11,7 @@
 
 | 時機 | 控制權與影響 |
 |---|---|
-| 列出動作前 | `legalActions` 按卡片 ID 分開列出，付費版本由駕駛選。列舉和執行前共用 `ActionDetails.affordable`。法術力異能仍由支付流程處理，檢查時拋例外的動作可能漏列。 |
+| 列出動作前 | `legalActions` 按卡片 ID 分開列出，付費版本由駕駛選。列舉和執行前共用 `ActionDetails.affordable`。法術力異能由支付流程處理；要選別的牌付費的（Bolg's Company 犧牲另一個哥布林）`pay` 寫不了，所以列成動作。檢查時拋例外的動作可能漏列。 |
 | 優先權 | `StopPoints.shouldAsk` 沒開的窗口自動讓過。相同回合、階段與堆疊大小連續超過 15 次會轉交 AI。前者是設定，後者是防迴圈保護。 |
 | 選擇施放細節 | `ActionDetails.leftToForge` 的對手或隨機選擇，以及列選項拋例外的牌會走 `getAi().canPlaySa`。AI 判斷不是 WillPlay 就拒絕。規則指定的選擇者仍應保留，應拆開處理 AI 對施放意願的判斷。 |
 | 支付 | 駕駛在 `pay` 逐項寫出橫置哪個來源、產什麼顏色、用池裡哪一點、付不付生命、召集或即興橫置哪些牌，Forge 只照著付（3.3.1）。效果要求的法術力費用（觸發異能結算時的費用，例如「付 {2}{R} 任意次」）在付的當下問駕駛次數和明細；守護走「除非支付」。還沒接管：自己要付法術力的法術力異能（過濾地）、一次產多種組合的異能（`specifyManaCombo`）、掘穴、合併施放。 |
@@ -278,7 +278,7 @@ uv run pytest tests/rules/test_vllm_payment.py -s -q
 - `effect` 涵蓋一般效果的單選、多選和逐組選牌。`order` 指定整組牌的移區順序。`effect_options` 處理選牌堆、異能或混合類型等選項。面朝下的牌堆只顯示張數。
 - 所有回答由 Java 檢查，無效會重問。只有明確委派、重試仍失敗或斷線等情況才回到既有備援。範例見 [外部策略格式](policy-server.md)。
 
-Forge 的 `ComputerUtil` 施放時直接建立 `AiCostDecision`。`AgentCosts` 暫時使用費用複本，只替換選牌的步驟。一般效果費用則用 `getCostDecisionMaker`。引擎仍執行實際棄牌、犧牲與退費。指定來源本身、隨機、整手、全部、特定同名或異名組合等費用走原本流程。每次付款中間的選擇可讀取上一步提議的筆記。最新筆記隨出牌一起提交，退費就撤回。
+Forge 的 `ComputerUtil` 施放時直接建立 `AiCostDecision`。`AgentCosts` 暫時使用費用複本，只替換選牌的步驟：棄牌、犧牲問 `discard`、`sacrifice`，放逐、移回手上、橫置別的牌、放指示物（枯萎）問 `effect`；觸發結算時的費用（`playSpellAbilityNoStack`）也走這裡。一般效果費用則用 `getCostDecisionMaker`。引擎仍執行實際棄牌、犧牲與退費。指定來源本身、隨機、整手、全部、特定同名或異名組合等費用走原本流程。每次付款中間的選擇可讀取上一步提議的筆記。最新筆記隨出牌一起提交，退費就撤回。
 
 ### 3.5 仍交給 Forge AI 的決策
 

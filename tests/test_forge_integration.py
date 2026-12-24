@@ -42,13 +42,13 @@ def _replay(run_dir: Path, game: int) -> dict:
 
 
 def _autopay(agent) -> None:
-    """測試駕駛的 priority 答案沒寫 pay 時，用 tests/manapay.py 補上（真的駕駛要自己寫）。"""
+    """測試駕駛的 priority 答案沒寫 pay 時，用 deckanvil.pilot.manapay 補上（真的駕駛要自己寫）。"""
     decide = agent.decide
     if getattr(decide, "autopay", False):
         return
 
     def wrapped(req):
-        from manapay import with_pay
+        from deckanvil.pilot.manapay import with_pay
         d = decide(req)
         if isinstance(getattr(d, "answer", None), dict):
             d.answer = with_pay(req, d.answer)
@@ -897,7 +897,7 @@ def test_live_tactics(tmp_path, forge_card_names, spell, land):
                     if a.get("kind") == "land":
                         return Decision({"action": a["id"]})
                     if a.get("name") == spell:
-                        from manapay import with_pay
+                        from deckanvil.pilot.manapay import with_pay
                         start = with_pay(req, {"kind": "priority", "action": a["id"]})
                         if spell == "Curate":
                             self.report = self.mcp("tools/call", {"name": "forge_simulate",
@@ -984,7 +984,7 @@ def test_response_preview(tmp_path, forge_card_names, land, spell):
                     move = {"kind": "priority", "action": a["id"]}
                 else:
                     continue
-                from manapay import with_pay
+                from deckanvil.pilot.manapay import with_pay
                 move = with_pay(req, move)
                 color = {"Island": "U", "Mountain": "R", "Forest": "G", "Memnite": "R"}[land]
                 sources = [f"{c['id']}:{color}" for c in board["opponent"]

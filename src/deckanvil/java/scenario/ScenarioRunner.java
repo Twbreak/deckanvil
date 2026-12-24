@@ -506,6 +506,7 @@ public class ScenarioRunner {
             JsonObject m = new JsonObject();
             m.addProperty("id", c.getId());
             m.addProperty("name", c.getName());
+            m.addProperty("token", c.isToken());
             m.addProperty("tapped", c.isTapped());
             m.addProperty("damage", c.getDamage());
             if (c.isCreature()) {

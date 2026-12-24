@@ -43,6 +43,13 @@ import forge.game.replacement.ReplacementEffect;
 import forge.game.spellability.TargetChoices;
 import java.util.function.Predicate;
 import forge.game.cost.CostSacrifice;
+import forge.game.cost.CostPayLife;
+import forge.game.cost.CostUntap;
+import forge.game.cost.CostTap;
+import forge.game.cost.CostPutCounter;
+import forge.game.cost.CostTapType;
+import forge.game.cost.CostReturn;
+import forge.game.cost.CostExile;
 import forge.game.cost.PaymentDecision;
 import forge.game.player.PlayerActionConfirmMode;
 import forge.game.trigger.WrappedAbility;
@@ -968,8 +975,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, me);
         List<SpellAbility> out = new ArrayList<>();
         for (SpellAbility sa : costChoices(all, me)) {
-            if (sa.isManaAbility()) {
-                continue;
+            if (sa.isManaAbility() && !needsOwnActivation(sa)) {
+                continue; // 付費時寫在 pay 裡就好
             }
             try {
                 sa.setActivatingPlayer(me);
@@ -1001,6 +1008,19 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
         }
         return out;
+    }
+
+    /**
+     * 法術力異能的費用要選別的牌（例如 Bolg's Company 犧牲另一個哥布林）：付款明細（pay）寫不了，所以列成動作，
+     * 先起動、法術力留在法術力池，再用 pool 付。橫置、犧牲自己、付生命的（地、寶藏）照舊寫在 pay 裡。
+     */
+    private static boolean needsOwnActivation(SpellAbility sa) {
+        if (sa.getPayCosts() == null) return false;
+        for (CostPart c : sa.getPayCosts().getCostParts()) {
+            if (!(c instanceof CostPartMana || c instanceof CostTap || c instanceof CostUntap || c instanceof CostPayLife
+                    || c.payCostFromSource())) return true;
+        }
+        return false;
     }
 
     private static String describe(SpellAbility sa) {
@@ -1157,6 +1177,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             sa.getOptionalCosts().forEach(cost -> extras.add(cost.name()));
             if (!extras.isEmpty()) {
                 label += "（選付：" + String.join("、", extras) + "）";
+            }
+            if (sa.isManaAbility()) {
+                label += "（法術力異能：法術力先進你的法術力池，這個階段沒用完就消失；之後的動作用 pool:顏色 付）";
             }
             a.addProperty("text", label);
             if (sa.getPayCosts() != null && !sa.isLandAbility()) {
@@ -1598,11 +1621,16 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     @Override
     public void playSpellAbilityNoStack(SpellAbility sa, boolean choose) {
-        if (choose && sa.isTrigger() && prepareTrigger(sa)) {
-            super.playSpellAbilityNoStack(sa, false);
+        boolean again = !(choose && sa.isTrigger() && prepareTrigger(sa)) && choose;
+        if (!active() || !sa.isTrigger()) {
+            super.playSpellAbilityNoStack(sa, again);
             return;
         }
-        super.playSpellAbilityNoStack(sa, choose);
+        // 觸發結算時付的費用（例如 Boggart Mischief 的枯萎）：Forge 直接用 AI 的選牌，換成問駕駛
+        new AgentCosts(this, sa).play(() -> {
+            super.playSpellAbilityNoStack(sa, again);
+            return true;
+        });
     }
 
     /**
@@ -1880,6 +1908,30 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
             @Override
             public PaymentDecision visit(CostSacrifice part) {
+                PaymentDecision answer = decisions.choose(part, this);
+                return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
+            }
+
+            @Override
+            public PaymentDecision visit(CostExile part) {
+                PaymentDecision answer = decisions.choose(part, this);
+                return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
+            }
+
+            @Override
+            public PaymentDecision visit(CostReturn part) {
+                PaymentDecision answer = decisions.choose(part, this);
+                return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
+            }
+
+            @Override
+            public PaymentDecision visit(CostTapType part) {
+                PaymentDecision answer = decisions.choose(part, this);
+                return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
+            }
+
+            @Override
+            public PaymentDecision visit(CostPutCounter part) {
                 PaymentDecision answer = decisions.choose(part, this);
                 return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
             }

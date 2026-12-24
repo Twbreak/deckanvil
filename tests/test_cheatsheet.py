@@ -163,3 +163,44 @@ def test_cli(proj, monkeypatch, capsys):
     assert (proj / "results" / "cheatsheet-deck-fake-model" / "cheatsheet.json").is_file()
     assert cli.main(["cheatsheet", "nope.txt", "--pilot", "pilot.json", "--forge-dir", "forge"]) == 2
     assert "找不到牌表" in capsys.readouterr().err
+
+
+TOKENS = {"Treasure Token": "c_a_treasure_sac"}
+
+
+@feature("cli.cheatsheet")
+def test_tokens_the_deck_makes_can_start_on_the_battlefield():
+    raw = {**GOOD, "battlefield": ["Mountain", "Treasure token", "treasure"],
+           "claims": [{"type": "on_battlefield", "name": "Treasure", "at_least": 1}]}
+    c, problem = check_proposal(raw, DECK, TOKENS)
+    assert problem is None and c.me["battlefield"] == ["Mountain", "T:c_a_treasure_sac", "T:c_a_treasure_sac"]
+    assert c.claims[0]["name"] == "Treasure Token" and "Treasure Token" in c.goal
+    assert cheatsheet._start(c.me, TOKENS)["battlefield"] == ["Mountain", "Treasure Token", "Treasure Token"]
+    assert "Treasure Token" in cheatsheet.deck_listing([], TOKENS)
+    # 這副牌做不出來的、放在手上的都不行
+    assert "牌表裡沒有：Food token" in check_proposal({**GOOD, "battlefield": ["Food token"]}, DECK, TOKENS)[1]
+    assert "牌表裡沒有：Treasure token" in check_proposal({**GOOD, "hand": ["Treasure token"]}, DECK, TOKENS)[1]
+
+
+@feature("cli.cheatsheet")
+def test_stray_words_between_card_names_are_dropped_but_typos_are_not():
+    c, problem = check_proposal({**GOOD, "battlefield": ["Mountain", "打出的牌", "使える"]}, DECK)
+    assert problem is None and c.me["battlefield"] == ["Mountain"]
+    assert "Mountian" in check_proposal({**GOOD, "battlefield": ["Mountian"]}, DECK)[1]
+
+
+def test_deck_tokens_come_from_the_card_scripts(tmp_path):
+    from deckanvil.forge import deck_tokens
+
+    cards, scripts = tmp_path / "forge/res/cardsfolder/b", tmp_path / "forge/res/tokenscripts"
+    cards.mkdir(parents=True)
+    scripts.mkdir()
+    (cards / "boggarts_feast_boggarts_end.txt").write_text(
+        "Name:Boggart's Feast\nSVar:T:DB$ Token | TokenScript$ goblin,treasure | TokenOwner$ You\n", encoding="utf-8")
+    (cards / "boggarts_feast_day.txt").write_text(
+        "Name:Boggart's Feast Day\nSVar:T:DB$ Token | TokenScript$ food\n", encoding="utf-8")
+    for s, n in (("goblin", "Goblin Token"), ("treasure", "Treasure Token"), ("food", "Food Token")):
+        (scripts / f"{s}.txt").write_text(f"Name:{n}\n", encoding="utf-8")
+    env = ForgeEnv(tmp_path / "forge", tmp_path / "user")
+    assert deck_tokens(env, ["Boggart's Feast // Boggart's End", "Mountain"]) == {
+        "Goblin Token": "goblin", "Treasure Token": "treasure"}
