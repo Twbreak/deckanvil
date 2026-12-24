@@ -2487,7 +2487,9 @@ async function checkDeck() {
         resultList("Scryfall 找不到：", r.unknown, "err"),
         r.tokens.length ? resultList("已略過衍生物（對局中會自己產生，不用放進牌表）：", r.tokens, "muted") : null,
         r.forge_checked ? resultList("Forge 沒有這些牌（對打會失真）：", r.forge_missing, "err") : el("p", { class: "muted", text: "找不到 Forge，略過 Forge 卡牌檢查" }),
-        resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak, "warn"),
+        resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak.filter((n) => !r.ai_never_casts[n]), "warn"),
+        // Forge 沒有這個效果的 AI 邏輯：不試算的 AI 整張都不會施放，等於牌組少了這幾張
+        resultList("Forge 的 AI 不會施放（效果沒有 AI 邏輯，對打時等於少了這些牌）：", Object.entries(r.ai_never_casts).map(([n, apis]) => `${n}（${apis.join("、")}）`), "warn"),
       ].filter(Boolean),
     );
     await loadCardInfo(r.cards.map((c) => c.name)).catch(() => {});

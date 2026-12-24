@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from .. import goldfish, selfupdate
 from ..cards import forge_name, load_sim_deck, without_tokens
 from ..deck import parse_deck, parse_deck_text
-from ..forge import ForgeEnv, check_deck, deck_size_problem, forge_card_index, index_cache_path
+from ..forge import ForgeEnv, ai_never_casts, check_deck, deck_size_problem, forge_card_index, index_cache_path
 from ..scryfall import API, HEADERS, CardDB, CardNotFound, image_artist, image_url, is_dfc, norm
 from ..scryfall import fetch as scryfall_fetch
 from ..printed import PrintedDB, printed_artist
@@ -532,6 +532,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             "forge_checked": idx is not None,
             "forge_missing": missing,
             "ai_weak": weak,
+            # ai_weak 裡 AI 一定不會施放的：卡名 -> 沒有 AI 邏輯的效果。其餘是 Forge 自己標記的
+            "ai_never_casts": ai_never_casts(weak, idx) if idx is not None else {},
             "cards": cards,
             "cover_key": key,  # 「設為代表牌」送出用；空字串＝不能指定（新牌組還沒存檔又沒有 Name）
             **describe_cover(deck, db, covers.overrides, key=key),

@@ -120,7 +120,7 @@ def test_api_decks_check_and_save(client: TestClient, project: Path):
 
     ok = client.post("/api/decks/check", json={"text": ARENA}).json()
     assert ok == {"name": "Test Red", "main": 28, "side": 2, "unknown": [], "tokens": [], "problem": "主牌只有 28 張（至少要 40 張）",
-                  "forge_checked": False, "forge_missing": [], "ai_weak": [],
+                  "forge_checked": False, "forge_missing": [], "ai_weak": [], "ai_never_casts": {},
                   "cards": [{"name": "Mountain", "count": 20, "section": "main", "flag": None},
                             {"name": "Soul-Scar Mage", "count": 4, "section": "main", "flag": None},
                             {"name": "Lightning Strike", "count": 4, "section": "main", "flag": None},
