@@ -94,6 +94,43 @@ def test_default_decks_and_remembered_choice(page: Page):
     assert chosen(page) == (opp, mine)
 
 
+@feature("battle.picker", "tournament.pool")
+@pytest.mark.parametrize("tab, button", [("battle", "#bt-mine-deck"), ("tournament", "#tn-add")])
+def test_picker_waits_for_the_deck_list(page: Page, site: Site, tab: str, button: str):
+    """剛切到這一頁、牌組清單還沒讀回來就按：等清單回來再開選牌視窗，不能當成沒有牌組而跳到牌組頁。"""
+    held = []
+    page.route("**/api/decks", lambda route: held.append(route), times=1)
+    open_tab(page, tab)
+    page.click(button)
+    while not held:
+        page.wait_for_timeout(20)
+    page.wait_for_timeout(100)
+    expect(page.locator(f"#tab-{tab}")).to_have_class(re.compile(r"\bactive\b"))
+    dialog = page.locator("#deck-picker")
+    expect(dialog).to_be_hidden()
+    page.click(button)  # 等不及又按一次也只開一個
+    held.pop().continue_()
+    expect(dialog).to_be_visible()
+    expect(dialog.locator(".dk", has_text="red.txt")).to_be_visible()
+
+
+@feature("battle.picker", "tournament.pool")
+def test_picker_does_not_pop_up_after_leaving_the_page(page: Page, site: Site):
+    """按了之後、清單回來之前就切到別頁：不要在別頁跳出選牌視窗。"""
+    held = []
+    page.route("**/api/decks", lambda route: held.append(route), times=1)
+    open_tab(page, "tournament")
+    page.click("#tn-add")
+    open_tab(page, "settings")
+    while not held:
+        page.wait_for_timeout(20)
+    with page.expect_response("**/api/decks"):
+        held.pop().continue_()
+    page.wait_for_timeout(200)
+    expect(page.locator("#deck-picker")).to_be_hidden()
+    expect(page.locator("#tab-settings")).to_have_class(re.compile(r"\bactive\b"))
+
+
 @feature("battle.picker")
 def test_deck_picker(page: Page, site: Site):
     page.request.put(site.url + "api/deck-groups",

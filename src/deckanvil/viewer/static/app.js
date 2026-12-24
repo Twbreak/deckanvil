@@ -2061,14 +2061,21 @@ const collapsedGroups = new Set((() => {
   }
 })());
 
-async function loadDecks() {
+let deckListing = Promise.resolve(); // 最近一次讀牌組清單；選牌視窗等它，不用等後面的卡牌資料
+
+async function fetchDecks() {
   await groupSaving; // 分組還在存就先等：不然讀回來的是舊的，畫面會跳回去
+  [decks, deckGroups] = await Promise.all([
+    api("/api/decks"),
+    api("/api/deck-groups").then((r) => r.groups).catch(() => deckGroups), // 分組讀不到不擋住牌組
+  ]);
+  groupsConfirmed = deckGroups;
+}
+
+async function loadDecks() {
+  deckListing = fetchDecks();
   try {
-    [decks, deckGroups] = await Promise.all([
-      api("/api/decks"),
-      api("/api/deck-groups").then((r) => r.groups).catch(() => deckGroups), // 分組讀不到不擋住牌組
-    ]);
-    groupsConfirmed = deckGroups;
+    await deckListing;
   } catch (e) {
     $("#deck-groups").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
     return;
@@ -2864,8 +2871,14 @@ function renderBattleDecks() {
   }
 }
 
-function openDeckPicker(side) {
-  if (!decks.length) return showTab("decks");
+async function openDeckPicker(side) {
+  if (!decks.length) {
+    // 剛打開這一頁、清單還沒讀回來就按了：先等，不要當成沒有牌組
+    await deckListing.catch(() => {});
+    const tab = side === "tourney" ? "#tab-tournament" : "#tab-battle";
+    if (!$(tab).classList.contains("active") || $("#deck-picker").open) return; // 等的時候已經切走，或按了兩次
+    if (!decks.length) return showTab("decks");
+  }
   pickerSide = side;
   pickerPicked = new Set();
   $("#dp-title").textContent = side === "tourney" ? "加入牌組池" : `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
