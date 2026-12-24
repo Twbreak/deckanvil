@@ -109,6 +109,44 @@ def test_edit_and_reset_glossary(page: Page, site: Site):
     expect(text).not_to_contain_text("Testword")
 
 
+@feature("settings.glossary")
+def test_glossary_reload_keeps_unsaved_edits(page: Page, site: Site):
+    """每次切到「卡片語言」都會重新載入詞彙表；回應在打字或儲存之後才到，也不能蓋掉「尚未儲存」和剛存的內容。"""
+    text, msg = page.locator("#gl-text"), page.locator("#gl-msg")
+    expect(text).not_to_have_value("")  # 打開網頁時的第一次載入
+    open_sub(page, "language")
+    expect(msg).to_contain_text("預設詞彙表")
+    held = []
+
+    def reload_late() -> None:
+        """切走再切回來，扣住重新載入的回應。"""
+        open_sub(page, "display")
+        page.route("**/api/glossary", lambda route: held.append((route, route.fetch())), times=1)
+        open_sub(page, "language")
+        while not held:
+            page.wait_for_timeout(20)
+
+    def let_go() -> None:
+        route, response = held.pop()
+        with page.expect_response("**/api/glossary"):
+            route.fulfill(response=response)
+        page.wait_for_timeout(100)  # 等網頁處理完回應
+
+    reload_late()
+    text.press("Control+End")
+    text.type("\nTestword = 測試詞")
+    let_go()
+    expect(msg).to_have_text("尚未儲存")
+    assert "Testword = 測試詞" in text.input_value()
+
+    reload_late()  # 這次的回應是儲存前的舊內容
+    page.click("#gl-save")
+    expect(msg).to_contain_text("已儲存到 data/glossary-zht.txt")
+    let_go()
+    expect(msg).to_contain_text("已儲存到 data/glossary-zht.txt")
+    assert "Testword = 測試詞" in text.input_value()
+
+
 @feature("settings.pilot")
 def test_add_save_and_delete_pilot(page: Page, site: Site):
     path = site.root / "data" / "pilot-settings.json"

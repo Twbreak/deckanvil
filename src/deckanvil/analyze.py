@@ -608,7 +608,7 @@ def render_report(results: Path, reports: list[DeckReport], files: list[LogFile]
         out.append(f"- {note}")
     for rep in reports:
         if rep.ai_weak:
-            out.append(f"- **{rep.name}** 有 Forge 標記為 AI 不會用的牌（`AI:RemoveDeck:All`）："
+            out.append(f"- **{rep.name}** 有 Forge AI 不會用的牌（Forge 標記 `AI:RemoveDeck:All`，或效果沒有 AI 邏輯、AI 不會施放）："
                        + "、".join(rep.ai_weak) + "。這些牌的數據和整體勝率都會偏低。")
     out.append("")
 

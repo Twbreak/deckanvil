@@ -9,6 +9,7 @@ import time
 from playwright.sync_api import Page, expect
 
 from conftest import BLUE, RED, Site, open_tab, wait_js
+from fake_forge_jar import fake_forge_jar, install_fake_forge
 from featuremark import feature
 
 
@@ -416,3 +417,26 @@ def test_tokens_in_the_list_are_explained(page: Page, site: Site):
     open_deck(page, "Test Red")
     expect(page.locator("#dv-issues")).to_contain_text("已略過衍生物")
     expect(page.locator("#dv-issues")).to_contain_text("主牌 60 張、備牌 2 張，可以使用")
+
+
+@feature("decks.check.ai_never_casts")
+def test_spells_the_forge_ai_never_casts_are_listed(page: Page, site: Site):
+    """Forge 沒有用 AI:RemoveDeck 標記、但效果沒有 AI 邏輯的咒語：AI 整張都不會施放，牌表檢查要講出來。"""
+    counter = ("ManaCost:U U\nTypes:Instant\nA:SP$ Counter | ValidTgts$ Card | SubAbility$ DBEmpower\n"
+               "SVar:DBEmpower:DB$ Empower | Type$ Jace | Num$ 1\n")
+    install_fake_forge(site.root / "no-forge",
+                       {"Mountain": "", "Soul-Scar Mage": "", "Kumano Faces Kakkazan": "", "Test Counter": counter,
+                        "Lightning Strike": "Types:Instant\nAI:RemoveDeck:All\n"},
+                       jar=fake_forge_jar(["Counter", "Draw", "Empower", "DealDamage"], unlisted=["Empower"]))
+    site.db.cards["test counter"] = {"name": "Test Counter", "layout": "normal", "type_line": "Instant", "mana_cost": "{U}{U}",
+                                     "cmc": 2, "oracle_text": "Counter target spell. Empower Jace 1.", "colors": ["U"],
+                                     "color_identity": ["U"], "artist": "Test Painter"}
+    (site.root / "decks" / "red.txt").write_text(RED.replace("24 Mountain", "20 Mountain\n4 Test Counter"), encoding="utf-8")
+    page.reload()
+    open_deck(page, "Test Red")
+    issues = page.locator("#dv-issues")
+    expect(issues).to_contain_text("Forge 的 AI 不會施放（效果沒有 AI 邏輯，對打時等於少了這些牌）： Test Counter（Empower）")
+    expect(issues).to_contain_text("Forge 標記 AI 不會用（勝率會偏低）： Lightning Strike")  # Forge 自己標記的照舊，兩種不混在一起
+    expect(issues).not_to_contain_text("Lightning Strike、")
+    expect(issues).not_to_contain_text("Forge 沒有這些牌")
+    expect(page.locator("#dv-body")).to_contain_text("AI 不會用")  # 組成圖的牌上也有標記

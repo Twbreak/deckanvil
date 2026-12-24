@@ -598,7 +598,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         if rep.stats["never_used"]:
             print(f"{rep.name}：整批對局從沒施放／打出過：" + "、".join(rep.stats["never_used"]))
         if rep.ai_weak:
-            print(f"{rep.name}：Forge 標記為 AI 不會用的牌：" + "、".join(rep.ai_weak))
+            print(f"{rep.name}：Forge AI 不會用的牌（Forge 標記的，或效果沒有 AI 邏輯）：" + "、".join(rep.ai_weak))
     print(f"報告：{report}")
     print(f"資料：{out_dir / 'analysis.json'}、{out_dir / 'games.jsonl'}、{out_dir / 'key-games'}/")
     return 0
