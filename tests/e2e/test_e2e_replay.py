@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from conftest import LOG_RUN, MULTI_RUN, PNG, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images
+from conftest import LOG_RUN, MULTI_RUN, PNG, REPLAY_RUN, Held, Site, fake_card_images, open_tab, turn_on_images
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -74,6 +74,28 @@ def test_view_switch_is_remembered(page: Page):
     page.click('#run-view [data-view="replay"]')
     expect(page.locator("#tab-replay")).not_to_have_class(re.compile(r"\bview-analysis\b"))
     expect(page.locator("#game-list li.game").first).to_be_visible()
+
+
+@feature("replay.view_switch")
+def test_view_picked_while_the_games_load_is_kept(page: Page):
+    """剛進結果、每一局的清單還沒讀回來就切「回放｜分析」：讀回來之後照使用者選的，不能又切回上次的畫面。"""
+    tab = page.locator("#tab-replay")
+    open_tab(page, "replay")
+    held = Held(page, f"**/api/runs/{REPLAY_RUN}")
+    page.locator(f'#rg-list .rc[data-run="{REPLAY_RUN}"]').click()
+    page.click('#run-view [data-view="analysis"]')
+    held.release()
+    expect(tab).to_have_class(re.compile(r"\bview-analysis\b"))
+    expect(page.locator("#ana-body .ana-section h2").first).to_be_visible()
+
+    page.click("#back-to-runs")
+    held = Held(page, f"**/api/runs/{LOG_RUN}")
+    page.locator(f'#rg-list .rc[data-run="{LOG_RUN}"]').click()  # 上次看的是分析
+    page.click('#run-view [data-view="replay"]')
+    held.release()
+    expect(tab).not_to_have_class(re.compile(r"\bview-analysis\b"))
+    expect(page.locator("#game-list li.game.active")).to_be_visible()
+    expect(page.locator("#board .pbar").first).to_be_visible()
 
 
 @feature("replay.board", "replay.combat")

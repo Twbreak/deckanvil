@@ -8,7 +8,7 @@ import time
 
 from playwright.sync_api import Page, expect
 
-from conftest import BLUE, RED, Site, open_tab, wait_js
+from conftest import BLUE, RED, Held, Site, open_tab, wait_js
 from fake_forge_jar import fake_forge_jar, install_fake_forge
 from featuremark import feature
 
@@ -122,6 +122,42 @@ def test_deck_always_opens_on_composition(page: Page):
     expect(page.locator("#deck-view")).to_be_visible()
 
 
+@feature("decks.open")
+def test_only_the_last_opened_deck_is_shown(page: Page):
+    """點了一副、還在讀的時候又點另一副或按新增：前一副的回應晚到，不能把畫面換掉。"""
+    open_tab(page, "decks")
+    held = Held(page, "**/api/decks/decks/red.txt")
+    card(page, "Test Red").click()
+    open_deck(page, "Test Blue")
+    held.release()
+    expect(page.locator("#dd-title")).to_have_text("Test Blue")
+    expect(page.locator("#dv-body")).to_contain_text("Counterspell")
+
+    page.click("#dd-back")
+    held = Held(page, "**/api/decks/decks/red.txt")
+    card(page, "Test Red").click()
+    page.click("#deck-new")
+    page.fill("#deck-text", "Deck\n60 Island\n")
+    held.release()
+    expect(page.locator("#dd-title")).to_have_text("新增牌組")
+    expect(page.locator("#deck-text")).to_have_value("Deck\n60 Island\n")
+
+
+@feature("decks.new", "decks.check")
+def test_late_card_data_does_not_fill_the_new_deck_page(page: Page):
+    """打開一副牌、組成還沒畫好就去新增牌組：晚到的卡牌資料不能把那副牌的組成畫在新增的頁面上。"""
+    open_tab(page, "decks")
+    expect(card(page, "Test Blue")).to_be_visible()  # 封面的卡牌資料已經讀好，接下來扣住的是組成要用的
+    held = Held(page, "**/api/cards", method="POST")
+    card(page, "Test Blue").click()
+    held.wait()
+    expect(page.locator("#dv-issues")).to_contain_text("Test Blue：主牌 60 張")
+    page.click("#dd-back")
+    page.click("#deck-new")
+    held.release()
+    expect(page.locator("#dv-body")).to_contain_text("貼上牌表後按「檢查」")
+
+
 @feature("decks.cover")
 def test_set_and_reset_cover(page: Page, site: Site):
     open_deck(page, "Test Red")
@@ -182,6 +218,13 @@ def section(page: Page, name: str):
     return page.locator(".dg", has=page.locator(".dg-name", has_text=re.compile(f"^{re.escape(name)}$")))
 
 
+def drag_deck(page: Page, name: str, group: str) -> None:
+    """把牌組卡片拖到分組。先等封面的卡牌資料讀回來、清單重畫過：按下去的瞬間卡片被換掉時，
+    Playwright 會重試，但不會先放開滑鼠，之後的拖曳和點擊網頁都收不到。"""
+    wait_js(page, "decks.length && decks.every((d) => !d.cover || d.cover in cardInfo)")
+    card(page, name).drag_to(section(page, group))
+
+
 @feature("decks.group.create", "decks.group.rename")
 def test_create_and_rename_group(page: Page, site: Site):
     open_tab(page, "decks")
@@ -201,15 +244,74 @@ def test_create_and_rename_group(page: Page, site: Site):
     expect(page.locator(".dg-name").first).to_have_text("紅色快攻")
 
 
+def reload_decks_late(page: Page, url: str) -> Held:
+    """切走再切回牌組頁，頁面會重讀清單；扣住這次的回應（內容是現在的）。"""
+    expect(page.locator("#deck-count")).to_have_text("共 3 副")  # 第一次已經讀好
+    open_tab(page, "settings")
+    held = Held(page, url)
+    open_tab(page, "decks")
+    held.wait()
+    return held
+
+
+@feature("decks.group.create", "decks.group.rename")
+def test_late_group_list_keeps_new_groups(page: Page, site: Site):
+    """切回牌組頁會重讀分組；回應比新增、改名晚到時是舊的，不能把剛改的蓋掉（之前連檔案都會跟著變回去）。"""
+    open_tab(page, "decks")
+    held = reload_decks_late(page, "**/api/deck-groups")
+    add_group(page, "快攻")
+    held.release()
+    expect(page.locator(".dg-name")).to_have_text(["快攻", "未分組"])
+    add_group(page, "控制")  # 之後再存，也不會少了前一個
+    assert group_names_on_disk(site, ["快攻", "控制"]) == ["快攻", "控制"]
+
+
+@feature("decks.group.create")
+def test_adding_a_group_waits_for_the_saved_ones(page: Page, site: Site):
+    """剛打開牌組頁、分組還沒讀回來就按「＋ 新增分組」：等讀回來再加，不能只存新的那個，把原本的分組蓋掉。"""
+    saved = [{"id": "g-old", "name": "原本的", "decks": ["decks/red.txt"]}]
+    (site.root / "data" / "deck-groups.json").write_text(json.dumps({"groups": saved}), encoding="utf-8")
+    held = Held(page, "**/api/deck-groups")
+    open_tab(page, "decks")
+    page.click("#group-add")
+    page.wait_for_timeout(200)
+    held.release()
+    box = page.locator(".dg-rename")
+    expect(box).to_be_focused()
+    box.fill("快攻")
+    box.press("Enter")
+    expect(page.locator(".dg-name")).to_have_text(["原本的", "快攻", "未分組"])
+    assert group_names_on_disk(site, ["原本的", "快攻"]) == ["原本的", "快攻"]
+    assert groups_on_disk(site)[0]["decks"] == ["decks/red.txt"]
+
+
+@feature("decks.group.rename")
+def test_typing_a_group_name_survives_a_late_deck_list(page: Page, site: Site):
+    """正在打分組名稱時牌組清單才回來：輸入框不能被換掉，打到一半的字要留著。"""
+    open_tab(page, "decks")
+    held = reload_decks_late(page, "**/api/decks")
+    page.click("#group-add")
+    box = page.locator(".dg-rename")
+    expect(box).to_be_focused()
+    page.keyboard.type("Ag")
+    held.release()
+    expect(box).to_be_focused()
+    expect(box).to_have_value("Ag")
+    page.keyboard.type("gro")
+    page.keyboard.press("Enter")
+    expect(page.locator(".dg-name")).to_have_text(["Aggro", "未分組"])
+    assert group_names_on_disk(site, ["Aggro"]) == ["Aggro"]
+
+
 @feature("decks.group.drag")
 def test_drag_deck_into_group_and_back(page: Page, site: Site):
     open_tab(page, "decks")
     add_group(page, "控制")
-    card(page, "Test Blue").drag_to(section(page, "控制"))
+    drag_deck(page, "Test Blue", "控制")
     expect(section(page, "控制").locator(".dk")).to_have_count(1)
     expect(section(page, "控制")).to_contain_text("Test Blue")
     assert first_group_decks_on_disk(site, ["decks/blue.txt"]) == ["decks/blue.txt"]
-    card(page, "Test Blue").drag_to(section(page, "未分組"))
+    drag_deck(page, "Test Blue", "未分組")
     expect(section(page, "控制").locator(".dk")).to_have_count(0)
     assert first_group_decks_on_disk(site, []) == []
     assert (site.root / "decks" / "blue.txt").read_text(encoding="utf-8") == BLUE  # 分組不動牌組檔案
@@ -228,15 +330,18 @@ def test_change_group_from_deck_page(page: Page, site: Site):
 
 
 @feature("decks.group.collapse")
-def test_collapse_group_is_remembered(page: Page):
+def test_collapse_group_is_remembered(page: Page, site: Site):
     open_tab(page, "decks")
     add_group(page, "控制")
-    card(page, "Test Blue").drag_to(section(page, "控制"))
+    drag_deck(page, "Test Blue", "控制")
     section(page, "控制").locator(".dg-toggle").click()
     expect(section(page, "控制").locator(".dk")).to_have_count(0)
     expect(section(page, "控制").locator(".dg-n")).to_have_text("1")
+    in_group = lambda gs: [g["decks"] for g in gs] == [["decks/blue.txt"]]  # noqa: E731
+    assert in_group(disk_groups_become(site, in_group))  # 存檔在背景送：存好了才重新整理，不然還沒送出的會被取消
     page.reload()
     open_tab(page, "decks")
+    expect(section(page, "控制").locator(".dg-n")).to_have_text("1")  # 清單讀回來了，才看得出是收合而不是還沒畫
     expect(section(page, "控制").locator(".dk")).to_have_count(0)
     page.fill("#deck-search", "blue")  # 搜尋時收合的分組也會打開
     expect(section(page, "控制").locator(".dk")).to_have_count(1)
@@ -247,7 +352,7 @@ def test_reorder_and_delete_groups(page: Page, site: Site):
     open_tab(page, "decks")
     add_group(page, "甲")
     add_group(page, "乙")
-    card(page, "Test Red").drag_to(section(page, "甲"))
+    drag_deck(page, "Test Red", "甲")
     head = section(page, "乙").locator(".dg-head")
     head.hover()
     head.get_by_role("button", name="往上移").click()
@@ -307,7 +412,7 @@ def test_unsaved_changes_are_not_lost_silently(page: Page, site: Site):
 def test_save_as_keeps_original_and_group(page: Page, site: Site):
     open_tab(page, "decks")
     add_group(page, "控制")
-    card(page, "Test Blue").drag_to(section(page, "控制"))
+    drag_deck(page, "Test Blue", "控制")
     card(page, "Test Blue").click()
     page.click("#dd-edit")
     page.click("#deck-save-as")
@@ -347,6 +452,39 @@ def test_new_deck_into_group_and_overwrite_prompt(page: Page, site: Site, errors
     page.click("#deck-save")
     expect(page.locator("#deck-result")).to_contain_text("已經存在")
     assert (site.root / "decks" / "red.txt").read_text(encoding="utf-8") == RED
+
+
+@feature("decks.new", "decks.library")
+def test_new_deck_stays_when_an_older_list_arrives_late(page: Page):
+    """存新牌組之前就送出的清單請求最後才回來：是舊的，不能讓新牌組從牌組庫消失。"""
+    open_tab(page, "decks")
+    held = reload_decks_late(page, "**/api/decks")
+    page.click("#deck-new")
+    page.fill("#deck-text", "About\nName Fresh\n\nDeck\n24 Mountain\n36 Lightning Strike\n")
+    page.click("#deck-save")
+    expect(page.locator("#dd-msg")).to_have_text("已儲存到 decks/Fresh.txt")
+    held.release()
+    page.click("#dd-back")
+    expect(page.locator("#deck-count")).to_have_text("共 4 副")
+    expect(card(page, "Fresh")).to_be_visible()
+
+
+@feature("decks.edit")
+def test_going_back_while_saving_stays_in_the_library(page: Page, site: Site):
+    """按了儲存、還在重讀清單時就回牌組庫：讀完不能又把人拉回那副牌的頁面。"""
+    open_deck(page, "Test Blue")
+    page.click("#dd-edit")
+    page.fill("#deck-text", BLUE.replace("8 Counterspell", "4 Counterspell\n4 Lightning Strike"))
+    held = Held(page, "**/api/decks")
+    page.click("#deck-save")
+    held.wait()  # 存好了，正在重讀清單
+    page.click("#dd-back")
+    expect(page.locator("#deck-library")).to_be_visible()
+    held.release()
+    expect(page.locator("#deck-library")).to_be_visible()
+    expect(page.locator("#deck-detail")).to_be_hidden()
+    expect(page.locator("#lib-msg")).to_have_text("已儲存修改")
+    assert "4 Lightning Strike" in (site.root / "decks" / "blue.txt").read_text(encoding="utf-8")
 
 
 @feature("decks.delete")
