@@ -19,7 +19,7 @@ from playwright.sync_api import Page, expect
 
 from deckanvil.viewer.forgeai import ForgeAi
 
-from conftest import Held, Site, add_forge_styles, open_tab, wait_js
+from conftest import LOG_RUN, Held, Site, add_forge_styles, open_tab, wait_js
 from deckanvil.viewer import server as viewer_server
 from featuremark import feature
 from test_e2e_battle import FakeForge, open_battle
@@ -818,6 +818,29 @@ def test_concede_then_watch_the_replay(page: Page, table: FakeTable):
     expect(page.locator("#battle-start")).to_be_enabled()
     page.reload()
     expect(page.locator("#tab-replay .rc-tag", has_text="自己打 對 Forge AI")).to_have_count(1)
+
+
+@feature("play.finish")
+@pytest.mark.parametrize("late", ["清單", "每一局"])
+def test_watching_the_replay_does_not_pull_me_out_of_another_run(page: Page, table: FakeTable, late: str):
+    """按「觀看回放」後結果清單（或那個結果的每一局）還在讀，就先點了別的結果：留在點的那個，盤面也是那批的局。"""
+    sit_down(page, table)
+    table.finish(winner=0)
+    expect(page.locator("#play-replay")).to_be_visible()
+    held = Held(page, "**/api/runs" if late == "清單" else "**/api/runs/*")
+    page.click("#play-replay")
+    held.wait()
+    if late == "每一局":  # 已經進到剛打完的結果了：先回列表，回列表時重讀的清單也還沒到
+        again = Held(page, "**/api/runs")
+        page.click("#back-to-runs")
+        again.wait()
+    page.locator(f'#rg-list .rc[data-run="{LOG_RUN}"]').click()
+    expect(page.locator("#board .pbar").first).to_be_visible()
+    held.release()
+    if late == "每一局":
+        again.release()
+    expect(page.locator("#run-head .rh-id")).to_have_text(LOG_RUN)
+    expect(page.locator("#game-list li.game.active")).to_have_count(1)
 
 
 @feature("play.finish")

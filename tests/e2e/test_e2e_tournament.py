@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import TINY, Site, fake_card_images, open_tab, turn_on_images
+from conftest import TINY, Held, Site, fake_card_images, open_tab, turn_on_images
 from fake_tourney import FakePool, install
 from featuremark import feature
 from playwright.sync_api import Page, expect
@@ -207,6 +207,7 @@ def test_random_buttons_deal_decks_and_styles_to_everyone(page: Page, site: Site
     assert lineup_values(page) == ["decks/blue.txt"] * 10
     expect(pool_row(page, "decks/blue.txt")).to_contain_text("10 人")
     page.click("#tn-random-ai")
+    expect(ai_select(page, 9)).to_have_value("Reckless")  # 風格還沒讀回來時會先等
     assert lineup_values(page, 1) == ["Reckless"] * 10
     page.evaluate("Math.random = () => 0.1")  # 抽到第一個
     page.click("#tn-random-decks")
@@ -222,6 +223,21 @@ def test_random_buttons_deal_decks_and_styles_to_everyone(page: Page, site: Site
     assert lineup_values(page, 1) == ["Cautious"] + ["Default"] * 9
     page.click("#tn-random-decks")  # 真的隨機：每個人都從牌組池裡抽
     assert set(lineup_values(page)) <= {"decks/red.txt", "decks/blue.txt"}
+
+
+@feature("tournament.random")
+def test_random_styles_wait_for_the_style_list(page: Page, site: Site):
+    """剛打開店家賽、風格還沒讀回來就按「隨機分配風格」：等讀回來再抽，不能每個人都變成「預設」。"""
+    make_ai(site, "Default", "Reckless", "Cautious")
+    held = Held(page, "**/api/forge-ai")
+    open_tournament(page)
+    held.wait()
+    page.fill("#tn-count", "4")
+    page.evaluate("Math.random = () => 0.999")  # 固定抽到最後一個
+    page.click("#tn-random-ai")
+    held.release()
+    expect(ai_select(page, 3)).to_have_value("Reckless")
+    assert lineup_values(page, 1) == ["Reckless"] * 4
 
 
 @feature("tournament.structure")
@@ -481,6 +497,60 @@ def test_interrupted_tournament_is_marked(page: Page, site: Site):
     expect(page.locator("#tn-detail")).to_contain_text("沒打完 viewer 就被關掉了")
     # 沒有「我的成績」、還沒有資料的區塊不能印出「null」
     assert "null" not in page.locator("#tn-detail").inner_text()
+
+
+def add_history(site: Site, *days: str) -> list[str]:
+    """歷史裡放幾次沒打完的店家賽，回傳 id。"""
+    ids = [f"tournament-202612{day}-100000-0000000{i}" for i, day in enumerate(days)]
+    for tid, day in zip(ids, days):
+        d = site.root / "results" / tid
+        d.mkdir()
+        (d / "tournament.json").write_text(json.dumps({
+            "kind": "tournament", "created": f"2026-12-{day}T10:00:00", "running": False, "finished": False, "cancelled": True,
+            "config": {"players": 9, "swiss_rounds": 5, "top_cut": 4, "events": 10, "sideboard": False, "seed": int(day)},
+            "decks": [], "entrants": [], "events": [], "summary": {"events": 0, "me": None, "decks": []}}), encoding="utf-8")
+    return ids
+
+
+@feature("tournament.history")
+def test_only_the_last_opened_tournament_is_shown(page: Page, site: Site):
+    """連點兩次店家賽、或又回到列表，前一次的回應晚到：不能把畫面換掉。"""
+    first, second = add_history(site, "01", "02")
+    open_tournament(page)
+    item = {tid: page.locator(f'#tn-list .tn-item[data-id="{tid}"]') for tid in (first, second)}
+    held = Held(page, f"**/api/tournaments/{first}")
+    item[first].click()
+    item[second].click()
+    expect(page.locator("#tn-detail")).to_be_visible()
+    held.release()
+    assert page.evaluate("tnDetailId") == second
+    expect(page.locator("#tn-detail")).to_contain_text("種子 2")
+
+    held = Held(page, f"**/api/tournaments/{second}")
+    open_tab(page, "tournament")  # 正在看的那次會重讀
+    held.wait()
+    page.get_by_role("button", name="← 店家賽").click()
+    held.release()
+    expect(page.locator("#tn-home")).to_be_visible()
+    expect(page.locator("#tn-detail")).to_be_hidden()
+
+
+@feature("tournament.replay")
+def test_a_late_match_does_not_switch_the_page(page: Page, forge):
+    """按了比賽的「回放」、還在讀的時候切到別頁：讀好之後不能把人拉到結果頁。"""
+    setup(page, ["red"] * 3 + ["blue"] * 2)
+    page.fill("#tn-events", "1")
+    page.click("#tn-start")
+    wait_done(page)
+    page.click("#tn-view")
+    page.locator("#tn-round-chips button").first.click()
+    held = Held(page, re.compile(r"/api/runs/."))
+    page.locator("#tn-pairings li").get_by_role("button", name="回放").first.click()
+    held.wait()
+    open_tab(page, "settings")
+    held.release()
+    expect(page.locator("#tab-settings")).to_have_class(re.compile(r"\bactive\b"))
+    expect(page.locator("#tab-replay")).not_to_have_class(re.compile(r"\bactive\b"))
 
 
 @feature("tournament.events")

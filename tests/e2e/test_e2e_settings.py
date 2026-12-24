@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 
 import pytest
-from conftest import CARDS, PNG, Site, open_tab
+from conftest import CARDS, PNG, Held, Site, open_tab
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -210,6 +210,126 @@ def test_openai_compatible_pilot(page: Page, site: Site):
     saved = next(p for p in json.loads(path.read_text(encoding="utf-8"))["profiles"] if p["backend"] == "openai")
     assert saved["base_url"] == "http://127.0.0.1:8080/v1" and saved["model"] == "local-model"
     assert saved["name"] == "local-model（OpenAI 相容）"
+
+
+@feature("settings.pilot", "settings.pilot.openai")
+@pytest.mark.parametrize("url", ["**/api/pilot/profiles", "**/api/pilot/models*"])
+def test_adding_a_pilot_waits_for_the_settings(page: Page, url: str):
+    """剛打開 LLM 駕駛、設定或模型清單還沒讀回來就新增：等讀回來再加，不能被蓋掉，也不能沒有模型。"""
+    held = Held(page, url)
+    open_sub(page, "pilot")
+    page.click("#pilot-new")
+    page.click('.pilot-type[data-backend="openai"]')
+    page.wait_for_timeout(200)
+    page.dispatch_event('.pilot-type[data-backend="openai"]', "click")  # 等不及又按一次也只加一個
+    held.release()
+    expect(page.locator("#pf-kind")).to_have_text("OpenAI 相容伺服器")
+    expect(page.locator("#pf-model")).to_have_value("local-model")
+    expect(page.locator("#pf-name")).to_have_value("local-model（OpenAI 相容）")
+    expect(page.locator("#pilot-list li")).to_have_count(3)  # 原本的兩個加上新的
+
+
+@feature("settings.pilot", "settings.pilot.openai")
+def test_late_model_list_keeps_what_i_am_typing(page: Page):
+    """切回 LLM 駕駛會重讀模型清單（連不到伺服器時要好幾秒）；回來時不能把打到一半的字換掉。"""
+    add_openai_pilot(page)
+    page.click(".pf-advanced summary")
+    for field, text in (("#pf-base-url", "http://192.168"), ("#pf-name", "Lab ")):
+        open_sub(page, "display")
+        held = Held(page, "**/api/pilot/models*")
+        open_sub(page, "pilot")
+        page.fill(field, "")
+        page.locator(field).press_sequentially(text)
+        held.release()
+        expect(page.locator(field)).to_have_value(text)
+        expect(page.locator(field)).to_be_focused()
+
+
+@feature("settings.pilot.openai")
+def test_older_model_list_does_not_replace_the_newer_one(page: Page):
+    """位址連改兩次，第一個位址的回應比較晚到：畫面要照後來的位址。"""
+    add_openai_pilot(page)
+    page.click(".pf-advanced summary")
+    box = page.locator("#pf-base-url")
+    held = Held(page, re.compile(r"/api/pilot/models\?.*11434%2Fv1"))
+    box.fill("http://127.0.0.1:11434/v1")  # 這個位址是 Ollama，會出現警告
+    box.press("Tab")
+    held.wait()
+    with page.expect_response(re.compile(r"/api/pilot/models\?.*8080")):
+        box.fill("http://127.0.0.1:8080/v1")
+        box.press("Tab")
+    held.release()
+    expect(page.locator("#pf-warn")).to_be_hidden()
+    expect(page.locator("#pf-model")).to_have_value("local-model")
+
+
+@feature("settings.pilot")
+def test_edits_made_while_saving_stay_unsaved(page: Page, site: Site):
+    """按了儲存又繼續改：存好的是按下去那時候的內容，之後改的要留在畫面上、標成還沒儲存。"""
+    path = site.root / "data" / "pilot-settings.json"
+    names = lambda: [p["name"] for p in json.loads(path.read_text(encoding="utf-8"))["profiles"]]  # noqa: E731
+    add_openai_pilot(page)
+    page.fill("#pf-name", "第一版")
+    save = page.locator("#pilot-form").get_by_role("button", name="儲存")
+    held = Held(page, "**/api/pilot/profiles", method="PUT")
+    save.click()
+    held.wait()
+    page.fill("#pf-name", "第二版")
+    page.select_option("#pf-parallel", "3")
+    held.release()
+    expect(page.locator("#pf-name")).to_have_value("第二版")
+    expect(page.locator("#pf-parallel")).to_have_value("3")
+    expect(page.locator("#pf-dirty")).to_be_visible()
+    expect(page.locator("#pilot-list")).to_contain_text("第二版")
+    assert "第一版" in names()
+    save.click()
+    expect(page.locator("#pf-dirty")).to_be_hidden()
+    assert "第二版" in names() and "第一版" not in names()
+    assert json.loads(path.read_text(encoding="utf-8"))["servers"]["http://127.0.0.1:1234/v1"]["parallel"] == 3
+
+
+@feature("settings.pilot")
+@pytest.mark.parametrize("answered", [False, True])
+def test_late_model_list_keeps_the_test_question(page: Page, answered: bool):
+    """「試問一題」還在等（或剛答完）的時候模型清單才回來：試問的結果要看得到。"""
+    add_openai_pilot(page)
+    open_sub(page, "display")
+    models = Held(page, "**/api/pilot/models*")
+    open_sub(page, "pilot")
+    answers = []
+    page.route("**/api/pilot/test", lambda route: answers.append(route))  # 不真的問模型
+    page.click("#pf-test")
+    expect(page.locator("#pf-test-result")).to_contain_text("試問中")
+    answer = {"matches_expected": True, "ok": True, "choice": "施放 Lightning Strike", "reason": "直接贏",
+              "seconds": 1.5, "expected": {"text": "施放 Lightning Strike"}}
+    result = page.locator("#pf-test-result")
+    if answered:
+        answers.pop().fulfill(json=answer)
+        expect(result).to_contain_text("✓ 答對了")
+        models.release()
+    else:
+        models.release()
+        answers.pop().fulfill(json=answer)
+        expect(result).to_contain_text("✓ 答對了")
+    expect(result).to_be_visible()
+
+
+@feature("settings.pilot")
+def test_late_model_list_after_deleting_every_pilot(page: Page):
+    """改了位址、模型清單還沒回來就把駕駛刪光：回來時沒有駕駛可以填，不能出現 JS 錯誤。"""
+    open_sub(page, "pilot")
+    expect(page.locator("#pilot-list li")).to_have_count(2)
+    page.locator("#pilot-list li").first.click()
+    page.click(".pf-advanced summary")
+    held = Held(page, "**/api/pilot/models*")
+    page.fill("#pf-host", "http://127.0.0.1:11435")
+    page.locator("#pf-host").press("Tab")
+    page.on("dialog", lambda d: d.accept())
+    for left in (1, 0):
+        page.click("#pf-delete")
+        expect(page.locator("#pilot-list li")).to_have_count(left)
+    held.release()
+    expect(page.locator("#pilot-form")).to_be_hidden()
 
 
 @feature("settings.pilot", "replay.step")

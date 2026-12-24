@@ -17,7 +17,7 @@ import pytest
 
 from deckanvil.viewer.forgeai import ForgeAi
 
-from conftest import REPLAY_RUN, Site, add_forge_styles, open_tab, wait_js
+from conftest import LOG_RUN, REPLAY_RUN, Held, Site, add_forge_styles, open_tab, wait_js
 from deckanvil import forgeupdate
 from deckanvil.forgeupdate import Extracted, Release
 from deckanvil.home import saved_forge_dir
@@ -302,6 +302,72 @@ def test_choices_from_the_old_single_menu_are_converted(page: Page, site: Site):
         assert ai_values(page) == {"mine": ("forge", "Fast", "Default"), "opp": expected}
 
 
+REMEMBERED = {"mine": "decks/blue.txt", "minePilot": "forge", "mineLevel": "Hard", "mineStyle": "Reckless",
+              "opp": "decks/red.txt", "oppPilot": "forge", "oppLevel": "Hardest", "oppStyle": "Cautious"}
+
+
+def remembered(page: Page) -> dict[str, str]:
+    return page.evaluate("keys => Object.fromEntries(keys.map(k => [k, localStorage.getItem('deckanvil.' + k)]))", list(REMEMBERED))
+
+
+def open_battle_late(page: Page, site: Site, late: str) -> Held:
+    """上次選的都不是預設值；打開對打頁，扣住選單（forge-ai）或牌組清單（decks）的回應。"""
+    add_forge_styles(site.root, "Default", "Reckless", "Cautious")
+    page.evaluate("kv => { for (const k in kv) localStorage.setItem('deckanvil.' + k, kv[k]); }", REMEMBERED)
+    held = Held(page, f"**/api/{late}")
+    open_tab(page, "battle")
+    held.wait()
+    return held
+
+
+@feature("battle.start", "battle.decks", "battle.forge_level", "battle.forge_style")
+@pytest.mark.parametrize("late", ["forge-ai", "decks"])
+def test_start_waits_for_the_remembered_choices(page: Page, site: Site, forge: FakeForge, late: str):
+    """選單或牌組還沒讀回來就按「開始對打」：等讀回來，用上次選的開打，不能照預設開打、還把記住的蓋掉。"""
+    held = open_battle_late(page, site, late)
+    page.click("#battle-start")
+    page.wait_for_timeout(200)
+    assert not forge.calls
+    held.release()
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    assert [(c["mine"], c["opponent"]) for c in forge.calls] == [("blue.txt", "red.txt")]
+    assert forge.extra[-1]["forge_ai"] == {0: ForgeAi("Hard", "Reckless"), 1: ForgeAi("Hardest", "Cautious")}
+    assert remembered(page) == REMEMBERED
+
+
+@feature("battle.swap")
+@pytest.mark.parametrize("late", ["forge-ai", "decks"])
+def test_swap_waits_for_the_remembered_choices(page: Page, site: Site, late: str):
+    """選單或牌組還沒讀回來就按「交換」：等讀回來再對調，不能把記住的蓋成預設值。"""
+    held = open_battle_late(page, site, late)
+    page.click("#bt-swap")
+    held.release()
+    expect(page.locator("#battle-mine")).to_have_value("decks/red.txt")
+    assert ai_values(page) == {"mine": ("forge", "Hardest", "Cautious"), "opp": ("forge", "Hard", "Reckless")}
+    swapped = {k.replace("mine", "?").replace("opp", "mine").replace("?", "opp"): v for k, v in REMEMBERED.items()}
+    assert remembered(page) == swapped
+
+
+@feature("battle.start")
+def test_a_battle_being_started_is_followed_once(page: Page, forge: FakeForge):
+    """「開始對打」已經送到、回應還沒回來時切走再切回：接回進行中的對打時不要跟開始的那次各跟一遍。"""
+    forge.gate = threading.Event()
+    open_battle(page)
+    page.evaluate("() => { window.follows = 0; const f = followBattle; followBattle = (j) => { follows++; return f(j); }; }")
+    held = Held(page, "**/api/battles", method="POST")
+    page.click("#battle-start")
+    held.wait()
+    open_tab(page, "replay")
+    with page.expect_response("**/api/jobs"):
+        open_tab(page, "battle")
+    page.wait_for_timeout(200)
+    held.release()
+    expect(page.locator("#battle-msg")).to_contain_text("0 / ")
+    forge.gate.set()
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    assert page.evaluate("follows") == 1
+
+
 @feature("battle.forge_level", "battle.forge_style")
 def test_llm_can_face_a_forge_level(page: Page, site: Site, forge: FakeForge, fake_pilots, errors):
     add_forge_styles(site.root, "Default", "Reckless")
@@ -381,6 +447,30 @@ def test_start_follow_and_open_results(page: Page, forge: FakeForge, errors):
     page.click("#battle-start")
     expect(msg).to_contain_text("失敗：")
     expect(msg).to_contain_text("一次最多 50 局")
+
+
+@feature("battle.start")
+@pytest.mark.parametrize("late", ["清單", "每一局"])
+def test_opening_results_does_not_pull_me_out_of_another_run(page: Page, forge: FakeForge, late: str):
+    """按「觀看回放」後結果清單（或那批的每一局）還在讀，就先點了別的結果：留在點的那個，不能被拉到剛打完的那批。"""
+    open_battle(page)
+    page.click('.bt-chips button[data-games="1"]')
+    page.click("#battle-start")
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    held = Held(page, "**/api/runs" if late == "清單" else "**/api/runs/*")
+    page.click("#battle-view")
+    held.wait()
+    if late == "每一局":  # 已經進到剛打完的結果了：先回列表，回列表時重讀的清單也還沒到
+        again = Held(page, "**/api/runs")
+        page.click("#back-to-runs")
+        again.wait()
+    page.locator(f'#rg-list .rc[data-run="{LOG_RUN}"]').click()
+    expect(page.locator("#board .pbar").first).to_be_visible()
+    held.release()
+    if late == "每一局":
+        again.release()
+    expect(page.locator("#run-head .rh-id")).to_have_text(LOG_RUN)
+    expect(page.locator("#game-list li.game.active")).to_have_count(1)  # 盤面也還是這批的局
 
 
 @feature("battle.start")

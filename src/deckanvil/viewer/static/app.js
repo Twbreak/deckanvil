@@ -64,7 +64,7 @@ function showTab(name, sub) {
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
   if (name === "battle" || name === "decks") loadDecks();
-  if (name === "battle") loadPilotOptions().finally(resumeBattle);
+  if (name === "battle") (battleOptions = loadPilotOptions()).finally(resumeBattle);
   if (name === "settings") showSettings(sub || store("deckanvil.settingsTab") || "display");
   if (name === "replay") {
     leaveNestedRun();
@@ -80,7 +80,7 @@ function showSettings(sub) {
   store("deckanvil.settingsTab", sub);
   document.querySelectorAll("#tab-settings .subtabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.sub === sub));
   document.querySelectorAll(".settings-pane").forEach((p) => p.classList.toggle("active", p.id === `sub-${sub}`));
-  if (sub === "pilot") (pilotLoaded ? loadCatalog().then(renderPilot) : loadPilotSettings());
+  if (sub === "pilot") (pilotLoaded && !pilotLoading ? loadCatalog().then(renderPilot) : loadPilotSettings());
   if (sub === "language") {
     loadGlossary();
     Translate.availability().then(() => renderTrStatus());
@@ -536,8 +536,13 @@ let current = null; // {run, game, number}
 const replayTab = $("#tab-replay");
 const browsing = () => replayTab.classList.contains("browsing");
 
+let runsAsked = 0; // 讀過幾次結果清單
+let runsShown = 0; // 畫面上的是第幾次讀的
+
 // 讀結果清單。selectId：直接進入那個結果（對打頁跳過來時用）；view：進去看回放還是分析，局由呼叫的人開
 async function loadRuns(selectId, view) {
+  const asked = ++runsAsked;
+  const seq = selectId ? ++viewSeq : 0;
   let data;
   try {
     data = await api("/api/runs");
@@ -545,17 +550,22 @@ async function loadRuns(selectId, view) {
     $("#rg-list").replaceChildren(el("p", { class: "empty", text: "讀不到結果：" + e.message }));
     return;
   }
-  // 依建立時間排序（資料夾名稱 replay-／forge- 開頭不同，照名稱排會把兩種分開）
-  const old = new Map(runs.map((r) => [r.id, r]));
-  runs = data.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
-  if (old.get(runId)?.nested) runs.push(old.get(runId)); // 正在看店家賽的比賽：不在清單裡，留著
-  for (const r of runs) {
-    // 清單只有摘要；已經讀過每一局、局數也沒變（不是錄製中）的結果直接沿用，不用重讀
-    const prev = old.get(r.id);
-    if (prev?.games && prev.games.length === r.game_count) r.games = prev.games;
+  // 之後才送出的那次已經先回來了：這份是舊的（剛刪掉的結果可能還在裡面），用畫面上那份
+  if (asked > runsShown) {
+    runsShown = asked;
+    // 依建立時間排序（資料夾名稱 replay-／forge- 開頭不同，照名稱排會把兩種分開）
+    const old = new Map(runs.map((r) => [r.id, r]));
+    runs = data.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
+    if (old.get(runId)?.nested) runs.push(old.get(runId)); // 正在看店家賽的比賽：不在清單裡，留著
+    for (const r of runs) {
+      // 清單只有摘要；已經讀過每一局、局數也沒變（不是錄製中）的結果直接沿用，不用重讀
+      const prev = old.get(r.id);
+      if (prev?.games && prev.games.length === r.game_count) r.games = prev.games;
+    }
   }
   await loadCardInfo(runs.flatMap((r) => r.pairings.flatMap((p) => p.decks.map((d) => d.cover)))).catch(() => {});
-  if (selectId && runs.some((r) => r.id === selectId)) return enterRun(selectId, null, false, view);
+  // 等清單的時候使用者已經自己進了別的結果：留在那裡
+  if (selectId && seq === viewSeq && runs.some((r) => r.id === selectId)) return enterRun(selectId, null, false, view);
   if (runId && !runs.some((r) => r.id === runId)) {
     runId = null; // 結果資料夾被刪掉了
     replayTab.classList.add("browsing");
@@ -1218,6 +1228,7 @@ function gameInPairing(run, p, gameId) {
 const RUN_VIEWS = ["replay", "analysis"];
 let runView = RUN_VIEWS.includes(store("deckanvil.runView")) ? store("deckanvil.runView") : "replay";
 const inAnalysis = () => runView === "analysis";
+let viewSeq = 0; // 進結果、切畫面各加一：等回應的時候變了，表示使用者已經自己選了別的，晚到的回應不能再改畫面
 
 // 沒有在看這組對戰的局就開第一局（回放畫面才開；分析畫面等切回回放時再開）
 function openPairingGame(run) {
@@ -1226,6 +1237,7 @@ function openPairingGame(run) {
 }
 
 function setRunView(view, { openFirst = true } = {}) {
+  viewSeq++;
   runView = RUN_VIEWS.includes(view) ? view : "replay";
   const r = runs.find((x) => x.id === runId);
   if (!r?.nested && !r?.batch) store("deckanvil.runView", runView); // 店家賽的比賽、批次的組只看回放，不改記住的畫面
@@ -1248,6 +1260,7 @@ document.querySelectorAll("#run-view [data-view]").forEach((b) => b.addEventList
 async function enterRun(id, idx = null, openFirst = false, view = runView) {
   const run = runs.find((r) => r.id === id);
   if (!run) return;
+  const seq = ++viewSeq;
   if (run.nested || run.batch) view = "replay"; // 店家賽的比賽、批次的組沒有分析畫面
   const same = runId === id;
   if (!same) clearReplay();
@@ -1265,7 +1278,7 @@ async function enterRun(id, idx = null, openFirst = false, view = runView) {
   }
   if (runId !== id || browsing()) return; // 讀的時候已經換到別的結果或回到列表
   renderRun();
-  setRunView(view, { openFirst });
+  if (seq === viewSeq) setRunView(view, { openFirst }); // 讀的時候已經切過「回放｜分析」：照使用者選的
   const p = run.pairings[pairingIdx];
   if (p && !inAnalysis()) scrollToPairing(p);
 }
@@ -2061,15 +2074,30 @@ const collapsedGroups = new Set((() => {
   }
 })());
 
-let deckListing = Promise.resolve(); // 最近一次讀牌組清單；選牌視窗等它，不用等後面的卡牌資料
+let deckListing = Promise.resolve(); // 最近一次讀牌組清單；選牌視窗、新增分組等它，不用等後面的卡牌資料
+let decksAsked = 0; // 讀過幾次牌組清單
+let decksShown = 0; // 畫面上的是第幾次讀的
+let groupsRead = false; // 分組讀回來過了沒
 
 async function fetchDecks() {
-  await groupSaving; // 分組還在存就先等：不然讀回來的是舊的，畫面會跳回去
-  [decks, deckGroups] = await Promise.all([
+  const asked = ++decksAsked;
+  // 分組還在存就先等（等的時候又改了就再等）：不然讀回來的是舊的，畫面會跳回去
+  let saving;
+  do {
+    saving = groupSaving;
+    await saving;
+  } while (saving !== groupSaving);
+  const edits = groupEdits;
+  const [list, groups] = await Promise.all([
     api("/api/decks"),
-    api("/api/deck-groups").then((r) => r.groups).catch(() => deckGroups), // 分組讀不到不擋住牌組
+    api("/api/deck-groups").then((r) => r.groups).catch(() => null), // 分組讀不到不擋住牌組
   ]);
-  groupsConfirmed = deckGroups;
+  if (asked < decksShown) return; // 之後才送出的那次已經先回來了：這份是舊的，剛存的牌組可能不在裡面
+  decksShown = asked;
+  decks = list;
+  if (!groups || edits !== groupEdits) return; // 等回應時改過分組：讀回來的是改之前的，留著畫面上的
+  deckGroups = groupsConfirmed = groups;
+  groupsRead = true;
 }
 
 async function loadDecks() {
@@ -2179,7 +2207,9 @@ function renderDeckList() {
   $("#deck-count").textContent = decks.length ? `共 ${decks.length} 副` + (q ? `，符合 ${found} 副` : "") : "";
   $("#lib-hint").hidden = !decks.length;
   const root = $("#deck-groups");
-  if (!decks.length && !deckGroups.length) {
+  if (renamingGroup && document.activeElement?.matches("#deck-groups .dg-rename")) {
+    // 正在打分組名稱：先不重畫，不然輸入框會被換掉，打到一半的字就不見了。打完（finish）一定會再畫一次
+  } else if (!decks.length && !deckGroups.length) {
     root.replaceChildren(
       el(
         "div",
@@ -2294,8 +2324,10 @@ function groupSection({ group, decks: list, total }, q, index, groupCount) {
 // 伺服器可能先處理後面那個，檔案最後留下的就是舊的。
 let groupsConfirmed = []; // 伺服器上確定存好的分組
 let groupSaving = Promise.resolve();
+let groupEdits = 0; // 改過幾次分組
 
 function saveGroups(next) {
+  groupEdits++;
   deckGroups = next;
   renderDeckList();
   if (deckMode !== "library") renderDeckHead();
@@ -2329,7 +2361,8 @@ function setDeckGroup(path, groupId) {
   return saveGroups(deckGroups.map((g) => ({ ...g, decks: [...g.decks.filter((p) => p !== path), ...(g.id === groupId ? [path] : [])] })));
 }
 
-function addGroup() {
+async function addGroup() {
+  if (!groupsRead) await deckListing.catch(() => {}); // 分組還沒讀回來就按了：先等，不然存的時候會把原本的分組蓋掉
   const names = new Set(deckGroups.map((g) => g.name));
   let name = "新分組";
   for (let i = 2; names.has(name); i++) name = `新分組 ${i}`;
@@ -2371,7 +2404,10 @@ $("#deck-new").addEventListener("click", () => newDeck());
 
 // ---------- 單副牌頁面：看組成、抽牌模擬；按「編輯」才能改牌表
 
+let deckTurn = 0; // 打開牌組、換畫面各加一：等回應的時候變了，表示使用者已經去看別的，晚到的回應不能再換畫面
+
 function showDeckMode(mode) {
+  deckTurn++;
   deckMode = mode;
   const lib = mode === "library";
   $("#deck-library").hidden = !lib;
@@ -2408,13 +2444,15 @@ function deckMessage(text, cls = "ok") {
 const encodeDeckPath = (path) => path.split("/").map(encodeURIComponent).join("/"); // 檔名有 # 或 % 時，沒編碼的網址會被截斷或解錯
 
 async function openDeck(path) {
+  const turn = ++deckTurn;
   let d;
   try {
     d = await api(`/api/decks/${encodeDeckPath(path)}`);
   } catch (e) {
-    libMessage(`讀不到 ${path}：${e.message}`, "err");
+    if (turn === deckTurn) libMessage(`讀不到 ${path}：${e.message}`, "err");
     return;
   }
+  if (turn !== deckTurn) return; // 等的時候又點了另一副，或去新增牌組
   deckPath = path;
   deckAsFrom = null;
   deckSaved = d.text;
@@ -2503,6 +2541,7 @@ async function checkDeck() {
       ].filter(Boolean),
     );
     await loadCardInfo(r.cards.map((c) => c.name)).catch(() => {});
+    if ($("#deck-text").value !== text) return;
     deckView = r;
     renderDeckView();
   } catch (e) {
@@ -2515,12 +2554,16 @@ $("#deck-text").addEventListener("input", () => {
 });
 
 // 存好之後回到這副牌的頁面；groupId 有給就放進那個分組
-async function afterSave(path, text, message, groupId) {
-  deckPath = path;
-  deckAsFrom = null;
-  deckSaved = text;
+// turn：按下儲存時的 deckTurn；等的時候已經回牌組庫或打開別副，就不要把人拉回來
+async function afterSave(path, text, message, groupId, turn) {
+  if (turn === deckTurn) {
+    deckPath = path;
+    deckAsFrom = null;
+    deckSaved = text;
+  }
   await loadDecks();
   if (groupId) await setDeckGroup(path, groupId);
+  if (turn !== deckTurn) return libMessage(message);
   if (typeof gfReset === "function") gfReset();
   deckSub = "cards"; // 存完看改過的組成
   showDeckMode("view");
@@ -2532,10 +2575,11 @@ async function saveDeck(overwrite = false) {
   const out = $("#deck-result");
   const text = $("#deck-text").value;
   const editing = deckMode === "edit";
+  const turn = deckTurn;
   const body = editing ? { text, path: deckPath } : { text, filename: $("#deck-filename").value || null, overwrite };
   try {
     const r = await api("/api/decks", { method: "POST", body });
-    await afterSave(r.path, text, editing ? "已儲存修改" : `已${deckAsFrom ? "另存" : "儲存"}到 ${r.path}`, editing ? null : newDeckGroup);
+    await afterSave(r.path, text, editing ? "已儲存修改" : `已${deckAsFrom ? "另存" : "儲存"}到 ${r.path}`, editing ? null : newDeckGroup, turn);
   } catch (e) {
     if (!editing && /已經存在/.test(e.message) && confirm(`${e.message}，要覆蓋嗎？`)) return saveDeck(true);
     out.replaceChildren(el("p", { class: "err", text: e.message }));
@@ -2772,6 +2816,12 @@ function renderDeckView() {
 let lastRun = null;
 let battleOutput = [];
 let battleJob = null;
+let battleOptions = Promise.resolve(); // 最近一次讀駕駛、難度、風格的選單
+let battleSending = Promise.resolve(); // 最近一次送出的「開始對打」
+
+// 牌組和選單還沒讀回來就按了「開始對打」「交換」：先等，不然用的是預設值，還把記住的蓋掉
+const battleReady = () => !!$("#battle-mine").value && !!$("#battle-mine-pilot").value;
+const waitBattleReady = () => Promise.all([battleOptions, deckListing.catch(() => {})]);
 let pilotProfiles = [];
 let pilotServers = {}; // 伺服器 key → 同時跑幾局、用了幾個名額（/api/pilot/profiles 的 servers）
 const MAX_LLM_GAMES = 10; // 每個同時名額最多 10 局（跟 server.MAX_LLM_GAMES 一樣）
@@ -2814,11 +2864,13 @@ const AI_FAST = "Fast";
 const AI_STYLE = "Default";
 let aiLevels = [{ id: AI_FAST, label: "快速", seconds: [0, 0] }];
 let aiStyles = [{ id: AI_STYLE, label: "預設" }];
+let aiRead = false; // 難度和風格讀回來過了沒
 async function loadForgeAi() {
   try {
     const r = await api("/api/forge-ai");
     aiLevels = r.levels;
     aiStyles = r.styles;
+    aiRead = true;
   } catch {
     // 讀不到就只有快速、預設
   }
@@ -2995,7 +3047,8 @@ $("#deck-picker").addEventListener("click", (e) => {
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dlg.close();
 });
 
-$("#bt-swap").addEventListener("click", () => {
+$("#bt-swap").addEventListener("click", async () => {
+  if (!battleReady()) await waitBattleReady();
   const [a, b] = [$("#battle-mine"), $("#battle-opp")];
   [a.value, b.value] = [b.value, a.value];
   if (!battleHuman()) { // 自己打的時候一定坐我方，只換牌組
@@ -3394,6 +3447,8 @@ $("#battle-copy").addEventListener("click", (e) =>
 );
 
 $("#battle-start").addEventListener("click", async () => {
+  $("#battle-start").disabled = true;
+  if (!battleReady()) await waitBattleReady();
   const mine = $("#battle-mine").value;
   const opponent = $("#battle-opp").value;
   store("deckanvil.mine", mine);
@@ -3408,7 +3463,6 @@ $("#battle-start").addEventListener("click", async () => {
   battleOutput = [];
   renderBattleOutput();
   $("#battle-bar").style.width = "0%";
-  $("#battle-start").disabled = true;
   let job;
   try {
     const side = (s) => ({
@@ -3417,11 +3471,12 @@ $("#battle-start").addEventListener("click", async () => {
       [`${s}_style`]: $(`#battle-${s}-style`).value || AI_STYLE,
     });
     saveBattlePilots();
-    job = await api("/api/battles", {
+    battleSending = api("/api/battles", {
       method: "POST",
       body: { mine, opponent, games, seed: seedText ? Number(seedText) : null, ...side("mine"), ...side("opp"),
               bulk: bulkOn(), parallel: parallelSetting() },
     });
+    job = await battleSending;
   } catch (e) {
     $("#battle-msg").textContent = "失敗：" + e.message;
     $("#battle-start").disabled = false;
@@ -3440,9 +3495,12 @@ async function resumeBattle() {
   } catch {
     return; // 更新前啟動的伺服器沒有這個 API
   }
+  // 讀的時候剛好按了「開始對打」：清單裡可能就是那一場，等它送完、自己接手，不要跟兩次
+  await battleSending.catch(() => {});
+  if (battleJob || Play.active()) return;
   const mine = running.find((j) => j.human);
   if (mine) return Play.start(mine);
-  if (!running.length || battleJob) return;
+  if (!running.length) return;
   $("#battle-msg").classList.remove("muted");
   $("#battle-msg").textContent = "接回進行中的對打…";
   $("#battle-view").hidden = true;
@@ -3512,7 +3570,7 @@ $("#battle-analysis").addEventListener("click", () => showBattleRun("analysis"))
 $("#battle-view").addEventListener("click", async () => {
   await showBattleRun("replay");
   const run = runs.find((r) => r.id === lastRun);
-  if (run?.games?.length) openGame(run.id, run.games[0].id);
+  if (runId === lastRun && run?.games?.length) openGame(run.id, run.games[0].id);
 });
 
 // ------------------------------------------------------------------ 店家賽
@@ -3639,11 +3697,12 @@ async function showTournament() {
   }
   renderTnSetup();
   if (tnDetailId) openTournament(tnDetailId, { keep: true });
-  else showTnHome();
+  else if (!tnOpening) showTnHome(); // 已經點了歷史裡的一次、還在讀：不要回到列表
   resumeTourney();
 }
 
 function showTnHome() {
+  tnOpening = null;
   tnDetailId = null;
   clearTimeout(tnRefresh);
   $("#tn-home").hidden = false;
@@ -3803,7 +3862,8 @@ $("#tn-random-decks").addEventListener("click", () => {
   saveTnSetup();
   renderTnSetup();
 });
-$("#tn-random-ai").addEventListener("click", () => {
+$("#tn-random-ai").addEventListener("click", async () => {
+  if (!aiRead) await loadForgeAi(); // 風格還沒讀回來就按了：先等，不然只有「預設」可以抽
   for (const p of tnLineup) if (!p.pilot) p.ai = tnPick(aiStyles).id; // 每個人（包括我）各抽一種，可以重複；選了 LLM 的不動
   saveTnSetup();
   renderTnLineup();
@@ -4077,16 +4137,22 @@ async function loadTnHistory() {
 
 // ---------- 一次店家賽的結果
 
+let tnOpening = null; // 正在讀的那一次；又點了別次或回到列表就換掉，晚到的回應不能再換畫面
+
 async function openTournament(id, { keep = false } = {}) {
   clearTimeout(tnRefresh);
+  const me = (tnOpening = {});
   let data;
   try {
     data = await api(`/api/tournaments/${encodeURIComponent(id)}`);
   } catch (e) {
+    if (tnOpening !== me) return;
+    tnOpening = null;
     if (keep) return showTnHome(); // 被刪掉了
     $("#tn-list").prepend(el("p", { class: "err small", text: "讀不到這次店家賽：" + e.message }));
     return;
   }
+  if (tnOpening !== me) return;
   if (!keep || tnDetailId !== id) {
     tnEvent = 0;
     tnRound = null;
@@ -4094,7 +4160,8 @@ async function openTournament(id, { keep = false } = {}) {
   tnDetailId = id;
   tnDetail = data;
   await loadCardInfo(data.decks.map((d) => d.cover)).catch(() => {});
-  if (tnDetailId !== id) return;
+  if (tnOpening !== me) return;
+  tnOpening = null;
   $("#tn-home").hidden = true;
   $("#tn-detail").hidden = false;
   renderTnDetail();
@@ -4525,19 +4592,24 @@ async function deleteTournament() {
 }
 
 // 打開店家賽裡一場比賽的回放：到結果頁，用回放畫面看（這場不在結果列表裡，另外讀進來）
+let tnMatch = null; // 正在讀的那一場
 async function openTourneyMatch(id, label) {
+  const me = (tnMatch = {});
+  // 讀的時候又點了別場，或已經切到別頁：不要把畫面切走
+  const left = () => tnMatch !== me || !$("#tab-tournament").classList.contains("active");
   let run = runs.find((r) => r.id === id);
   if (!run) {
     try {
       run = { ...(await api(`/api/runs/${encodeURIComponent(id)}`)), nested: true };
     } catch (e) {
-      alert("讀不到這場比賽：" + e.message);
+      if (!left()) alert("讀不到這場比賽：" + e.message);
       return;
     }
-    runs.push(run);
   }
-  run.label = label;
   await loadCardInfo(run.pairings.flatMap((p) => p.decks.map((x) => x.cover))).catch(() => {});
+  if (left()) return;
+  run.label = label;
+  if (!runs.includes(run)) runs.push(run);
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === "replay"));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-replay"));
   await enterRun(id, null, true, "replay");
@@ -4592,7 +4664,14 @@ function pilotError(text) {
   if (text) box.replaceChildren(...text);
 }
 
-async function loadPilotSettings() {
+let pilotTested = null; // 試問結果是哪一份設定的（stripPilot 的 JSON）；換了駕駛或改了內容就清掉
+let pilotLoading = null; // 正在讀設定；讀完是 null。讀回來會換掉整份清單，新增駕駛要先等它
+
+function loadPilotSettings() {
+  return (pilotLoading ??= readPilotSettings().finally(() => (pilotLoading = null)));
+}
+
+async function readPilotSettings() {
   pilotError(null);
   try {
     const data = await api("/api/pilot/profiles");
@@ -4619,17 +4698,23 @@ async function loadPilotSettings() {
   renderPilot();
 }
 
+let catalogSeq = 0; // 位址連改兩次時，比較晚回來的舊清單不能蓋掉新的
+
 async function loadCatalog() {
+  const seq = ++catalogSeq;
   const cur = currentPilot();
   const pick = (backend, key, fallback) => (cur?.backend === backend ? cur[key] : pilotEdit.find((p) => p.backend === backend)?.[key]) || fallback;
   const host = pick("ollama", "ollama_host", DEFAULT_HOST);
   const baseUrl = pick("openai", "base_url", DEFAULT_BASE_URL);
+  let catalog;
   try {
-    pilotCatalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}&base_url=${encodeURIComponent(baseUrl)}`);
+    catalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}&base_url=${encodeURIComponent(baseUrl)}`);
   } catch (e) {
-    pilotCatalog = { ollama: { ok: false, error: e.message, models: [] }, openai: { ok: false, error: e.message, models: [], base_url: baseUrl },
+    catalog = { ollama: { ok: false, error: e.message, models: [] }, openai: { ok: false, error: e.message, models: [], base_url: baseUrl },
       claude: { models: [], credentials: { ok: false, hint: e.message } }, efforts: [] };
   }
+  if (seq !== catalogSeq) return;
+  pilotCatalog = catalog;
   pilotCatalog.openai ||= { ok: false, error: "這個 viewer 是更新前啟動的，重新啟動 viewer 後才能用 OpenAI 相容伺服器", models: [], base_url: baseUrl };
   const o = pilotCatalog.ollama;
   const oa = pilotCatalog.openai;
@@ -4725,7 +4810,9 @@ function effortOptions(p) {
 function fillPilotForm() {
   const p = currentPilot();
   const form = $("#pilot-form");
-  $("#pf-test-result").hidden = true;
+  // 試問的就是現在這一組、內容也沒改：結果留著，不然晚到的模型清單重畫時會把它藏起來
+  if (pilotTested !== JSON.stringify(stripPilot(p))) pilotTested = null;
+  $("#pf-test-result").hidden = !pilotTested;
   $("#pf-kind").textContent = BACKEND_LABELS[p.backend];
   for (const b of Object.keys(BACKEND_LABELS)) form.classList.toggle(`is-${b}`, p.backend === b);
 
@@ -4758,15 +4845,19 @@ function fillPilotForm() {
       : p.backend === "openai" ? "會思考的模型（例如 gpt-oss）才有差別；不會思考的模型自動略過這個設定。" : "思考會慢一些，通常打得比較好。";
   }
   showStops(p.stops || "minimal");
-  $("#pf-name").value = p.name;
-  $("#pf-instructions").value = p.instructions || "";
-  $("#pf-host").value = p.ollama_host;
-  $("#pf-base-url").value = p.base_url || DEFAULT_BASE_URL;
-  $("#pf-ctx").value = p.num_ctx;
+  // 模型清單可能在使用者打字的時候才回來：正在打的那一格不動，不然打到一半的字會被換掉
+  const fill = (sel, value) => {
+    if (document.activeElement !== $(sel)) $(sel).value = value;
+  };
+  fill("#pf-name", p.name);
+  fill("#pf-instructions", p.instructions || "");
+  fill("#pf-host", p.ollama_host);
+  fill("#pf-base-url", p.base_url || DEFAULT_BASE_URL);
+  fill("#pf-ctx", p.num_ctx);
   $("#pf-ctx-hint").textContent = p.backend === "openai"
     ? "填伺服器載入模型時設定的 context 長度（LM Studio 的 Context Length、llama-server 的 -c），至少 16384。只用來決定 AI 報告能送多少資料；這裡改了不會改到伺服器。"
     : "一次決策約 4,000～7,000 token，16384 就夠；調大會多用顯示卡記憶體。";
-  $("#pf-timeout").value = p.timeout;
+  fill("#pf-timeout", p.timeout);
   fillParallel(p);
   updateModelHint();
   updateDirty();
@@ -4881,12 +4972,16 @@ for (const id of ["#pf-host", "#pf-base-url"]) {
   $(id).addEventListener("change", async () => {
     readPilotForm();
     updateDirty();
+    const p = currentPilot();
+    if (p) $(id).value = id === "#pf-host" ? p.ollama_host : p.base_url; // 清空時填回預設的位址
     await loadCatalog();
-    fillPilotForm();
+    if (currentPilot()) fillPilotForm(); // 等的時候可能把駕駛刪光了
   });
 }
 
-function addPilot(backend) {
+async function addPilot(backend) {
+  await pilotLoading; // 設定和模型清單還沒讀回來就按了：先等，不然新增的會被蓋掉，模型也是空的
+  if ($("#pilot-picker").hidden) return; // 等的時候按了取消，或連按了兩下
   const first = { ollama: pilotCatalog?.ollama.models[0]?.id, openai: pilotCatalog?.openai?.models[0]?.id, claude: "claude-sonnet-5-5" };
   const p = {
     id: Math.random().toString(36).slice(2, 10),
@@ -4943,12 +5038,20 @@ $("#pilot-form").addEventListener("submit", async (e) => {
   }
   const next = pilotSaved.some((x) => x.id === p.id) ? pilotSaved.map((x) => (x.id === p.id ? p : x)) : [...pilotSaved, p];
   const key = serverKeyOf(p);
+  const sent = JSON.stringify(stripPilot(p));
+  const parallel = serverParallel(key);
   try {
-    const saved = await putPilots(next, { [key]: { parallel: serverParallel(key) } });
-    delete pilotServerEdit[key];
-    Object.assign(p, saved.find((x) => x.id === p.id), { _new: false, _dirty: false });
-    fillParallel(p);
-    $("#pf-msg").textContent = "已儲存，可以到「對打」頁選這個駕駛了。";
+    const saved = await putPilots(next, { [key]: { parallel } });
+    // 存的時候又改了：存好的是按下去那時候的內容，之後改的留著，還是「沒儲存」
+    const sel = $("#pf-parallel");
+    const picked = sel.dataset.key === key ? Number(sel.value) : (pilotServerEdit[key] ?? parallel);
+    if (picked === parallel) delete pilotServerEdit[key];
+    else pilotServerEdit[key] = picked;
+    p._new = false;
+    p._dirty = picked !== parallel || JSON.stringify(stripPilot(p)) !== sent;
+    if (!p._dirty) Object.assign(p, saved.find((x) => x.id === p.id));
+    if (currentPilot()) fillParallel(currentPilot());
+    $("#pf-msg").textContent = p._dirty ? "已儲存；存的時候又改的內容還沒儲存。" : "已儲存，可以到「對打」頁選這個駕駛了。";
     updateDirty();
   } catch (err) {
     $("#pf-msg").textContent = "沒有儲存：" + err.message;
@@ -5102,6 +5205,7 @@ $("#pf-test").addEventListener("click", async (e) => {
   if (!p) return;
   const btn = e.currentTarget;
   const box = $("#pf-test-result");
+  pilotTested = JSON.stringify(stripPilot(p));
   btn.disabled = true;
   box.hidden = false;
   box.replaceChildren(el("span", { class: "muted", text: p.backend === "claude" ? "試問中…" : "試問中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" }));
