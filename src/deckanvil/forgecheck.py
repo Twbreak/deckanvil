@@ -77,6 +77,7 @@ class CheckReport:
     started: str
     forge_version: str = ""
     channel: str = ""
+    slim: bool | None = None  # 精簡版（forgeupdate.SLIM_SKIP）；不是用 forge-update 裝的不知道
     fingerprint: str = ""
     java: str = ""
     javac: str = ""
@@ -106,7 +107,7 @@ class CheckReport:
             f"# Forge 健康檢查：{'全部通過' if self.ok else '有問題'}",
             "",
             f"- 時間：{self.started}",
-            f"- Forge：{self.forge_version or '（讀不到）'}（{self.channel or '?'}），{self.forge_dir}"
+            f"- Forge：{self.forge_version or '（讀不到）'}（{self.channel or '?'}{'，精簡版' if self.slim else ''}），{self.forge_dir}"
             + ("（forge-update 下載的新版，還沒換上去）" if self.staging else ""),
             f"- Forge 指紋：{self.fingerprint or '（讀不到）'}",
             f"- Java：{self.java or '（找不到）'}",
@@ -235,6 +236,7 @@ def run_checks(env: ForgeEnv, *, cache_dir: Path = Path("data/cache"), db: CardD
         inst = installed(env.forge_dir)
         report.forge_version = inst.version if inst else jar.name
         report.channel = inst.channel if inst else ""
+        report.slim = inst.slim if inst else None
         report.fingerprint = forge_fingerprint(env)
         # 設定檔已經指到這份 forge-user 就不動它（平常跑 forge-check 不該改到 Forge 資料夾裡的東西）
         try:

@@ -5,6 +5,7 @@
 
 const FS_JDK_URL = "https://adoptium.net/temurin/releases/?version=17";
 let fsTimer = null;
+let fsInstalled = null; // 上次看到時裝好了沒
 let fsFolder = null; // 使用者改過的安裝位置；沒改過就用伺服器給的
 let fsWatched = false; // 這個網頁按的安裝，或看著它裝的：裝完留一句「裝好了」，不然使用者不知道有沒有成功
 
@@ -32,6 +33,7 @@ function fsContent(s) {
       el("button", { type: "button", class: "fs-close", "aria-label": "關閉", title: "關閉", text: "×", onclick: fsDismiss }),
       el("p", { class: "fs-done", role: "status", text: `Forge ${s.version} 裝好了，可以開始對打。` }),
       fsWhere(s),
+      forgeSize(s),
     ];
   const head = [
     el("h3", { text: "先安裝 Forge 才能對打" }),
@@ -57,7 +59,7 @@ function fsContent(s) {
   return [
     ...head,
     failed,
-    el("p", { class: "small", text: "會從 Forge 在 GitHub 的官方發行版下載約 290 MB。" }),
+    el("p", { class: "small", text: "會從 Forge 在 GitHub 的官方發行版下載約 290 MB，裝好後約佔 170 MB。" }),
     el(
       "label",
       { class: "field" },
@@ -69,6 +71,8 @@ function fsContent(s) {
 }
 
 function renderForgeSetup(s) {
+  if (s.installed && fsInstalled === false) loadPilotOptions(); // 剛裝好：對打頁的程度選單要看 Forge 有哪些人格
+  fsInstalled = s.installed;
   document.querySelectorAll("[data-forge-setup]").forEach((host) => {
     const content = fsContent(s);
     host.hidden = !content;

@@ -12,6 +12,8 @@ from pathlib import Path
 
 opts = json.loads(sys.argv[1])
 log = Path(opts["log"])
+# 每個行程寫自己的檔案：好幾個行程同時接在同一個檔案後面，Windows 上會互相蓋到
+mine = log.with_name(f"{log.stem}-{os.getpid()}.jsonl")
 
 
 def emit(**m):
@@ -23,7 +25,7 @@ print("Forge 的其他輸出")
 emit(type="ready")
 for line in sys.stdin.buffer:
     job = json.loads(line)
-    with log.open("a", encoding="utf-8") as f:
+    with mine.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"pid": os.getpid(), **job}, ensure_ascii=False) + "\n")
     if "target" not in job:
         at = opts.get("diverge", {}).get(job["id"])

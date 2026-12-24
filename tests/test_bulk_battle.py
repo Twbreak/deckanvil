@@ -7,6 +7,7 @@ import shutil
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from deckanvil.forge import ForgeEnv
@@ -14,7 +15,7 @@ from deckanvil.replaylog import ensure_text_log, game_files, replay_ids, write_t
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer import recorder, sysinfo
 from deckanvil.viewer.recorder import record_games, recorder_command, split_games
-from deckanvil.viewer.runs import read_run
+from deckanvil.viewer.runs import is_forge_pilot, read_run
 from deckanvil.viewer.tourneyrun import ForgePool
 
 from test_viewer_server import _replay, client, project  # noqa: F401 — pytest fixture
@@ -94,6 +95,28 @@ def test_every_recorder_process_checks_attackers_in_order(tmp_path: Path):
     serve = ForgePool(env, tmp_path / "c", 0, queue.Queue(), 60).command()
     for cmd in (battle, serve):
         assert cmd.index("-XX:ActiveProcessorCount=1") < cmd.index("ReplayRecorder")  # 放在類別名稱後面就變成程式的參數
+
+
+def test_forge_levels_reach_every_forge_and_run_json(tmp_path: Path, monkeypatch):
+    env, deck = _fake_env(tmp_path, monkeypatch)
+    kw = {"games": 20, "db": CardDB(tmp_path / "cards.json"), "seed": 1, "cache_dir": tmp_path / "cache", "parallel": 2}
+    run = record_games(env, deck, deck, out_dir=tmp_path / "level", levels={1: "Hardest"}, **kw)
+    assert len(FakeForge.started) == 2
+    for cmd in FakeForge.started:  # 只有選了程度的座位有；放在牌組前面
+        assert cmd.count("--ai") == 1 and cmd[cmd.index("--ai") + 1] == "1=Hardest" and cmd[-1].endswith("a.dck")
+    assert json.loads((run.out_dir / "run.json").read_text(encoding="utf-8"))["forge_levels"] == {"1": "Hardest"}
+    FakeForge.started = []
+    run = record_games(env, deck, deck, out_dir=tmp_path / "plain", **kw)  # 沒選：指令跟以前一樣
+    assert all("--ai" not in cmd for cmd in FakeForge.started)
+    assert json.loads((run.out_dir / "run.json").read_text(encoding="utf-8"))["forge_levels"] is None
+
+
+@pytest.mark.parametrize("label, forge", [
+    ("Forge AI", True), ("Forge AI・最難", True), ("Forge AI・Zany", True), ("我自己", False),
+    ("Claude（claude-sonnet-5-5）", False), ("Forge AI（llama3）", False), ("Forge AI・最難（llama3）", False),
+])
+def test_forge_pilots_are_told_apart_from_llms(label, forge):
+    assert is_forge_pilot(label) is forge
 
 
 class FakeForge:

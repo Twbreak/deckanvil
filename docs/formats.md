@@ -35,6 +35,9 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-branch` | `branch.json` | `branch.py` | 分支重跑：種子、執行環境、每一局能不能重打、每一題能不能用和原因、耗時。見 [branch.md](branch.md) |
 | `deckanvil-playout` | `playouts.jsonl` | `branch.py` | 分支重跑的每一次：題目、候選、第幾次發牌、誰贏、怎麼結束、失敗原因。見 [branch.md](branch.md) |
 | `deckanvil-branch-job` | 任務檔（使用者寫的） | — | 分支重跑的輸入：哪些決策、哪些候選打法、每個打幾次。見 [branch.md](branch.md) |
+| `deckanvil-cheatsheet` | `cheatsheet.json` | `cheatsheet.py` | 開局前的小抄：通過試打的組合技（起始條件、Forge 接受的動作、Forge 看到的結果）、沒過的和原因、小抄文字、問模型的原文。見 [cheatsheet.md](cheatsheet.md) |
+| `deckanvil-combo` | `combo.json` | `combo.py` | 組合技試打：每個組合技通過或沒通過、原因、宣稱的結果 Forge 看到多少、每一題之後的盤面。見 [combo-check.md](combo-check.md) |
+| `deckanvil-combo-job` | 任務檔（使用者寫的） | — | 組合技試打的輸入：起始盤面、宣稱的結果、照著打的步驟。見 [combo-check.md](combo-check.md) |
 | `deckanvil-decide` | 不是檔案，是 HTTP 請求（`/start_game`、`/decide`、`/end_game`）的 `schema` | `pilot/http_policy.py` | 送給外部策略伺服器的請求和它的回應。見 [policy-server.md](policy-server.md) |
 | `deckanvil-prompt` | 不是檔案，記在 `prompt_version` 欄位 | `pilot/prompt.py` | 送給模型的文字和答案格式是哪一版，見上面的「prompt 格式版本」 |
 | `deckanvil-tournament` | `tournament.json` | `viewer/tourneyrun.py` | 店家賽：設定、參賽者、每一屆的配對和名次、很多屆的彙整、執行環境（`environment`） |
@@ -57,9 +60,9 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-replay/1` | 2026-12 | 第一版（專案改名前寫的是 `mtgsim-replay/1`，內容相同） |
 | `deckanvil-pilot/1` | 2026-12-11 | 第一版。2026-12-12：`start.pilot` 多 `prompt_version`，隱藏對手資訊時多 `hide_opponent`；打開「存送出的 prompt」時，`start` 多 `system`、決策多 `prompt`；`openai` 後端的 `start.pilot` 多有填的取樣參數、`server_model`；`memory` 多 `known_cards`（每種駕駛都有）；2026-12-13：決策的 `obs.actions`、`answer` 多模式、X、分配點數的欄位，跟 `deckanvil-decide` 一樣；外部策略伺服器（`backend` 是 `http`）的 `start.pilot` 有 `url`、`timeout`、`server_model`、`start_error`，沒有 `prompt_version`，決策多 `reasked`（新增欄位，不升版） |
 | `deckanvil-decisions/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `decisions.jsonl` 相同。2026-12-12：外部策略伺服器第一次失敗、再問一次時多 `reasked`（新增欄位，不升版） |
-| `deckanvil-run/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `run.json` 相同。同一天新增 `environment`、`pilot_config`（新增欄位，不升版）。2026-12-12：店家賽每一場的 `run.json` 也會有 LLM 駕駛（`pilots`、`pilot_config`、`decisions`、`pilot_stats`），`tournament` 多 `llm`（雙方的駕駛，Forge 人格是 null）；`pilot_config` 多 `prompt_version`、有填的取樣參數、`server_model`、有開的 `hide_opponent`（新增欄位，不升版） |
+| `deckanvil-run/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `run.json` 相同。同一天新增 `environment`、`pilot_config`（新增欄位，不升版）。2026-12-12：店家賽每一場的 `run.json` 也會有 LLM 駕駛（`pilots`、`pilot_config`、`decisions`、`pilot_stats`），`tournament` 多 `llm`（雙方的駕駛，Forge 人格是 null）；`pilot_config` 多 `prompt_version`、有填的取樣參數、`server_model`、有開的 `hide_opponent`（新增欄位，不升版）。2026-12-22：新增 `forge_levels`（出手前會先試算的 Forge AI，座位 → 人格，例如 `{"1": "Hardest"}`：對打頁選了程度，或店家賽打開「先試算」；都沒有是 null），那一方的 `pilots` 寫成「Forge AI・最難」（新增欄位，不升版） |
 | `deckanvil-summary/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `summary.json` 相同。同一天新增 `environment`（只有 `forge-sim` 寫） |
-| `deckanvil-tournament/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `tournament.json` 相同（`version: 1` 保留）。同一天新增 `environment`；同一天改成分區排程：進行中的屆，`swiss`、`playoff` 的同一輪可能只排了一部分（欄位不變，不升版）。2026-12-12：LLM 駕駛參賽，`entrants` 和 `config.lineup` 多 `pilot`（id、名稱、後端、模型；Forge 人格的參賽者沒有這個欄位）（新增欄位，不升版） |
+| `deckanvil-tournament/1` | 2026-12-11 | 開始帶 `schema`；欄位跟之前的 `tournament.json` 相同（`version: 1` 保留）。同一天新增 `environment`；同一天改成分區排程：進行中的屆，`swiss`、`playoff` 的同一輪可能只排了一部分（欄位不變，不升版）。2026-12-12：LLM 駕駛參賽，`entrants` 和 `config.lineup` 多 `pilot`（id、名稱、後端、模型；Forge 人格的參賽者沒有這個欄位）（新增欄位，不升版）。2026-12-23：`config` 多 `search`（有沒有打開「先試算」；沒有這個欄位就是沒有）（新增欄位，不升版） |
 | `deckanvil-rollout/1` | 2026-12-11 | 第一版。2026-12-12：多 `prompt_version`、`parallel_used`（新增欄位，不升版） |
 | `deckanvil-job/1` | 2026-12-11 | 第一版。2026-12-12：`policies` 的設定多選填的 `keep_prompts`、`hide_opponent` 和 `openai` 後端的取樣參數；`policies` 可以是外部策略伺服器（`"type": "http"`）（新增欄位，不升版） |
 | `deckanvil-bench/1` | 2026-12-11 | 第一版 |
@@ -68,6 +71,9 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-branch-job/1` | 2026-12-14 | 第一版 |
 | `deckanvil-branch/1` | 2026-12-14 | 第一版 |
 | `deckanvil-playout/1` | 2026-12-14 | 第一版 |
+| `deckanvil-cheatsheet/1` | 2026-12-23 | 第一版 |
+| `deckanvil-combo-job/1` | 2026-12-23 | 第一版 |
+| `deckanvil-combo/1` | 2026-12-23 | 第一版 |
 | `deckanvil-decide/1` | 2026-12-12 | 第一版。2026-12-13：`actions` 多 `x`、`modes`，`targets` 多 `divide`、`depends_on_x`，候選多 `x` 和堆疊的代號 `s1`、`s2`…，回答多 `modes`、`x`（見 [policy-server.md](policy-server.md)） |
 | `deckanvil-prompt/1` | 2026-12-12 | 第一版。文字跟 2026-12-11 開始存訓練檔時一樣，所以沒有 `prompt_version` 的舊紀錄也是這一版 |
 | `deckanvil-prompt/2` | 2026-12-12 | 系統提示拿掉寫死的「對手由 Forge 內建 AI 操作」，對手的身分只寫在牌組段落（以前 LLM 對 LLM 時兩邊互相矛盾）。多了選填的 `hide_opponent`，打開時對手的牌組名稱、身分、玩家名稱都不出現。沒打開時，牌組段落和每題的 prompt 跟第 1 版一樣，只有系統提示少了那一句 |

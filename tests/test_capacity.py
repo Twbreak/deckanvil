@@ -84,9 +84,7 @@ class FakeVllm:
                     fake.systems.append(body["messages"][0]["content"][:40])
                     fake.bodies.append(body)
                     fake.waiting += 1
-                try:
-                    if over:
-                        return self._json(503, {"error": {"message": "server overloaded"}})
+                if not over:
                     with fake.sem:
                         with fake.lock:
                             fake.waiting -= 1
@@ -94,16 +92,17 @@ class FakeVllm:
                         time.sleep(fake.delay)
                         with fake.lock:
                             fake.running -= 1
-                    chars = sum(len(m["content"]) for m in body["messages"])
-                    self._json(200, {"choices": [{"index": 0, "message": {"content": json.dumps(ANSWER)},
-                                                  "finish_reason": "stop"}],
-                                     "usage": {"prompt_tokens": chars // 2,
-                                               "completion_tokens": body.get("max_tokens") or 500}})
-                finally:
-                    with fake.lock:
-                        fake.inflight -= 1
-                        if over:
-                            fake.waiting -= 1
+                with fake.lock:  # 先扣掉再回答：對方一收到就送下一題，後扣的話會多算一題
+                    fake.inflight -= 1
+                    if over:
+                        fake.waiting -= 1
+                if over:
+                    return self._json(503, {"error": {"message": "server overloaded"}})
+                chars = sum(len(m["content"]) for m in body["messages"])
+                self._json(200, {"choices": [{"index": 0, "message": {"content": json.dumps(ANSWER)},
+                                              "finish_reason": "stop"}],
+                                 "usage": {"prompt_tokens": chars // 2,
+                                           "completion_tokens": body.get("max_tokens") or 500}})
 
         self.server = FakeServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
@@ -126,6 +125,25 @@ def vllm():
     yield make
     for s in servers:
         s.close()
+
+
+@pytest.fixture
+def steady(monkeypatch):
+    """steady(假伺服器)：題目照樣真的送，每秒輸出多少改用伺服器設定的速度算，不看碼錶。
+    比「有沒有變快」的測試用：GitHub 的 macOS 機器忙的時候，量到的速度差好幾成。"""
+    real = capacity.run_level
+
+    def use(server: FakeVllm) -> None:
+        def run_level(profile, n, system, user, **kw):
+            lv = real(profile, n, system, user, **kw)
+            if lv.requests:  # 量到的速度還是要算對：題數 × 輸出 ÷ 時間
+                assert lv.tok_s == pytest.approx(lv.requests * lv.output_tokens / lv.wall, rel=0.1)
+            lv.tok_s = min(n, server.slots) * capacity.PROBE_OUTPUT / server.delay
+            return lv
+
+        monkeypatch.setattr(capacity, "run_level", run_level)
+
+    return use
 
 
 def profile(url: str, **kw) -> dict:
@@ -270,8 +288,9 @@ def test_probe_prompt_is_padded_to_game_size(vllm):
 
 
 @feature("settings.pilot.capacity")
-def test_probe_finds_server_limit(vllm):
+def test_probe_finds_server_limit(vllm, steady):
     s = vllm(slots=4, delay=0.2)
+    steady(s)
     p = profile(s.url)
     seen = []
     system, user = capacity.probe_prompt(p, tokenize=True)
@@ -289,8 +308,9 @@ def test_probe_finds_server_limit(vllm):
     assert len(set(s.systems)) == len(s.systems)
 
 
-def test_probe_without_queue_info_needs_two_levels_without_gain(vllm):
+def test_probe_without_queue_info_needs_two_levels_without_gain(vllm, steady):
     s = vllm(slots=4, delay=0.2, vllm=False)  # 不是 vLLM：讀不到排隊，靠吞吐量判斷
+    steady(s)
     p = profile(s.url)
     best, why, levels = capacity.probe(p, 16, *capacity.probe_prompt(p, tokenize=False), **FAST)
     assert best == 4 and [lv.n for lv in levels] == [1, 2, 4, 8, 16]
@@ -310,12 +330,14 @@ def test_probe_keeps_going_after_one_noisy_level(monkeypatch):
     assert best == 4 and "比同時 4 題的 230 個多不到 15%" in why
 
 
-def test_probe_stops_on_errors_and_cap(vllm):
+def test_probe_stops_on_errors_and_cap(vllm, steady):
     s = vllm(slots=8, delay=0.1, fail_over=2)
+    steady(s)
     p = profile(s.url)
     best, why, levels = capacity.probe(p, 16, "s", "u", **FAST)
     assert best == 2 and "出錯" in why and [lv.n for lv in levels] == [1, 2, 4]
     s2 = vllm(slots=8, delay=0.1)
+    steady(s2)
     best, why, levels = capacity.probe(profile(s2.url), 3, "s", "u", **FAST)
     assert best == 3 and [lv.n for lv in levels] == [1, 2, 3] and "上限 3" in why
 
@@ -374,8 +396,9 @@ def test_recommend_other_servers():
     assert out["recommended"] == 0 and "連一題都問不成功" in out["warnings"][-1]
 
 
-def test_run_job_records_progress(vllm):
-    s = vllm(slots=2, delay=0.2)
+def test_run_job_records_progress(vllm, steady):
+    s = vllm(slots=2, delay=0.5)  # 一題久一點：送題慢了一拍，也看得出後面有人在排隊
+    steady(s)
     job = capacity.CapacityJob("j1", s.url, probe=True)
     capacity.run_job(job, profile(s.url), memory=(6, "可用記憶體 20.0 GB…→ 最多 6 個"), history=HISTORY, **QUEUE)
     assert job.status == "done" and job.recommended == 2

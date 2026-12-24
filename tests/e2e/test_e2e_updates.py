@@ -6,8 +6,8 @@ import threading
 
 import pytest
 from conftest import Site, open_tab
-from deckanvil import selfupdate
-from deckanvil.forgeupdate import Release
+from deckanvil import forgeupdate, selfupdate
+from deckanvil.forgeupdate import Extracted, Release
 from deckanvil.viewer import forgesetup
 from featuremark import feature
 from playwright.sync_api import Page, expect
@@ -109,12 +109,14 @@ def test_update_forge(page: Page, site: Site, monkeypatch, errors):
         if fail[0]:
             raise RuntimeError("沒通過檢查")
         jar.rename(jar.with_name("forge-gui-desktop-2.0.17-jar-with-dependencies.jar"))
+        forgeupdate.write_info(forge, latest, Extracted(forge, True, 170 * 2**20, 5950, 305 * 2**20))
         return True
 
     monkeypatch.setattr(forgesetup.forgeupdate, "update", update)
     open_updates(page)
     box = page.locator("#up-forge")
     expect(box).to_contain_text("目前版本：2.0.16")
+    expect(box).not_to_contain_text("佔")  # 自己解壓縮的：不知道是不是完整的，不亂寫
     box.get_by_role("button", name="檢查更新").click()
     expect(box).to_contain_text("有新版 2.0.17")
     box.get_by_role("button", name="更新到 2.0.17").click()
@@ -124,6 +126,7 @@ def test_update_forge(page: Page, site: Site, monkeypatch, errors):
     fail[0] = False
     box.get_by_role("button", name="更新到 2.0.17").click()
     expect(box).to_contain_text("Forge 2.0.17 更新完成")
+    expect(box).to_contain_text("佔 170 MB，略過了 305 MB DeckAnvil 用不到的檔案（冒險模式、開發工具、卡名翻譯和說明文件）。")
     expect(box.get_by_role("button", name="更新到")).to_have_count(0)
     open_tab(page, "battle")  # 更新不是第一次安裝：對打頁不會冒出「裝好了」的框
     expect(page.locator("#battle-start")).to_be_visible()

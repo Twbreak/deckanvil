@@ -166,6 +166,14 @@ ZHT = {
 }
 
 
+def add_forge_levels(root: Path, *names: str) -> None:
+    """假的 Forge 裝了哪些人格（對打頁的程度、店家賽的人格都看 res/ai）。"""
+    ai = root / "no-forge" / "res" / "ai"
+    ai.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        (ai / f"{n}.ai").write_text("", encoding="utf-8")
+
+
 def build_project(root: Path) -> Path:
     (root / "decks").mkdir(parents=True)
     for name, text in (("red.txt", RED), ("blue.txt", BLUE), ("tiny.txt", TINY)):

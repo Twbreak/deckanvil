@@ -7,6 +7,9 @@
 跑 forgecheck 的整套檢查（索引、編譯錄製器和 LLM 駕駛、sim／錄製器／LLM 駕駛各試打一局）→ 全部通過才換上去。原本的 Forge 改名成 <forge>.previous/
 （只留一份），--rollback 可以換回來。任何一步失敗，原本的 Forge 都不會被動到。
 
+解壓縮時略過 DeckAnvil 用不到的檔案（SLIM_SKIP），裝好後不到完整版的一半大；--full 全部保留。只在安裝和更新時生效，
+不會去刪已經裝好的 Forge 裡的檔案。
+
 卡牌索引和錄製器的編譯檔依 Forge 指紋（forge.forge_fingerprint）分開存，換版本後自動重建。
 """
 
@@ -17,6 +20,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import tarfile
@@ -25,6 +29,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from .programs import which
@@ -46,6 +51,23 @@ _JAR_GLOB = "forge-gui-desktop-*-jar-with-dependencies.jar"
 
 Log = Callable[[str], None]
 Opener = Callable[..., object]
+
+# 精簡安裝（預設）不解壓縮的檔案和理由。路徑從 Forge 的根資料夾算起，* 不跨資料夾；寫資料夾就包含底下全部。
+# 只列確定用不到的：新版 Forge 多出來或改名的東西對不上這裡，會照常解壓縮。
+# 依據是 2.0.16 的 forge-gui-desktop jar（對打、sim、錄製器和 Forge 桌面視窗都用它）：
+# - res/skins 不能略過：桌面視窗找不到預設外觀會直接丟例外（FSkin.loadLight 的 Cannot find default skin），開不起來。
+# - res/music 也留著：少了只是沒聲音，但桌面視窗預設會放背景音樂。
+SLIM_SKIP: tuple[tuple[str, str], ...] = (
+    ("forge-gui-mobile-dev-*.jar", "手機版介面和冒險模式的程式；對打和桌面視窗用的是 forge-gui-desktop-*.jar"),
+    ("forge-adventure.*", "冒險模式的啟動檔，開的是上面那個 jar"),
+    ("res/adventure", "冒險模式的地圖、圖片和音樂，只有上面那個 jar 會讀"),
+    ("adventure-editor-*.jar", "冒險模式的地圖編輯器，獨立的程式"),
+    ("adventure-editor.*", "冒險模式地圖編輯器的啟動檔"),
+    ("gdx-particle-editor.jar", "做粒子特效的工具，獨立的程式"),
+    ("res/languages/cardnames-*.txt", "卡名和敘述的翻譯，只有 Forge 介面設成英文以外的語言才會讀；沒有檔案時顯示英文"),
+    ("docs", "Forge 的說明文件，程式不會讀；網路上的 Forge wiki 看得到"),
+)
+SLIM_SUMMARY = "冒險模式、開發工具、卡名翻譯和說明文件"  # 給使用者看的，跟上面的清單一起改
 
 
 @dataclass
@@ -71,6 +93,19 @@ class Installed:
     version: str
     channel: str
     asset: str | None = None
+    slim: bool | None = None  # True 精簡版、False 用 --full 裝的完整版；None：自己解壓縮，或有精簡版之前裝的
+    size: int | None = None  # 裝好後佔多少 bytes
+    skipped: int | None = None  # 略過了多少 bytes
+
+
+@dataclass
+class Extracted:
+    """解壓縮的結果。"""
+    root: Path  # Forge 的根資料夾
+    slim: bool
+    size: int  # 解出來的檔案在磁碟上佔多少 bytes（_disk_size）
+    skipped_files: int = 0
+    skipped_bytes: int = 0
 
 
 def staging_dir(forge_dir: Path) -> Path:
@@ -120,13 +155,28 @@ def installed(forge_dir: Path) -> Installed | None:
     except (OSError, ValueError):
         pass
     channel = info.get("channel") or ("snapshot" if "SNAPSHOT" in version.upper() else "release")
-    return Installed(version=info.get("version") or version, channel=channel, asset=info.get("asset"))
+    return Installed(version=info.get("version") or version, channel=channel, asset=info.get("asset"),
+                     slim=info.get("slim"), size=info.get("size"), skipped=info.get("skipped_bytes"))
 
 
 def describe(inst: Installed | None) -> str:
     if inst is None:
         return "還沒有安裝"
-    return f"{inst.version}（{CHANNEL_NAMES.get(inst.channel, inst.channel)}）"
+    kind = {True: "，精簡", False: "，完整"}.get(inst.slim, "")
+    return f"{inst.version}（{CHANNEL_NAMES.get(inst.channel, inst.channel)}{kind}）"
+
+
+def _mb(size: int) -> str:
+    return f"{size / 2**20:,.0f} MB"
+
+
+def size_note(inst: Installed | None) -> str | None:
+    """裝好後佔多少、略過了多少（命令列和網頁共用）；不是用 forge-update 裝的不知道，回傳 None。"""
+    if inst is None or inst.size is None:
+        return None
+    if not inst.skipped:
+        return f"佔 {_mb(inst.size)}"
+    return f"佔 {_mb(inst.size)}，略過了 {_mb(inst.skipped)} DeckAnvil 用不到的檔案（{SLIM_SUMMARY}）"
 
 
 def decide(current: Installed | None, latest: Release, force: bool = False) -> tuple[bool, str]:
@@ -223,24 +273,89 @@ def find_root(folder: Path) -> Path:
     raise RuntimeError(f"壓縮檔裡找不到 {_JAR_GLOB}，可能不是 Forge 的桌面版")
 
 
-def extract(archive: Path, staging: Path, progress: Callable[[int], None] | None = None) -> Path:
-    """解壓縮到 staging/payload/（先清掉上次留下的），回傳 Forge 的根資料夾。
+def _path_parts(name: str) -> list[str]:
+    return [p for p in name.split("/") if p not in ("", ".")]
+
+
+def skipped_by(parts: list[str]) -> str | None:
+    """精簡安裝要略過的話，回傳對到 SLIM_SKIP 的哪一項；parts 是從 Forge 根資料夾算起的路徑。"""
+    for pattern, _ in SLIM_SKIP:
+        want = pattern.split("/")
+        if len(parts) >= len(want) and all(map(fnmatchcase, parts, want)):
+            return pattern
+    return None
+
+
+def _maybe_skipped(name: str) -> bool:
+    """壓縮檔可能多包一層資料夾（find_root），解到一半還不知道有沒有，所以少一層也算；全部解完再核對一次。"""
+    parts = _path_parts(name)
+    return bool(skipped_by(parts) or skipped_by(parts[1:]))
+
+
+def _link_target(member: tarfile.TarInfo) -> str | None:
+    """連結指到壓縮檔裡的哪個路徑（符號連結從自己的資料夾算起，硬連結從最上層算起）；不是連結就是 None。"""
+    if member.issym():
+        return posixpath.normpath(posixpath.join(posixpath.dirname(member.name), member.linkname))
+    return posixpath.normpath(member.linkname) if member.islnk() else None
+
+
+def _put_back(tar: tarfile.TarFile, payload: Path, skipped: list[tarfile.TarInfo], path: str) -> None:
+    """把略過的 path（檔案或整個資料夾）補解出來；裡面的連結又指到別的略過的檔案時一起補。"""
+    path = posixpath.normpath(path)
+    found = [m for m in skipped if f"{posixpath.normpath(m.name)}/".startswith(f"{path}/")]
+    skipped[:] = [m for m in skipped if m not in found]
+    for member in found:
+        if target := _link_target(member):
+            _put_back(tar, payload, skipped, target)
+        tar.extract(member, payload, filter="data")
+
+
+def _disk_size(members: list[tarfile.TarInfo]) -> int:
+    """這些檔案在磁碟上佔多少：每個檔案以 4 KB 為單位（APFS、NTFS、ext4 的預設值）。Forge 有一萬多個小檔案，
+    直接加檔案大小會少算三成。"""
+    return sum(-(-m.size // 4096) * 4096 for m in members if m.isreg())
+
+
+def extract(archive: Path, staging: Path, progress: Callable[[int], None] | None = None, *,
+            slim: bool = True) -> Extracted:
+    """解壓縮到 staging/payload/（先清掉上次留下的）。slim：略過 SLIM_SKIP 的檔案，根本不寫到磁碟。
 
     Forge 一定在 staging 底下的子資料夾：換上去時只搬那一層，標記檔留在 staging，之後才能安全地整個刪掉。
 
     一個成員一個成員解：bz2 不能往回跳，extractall 會先掃過一次所有成員再回頭解，要解壓兩次。
-    filter="data" 擋掉絕對路徑、../、連結到外面等危險的成員。"""
+    filter="data" 擋掉絕對路徑、../、連結到外面等危險的成員。
+
+    留下來的連結指到略過的檔案時，最後把那個檔案補解出來（要從頭再解壓一次，但 Forge 目前沒有這種連結）。"""
     _clear_staging(staging)
     staging.mkdir(parents=True)
     (staging / STAGING_MARK).write_text("deckanvil forge-update 的暫存資料夾，可以整個刪掉\n", encoding="utf-8")
     payload = staging / "payload"
+    skipped: list[tarfile.TarInfo] = []
+    links: list[tarfile.TarInfo] = []
     try:
         with tarfile.open(archive, "r:*") as tar:
             for n, member in enumerate(tar, 1):
-                tar.extract(member, payload, filter="data")
+                target = _link_target(member)
+                if slim and _maybe_skipped(member.name):
+                    skipped.append(member)
+                elif slim and target and _maybe_skipped(target):
+                    links.append(member)
+                else:
+                    tar.extract(member, payload, filter="data")
                 if progress and n % 2000 == 0:
                     progress(n)
-        return find_root(payload)
+            for link in links:
+                _put_back(tar, payload, skipped, _link_target(link) or "")
+                tar.extract(link, payload, filter="data")
+            root = find_root(payload)
+            top = list(root.relative_to(payload).parts)
+            for member in list(skipped):  # 其實不在 Forge 根資料夾的那個位置：不該略過
+                parts = _path_parts(member.name)
+                if (parts[:len(top)] != top or not skipped_by(parts[len(top):])) and member in skipped:
+                    _put_back(tar, payload, skipped, member.name)
+            skipped_bytes = _disk_size(skipped)
+            size = _disk_size(tar.getmembers()) - skipped_bytes
+        return Extracted(root, slim, size, sum(m.isreg() for m in skipped), skipped_bytes)
     except (tarfile.TarError, OSError, EOFError) as e:
         remove_staging(staging)
         raise RuntimeError(f"解壓縮 {archive.name} 失敗：{e}") from None
@@ -249,7 +364,7 @@ def extract(archive: Path, staging: Path, progress: Callable[[int], None] | None
         raise
 
 
-def write_info(root: Path, release: Release) -> None:
+def write_info(root: Path, release: Release, got: Extracted | None = None) -> None:
     (root / INFO_FILE).write_text(json.dumps({
         "channel": release.channel,
         "version": release.version,
@@ -257,6 +372,9 @@ def write_info(root: Path, release: Release) -> None:
         "tag": release.tag,
         "published": release.published,
         "installed": dt.datetime.now().isoformat(timespec="seconds"),
+        # 是不是精簡版：少了檔案的問題要先看這裡；slim=false 時下次更新也裝完整版
+        **({"slim": got.slim, "size": got.size, "skipped_files": got.skipped_files,
+            "skipped_bytes": got.skipped_bytes} if got else {}),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -378,11 +496,14 @@ def custom_now_official(env: ForgeEnv, builtin_index: dict[str, list[str]]) -> l
 
 
 def update(env: ForgeEnv, *, channel: str = "release", force: bool = False, check_only: bool = False,
-           test: bool = True, keep_download: bool = False, cache_dir: Path = Path("data/cache"),
+           full: bool | None = None, test: bool = True, keep_download: bool = False, cache_dir: Path = Path("data/cache"),
            decks: tuple[Path, Path] | None = SMOKE_DECKS, deck_dir: Path = Path("decks"), db: CardDB | None = None,
            report_dir: Path | None = REPORT_DIR,
            release: Release | None = None, opener: Opener = urllib.request.urlopen, log: Log = print) -> bool:
-    """查最新版、下載、檢查、換上去。回傳有沒有換了新版；失敗丟 RuntimeError（原本的 Forge 不會被動到）。"""
+    """查最新版、下載、檢查、換上去。回傳有沒有換了新版；失敗丟 RuntimeError（原本的 Forge 不會被動到）。
+
+    full：True 全部解壓縮、False 略過 SLIM_SKIP；None 照目前這份 Forge 的選擇，沒選過就略過。網頁不問這個，
+    所以要記得：用 --full 裝的人在網頁按更新，不能悄悄少掉冒險模式。"""
     forge_dir = env.forge_dir
     current = installed(forge_dir)
     log(f"目前：Forge {describe(current)}，在 {forge_dir}")
@@ -393,6 +514,8 @@ def update(env: ForgeEnv, *, channel: str = "release", force: bool = False, chec
     if not go or check_only:
         if check_only and go:
             log("（只檢查，沒有下載；拿掉 --check 就會更新）")
+        elif current and full is not None and current.slim is not (not full):
+            log(f"要重新裝成{'完整版' if full else '精簡版'}請加 --force")
         elif latest.channel == "release" and not go:
             log("想要更新的牌可以試開發人員模式：deckanvil forge-update --dev（每日快照）")
         return False
@@ -413,10 +536,16 @@ def update(env: ForgeEnv, *, channel: str = "release", force: bool = False, chec
 
     archive = download(latest, cache_dir / "forge-download", opener=opener, progress=progress)
     staging = staging_dir(forge_dir)
+    if full is None and current is not None and current.slim is False:
+        full = True
+        log("目前是用 --full 裝的完整版，新版也裝完整版（要改成精簡版請加 --no-full）")
     log(f"解壓縮到 {staging}…")
     try:
-        root = extract(archive, staging, progress=lambda n: log(f"  {n:,} 個檔案"))
-        write_info(root, latest)
+        got = extract(archive, staging, progress=lambda n: log(f"  {n:,} 個檔案"), slim=not full)
+        root = got.root
+        if got.skipped_files:
+            log(f"  略過 {got.skipped_files:,} 個用不到的檔案，共 {_mb(got.skipped_bytes)}")
+        write_info(root, latest, got)
         new_env = dataclasses.replace(env, forge_dir=root)
         db = db or CardDB(cache_dir / "cards.json")
         old_index = None
@@ -442,7 +571,12 @@ def update(env: ForgeEnv, *, channel: str = "release", force: bool = False, chec
     if not keep_download:
         archive.unlink(missing_ok=True)
 
-    log(f"完成：Forge {describe(installed(forge_dir))}")
+    done = installed(forge_dir)
+    log(f"完成：Forge {describe(done)}")
+    if note := size_note(done):
+        log(f"  {note}")
+    if got.skipped_files:
+        log("需要略過的檔案時，用 deckanvil forge-update --full --force 重新裝成完整版")
     if backup == backup_dir(forge_dir):
         log(f"舊版留在 {backup}，有問題可以用 deckanvil forge-update --rollback 換回去")
     elif backup:

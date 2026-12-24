@@ -296,7 +296,7 @@ def test_extract_finds_forge_root(tmp_path: Path, nested: bool):
     archive = tmp_path / "f.tar.bz2"
     archive.write_bytes(forge_tarball(tmp_path, "2.0.17", nested=nested))
     staging = tmp_path / "forge.staging"
-    root = forgeupdate.extract(archive, staging)
+    root = forgeupdate.extract(archive, staging).root
     assert forgeupdate.looks_like_forge(root)
     # Forge 一定在暫存資料夾底下的子資料夾：換上去時標記檔不會跟著進 forge/
     assert root.is_relative_to(staging) and root != staging and (staging / forgeupdate.STAGING_MARK).exists()
@@ -496,6 +496,7 @@ def test_update_with_real_checks_blocks_api_break(project, monkeypatch):
     assert forgeupdate.installed(project.env.forge_dir).version == "2.0.16"
     [report] = (project.root / "reports").glob("*-FAILED.md")
     text = report.read_text(encoding="utf-8")
+    assert "（release，精簡版）" in text  # 少了檔案的問題，報告上看得出來
     assert "還沒換上去" in text and "新版沒有換上去，目前的 Forge 照常可以用" in text
     assert "ReplayRecorder.java:139: error: cannot find symbol" in text and "java/forge-events" in text
     data = json.loads(report.with_suffix(".json").read_text(encoding="utf-8"))
@@ -534,6 +535,168 @@ def test_cli_rollback_and_errors(project, capsys):
     assert main(["forge-update", "--rollback", *args]) == 0
     assert "2.0.15" in capsys.readouterr().out
     assert forgeupdate.installed(project.env.forge_dir).version == "2.0.15"
+
+
+# ================================================================ 精簡安裝：不解壓縮用不到的檔案
+
+
+SLIM_GONE = [  # SLIM_SKIP 的每一項至少一個
+    "forge-gui-mobile-dev-2.0.17-jar-with-dependencies.jar", "forge-adventure.exe", "forge-adventure.sh",
+    "res/adventure/common/maps/town.tmx", "adventure-editor-jar-with-dependencies.jar", "adventure-editor.cmd",
+    "gdx-particle-editor.jar", "res/languages/cardnames-zh-CN.txt", "docs/Home.md", "docs/Adventure/Intro.md",
+]
+SLIM_KEPT = [
+    "forge.sh", "forge.exe", "CHANGES.txt", "LICENSE.txt", "forge-gui-desktop-2.0.17-jar-with-dependencies.jar",
+    "res/cardsfolder/cardsfolder.zip", "res/editions/Alpha.txt", "res/languages/zh-CN.properties",
+    "res/skins/default/bg_splash.png", "res/music/match/a.mp3",  # Forge 桌面視窗要用
+    # 新版 Forge 多出來或改名的：不認得就留著
+    "forge-gui-web-2.0.17.jar", "forge-adventure-guide.txt", "res/adventure2/map.tmx", "res/docs/cards.md",
+    "res/languages/cardrules-zh-CN.txt", "tools/gdx-particle-editor.jar",
+]
+
+
+def slim_archive(path: Path, top: str = "", links: tuple[tuple[str, bytes, str], ...] = ()) -> Path:
+    """有 SLIM_GONE、SLIM_KEPT 的假安裝檔（內容就是自己的路徑）。links：（名稱, 種類, 指到哪裡），放在最前面。"""
+    with tarfile.open(path, "w:bz2") as tar:
+        for name, kind, target in links:
+            info = tarfile.TarInfo(top + name)
+            info.type, info.linkname = kind, target
+            tar.addfile(info)
+        for name in sorted(SLIM_GONE + SLIM_KEPT):
+            info = tarfile.TarInfo(top + name)
+            info.size = len(name)
+            tar.addfile(info, io.BytesIO(name.encode()))
+    return path
+
+
+def files_in(root: Path) -> set[str]:
+    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+
+
+@feature("cli.forge_slim")
+@pytest.mark.parametrize("top", ["", "./", "forge-2.0.17/"])
+def test_slim_extract_skips_only_known_files(tmp_path: Path, top: str):
+    got = forgeupdate.extract(slim_archive(tmp_path / "f.tar.bz2", top), tmp_path / "forge.staging")
+    assert files_in(got.root) == set(SLIM_KEPT)
+    assert not (got.root / "res" / "adventure").exists() and not (got.root / "docs").exists()  # 空資料夾也不留
+    assert (got.slim, got.skipped_files) == (True, len(SLIM_GONE))
+    assert (got.size, got.skipped_bytes) == (4096 * len(SLIM_KEPT), 4096 * len(SLIM_GONE))
+    hit = {forgeupdate.skipped_by(name.split("/")) for name in SLIM_GONE}
+    assert hit == {pattern for pattern, _ in forgeupdate.SLIM_SKIP}  # 加了新的一項，SLIM_GONE 也要加
+
+
+@feature("cli.forge_slim")
+@pytest.mark.parametrize("top", ["", "forge-2.0.17/"])
+def test_full_extract_keeps_everything(tmp_path: Path, top: str):
+    got = forgeupdate.extract(slim_archive(tmp_path / "f.tar.bz2", top), tmp_path / "forge.staging", slim=False)
+    assert files_in(got.root) == set(SLIM_GONE + SLIM_KEPT)
+    assert (got.slim, got.skipped_files, got.skipped_bytes) == (False, 0, 0)
+
+
+@feature("cli.forge_slim")
+@pytest.mark.parametrize("top", ["", "forge-2.0.17/"])
+def test_slim_extract_keeps_what_links_point_to(tmp_path: Path, top: str):
+    """留下來的連結指到略過的檔案：那個檔案要補解出來。沒有連結指到的照樣略過，要略過的連結也不留。"""
+    archive = slim_archive(tmp_path / "f.tar.bz2", top, links=(
+        ("README.md", tarfile.SYMTYPE, "docs/Home.md"),
+        ("res/town.tmx", tarfile.LNKTYPE, top + "res/adventure/common/maps/town.tmx"),
+        ("res/names.txt", tarfile.SYMTYPE, "languages/cardnames-fr-FR.txt"),  # 連到連結
+        ("res/languages/cardnames-fr-FR.txt", tarfile.SYMTYPE, "cardnames-zh-CN.txt"),
+        ("adventure-editor.sh", tarfile.SYMTYPE, "forge.sh"),
+    ))
+    got = forgeupdate.extract(archive, tmp_path / "forge.staging")
+    read = {name: (got.root / name).read_text() for name in ("README.md", "res/town.tmx", "res/names.txt")}
+    assert read == {"README.md": "docs/Home.md", "res/town.tmx": "res/adventure/common/maps/town.tmx",
+                    "res/names.txt": "res/languages/cardnames-zh-CN.txt"}
+    back = {"docs/Home.md", "res/adventure/common/maps/town.tmx", "res/languages/cardnames-zh-CN.txt"}
+    assert files_in(got.root) == {*SLIM_KEPT, *read, *back, "res/languages/cardnames-fr-FR.txt"}
+    assert got.skipped_files == len(SLIM_GONE) - len(back)
+
+
+@feature("cli.forge_slim")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows 沒有開發人員模式時建不了指到資料夾的連結")
+def test_slim_extract_keeps_linked_folder(tmp_path: Path):
+    archive = slim_archive(tmp_path / "f.tar.bz2", links=(("res/help", tarfile.SYMTYPE, "../docs"),))
+    root = forgeupdate.extract(archive, tmp_path / "forge.staging").root
+    assert (root / "res" / "help" / "Adventure" / "Intro.md").read_text() == "docs/Adventure/Intro.md"
+    assert not (root / "res" / "adventure").exists()
+
+
+def with_extras(p, names: list[str]) -> None:
+    """把 names 加進 project 要下載的假安裝檔。"""
+    src = p.root / "extras"
+    with tarfile.open(fileobj=io.BytesIO(p.data)) as tar:
+        tar.extractall(src, filter="data")
+    buf = io.BytesIO()
+    for name in names:
+        (src / name).parent.mkdir(parents=True, exist_ok=True)
+        (src / name).write_text(name, encoding="utf-8")
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
+        tar.add(src, arcname=".")
+    shutil.rmtree(src)
+    p.data = buf.getvalue()
+    p.rel = _release(version="2.0.17", data=p.data)
+    p.opener = fake_opener({p.rel.url: p.data})
+
+
+@feature("cli.forge_slim")
+def test_update_installs_slim_forge_and_records_it(project, monkeypatch):
+    seen = []
+    monkeypatch.setattr(forgeupdate, "run_checks",
+                        lambda env, **kw: seen.append(files_in(env.forge_dir)) or _ok_report(env))
+    with_extras(project, SLIM_GONE)
+    forge_dir = project.env.forge_dir
+    (forge_dir / "res" / "adventure").mkdir()
+    (forge_dir / "res" / "adventure" / "old.txt").write_text("舊版的", encoding="utf-8")
+    assert run_update(project, check_only=True)[0] is False
+    assert (forge_dir / "res" / "adventure" / "old.txt").exists()  # 已經裝好的不去刪它的檔案
+
+    _, lines = run_update(project)
+    assert not files_in(forge_dir) & set(SLIM_GONE)
+    assert not seen[0] & set(SLIM_GONE)  # 檢查的就是精簡後的樣子
+    info = json.loads((forge_dir / forgeupdate.INFO_FILE).read_text(encoding="utf-8"))
+    assert (info["slim"], info["skipped_files"], info["skipped_bytes"]) == (True, len(SLIM_GONE), 4096 * len(SLIM_GONE))
+    assert info["size"] == 4096 * 2  # jar 和 cardsfolder.zip
+    text = "\n".join(lines)
+    assert f"略過 {len(SLIM_GONE)} 個用不到的檔案" in text and "正式版，精簡" in text
+    assert "略過了 0 MB DeckAnvil 用不到的檔案（冒險模式" in text and "--full --force" in text
+    # 舊版整份留著，換回來什麼都沒少
+    forgeupdate.rollback(forge_dir)
+    assert (forge_dir / "res" / "adventure" / "old.txt").exists()
+    assert forgeupdate.installed(forge_dir).slim is None and forgeupdate.size_note(forgeupdate.installed(forge_dir)) is None
+
+
+@feature("cli.forge_slim")
+def test_full_choice_is_kept_until_changed(project, monkeypatch):
+    """用 --full 裝的人，之後的更新（包括網頁，它不帶這個參數）不會悄悄少掉檔案。"""
+    monkeypatch.setattr(forgeupdate, "run_checks", lambda env, **kw: _ok_report(env))
+    with_extras(project, SLIM_GONE)
+    forge_dir = project.env.forge_dir
+    _, lines = run_update(project, full=True)
+    assert files_in(forge_dir) >= set(SLIM_GONE) and forgeupdate.installed(forge_dir).slim is False
+    assert not any("略過" in line for line in lines)
+
+    _, lines = run_update(project, force=True)
+    assert files_in(forge_dir) >= set(SLIM_GONE) and any("--no-full" in line for line in lines)
+
+    changed, lines = run_update(project, full=False)  # 同一版：要加 --force 才會重裝
+    assert changed is False and "要重新裝成精簡版請加 --force" in lines
+    assert run_update(project, full=False, force=True)[0] is True
+    assert not files_in(forge_dir) & set(SLIM_GONE)
+    changed, lines = run_update(project, full=True)
+    assert changed is False and "要重新裝成完整版請加 --force" in lines
+
+
+@feature("cli.forge_slim")
+@pytest.mark.parametrize("args, full", [([], None), (["--full"], True), (["--no-full"], False)])
+def test_cli_full_option(project, monkeypatch, args, full):
+    from deckanvil.cli import main
+
+    seen = []
+    monkeypatch.setattr(forgeupdate, "update", lambda env, **kw: seen.append(kw["full"]))
+    assert main(["forge-update", *args, "--forge-dir", str(project.env.forge_dir),
+                 "--user-dir", str(project.env.user_dir)]) == 0
+    assert seen == [full]
 
 
 # ================================================================ forge-check：壞了該找誰修

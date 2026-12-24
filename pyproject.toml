@@ -1,6 +1,6 @@
 [project]
 name = "deckanvil"
-version = "0.2.2"
+version = "0.2.3"
 description = "MTG 牌組驗證：抽牌模擬 + Forge AI 批次對打"
 readme = "README.md"
 license = "GPL-3.0-only"
@@ -22,7 +22,7 @@ dependencies = [
 deckanvil = "deckanvil.cli:main"
 
 [build-system]
-requires = ["uv_build>=0.11.16,<0.12.0"]
+requires = ["uv_build>=0.11.16,<0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]

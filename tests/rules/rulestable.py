@@ -387,6 +387,18 @@ class Human(Seat):
         if self.table.rejected:
             raise ScenarioError(f"點 {name} 沒有作用：{self.table.describe()}")
 
+    def why(self, name: str) -> list[dict] | None:
+        """輪到自己時，這張手牌為什麼不能用（WhyNot 的代碼）；None 是能用或不知道原因。"""
+        return self.prompt("^Priority")["why"].get(str(self.card(name, "hand")["id"]))
+
+    def refused(self, name: str, zone: str = "battlefield", *, seat: Seat | None = None) -> dict:
+        """選目標時點一張不能選的牌：應該被拒絕、盤面和提示都不變，回傳原因。"""
+        before, board = self.prompt("")["prompt"], self.table.board.raw
+        self.table.do({"type": "card", "id": (seat or self).card(name, zone)["id"]})
+        if not self.table.rejected or self.table.board.raw != board or self.table.prompt["prompt"] != before:
+            raise ScenarioError(f"點 {name} 應該被拒絕，其他都不變：{self.table.describe()}")
+        return self.table.reason
+
     def click_player(self, seat: Seat) -> None:
         self.prompt("")
         self.table.do({"type": "player", "ref": f"p{seat.index}"})
@@ -435,6 +447,7 @@ class Table:
         self.outcome: dict | None = None
         self.played: dict | None = None
         self.rejected = False
+        self.reason: dict | None = None  # 被拒絕時附的原因
         self.n = 0
         lines = ["turn=3", "activeplayer=p0", "activephase=MAIN1"]
         for i, side in enumerate((me, opp)):
@@ -461,7 +474,7 @@ class Table:
 
     def do(self, m: dict) -> None:
         """送出一個動作，等 Forge 停在下一個要人決定的地方。"""
-        self.outcome = self.played = None
+        self.outcome = self.played = self.reason = None
         self.rejected = False
         self.n += 1
         self.forge.send(m)
@@ -485,7 +498,7 @@ class Table:
                 case "ask":
                     self.ask = r
                 case "note" if r["kind"] == "bad":
-                    self.rejected = True
+                    self.rejected, self.reason = True, r.get("why")
         self.waiting = r["waiting"]
         if r["error"] or self.waiting == "busy":
             raise ScenarioError(f"對局{'出錯：' + r['error'] if r['error'] else '沒有停下來'}（看 {self.forge.log}）")

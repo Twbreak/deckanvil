@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from .deck import Deck, parse_deck
-from .viewer.runs import _safe, load_decisions, load_replay, read_run, run_deck_paths
+from .viewer.runs import _safe, is_forge_pilot, load_decisions, load_replay, read_run, run_deck_paths
 
 SKIP_KINDS = {"PHASE", "MANA"}
 SIDE = ["我方", "對手"]
@@ -190,7 +190,7 @@ def export_markdown(results: Path, run_id: str, games: list[str] | None = None,
             replays.append((g, load_replay(results, run_id, g["id"], type_of=type_of)))
         except FileNotFoundError:
             continue
-    has_llm = any(p not in ("Forge AI", "我自己") for p in pilots)
+    has_llm = any(p != "我自己" and not is_forge_pilot(p) for p in pilots)
     approximate = any(r.get("approximate") for _, r in replays)
 
     out = [_intro(has_llm, approximate), "", "## 對局設定", ""]

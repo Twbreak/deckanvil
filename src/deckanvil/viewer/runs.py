@@ -20,7 +20,18 @@ from ..replaylog import game_files
 from .textlog import TextGame, replay_from_text, split_games
 
 _GAME_ID = re.compile(r"^[A-Za-z0-9_.$-]+$")
+FORGE_AI = "Forge AI"  # run.json 的 pilots：原本的 Forge AI；選了程度的是「Forge AI・最難」（forge_pilot_label）
 NESTED_SEP = "~"  # 店家賽的比賽、批次指令的每一組：<店家賽或批次的資料夾>~<matches 底下的資料夾>
+
+
+def forge_pilot_label(level: str) -> str:
+    """選了程度的 Forge AI 的駕駛名稱，level 是程度的顯示名稱。"""
+    return f"{FORGE_AI}・{level}"
+
+
+def is_forge_pilot(label: str) -> bool:
+    """駕駛名稱是不是 Forge AI（不管哪個程度）。LLM 的名稱一定以「（模型）」結尾，取名 Forge AI 也分得出來。"""
+    return re.fullmatch(f"{FORGE_AI}(・[^（）]+)?", label) is not None
 
 
 def _read_json(path: Path) -> dict | None:

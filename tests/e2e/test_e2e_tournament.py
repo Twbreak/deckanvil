@@ -253,6 +253,31 @@ def wait_done(page: Page) -> None:
     expect(page.locator("#tn-msg")).to_contain_text(re.compile("完成 |已停止"), timeout=20000)
 
 
+@feature("tournament.search")
+def test_search_switch_is_off_until_chosen(page: Page, forge, site: Site):
+    setup(page, ["blue"] + ["red"] * 4 + ["blue"] * 4)
+    page.fill("#tn-events", "2")
+    switch, estimate = page.get_by_label("先試算（較慢）"), page.locator("#tn-estimate")
+    expect(switch).not_to_be_checked()  # 預設關閉：跟以前一樣快
+    expect(estimate).to_contain_text("2 屆共 46 場")
+    expect(estimate).not_to_contain_text("先試算")
+    switch.check()
+    expect(estimate).to_contain_text("先試算：預估 6～33 分鐘，同一個種子重跑不一定一樣")
+    page.reload()  # 會記住
+    open_tournament(page)
+    expect(switch).to_be_checked()
+    page.fill("#tn-events", "1")
+    with page.expect_request(lambda r: r.url.endswith("/api/tournaments") and r.method == "POST") as req:
+        page.click("#tn-start")
+    assert req.value.post_data_json["search"] is True
+    wait_done(page)
+    assert all(job.search for _, job in forge.instances[-1].submitted)
+    page.click("#tn-view")
+    expect(page.locator("#tn-detail .tn-head")).to_contain_text("不換備牌・先試算・亂數種子")
+    page.locator("#tn-detail .back-link").click()
+    expect(page.locator("#tn-list .tn-item")).to_contain_text("打完 1／1 屆・先試算")
+
+
 @feature("tournament.start", "tournament.sideboard", "tournament.summary", "tournament.events")
 def test_start_follow_and_read_the_results(page: Page, forge, errors, site: Site):
     setup(page, ["blue"] + ["red"] * 4 + ["blue"] * 4)
@@ -267,7 +292,7 @@ def test_start_follow_and_read_the_results(page: Page, forge, errors, site: Site
     body = req.value.post_data_json
     lineup = ["blue"] + ["red"] * 4 + ["blue"] * 4
     assert body == {"players": [{"deck": f"decks/{d}.txt", "ai": "Default", "pilot": "forge"} for d in lineup],
-                    "swiss_rounds": 5, "top_cut": 4, "events": 2, "sideboard": True, "seed": 42, "parallel": 3}
+                    "swiss_rounds": 5, "top_cut": 4, "events": 2, "sideboard": True, "search": False, "seed": 42, "parallel": 3}
     wait_done(page)
     expect(page.locator("#tn-msg")).to_contain_text("完成 2 屆")
     expect(page.locator("#tn-msg")).to_contain_text("亂數種子 42")

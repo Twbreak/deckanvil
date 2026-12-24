@@ -34,6 +34,7 @@ class TourneyRequest(BaseModel):
     top_cut: int
     events: int = 10
     sideboard: bool = False
+    search: bool = False  # 先試算：用 Forge 人格的參賽者出手前先試打幾次（跟對打頁選程度一樣），比較強也比較慢
     seed: int | None = None
     parallel: int = 3
 
@@ -103,7 +104,8 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
         if body.seed is not None and not 1 <= body.seed < 2**31 - 1:
             raise HTTPException(400, "亂數種子要是正整數")
         cfg = tourneyrun.TourneyConfig.build(players, body.swiss_rounds, body.top_cut, body.events, body.sideboard,
-                                             body.seed if body.seed is not None else recorder.new_seed(), body.parallel)
+                                             body.seed if body.seed is not None else recorder.new_seed(), body.parallel,
+                                             search=body.search)
         job = tourneyrun.new_job(cfg, uuid.uuid4().hex[:8], stamp())
         cancel = threading.Event()
         with lock:
