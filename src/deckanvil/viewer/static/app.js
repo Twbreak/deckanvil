@@ -2059,11 +2059,15 @@ const collapsedGroups = new Set((() => {
 async function loadDecks() {
   await groupSaving; // 分組還在存就先等：不然讀回來的是舊的，畫面會跳回去
   try {
-    [decks, deckGroups] = await Promise.all([
+    const before = deckGroups;
+    const [readDecks, readGroups] = await Promise.all([
       api("/api/decks"),
-      api("/api/deck-groups").then((r) => r.groups).catch(() => deckGroups), // 分組讀不到不擋住牌組
+      api("/api/deck-groups").then((r) => r.groups).catch(() => before), // 分組讀不到不擋住牌組
     ]);
-    groupsConfirmed = deckGroups;
+    decks = readDecks;
+    // 讀的途中改過分組：讀回來的是改之前的，留著畫面上的（存檔由 saveGroups 負責），不然剛建的分組會消失
+    if (deckGroups === before) deckGroups = groupsConfirmed = readGroups;
+    $("#group-add").disabled = false; // 第一次讀完才能新增：之前存檔只會送出新的分組，原有的會被洗掉
   } catch (e) {
     $("#deck-groups").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
     return;
@@ -2079,7 +2083,7 @@ async function loadDecks() {
   mine.value = exists(keepMine) ? keepMine : usable[0] || decks[0]?.path || "";
   opp.value = exists(keepOpp) ? keepOpp : usable.find((p) => p !== mine.value) || mine.value;
   await loadCardInfo(decks.map((d) => d.cover)).catch(() => {});
-  renderDeckList();
+  if (!renamingGroup) renderDeckList(); // 正在打分組名稱就先不重畫，不然打到一半的字會不見；改完名會重畫
   if (deckMode !== "library") renderDeckHead();
 }
 
@@ -4438,6 +4442,7 @@ async function loadPilotSettings() {
   // 名稱跟預設名稱一樣的，換模型時名稱跟著換
   for (const p of pilotEdit) p._autoName = p.name === autoName(p);
   renderPilot();
+  document.querySelectorAll(".pilot-type").forEach((b) => (b.disabled = false)); // 有模型清單才能新增，不然模型會是空的
 }
 
 async function loadCatalog() {

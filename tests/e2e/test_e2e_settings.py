@@ -224,6 +224,20 @@ def add_openai_pilot(page: Page) -> None:
     expect(page.locator("#pf-model")).to_have_value("local-model")
 
 
+@feature("settings.pilot")
+def test_pilot_type_waits_for_the_model_list(page: Page):
+    held: list = []
+    page.route("**/api/pilot/models?**", lambda route: held.append(route))
+    page.reload()
+    open_sub(page, "pilot")
+    page.click("#pilot-new")
+    openai = page.locator('.pilot-type[data-backend="openai"]')
+    expect(openai).to_be_disabled()  # 清單還沒讀回來就新增，模型會是空的
+    held.pop().continue_()
+    openai.click()
+    expect(page.locator("#pf-model")).to_have_value("local-model")
+
+
 @feature("settings.pilot.parallel")
 def test_parallel_is_shared_per_server(page: Page, site: Site):
     path = site.root / "data" / "pilot-settings.json"

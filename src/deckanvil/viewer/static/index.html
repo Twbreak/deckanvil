@@ -389,17 +389,17 @@
           <div id="pilot-picker" hidden>
             <h3 id="pilot-picker-title">要用哪一種 LLM？</h3>
             <div class="pilot-types">
-              <button type="button" class="pilot-type" data-backend="ollama">
+              <button type="button" class="pilot-type" disabled data-backend="ollama">
                 <b>本機模型（Ollama）</b>
                 <span>免費，用你的顯示卡跑。一次決策幾秒到一分鐘，一局約 10～20 分鐘。</span>
                 <span class="type-status" data-status="ollama">檢查中…</span>
               </button>
-              <button type="button" class="pilot-type" data-backend="openai">
+              <button type="button" class="pilot-type" disabled data-backend="openai">
                 <b>OpenAI 相容伺服器</b>
                 <span>LM Studio、llama.cpp（llama-server）、vLLM 等。免費，用你的顯示卡跑；context 長度在伺服器那邊設定。</span>
                 <span class="type-status" data-status="openai">檢查中…</span>
               </button>
-              <button type="button" class="pilot-type" data-backend="claude">
+              <button type="button" class="pilot-type" disabled data-backend="claude">
                 <b>Claude API</b>
                 <span>按用量計費（Sonnet 5.5 一局約 $1）。需要 Anthropic 的 API 憑證。</span>
                 <span class="type-status" data-status="claude">檢查中…</span>
@@ -573,7 +573,7 @@
         <h2>牌組</h2>
         <input type="search" id="deck-search" placeholder="搜尋牌組名稱或檔名" aria-label="搜尋牌組">
         <span class="lib-count muted small" id="deck-count"></span>
-        <button type="button" id="group-add">＋ 新增分組</button>
+        <button type="button" id="group-add" disabled>＋ 新增分組</button>
         <button type="button" id="deck-new" class="primary">＋ 新增牌組</button>
       </div>
       <p id="lib-msg" class="ok small" hidden role="status"></p>

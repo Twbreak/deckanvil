@@ -200,6 +200,63 @@ def test_create_and_rename_group(page: Page, site: Site):
     expect(page.locator(".dg-name").first).to_have_text("紅色快攻")
 
 
+def hold_group_reads(page: Page) -> list:
+    """讀分組的請求先向伺服器要到內容，但不交給網頁：模擬讀得慢。`route.fulfill(response=…)` 才放行。"""
+    held: list = []
+
+    def handle(route):
+        if route.request.method == "GET":
+            held.append((route, route.fetch()))
+        else:
+            route.continue_()
+
+    page.route("**/api/deck-groups", handle)
+    return held
+
+
+def release(page: Page, held: list) -> None:
+    while held:
+        route, response = held.pop(0)
+        with page.expect_response("**/api/deck-groups"):
+            route.fulfill(response=response)
+    page.wait_for_timeout(300)  # 等網頁處理完讀回來的內容
+
+
+@feature("decks.group.create")
+def test_group_cannot_be_added_before_existing_groups_are_read(page: Page, site: Site):
+    (site.root / "data" / "deck-groups.json").write_text(
+        json.dumps({"groups": [{"id": "g-1", "name": "甲", "decks": []}]}, ensure_ascii=False), encoding="utf-8")
+    held = hold_group_reads(page)
+    page.reload()
+    open_tab(page, "decks")
+    expect(page.locator("#group-add")).to_be_disabled()  # 這時存檔會只剩新的分組，把「甲」洗掉
+    release(page, held)
+    page.unroute("**/api/deck-groups")
+    add_group(page, "乙")
+    assert group_names_on_disk(site, ["甲", "乙"]) == ["甲", "乙"]
+
+
+@feature("decks.group.create")
+def test_slow_reload_does_not_drop_a_new_group(page: Page, site: Site):
+    open_tab(page, "decks")
+    expect(page.locator("#group-add")).to_be_enabled()
+    open_tab(page, "settings")
+    held = hold_group_reads(page)
+    open_tab(page, "decks")  # 重新讀，內容是還沒有分組的時候
+    wait_for = time.monotonic() + 5
+    while not held and time.monotonic() < wait_for:
+        page.wait_for_timeout(50)
+    page.click("#group-add")
+    box = page.locator(".dg-rename")
+    box.fill("控")
+    release(page, held)
+    expect(box).to_have_value("控")  # 打到一半的字還在
+    box.fill("控制")
+    box.press("Enter")
+    expect(page.locator(".dg-name").first).to_have_text("控制")
+    assert group_names_on_disk(site, ["控制"]) == ["控制"]
+
+
 @feature("decks.group.drag")
 def test_drag_deck_into_group_and_back(page: Page, site: Site):
     open_tab(page, "decks")
