@@ -545,11 +545,26 @@ def _cards(title: str, cards: list[dict], empty: str = "無") -> list[str]:
     return [f"{title}："] + [f"  - {_card(c)}" for c in cards]
 
 
+def _speed(p: dict) -> str:
+    """速度（Start your engines!）：1～4，沒有就不寫。"""
+    n = p.get("speed")
+    return f"，速度 {n}{'（最高）' if n >= 4 else ''}" if n else ""
+
+
+def _blockers(a: dict) -> str:
+    """攻擊者被誰擋。阻擋者死了它還是被阻擋；blocked 是 None 表示還沒宣告阻擋。舊紀錄沒有 blocked，照舊只看清單。"""
+    if a.get("blockers"):
+        return "、".join(f"[{b}]" for b in a["blockers"])
+    if a.get("blocked"):
+        return "已不在戰鬥中，但仍算被阻擋（沒有踐踏就打不到攻擊對象）"
+    return "還沒宣告" if a.get("blocked", False) is None else "沒有被阻擋"
+
+
 def render_state(state: dict) -> list[str]:
     out: list[str] = []
     you, opp = state.get("you", {}), state.get("opponent", {})
     out.append(f"你（{you.get('ref')}）：生命 {you.get('life')}"
-               + (f"，毒性 {you['poison']}" if you.get("poison") else "")
+               + (f"，毒性 {you['poison']}" if you.get("poison") else "") + _speed(you)
                + f"，牌庫 {you.get('library')} 張，本回合已上地 {you.get('lands_played_this_turn', 0)} 次"
                + (f"，法術力池 {you.get('mana_pool_colors') or you['mana_pool']}" if you.get("mana_pool") else ""))
     out += _cards("你的手牌", you.get("hand", []))
@@ -560,7 +575,7 @@ def render_state(state: dict) -> list[str]:
     out.append("")
     if opp:
         out.append(f"對手（{opp.get('ref')}）：生命 {opp.get('life')}"
-                   + (f"，毒性 {opp['poison']}" if opp.get("poison") else "")
+                   + (f"，毒性 {opp['poison']}" if opp.get("poison") else "") + _speed(opp)
                    + f"，手牌 {opp.get('hand_count')} 張，牌庫 {opp.get('library')} 張")
         if opp.get("revealed_hand"):
             out += _cards("對手已公開的手牌", opp["revealed_hand"])
@@ -580,8 +595,7 @@ def render_state(state: dict) -> list[str]:
     if state.get("combat"):
         out.append("戰鬥：")
         for a in state["combat"]:
-            bl = "、".join(f"[{b}]" for b in a.get("blockers", [])) or "沒有被阻擋"
-            out.append(f"  - [{a['attacker']}] 攻擊 {a.get('defender')}，阻擋者：{bl}")
+            out.append(f"  - [{a['attacker']}] 攻擊 {a.get('defender')}，阻擋者：{_blockers(a)}")
     return out
 
 

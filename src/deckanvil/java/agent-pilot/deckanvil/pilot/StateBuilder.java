@@ -135,6 +135,10 @@ public final class StateBuilder {
                     bl.add(b.getId());
                 }
                 m.add("blockers", bl);
+                // 阻擋者死了或離場，攻擊者還是被阻擋（CR 509.1h），所以不能只看 blockers。null＝還沒宣告阻擋
+                if (combat.isBlocked(a)) m.addProperty("blocked", true);
+                else if (combat.isUnblocked(a)) m.addProperty("blocked", false);
+                else m.add("blocked", com.google.gson.JsonNull.INSTANCE);
                 atk.add(m);
             }
             s.add("combat", atk);
@@ -149,6 +153,9 @@ public final class StateBuilder {
         m.addProperty("life", p.getLife());
         if (p.getPoisonCounters() > 0) {
             m.addProperty("poison", p.getPoisonCounters());
+        }
+        if (p.getSpeed() > 0) {
+            m.addProperty("speed", p.getSpeed());
         }
         m.addProperty("library", p.getCardsIn(ZoneType.Library).size());
         if (self) {

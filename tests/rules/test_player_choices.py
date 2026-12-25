@@ -3,6 +3,7 @@
 這些以前都由 Forge AI 代選。原則是真人要開口決定的，一律問駕駛；StrictAgent 把關，Forge AI 代選就失敗。
 """
 
+from deckanvil.pilot.manapay import with_pay
 from featuremark import feature
 from rulestable import scenario
 
@@ -206,3 +207,28 @@ def test_behold_cost_is_asked(table):
     t = table(me={"battlefield": ["Swamp"] * 4 + ["Goblin Piker"], "hand": ["Champion of the Weird", "Raging Goblin"]}, opp={})
     t.me.play("Champion of the Weird", pay=["Raging Goblin"])
     assert "Goblin Piker" in t.me.battlefield and t.me.hand == [] and "Champion of the Weird" in t.board.stack
+
+
+@scenario("CR 601.2f", "Cunning Nightbonder 的規則敘述")
+@feature("pilot.only_answer")
+def test_equal_cost_reductions_are_not_asked(table):
+    """兩隻 Cunning Nightbonder 的減費一樣，先套哪個都沒差：列動作和施放時都不問，{3}{G} 只要付兩點。"""
+    t = table(me={"battlefield": ["Cunning Nightbonder"] * 2 + ["Forest"] * 2, "hand": ["Briarpack Alpha"]}, opp={})
+    assert t.question["kind"] == "priority"
+    t.me.play("Briarpack Alpha")
+    assert t.me.tapped == ["Forest"] * 2 and t.board.stack == ["Briarpack Alpha"]
+
+
+@scenario("CR 601.2f", "Ruby Medallion、Goblin Electromancer 的規則敘述")
+@feature("pilot.player_choices")
+def test_different_cost_reductions_are_asked_only_when_casting(table):
+    """兩個不同的減費效果：順序由駕駛決定，但要等到真的施放才問，光是列出能做的動作時不問。"""
+    t = table(me={"battlefield": ["Ruby Medallion", "Goblin Electromancer"] + ["Mountain"] * 3, "hand": ["Lava Axe"]}, opp={})
+    assert t.question["kind"] == "priority"
+    axe = t.me.actions("Lava Axe")[0]
+    asked = 0
+    t.answer(with_pay(t.question, {"action": axe["id"], "targets": [["p1"]]}))
+    while t.question["kind"] == "effect_options":
+        asked += 1
+        t.me.pick("Ruby Medallion")
+    assert asked == 1 and t.board.stack == ["Lava Axe"] and t.me.tapped == ["Mountain"] * 3

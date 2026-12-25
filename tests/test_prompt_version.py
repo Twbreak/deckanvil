@@ -66,9 +66,9 @@ def _busy_state() -> dict:
     """什麼都有的盤面：毒性、法術力池、放逐區、公開的手牌、堆疊、戰鬥，以及牌的每一種狀態。"""
     return {
         "turn": 9, "active": "opponent", "phase": "COMBAT_DECLARE_BLOCKERS",
-        "you": {"ref": "p0", "life": 5, "poison": 3, "library": 30, "lands_played_this_turn": 0, "mana_pool": 2, "mana_pool_colors": "RR",
+        "you": {"ref": "p0", "life": 5, "poison": 3, "speed": 4, "library": 30, "lands_played_this_turn": 0, "mana_pool": 2, "mana_pool_colors": "RR",
                 "hand": [], "graveyard": [{"id": 21, "name": "Shock"}], "exile": [{"id": 22, "name": "Opt"}]},
-        "opponent": {"ref": "p1", "life": 8, "poison": 2, "hand_count": 2, "library": 31,
+        "opponent": {"ref": "p1", "life": 8, "poison": 2, "speed": 1, "hand_count": 2, "library": 31,
                      "revealed_hand": [{"id": 61, "name": "Counterspell"}],
                      "graveyard": [{"id": 62, "name": "Memory Deluge"}], "exile": [{"id": 63, "name": "Plains"}]},
         "battlefield": {
@@ -82,7 +82,9 @@ def _busy_state() -> dict:
         },
         "stack": [{"source": 31, "name": "Lightning Strike", "controller": "you", "text": "3 damage"},
                   {"source": 44, "name": None, "controller": "opponent", "text": "觸發"}],
-        "combat": [{"attacker": 41, "defender": "p0", "blockers": [11, 12]}, {"attacker": 42, "defender": "p0"}],
+        "combat": [{"attacker": 41, "defender": "p0", "blockers": [11, 12], "blocked": True}, {"attacker": 42, "defender": "p0"},
+                   {"attacker": 44, "defender": "p0", "blockers": [], "blocked": True},
+                   {"attacker": 45, "defender": "p0", "blockers": [], "blocked": None}],
     }
 
 

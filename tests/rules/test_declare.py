@@ -1,5 +1,7 @@
 """駕駛座位宣告攻擊、阻擋：不合規則的要退回，而且退回之後什麼都沒留下。"""
 
+from deckanvil.pilot import prompt
+from featuremark import feature
 from rulestable import scenario
 
 
@@ -39,3 +41,42 @@ def test_one_blocker_on_two_attackers_says_why(table):
     t.opp.block(("Wall of Omens", "Grizzly Bears"))
     t.pass_until("COMBAT_DAMAGE")
     assert t.opp.life == 18  # 只有 Elite Vanguard 沒被擋
+
+
+def combat_text(t) -> str:
+    """題目裡「戰鬥：」那一段，模型實際看到的文字。"""
+    lines = prompt.render_state(t.question["state"])
+    return "\n".join(lines[lines.index("戰鬥："):])
+
+
+@scenario("CR 509.1h", "CR 510.1c")
+@feature("pilot.board")
+def test_attacker_stays_blocked_after_its_blocker_is_gone(table):
+    """阻擋前寫「還沒宣告」；被擋住之後阻擋者死了，攻擊者還是被阻擋，不能寫成沒有被阻擋。沒踐踏就打不到玩家。"""
+    t = table(me={"battlefield": ["Craw Wurm", "Elite Vanguard", "Mountain", "Mountain"], "hand": ["Shock", "Lightning Bolt"]},
+              opp={"battlefield": ["Grizzly Bears"]})
+    t.pass_until("attack")
+    t.me.attack("Craw Wurm", "Elite Vanguard")
+    assert combat_text(t).count("還沒宣告") == 2 and "沒有被阻擋" not in combat_text(t)
+    t.pass_until("block")
+    t.opp.block(("Grizzly Bears", "Craw Wurm"))
+    wurm, elite, bears = t.me.card("Craw Wurm")["id"], t.me.card("Elite Vanguard")["id"], t.opp.card("Grizzly Bears")["id"]
+    assert f"[{wurm}] 攻擊 p1，阻擋者：[{bears}]" in combat_text(t)
+    t.me.play("Shock", targets=["Grizzly Bears"])
+    t.resolve()
+    assert t.opp.graveyard == ["Grizzly Bears"]
+    assert f"[{wurm}] 攻擊 p1，阻擋者：已不在戰鬥中，但仍算被阻擋" in combat_text(t)
+    assert f"[{elite}] 攻擊 p1，阻擋者：沒有被阻擋" in combat_text(t)
+    t.pass_until("MAIN2")
+    assert t.opp.life == 18  # 只有 Elite Vanguard 打到
+
+
+@scenario("CR 702.179", "Burnout Bashtronaut 的規則敘述")
+@feature("pilot.board")
+def test_speed_is_on_the_board(table):
+    """雙方的速度都寫在盤面上；沒有速度的不寫。"""
+    t = table(me={"battlefield": ["Burnout Bashtronaut", "Mountain"], "hand": ["Shock"], "speed": 3}, opp={"speed": 4})
+    text = "\n".join(prompt.render_state(t.question["state"]))
+    assert "你（p0）：生命 20，速度 3，" in text and "對手（p1）：生命 20，速度 4（最高），" in text
+    t = table(me={"battlefield": ["Grizzly Bears", "Mountain"], "hand": ["Shock"]}, opp={})
+    assert "速度" not in "\n".join(prompt.render_state(t.question["state"]))

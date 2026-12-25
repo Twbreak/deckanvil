@@ -225,11 +225,20 @@ final class ActionDetails {
     static <T> T withoutGameRandom(Supplier<T> work) {
         Random game = MyRandom.getRandom();
         MyRandom.setRandom(new Random(0));
+        trials++;
         try {
             return work.get();
         } finally {
+            trials--;
             MyRandom.setRandom(game);
         }
+    }
+
+    private static int trials;
+
+    /** 正在試算（列動作、算費用、檢查答案），還沒真的施放：這時 Forge 要玩家做的選擇不拿去問駕駛。 */
+    static boolean trying() {
+        return trials > 0;
     }
 
     /**
