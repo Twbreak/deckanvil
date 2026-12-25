@@ -19,7 +19,9 @@
 牌組和 out 的相對路徑從目前的資料夾（DeckAnvil 專案）算起，跟其他指令一樣。
 
 駕駛：
-- forge：Forge AI。
+- forge：Forge AI（快速，出手前不試算）。
+- forge:<程度>：Forge 的人格（res/ai/*.ai 的檔名，例如 forge:Hardest 是最難），而且出手前先試算，跟對打頁選程度一樣。
+  慢很多；試算有時間上限，所以同一個種子重跑不保證一樣。
 - policy:<名稱>：任務檔 policies 裡的設定，欄位跟網頁「設定」分頁的 LLM 設定一樣（backend、model、effort、
   base_url、ollama_host、num_ctx、timeout、instructions、stops），另外可以加 keep_prompts（把送出的 prompt
   原文存進訓練檔）、hide_opponent（讓模型看不到對手的牌組名稱、身分、玩家名稱）；openai 後端還可以加取樣參數（settings.SAMPLING）。backend 也可以是 forge：走 LLM 駕駛的流程，
@@ -58,11 +60,12 @@ from .pilot import http_policy, prompt, settings
 from .pilot.backends import Backend, ForgeBackend, PassBackend
 from .pilot.bridge import GameResult
 from .scryfall import CardDB
-from .viewer import recorder
+from .viewer import recorder, tourneyrun
 from .viewer.recorder import RecordedGame, finished_games, new_seed, prune_unfinished
 
 LLM_TIMEOUT = 7200  # 有 LLM 駕駛的組，每局上限秒數（跟 deckanvil pilot 一樣）
 FORGE_TIMEOUT = 120  # 雙方 Forge AI
+FORGE_LEVEL = "forge:"  # 「forge:人格」，跟對打頁的駕駛寫法一樣
 _JOB_KEYS = {"schema", "seed", "games", "swap_seats", "parallel", "stops", "timeout", "record", "out", "pairings",
              "policies"}
 
@@ -85,6 +88,15 @@ class Group:
     @property
     def folder(self) -> str:
         return f"matches/{self.id}"
+
+    @property
+    def levels(self) -> dict[int, str]:
+        """先試算的 Forge AI 座位 → 人格，跟 record_games 的 levels 一樣。"""
+        return {s: x.removeprefix(FORGE_LEVEL) for s, x in enumerate(self.pilots) if x.startswith(FORGE_LEVEL)}
+
+    def pilot_name(self, seat: int) -> str:
+        level = self.levels.get(seat)
+        return tourneyrun.pilot_label(None, level) if level else pilot_name(self.profiles.get(seat))
 
 
 @dataclass
@@ -118,7 +130,7 @@ def _int(raw: dict, key: str, default: int | None, lo: int) -> int | None:
 
 def _profile(spec: str, policies: dict, stops: str | None, root: Path) -> dict | None:
     """駕駛字串 → 駕駛設定；Forge AI 回傳 None。"""
-    if spec == "forge":
+    if spec == "forge" or (spec.startswith(FORGE_LEVEL) and spec != FORGE_LEVEL):
         return None
     kind, _, name = spec.partition(":")
     if kind == "policy" and name:
@@ -150,7 +162,7 @@ def _profile(spec: str, policies: dict, stops: str | None, root: Path) -> dict |
         except settings.SettingsError as e:
             raise JobError(f"駕駛 {spec}：{e}") from None
     else:
-        raise JobError(f"不認得的駕駛 {spec!r}（可用 forge、policy:<名稱>、profile:<網頁設定的 id>）")
+        raise JobError(f"不認得的駕駛 {spec!r}（可用 forge、forge:<程度>、policy:<名稱>、profile:<網頁設定的 id>）")
     return dict(profile, stops=stops) if stops else profile
 
 
@@ -342,6 +354,9 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
 
     on_pilot_game：有 LLM 座位的局一打完就呼叫，收到（哪一組、那一局的決策統計、雙方牌組名稱），這時那一局的
     decisions.jsonl 和訓練檔都寫好了。好幾組平行時會從不同的執行緒同時呼叫。"""
+    known = tourneyrun.ai_profiles(env)
+    if missing := sorted({x for g in job.groups for x in g.levels.values()} - set(known)):
+        raise JobError(f"Forge 沒有「{'、'.join(missing)}」這個程度（可用 {'、'.join(FORGE_LEVEL + x for x in known)}）")
     out = job.out
     state_path = out / "rollout.json"
     prev = None
@@ -361,7 +376,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
     lock = threading.Lock()
 
     def timeout_for(g: Group) -> int:
-        return job.timeout or (LLM_TIMEOUT if g.profiles else FORGE_TIMEOUT)
+        return job.timeout or (LLM_TIMEOUT if g.profiles else recorder.LEVEL_TIMEOUT if g.levels else FORGE_TIMEOUT)
 
     def save(status: str) -> dict:
         groups = []
@@ -462,7 +477,7 @@ def run_rollout(job: Job, env: ForgeEnv, *, db: CardDB, cache_dir: Path = record
                 timeout=timeout_for(g), cache_dir=cache_dir, on_game=lambda rg: on_game(g, rg),
                 on_saved=lambda saved: on_saved(g, saved),
                 on_pilot_game=(lambda r: pilot_game(g, r)) if on_pilot_game else None,
-                pilots={s: pilot_name(g.profiles.get(s)) for s in range(2)}, javac=javac, cancel=cancel,
+                pilots={s: g.pilot_name(s) for s in range(2)}, levels=g.levels or None, javac=javac, cancel=cancel,
                 parallel=procs, only=games, previous=previous, agent_factory=factory,
                 forge_decks=(installed[g.decks[0].resolve()], installed[g.decks[1].resolve()]))
         except Exception as e:  # noqa: BLE001 — 一組失敗不影響其他組，記下原因
