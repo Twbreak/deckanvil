@@ -4591,8 +4591,8 @@ function fillPilotForm() {
   $("#pf-base-url").value = p.base_url || DEFAULT_BASE_URL;
   $("#pf-ctx").value = p.num_ctx;
   $("#pf-ctx-hint").textContent = p.backend === "openai"
-    ? "填伺服器載入模型時設定的 context 長度（LM Studio 的 Context Length、llama-server 的 -c），至少 16384。只用來決定 AI 報告能送多少資料；這裡改了不會改到伺服器。"
-    : "一次決策約 4,000～7,000 token，16384 就夠；調大會多用顯示卡記憶體。";
+    ? "填伺服器載入模型時設定的 context 長度（LM Studio 的 Context Length、llama-server 的 -c），至少 16384。用來決定 AI 報告和打牌指示能送多少；這裡改了不會改到伺服器。"
+    : "一次決策約 4,000～7,000 token，16384 就夠；調大能放更長的打牌指示，但會多用顯示卡記憶體。";
   $("#pf-timeout").value = p.timeout;
   fillParallel(p);
   updateModelHint();

@@ -32,7 +32,7 @@ from .forge import ForgeEnv, _ENCODING_ARGS, lazy_unsafe_cards, write_card_loadi
 from .pilot import records
 from .pilot.backends import Backend, Decision
 from .pilot.manapay import autopay
-from .pilot.bridge import describe_choice
+from .pilot.bridge import describe_choice, with_fixed_pay
 from .programs import command
 from .rollout import JobError
 from .viewer import recorder
@@ -607,7 +607,7 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
                 answered.add(q.get("source"))
             t1 = time.perf_counter()
             try:
-                d = backend.decide(q)
+                d = backend.ask(q)
             except Exception as e:  # noqa: BLE001 — 後端出錯算這次試打失敗，不讓整批停下來
                 d = Decision({"delegate": True}, error=f"{type(e).__name__}: {e}")
             d.seconds = d.seconds or time.perf_counter() - t1
@@ -622,11 +622,16 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
         failed = last["played"]  # 選的動作合法，但施放時失敗（例如付款明細付不了），Forge 已經退回
         if d is not None and (failed or outcome.get("status") not in (None, "ok")):
             backend.notes = before_play if failed else notes
+        fixed = outcome.get("pay_fixed")  # 付款重問後還是寫錯，Forge 端的程式補成付得清的
         step = {"i": len(steps), "seat": q["seat"], "auto": auto, "kind": q["kind"], "phase": state.get("phase"),
-                "choice": describe_choice(q, d) if d else "（自動）" + ("讓過" if q["kind"] == "priority" else "不動作"),
+                "choice": describe_choice(q, with_fixed_pay(d, fixed)) if d else "（自動）" + ("讓過" if q["kind"] == "priority" else "不動作"),
                 "reason": d.reason if d else "", "seconds": round(d.seconds, 1) if d else 0.0,
                 "status": outcome.get("status"), "error": (d.error if d else None) or outcome.get("error") or failed,
                 "board": _snapshot(last["board"])}
+        if fixed:
+            step["pay_fixed"] = fixed
+        if d is not None and d.reasked:
+            step["reasked"] = d.reasked
         steps.append(step)
         if d is not None:
             line = {"type": "decision", "game": 0, "seat": 0, "id": q["id"], "attempt": q.get("attempt", 1), "obs": q,
@@ -634,8 +639,8 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
                     "status": outcome.get("status")}
             if outcome.get("error") or failed:
                 line["engine_error"] = outcome.get("error") or failed
-            if d.prompt:
-                line["prompt"] = d.prompt
+            line |= {k: v for k, v in (("pay_fixed", fixed), ("reasked", d.reasked), ("first_response", d.first_response),
+                                       ("prompt", d.prompt)) if v}
             lines.append(line)
         if on_step and not auto:
             on_step(step)

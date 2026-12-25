@@ -31,6 +31,7 @@ from test_viewer_server import _replay
 REPLIES = [
     ('{"reason": "打臉", "notes": "對手只剩 3 點", "action": "a1", "targets": [["p1"]]}', "先算傷害"),
     ("{壞掉", "想太久了"),
+    ("{壞掉", None),  # 格式不對會附原因再問一次，這次還是壞的
     ('{"reason": "先下生物", "notes": "第二則筆記", "action": "a2", "targets": []}', None),
 ]
 
@@ -135,6 +136,7 @@ def test_training_file_rebuilds_the_exact_prompts(tmp_path: Path, fake_server):
     # 模型的原始回應，包括思考內容；解析失敗的那題也留著
     assert ds[0]["response"] == {"content": REPLIES[0][0], "reasoning": "先算傷害", "finish_reason": "stop"}
     assert ds[1]["response"]["content"] == "{壞掉" and ds[1]["error"] and ds[1]["status"] == "delegated"
+    assert ds[1]["first_response"]["content"] == "{壞掉" and "不是 JSON" in ds[1]["reasked"]  # 擋下來又問了一次
     assert ds[0]["answer"] == {"action": "a1", "targets": [["p1"]]} and ds[0]["status"] == "ok"
 
     # B1 的完成條件：只用紀錄重組的 prompt，跟 --keep-prompts 當時存下的逐字相同
@@ -144,11 +146,14 @@ def test_training_file_rebuilds_the_exact_prompts(tmp_path: Path, fake_server):
         assert records.rebuild_prompt(d, start) == k["prompt"]
     # 系統提示也重組得出來，跟真的送出去的一樣
     assert all(body["messages"][0]["content"] == records.rebuild_system(start) for body in fake_server)
-    assert [body["messages"][1]["content"] for body in fake_server] == [k["prompt"] for k in kept]
+    asked = [body["messages"][1]["content"] for body in fake_server]
+    assert len(asked) == 4 and asked[2].startswith(asked[1]) and "上一次的回答格式不對" in asked[2]
+    last = [asked[0], *asked[2:]]  # 重問的那題，紀錄存的是最後送出的那一則
+    assert last == [k["prompt"] for k in kept]
     # 訓練檔也存了送出的原文（解析失敗那題也有），並記下 prompt 格式版本
     assert start["pilot"]["prompt_version"] == schemas.PROMPT
     assert start["system"] == fake_server[0]["messages"][0]["content"]
-    assert [d["prompt"] for d in ds] == [body["messages"][1]["content"] for body in fake_server]
+    assert [d["prompt"] for d in ds] == last
 
 
 @feature("pilot.keep_prompts")
@@ -180,7 +185,8 @@ def test_hidden_opponent_is_what_the_server_gets(tmp_path: Path, fake_server):
         assert opp["name"] not in sent and opp["deck"] not in sent and "內建 AI" not in sent
         assert "對手是 p1，牌組未知。" in sent
     ds = list(records.iter_decisions(out))
-    assert [records.rebuild_prompt(d) for d in ds] == [b["messages"][1]["content"] for b in fake_server]
+    sent = [b["messages"][1]["content"] for b in fake_server]
+    assert [records.rebuild_prompt(d) for d in ds] == [sent[0], *sent[2:]]  # 第二題格式不對，問了兩次
     assert records.rebuild_system(ds[0]["start"]) == fake_server[0]["messages"][0]["content"]
     assert ds[0]["start"]["pilot"]["hide_opponent"] is True
     assert ds[0]["obs"] == dict(SAMPLE_REQUEST, id=1, seat=0) and ds[0]["start"]["hello"]["players"][1] == opp

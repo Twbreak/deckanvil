@@ -295,8 +295,8 @@ def _run_ollama(profile: dict, system: str, user: str, on_progress: Callable[[st
 
 
 def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None], *,
-                max_tokens: int = OUTPUT_TOKENS * 2) -> dict:
-    """OpenAI 相容伺服器（LM Studio、llama-server…），用串流邊寫邊顯示。"""
+                max_tokens: int = OUTPUT_TOKENS * 2, schema: dict | None = None) -> dict:
+    """OpenAI 相容伺服器（LM Studio、llama-server…），用串流邊寫邊顯示。schema：回答要符合的 JSON schema（嚴格模式的寫法）。"""
     from .pilot import openai_compat as oc
 
     base = profile["base_url"]
@@ -305,6 +305,8 @@ def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[st
     body = {"model": profile["model"], "stream": True, "stream_options": {"include_usage": True},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "max_tokens": max_tokens, "reasoning_effort": oc.reasoning_effort(profile.get("effort") or "medium")}
+    if schema is not None:
+        body["response_format"] = oc.response_format(schema)
     text, thinking, usage, truncated = [], 0, {}, False
     timeout = max(float(profile.get("timeout") or 300), 300)
     try:
@@ -337,17 +339,22 @@ def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[st
     return {"text": "".join(text), "usage": usage, "cost": 0.0, "truncated": truncated}
 
 
-def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None]) -> dict:
+def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None], *,
+                schema: dict | None = None) -> dict:
+    """schema：回答要符合的 JSON schema（嚴格模式的寫法）。"""
     import anthropic
 
-    from .pilot.backends import price
+    from .pilot.backends import claude_schema, price
 
     client = anthropic.Anthropic(timeout=max(float(profile.get("timeout") or 120), 600), max_retries=2)
     text = []
+    output: dict = {"effort": profile.get("effort") or "medium"}
+    if schema is not None:
+        output["format"] = {"type": "json_schema", "schema": claude_schema(schema)}
     try:
         with client.messages.stream(model=profile["model"], max_tokens=16000, system=system,
                                     messages=[{"role": "user", "content": user}],
-                                    output_config={"effort": profile.get("effort") or "medium"}) as s:
+                                    output_config=output) as s:
             for chunk in s.text_stream:
                 text.append(chunk)
                 on_progress("".join(text), "撰寫中…")

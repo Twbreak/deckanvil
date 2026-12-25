@@ -492,6 +492,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         run.missing_cards = sorted(missing_cards)
         note = f"Forge 找不到 {'、'.join(run.missing_cards)}，這些局是少了這些牌打的，結果不能信"
         run.warning = f"{run.warning}；{note}" if run.warning else note
+    for note in dict.fromkeys(n for b in bridges for n in b.notices):
+        run.warning = f"{run.warning}；{note}" if run.warning else note
     write_meta(final=True)
     if run.games:
         for g in previous:  # 續跑：之前打完的局也要在文字 log 裡，不然分析只看到這次的局

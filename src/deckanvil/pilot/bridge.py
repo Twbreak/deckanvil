@@ -9,6 +9,7 @@ games/game-XXX.pilot.jsonl.gz（請求原文、記憶、模型原始回應，見
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import socket
 import threading
@@ -30,10 +31,12 @@ class SeatStats:
     retries: int = 0
     fallbacks: int = 0
     delegated: int = 0
+    reasked: int = 0  # 答案不符合格式（或外部策略連線失敗），沒送進引擎就再問一次的題數
 
     def as_dict(self) -> dict:
         return {"decisions": self.decisions, "cost": round(self.cost, 4), "seconds": round(self.seconds, 1),
-                "retries": self.retries, "fallbacks": self.fallbacks, "delegated": self.delegated}
+                "retries": self.retries, "fallbacks": self.fallbacks, "delegated": self.delegated,
+                "reasked": self.reasked}
 
 
 class LineWriter:
@@ -75,6 +78,7 @@ def stats_from_decisions(path: Path, seats) -> dict[int, dict]:
             st.decisions += 1
         st.cost += r.get("cost") or 0
         st.seconds += r.get("seconds") or 0
+        st.reasked += bool(r.get("reasked"))
         status = r.get("status")
         if status == "retry":
             st.retries += 1
@@ -137,6 +141,13 @@ def describe_choice(req: dict, d: Decision) -> str:
         return _describe(req, d.answer)
     except Exception:  # noqa: BLE001 — 只是給人看的摘要，壞掉就印原始 JSON
         return json.dumps(d.answer, ensure_ascii=False, default=str)
+
+
+def with_fixed_pay(d: Decision, fixed: dict | None) -> Decision:
+    """引擎替駕駛補了付款（outcome 的 pay_fixed）時，換成實際付的明細，寫給人看的選擇才會跟盤面一樣。"""
+    if not fixed:
+        return d
+    return dataclasses.replace(d, answer={**{k: v for k, v in d.answer.items() if k != "payment_error"}, "pay": fixed["pay"]})
 
 
 def _describe(req: dict, a: dict) -> str:
@@ -286,6 +297,7 @@ class PilotBridge:
                  accept_timeout: float = 300.0, decisions: LineWriter | None = None):
         """decisions：共用的 decisions.jsonl 寫入端（平行好幾個 bridge 時），由呼叫端關閉；沒給就自己開一個。"""
         self.preview = None
+        self.notices: list[str] = []  # 要讓使用者知道的事（例如打牌指示放不下），跟著結果的警告一起顯示
         self.history = []
         self.backends = backends
         self.out_dir = out_dir
@@ -371,6 +383,12 @@ class PilotBridge:
                     backend = self.backends[seat]
                     self._seen[seat] = {}
                     backend.start_game(msg)
+                    if backend.trimmed:
+                        cut = backend.trimmed
+                        note = (f"{backend.model} 的 context 放不下全部的打牌指示，{cut['from']:,} 個字只送出前面，"
+                                f"共 {cut['to']:,} 個字")
+                        if note not in self.notices:
+                            self.notices.append(note)
                     start = {"type": "start", "game": self._game, "seat": seat, "hello": msg, "pilot": backend.config()}
                     if backend.keep_prompts and (system := backend.sent_system()):
                         start["system"] = system
@@ -388,6 +406,7 @@ class PilotBridge:
                 elif t == "outcome":
                     if self.preview and self.history:
                         self.history[-1]["status"] = msg["status"]
+                    self._pay_fixed(msg)
                     if msg.get("await_play") and msg["id"] in self._pending:
                         parent = self._pending[msg["id"]][0]
                         self._paying[parent["seat"]] = msg["id"]
@@ -396,6 +415,9 @@ class PilotBridge:
                 elif t == "played":
                     # ok 代表選擇合法。施放失敗仍保留 ok 供重播比對，另記 engine_error。
                     self._outcome({**msg, "status": "ok"})
+                elif t == "forge_chose":
+                    # Forge AI 替駕駛選的（駕駛還不能選的費用）：記下來，不然紀錄上看不出來少問了一題
+                    self._train_line(self._game, {k: msg.get(k) for k in ("type", "seat", "method", "result")})
                 elif t == "game_over":
                     self._game_over(msg)
                 elif t == "bye":
@@ -428,8 +450,9 @@ class PilotBridge:
                            records=[*self.history, {"obs": req}], target=len(self.history))
                 with connect(Preview(env, classes, job, getattr(backend, "hidden_name", None))) as rpc:
                     d = backend.decide_with_tools(req, rpc)
+                d = backend.check_format(req, d)
             else:
-                d = backend.decide(req)
+                d = backend.ask(req)
             # 沿用各後端自己的截斷、沿用與清空規則。公開過的牌則不隨動作撤銷。
             if not d.answer.get("delegate") and not d.error and backend.notes != previous_notes:
                 proposed_notes = backend.notes
@@ -443,6 +466,7 @@ class PilotBridge:
             st.decisions += 1
         st.cost += d.cost
         st.seconds += d.seconds
+        st.reasked += bool(d.reasked)
         state = req.get("state", {})
         ev = DecisionEvent(self._game, seat, req["kind"], state.get("turn"), state.get("phase"),
                            describe_choice(req, d), d.reason, round(d.seconds, 1), round(d.cost, 5), d.error)
@@ -468,6 +492,8 @@ class PilotBridge:
             line["prompt"] = d.prompt
         if d.reasked:
             line["reasked"] = d.reasked
+        if d.first_response:
+            line["first_response"] = d.first_response
         self._train_line(self._game, line)
         self._train_open[req["id"]] = line
         if self.on_decision:
@@ -475,6 +501,17 @@ class PilotBridge:
         ans = dict(d.answer)
         ans.update({"type": "answer", "id": req["id"]})
         return ans
+
+    def _pay_fixed(self, msg: dict) -> None:
+        """引擎替駕駛補了付款：兩種紀錄都寫下原因和實際付的，給人看的選擇改成實際付的。"""
+        fixed = msg.get("pay_fixed")
+        if not fixed or msg["id"] not in self._pending:
+            return
+        rec, ev, _ = self._pending[msg["id"]]
+        line = self._train_open[msg["id"]]
+        rec["pay_fixed"] = line["pay_fixed"] = fixed
+        rec["choice"] = ev.choice = (describe_choice(line["obs"], with_fixed_pay(Decision(line["answer"]), fixed))
+                                     + "（付款由程式補正）")
 
     def _outcome(self, msg: dict) -> None:
         rec, ev, notes = self._pending.pop(msg["id"], ({"id": msg["id"]}, None, None))
@@ -544,7 +581,7 @@ class PilotBridge:
         for one in seats:
             for s, d in one.items():
                 t = tot[s]
-                for k in ("decisions", "retries", "fallbacks", "delegated"):
+                for k in ("decisions", "retries", "fallbacks", "delegated", "reasked"):
                     setattr(t, k, getattr(t, k) + d[k])
                 t.cost += d["cost"]
                 t.seconds += d["seconds"]

@@ -38,6 +38,8 @@ import forge.game.card.CardLists;
 import forge.ai.AiCostDecision;
 import forge.game.cost.CostDecisionMakerBase;
 import forge.game.cost.CostAdjustment;
+import forge.game.cost.CostBehold;
+import forge.game.cost.CostBeholdExile;
 import forge.game.cost.CostDiscard;
 import forge.game.cost.CostPart;
 import forge.game.replacement.ReplacementEffect;
@@ -80,6 +82,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -127,6 +130,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     private boolean paying;
     /** 正在列出能做的動作：這時算「付不付得起」只是試算，不是選擇。 */
     private boolean listing;
+    /** 這是這一題最後一次重問：付款再寫錯就替駕駛補（ManaPayment.repair），不讓整個動作作廢。評測和推演不補。 */
+    private boolean lastTry;
+    /** 這次替駕駛補的付款（原因和實際的明細），跟著 outcome 送出去記錄。 */
+    private JsonObject payFixed;
     /** 正在執行 Forge AI 代選的動作（駕駛委派）：它的付款也由 AI 決定。 */
     private boolean delegatedPlay;
 
@@ -305,13 +312,21 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             if (!yes[0]) return ManaPayment.requested(answer) ? "不支付時 pay 要給 []" : null;
             if (mana) {
                 String problem = ManaPayment.parse(answer, getPlayer(), plan);
-                if (problem != null) return problem;
+                if (problem != null && (plan[0] = repairPay(problem, answer, effectCost(cost.getTotalMana(), sa, true), sa, true)) == null) return problem;
             } else if (ManaPayment.requested(answer)) {
                 return "不用付法術力時 pay 要給 []";
             }
             payFailure = null;
             if (pending != null) return null;
             if (payWithPlan(cost, sa, plan[0]) && payFailure == null) return null;
+            if (mana && payFixed == null && payFailure != null) { // 明細整份檢查過才會動用來源，失敗時還沒付任何東西
+                plan[0] = repairPay(payFailure, answer, effectCost(cost.getTotalMana(), sa, true), sa, true);
+                if (plan[0] != null) {
+                    payFailure = null;
+                    if (payWithPlan(cost, sa, plan[0]) && payFailure == null) return null;
+                    payFixed = null;
+                }
+            }
             return payFailure != null ? payFailure : "無法支付這筆費用";
         }, shown, pending);
         if (!ok || pending == null) return ok && yes[0];
@@ -356,15 +371,35 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     /** 出牌的 pay 在回答當下先試付：費用照 Forge 算（含 X、減費、加費），算不出來就留到施放時再檢查。 */
     private String precheckPay(SpellAbility sa, ManaPayment plan) {
+        ManaCostBeingPaid need = plan == null ? null : manaNeeded(sa);
+        return need == null ? null : plan.precheck(need, sa, getPlayer());
+    }
+
+    private ManaCostBeingPaid manaNeeded(SpellAbility sa) {
         Cost cost = sa.getPayCosts();
-        if (cost == null || !cost.hasManaCost() || plan == null) return null;
-        ManaCostBeingPaid need;
+        if (cost == null || !cost.hasManaCost()) return null;
         try {
-            need = ComputerUtilMana.calculateManaCost(cost, sa, getPlayer(), true, 0, false);
+            return ComputerUtilMana.calculateManaCost(cost, sa, getPlayer(), true, 0, false);
         } catch (RuntimeException e) {
             return null;
         }
-        return need == null ? null : plan.precheck(need, sa, getPlayer());
+    }
+
+    /** 最後一次重問還是寫錯付款（problem）：替駕駛補成付得清的，記下補了什麼。不是最後一次、或補不出來就回傳 null。 */
+    private ManaPayment repairPay(String problem, JsonObject answer, ManaCostBeingPaid need, SpellAbility sa, boolean effect) {
+        if (!lastTry || problem == null || need == null || sa == null) return null;
+        ManaPayment fixed = ManaPayment.repair(answer, need, sa, getPlayer(), effect);
+        if (fixed == null) return null;
+        payFixed = new JsonObject();
+        payFixed.addProperty("reason", problem);
+        JsonArray items = new JsonArray();
+        fixed.describe().forEach(items::add);
+        payFixed.add("pay", items);
+        return fixed;
+    }
+
+    private ManaCostBeingPaid effectCost(ManaCost mana, SpellAbility sa, boolean effect) {
+        return ComputerUtilMana.calculateManaCost(new Cost(mana, effect), sa, getPlayer(), false, 0, effect);
     }
 
     /** 照駕駛的明細付一筆費用（法術力以外的部分照 Forge 的付費流程）。 */
@@ -452,11 +487,54 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     public String chooseSomeType(String kindOfType, SpellAbility sa, Collection<String> validTypes, boolean isOptional) {
         List<String> types = new ArrayList<>(validTypes);
         if (!types.isEmpty()) {
-            List<Integer> p = effectOptions(sa, "選一個" + kindOfType + "類別", types, isOptional ? 0 : 1, 1, List.of());
+            List<String> labels = types;
+            String title = "選一個" + kindOfType + "類別";
+            if (types.size() > MANY_TYPES) {
+                Map<String, String> likely = likelyTypes(types);
+                if (!likely.isEmpty()) {
+                    types = new ArrayList<>(likely.keySet());
+                    labels = new ArrayList<>(likely.values());
+                    title += "（全部有 " + validTypes.size() + " 種，只列你的牌組和對手公開的牌有的）";
+                }
+            }
+            List<Integer> p = effectOptions(sa, title, labels, isOptional ? 0 : 1, 1, List.of());
             if (p != null) return p.isEmpty() ? null : types.get(p.get(0));
         }
         requireLiveChoice();
         return super.chooseSomeType(kindOfType, sa, validTypes, isOptional);
+    }
+
+    /** 類別超過這麼多種（生物類別有三百多種）時，只列用得到的。 */
+    private static final int MANY_TYPES = 40;
+
+    /** 用得到的類別 → 給駕駛看的說明：自己牌組裡的照張數多到少，接著是對手公開的牌有的。只用駕駛本來就知道的資訊。 */
+    private Map<String, String> likelyTypes(List<String> valid) {
+        Map<String, Integer> mine = new LinkedHashMap<>();
+        forge.deck.Deck deck = getPlayer().getRegisteredPlayer().getDeck();
+        if (deck != null && !deck.getMain().isEmpty()) {
+            for (Map.Entry<forge.item.PaperCard, Integer> e : deck.getMain()) {
+                if (e.getKey().getRules().getType().hasAllCreatureTypes()) continue;
+                for (String t : e.getKey().getRules().getType().getCreatureTypes()) mine.merge(t, e.getValue(), Integer::sum);
+            }
+        }
+        for (Card c : getPlayer().getCardsIn(ZoneType.Battlefield)) {
+            if (c.getType().hasAllCreatureTypes()) continue; // 化形有全部的類別，列了等於沒篩
+            for (String t : c.getType().getCreatureTypes()) mine.putIfAbsent(t, 0); // 衍生物
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        mine.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).filter(e -> valid.contains(e.getKey()))
+                .forEach(e -> out.put(e.getKey(), e.getKey() + (e.getValue() == 0 ? "（你的場上有）" : "（你的牌組有 " + e.getValue() + " 張）")));
+        for (Player other : getPlayer().getOpponents()) {
+            for (ZoneType z : List.of(ZoneType.Battlefield, ZoneType.Graveyard, ZoneType.Exile)) {
+                for (Card c : other.getCardsIn(z)) {
+                    if (!sb().visible(c) || c.getType().hasAllCreatureTypes()) continue;
+                    for (String t : c.getType().getCreatureTypes()) {
+                        if (valid.contains(t)) out.putIfAbsent(t, t + "（對手公開的牌有）");
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /** 選一個範圍內的整數，回答 x。範圍可能很大（例如付任意點生命），所以不列成選項。 */
@@ -830,11 +908,15 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 return false;
             }
             String err;
+            lastTry = attempt == MAX_ATTEMPTS && !STUDY && !previewing();
+            payFixed = null;
             try {
-                err = ans.has("payment_error") && !"priority".equals(kind)
+                err = ans.has("payment_error") && !"priority".equals(kind) && !(lastTry && payload.has("pay_cost"))
                         ? ans.get("payment_error").getAsString() : apply.apply(ans);
             } catch (RuntimeException e) {
                 err = "回答格式錯誤：" + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : "：" + e.getMessage());
+            } finally {
+                lastTry = false;
             }
             if (err == null) {
                 if ("priority".equals(kind) && !"pass".equals(ans.get("action").getAsString())) {
@@ -869,7 +951,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         }
         if (error != null) {
             o.addProperty("error", error);
+        } else if (payFixed != null) {
+            o.add("pay_fixed", payFixed);
         }
+        payFixed = null;
         bridge.send(o);
     }
 
@@ -1238,9 +1323,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         explicitPay = null;
         boolean[] invalidPayment = {false};
         boolean ok = ask("priority", p, ans -> {
-            if (ans.has("payment_error")) {
+            String malformed = ans.has("payment_error") ? ans.get("payment_error").getAsString() : null;
+            if (malformed != null && (!lastTry || !ans.has("action"))) {
                 invalidPayment[0] = true;
-                return ans.get("payment_error").getAsString();
+                return malformed;
             }
             payment = null;
             explicitPay = null;
@@ -1262,8 +1348,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 return null;
             }
             ManaPayment[] parsed = {null};
-            String payProblem = ManaPayment.parse(ans, getPlayer(), parsed);
-            if (payProblem != null) {
+            String payProblem = malformed != null ? malformed : ManaPayment.parse(ans, getPlayer(), parsed);
+            if (payProblem != null && !lastTry) {
                 invalidPayment[0] = true;
                 return payProblem;
             }
@@ -1281,8 +1367,8 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 payment = null;
                 return err;
             }
-            String shortfall = precheckPay(sa, parsed[0]);
-            if (shortfall != null) {
+            String shortfall = payProblem != null ? payProblem : precheckPay(sa, parsed[0]);
+            if (shortfall != null && (parsed[0] = repairPay(shortfall, ans, manaNeeded(sa), sa, false)) == null) {
                 payment = null;
                 invalidPayment[0] = true;
                 return shortfall;
@@ -1320,7 +1406,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         try {
             agentPays = sa == agentChoice;
             if (agentPays) {
-                AgentCosts costs = new AgentCosts(this, sa);
+                AgentCosts costs = raised = new AgentCosts(this, sa);
                 r = costs.play(() -> payment != null ? payment.during(() -> super.playChosenSpellAbility(sa))
                         : super.playChosenSpellAbility(sa));
             } else {
@@ -1329,6 +1415,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 r = super.playChosenSpellAbility(sa);
             }
         } finally {
+            raised = null;
             delegatedPlay = false;
             details = null;
             payment = null;
@@ -1373,16 +1460,45 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             requireLiveChoice();
             return false;
         }
+        if (settledAlone(choice)) return true;
         JsonObject p = new JsonObject();
         p.addProperty("source", trigger.getHostCard().getName());
         String text = trigger.getDescription();
         if (text == null || text.isBlank()) text = trigger.getHostCard().getCurrentState().getOracleText();
         p.addProperty("prompt", text);
         choice.describe(p);
-        return ask("trigger_choices", p, answer -> {
-            if (!p.has("modes") && !arr(answer, "modes").isEmpty()) return "這個觸發沒有模式";
-            return choice.apply(answer, false);
-        }, List.of(trigger.getHostCard()));
+        // 沒有模式的觸發，多填的 modes 直接忽略：答案格式每一欄都要填，題目又列了 modes，小模型常常寫 [0]
+        return ask("trigger_choices", p, answer -> choice.apply(answer, false), List.of(trigger.getHostCard()));
+    }
+
+    /** 正在執行駕駛選的動作時，接管費用選牌的物件。 */
+    private AgentCosts raised;
+
+    /** chooseTargets 是 Forge 在移到堆疊之後、付款之前呼叫的：趁那時候接管靜態異能加的費用（見 AgentCosts.takeOverRaised）。 */
+    @Override
+    public boolean playWithRollback(SpellAbility sa, Consumer<SpellAbility> chooseTargets) {
+        AgentCosts costs = raised;
+        if (costs == null) return super.playWithRollback(sa, chooseTargets);
+        return super.playWithRollback(sa, now -> {
+            if (chooseTargets != null) chooseTargets.accept(now);
+            costs.takeOverRaised(now);
+        });
+    }
+
+    /** 駕駛還不能選、由 Forge AI 代選的東西：告訴 Python 端記下來。 */
+    void forgeChose(String method, String result) {
+        JsonObject m = new JsonObject();
+        m.addProperty("type", "forge_chose");
+        m.addProperty("seat", seats.indexOf(getPlayer()));
+        m.addProperty("method", method);
+        m.addProperty("result", result);
+        bridge.send(m);
+    }
+
+    /** 規則上只剩一種合法的填法：直接套用，不問駕駛。 */
+    private boolean settledAlone(ActionDetails choice) {
+        JsonObject only = choice.onlyAnswer();
+        return only != null && choice.apply(only, false) == null && forced(true);
     }
 
     /** 費用寫「Mana<2 R\NumTimes>」、Announce$ NumTimes：玩家宣告付幾次。 */
@@ -1436,8 +1552,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         }
         ManaPayment[] plan = new ManaPayment[1];
         boolean ok = ask("trigger_choices", p, answer -> {
-            if (!arr(answer, "modes").isEmpty() || !arr(answer, "targets").isEmpty()) return "這題只要寫 x（次數）和 pay";
-            int n = 1;
+            int n = 1; // 這題沒有模式和目標，多填的忽略
             if (times) {
                 JsonElement x = answer.get("x");
                 if (x == null || x.isJsonNull() || !x.isJsonPrimitive()) return "x 要寫付幾次：" + p.get("x");
@@ -1446,12 +1561,15 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 if (n == 0 && !arr(answer, "pay").isEmpty()) return "x 是 0（不付）時 pay 要給 []";
             }
             String problem = ManaPayment.parse(answer, getPlayer(), plan);
-            if (problem != null) return problem;
+            if (problem != null && !lastTry) return problem;
             paying = true;
             try {
-                ManaCostBeingPaid cost = times ? new ManaCostBeingPaid(timesCost(each, n))
-                        : ComputerUtilMana.calculateManaCost(new Cost(each, effect), sa, getPlayer(), false, 0, effect);
-                problem = plan[0].pay(cost, sa, getPlayer(), effect);
+                ManaCostBeingPaid cost = times ? new ManaCostBeingPaid(timesCost(each, n)) : effectCost(each, sa, effect);
+                if (problem == null) problem = plan[0].pay(cost, sa, getPlayer(), effect);
+                if (problem != null) {
+                    ManaPayment fixed = repairPay(problem, answer, cost, sa, effect);
+                    if (fixed != null && (problem = fixed.pay(cost, sa, getPlayer(), effect)) != null) payFixed = null;
+                }
                 if (problem == null && times && host != null) host.setSVar("NumTimes", String.valueOf(n));
                 return problem;
             } finally {
@@ -1644,7 +1762,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 p.addProperty("prompt", "替 " + sa.getActivatingPlayer().getName() + " 的 " + sa.getHostCard().getName()
                         + " 選目標：" + describe(sa));
                 choice.describe(p);
-                if (ask("trigger_choices", p, answer -> choice.apply(answer, false), List.of(sa.getHostCard()))) {
+                if (settledAlone(choice) || ask("trigger_choices", p, answer -> choice.apply(answer, false), List.of(sa.getHostCard()))) {
                     return true;
                 }
             }
@@ -1681,7 +1799,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 p.addProperty("prompt", "從效果施放：" + describe(sa));
                 choice.describe(p);
                 boolean ok;
-                if (p.has("modes") || p.has("x") || (p.has("targets") && !p.getAsJsonArray("targets").isEmpty())) {
+                if (settledAlone(choice)) {
+                    ok = true;
+                } else if (p.has("modes") || p.has("x") || (p.has("targets") && !p.getAsJsonArray("targets").isEmpty())) {
                     ok = ask("trigger_choices", p, answer -> choice.apply(answer, false), List.of(sa.getHostCard()));
                 } else {
                     ok = forced(true);
@@ -1910,6 +2030,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (!active() || options == null || options.isEmpty() || max <= 0) return null;
         int hi = Math.min(max, options.size());
         int lo = Math.min(min, hi);
+        // 候選全部都要選：只有一種答案，不問。排順序的除外；棄牌可以改棄一張特定的（singleAlternative）時還有得選
+        if (!optional && lo == options.size() && !"order".equals(kind) && (singleAlternative == null || lo == 1)) {
+            return forced(new CardCollection(options));
+        }
         JsonObject p = selection(sa, prompt, options, lo, hi);
         if (optional) p.addProperty("optional", true);
         if (singleAlternative != null) {
@@ -1961,6 +2085,18 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
             @Override
             public PaymentDecision visit(CostTapType part) {
+                PaymentDecision answer = decisions.choose(part, this);
+                return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
+            }
+
+            @Override
+            public PaymentDecision visit(CostBehold part) {
+                PaymentDecision answer = decisions.choose(part, this);
+                return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
+            }
+
+            @Override
+            public PaymentDecision visit(CostBeholdExile part) {
                 PaymentDecision answer = decisions.choose(part, this);
                 return answer != null || AgentCosts.selectable(part) ? answer : super.visit(part);
             }
@@ -2108,7 +2244,11 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     private List<Integer> numberedOptions(String kind, SpellAbility sa, String title, List<String> labels,
                                           int min, int max, Iterable<Card> shown) {
         if (!active() || labels.isEmpty()) return null;
-        if (labels.size() == 1 && min == 1 && max == 1) return forced(List.of(0));
+        if (min >= labels.size() && (labels.size() == 1 || !"trigger_order".equals(kind))) {
+            List<Integer> all = new ArrayList<>(); // 每個都要選，只有一種答案（排順序的除外）
+            for (int i = 0; i < labels.size(); i++) all.add(i);
+            return forced(all);
+        }
         JsonObject p = new JsonObject();
         if (sa != null && sa.getHostCard() != null) p.addProperty("source", sa.getHostCard().getName());
         p.addProperty("prompt", title);

@@ -160,7 +160,11 @@ def _requests() -> list[tuple[str, dict, str]]:
           for kind in ("search", "discard", "sacrifice", "scry", "trigger")],
         ("支付", dict(SAMPLE_REQUEST, mana_sources=[
             {"id": 11, "name": "Mountain", "colors": "R", "tapped": False},
-            {"id": 12, "name": "Island", "colors": "U", "tapped": True}]), ""),
+            {"id": 12, "name": "Island", "colors": "U", "tapped": True},
+            {"id": 13, "name": "Secluded Courtyard", "colors": "CR", "tapped": False, "limit": {
+                "colors": "R", "chosen": "Goblin", "text": "Spend this mana only to cast a creature spell of the chosen type."}},
+            {"id": 14, "name": "Mishra's Workshop", "colors": "C", "tapped": False, "limit": {
+                "colors": "C", "text": "Spend this mana only to cast artifact spells."}}]), ""),
         ("重問", retry, "對手只剩 3 點"),
         ("重問，占卜漏了一張", {"kind": "scry", "state": opening, "prompt": "占卜", "min": 0, "max": 2, "candidates": hand,
                                 "attempt": 2, "error": "每張牌都要分配恰好一次",
@@ -210,6 +214,9 @@ def _named_attack() -> dict:
 def render_samples() -> str:
     """prompt.py 會送給模型的東西：系統提示、牌組段落、每種請求、答案格式（JSON schema 會限制模型的輸出）。"""
     parts = [("系統提示", prompt.system_prompt()), ("系統提示，有附加指示", prompt.system_prompt("優先打臉"))]
+    parts.append(("打牌指示太長", prompt.fit_text("第一段\n第二段\n" + "很長的一段" * 60, 60)))
+    parts += [(f"格式不對：{why}", prompt.format_retry(why)) for why in (
+        "回答不是 JSON：好的，我選 a1", f"{prompt.TRUNCATED}（num_ctx 8192 不夠），回答不是 JSON：{{")]
     parts += [(f"牌組段落：{title}", prompt.deck_block(hello)) for title, hello in _hellos()]
     known = {c["name"] for c in SAMPLE_HELLO["deck"]}
     parts += [(f"請求：{title}", prompt.render_request(req, notes, known)) for title, req, notes in _requests()]

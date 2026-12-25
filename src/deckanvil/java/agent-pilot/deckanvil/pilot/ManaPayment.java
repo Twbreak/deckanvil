@@ -198,6 +198,96 @@ final class ManaPayment {
         return left.isPaid() ? null : "pay 不夠付：還欠 " + left;
     }
 
+    private static final Pattern LOOSE = Pattern.compile("(\\d+|pool)\\W*:\\W*([WUBRGC])\\b");
+    private static final String SHORT = "pay 不夠付";
+
+    /**
+     * 駕駛重問後還是寫錯時，替它補成付得清的明細；付不清就回傳 null。它寫的來源能用的先用（包括它選的付生命、犧牲寶藏），
+     * 不夠的只補沒有代價的：池裡的法術力、只要橫置而且沒有副作用的來源，顏色少的先用、生物留到最後。
+     * 不會替它付生命，也不會替它犧牲東西。
+     */
+    static ManaPayment repair(JsonObject answer, ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect) {
+        Card self = !sa.isSpell() && sa.getPayCosts() != null && sa.getPayCosts().hasTapCost() ? sa.getHostCard() : null;
+        List<Item> spare = new ArrayList<>();
+        me.getManaPool().forEach(m -> spare.add(new Item(null, MagicColor.toShortString(m.getColor()), false, false)));
+        List<Card> cards = new ArrayList<>();
+        me.getCardsIn(ZoneType.Battlefield).forEach(cards::add);
+        cards.sort(java.util.Comparator.comparing(Card::isCreature).thenComparing(c -> free(c, me).size()));
+        for (Card c : cards) {
+            if (c != self) free(c, me).forEach(color -> spare.add(new Item(c, color, false, false)));
+        }
+        for (List<Item> start : List.of(usable(answer, me, self), List.<Item>of())) {
+            List<Item> now = new ArrayList<>();
+            String problem = new ManaPayment(now).validate(cost, sa, me, effect);
+            for (Item item : start) {
+                if (problem == null || !problem.startsWith(SHORT)) break;
+                now.add(item);
+                String next = new ManaPayment(now).validate(cost, sa, me, effect);
+                if (next == null || next.startsWith(SHORT)) problem = next;
+                else now.remove(now.size() - 1);
+            }
+            if (problem == null || fill(now, spare, 0, cost, sa, me, effect, new int[] {3000})) return new ManaPayment(now);
+        }
+        return null;
+    }
+
+    /** 從 at 開始往 now 加來源，直到剛好付清。tries 是還能試幾次，盤面很大時不會卡住。 */
+    private static boolean fill(List<Item> now, List<Item> spare, int at, ManaCostBeingPaid cost, SpellAbility sa, Player me,
+                                boolean effect, int[] tries) {
+        Set<String> seen = new HashSet<>();
+        for (int i = at; i < spare.size(); i++) {
+            Item item = spare.get(i);
+            if (item.card() == null ? count(now, item) >= count(spare, item) : now.stream().anyMatch(x -> x.card() == item.card())) continue;
+            if (!seen.add((item.card() == null ? "pool" : item.card().getName() + free(item.card(), me)) + ":" + item.color())) continue;
+            if (tries[0]-- <= 0) return false;
+            now.add(item);
+            String problem = new ManaPayment(now).validate(cost, sa, me, effect);
+            if (problem == null || (problem.startsWith(SHORT) && fill(now, spare, i + 1, cost, sa, me, effect, tries))) return true;
+            now.remove(now.size() - 1);
+        }
+        return false;
+    }
+
+    private static long count(List<Item> items, Item item) {
+        return items.stream().filter(item::equals).count();
+    }
+
+    /** 這張牌只要橫置就能產、沒有其他代價或副作用（傷害、付生命、犧牲）的顏色。 */
+    private static List<String> free(Card card, Player me) {
+        List<String> out = new ArrayList<>();
+        for (String color : List.of("W", "U", "B", "R", "G", "C")) {
+            SpellAbility ma = ability(card, color, me);
+            if (ma != null && ma.getSubAbility() == null && ma.getPayCosts() != null
+                    && ma.getPayCosts().getCostParts().stream().allMatch(p -> p instanceof CostTap)) out.add(color);
+        }
+        return out;
+    }
+
+    /** 駕駛寫的明細裡還能用的項目；多了方括號、牌名的也讀得懂，重複、已橫置、產不出那個顏色的跳過。 */
+    private static List<Item> usable(JsonObject answer, Player me, Card self) {
+        List<Item> out = new ArrayList<>();
+        if (!answer.has("pay") || !answer.get("pay").isJsonArray()) return out;
+        for (JsonElement e : answer.getAsJsonArray("pay")) {
+            if (!e.isJsonPrimitive()) continue;
+            String s = e.getAsString().trim();
+            Matcher m = LOOSE.matcher(s);
+            if (s.equals("life")) {
+                out.add(new Item(null, null, true, false));
+            } else if (m.find() && m.group(1).equals("pool")) {
+                Item item = new Item(null, m.group(2), false, false);
+                if (count(out, item) < me.getManaPool().getAmountOfColor(colorByte(m.group(2)))) out.add(item);
+            } else if (m.reset().find()) {
+                String id = m.group(1);
+                for (Card c : me.getCardsIn(ZoneType.Battlefield)) {
+                    if (!String.valueOf(c.getId()).equals(id) || c == self || out.stream().anyMatch(x -> x.card() == c)
+                            || ability(c, m.group(2), me) == null) continue;
+                    out.add(new Item(c, m.group(2), false, false));
+                }
+            }
+        }
+        return out;
+    }
+
     /**
      * 回答當下先在費用副本上試付一次，少付、多列、產不出來就直接重問，不用等到施放才失敗。
      * 召集、即興的明細要在施放流程裡才知道橫置哪些牌能付哪一點，這裡不檢查。

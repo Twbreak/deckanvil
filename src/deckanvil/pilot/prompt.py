@@ -415,6 +415,53 @@ def answer_problem(kind: str, data: dict) -> str | None:
     return None
 
 
+# 輸出被截斷時，後端回報的原因都用這個開頭（format_retry 靠它換說法）
+TRUNCATED = "輸出被截斷"
+
+
+def format_retry(problem: str) -> str:
+    """答案不符合格式、沒有送進引擎時，接在同一題後面的說明。只看 problem 組得出來，重組 prompt 時用得到。"""
+    how = ("上一次還沒寫完就到了長度上限。這次想短一點、reason 只寫一句，把 JSON 完整寫出來。" if problem.startswith(TRUNCATED)
+           else "請重新回答這一題：只輸出一個 JSON 物件，「這次要填的欄位」每個都要有，型別要對。")
+    return f"\n上一次的回答格式不對，沒有送進引擎：{problem}\n{how}"
+
+
+# 中日文大約一個字 0.75 token，英文和數字大約 3.2 個字元一個 token（拿實際的小抄、系統提示、牌表量過，差 7% 以內）
+def _tokens(text: str) -> float:
+    ascii_ = sum(ord(c) < 128 for c in text)
+    return (len(text) - ascii_) * 0.75 + ascii_ / 3.2
+
+
+def estimate_tokens(text: str) -> int:
+    return round(_tokens(text))
+
+
+def fit_text(text: str, tokens: int) -> str:
+    """太長時從後面整行刪到放得下，最後註明略過幾個字；放得下就原樣回傳。"""
+    text = (text or "").strip()
+    if estimate_tokens(text) <= tokens:
+        return text
+
+    def note(n: int) -> str:
+        return f"（後面還有 {n} 個字，這個模型的 context 放不下，略過）"
+
+    room = tokens - estimate_tokens(note(len(text)))
+    kept, used = [], 0.0
+    for line in text.split("\n"):
+        cost = _tokens(line + "\n")
+        if used + cost > room:
+            if not kept:  # 第一行就放不下（整段沒換行）：只能從中間切
+                n = len(line)
+                while n > 0 and estimate_tokens(line[:n]) > room:
+                    n = int(n * 0.9)
+                kept = [line[:n]]
+            break
+        kept.append(line)
+        used += cost
+    body = "\n".join(kept).rstrip()
+    return f"{body}\n{note(len(text) - len(body))}".strip()
+
+
 def system_prompt(instructions: str = "") -> str:
     """固定的系統提示，加上使用者在設定頁填的附加打牌指示。"""
     extra = (instructions or "").strip()
@@ -544,6 +591,10 @@ def _mana_sources(req: dict) -> list[str]:
     sources = []
     for m in req["mana_sources"]:
         items = " 或 ".join(f'"{m["id"]}:{c}"' for c in m["colors"] or "")
+        limit = m.get("limit")
+        if limit:
+            chosen = f"，選的類別是 {limit['chosen']}" if limit.get("chosen") else ""
+            items += f"（{'、'.join(limit['colors'])} 有限制{chosen}：{limit['text']}）"
         sources.append(f"{m['name']} {items or '?'}" + ("（已橫置）" if m["tapped"] else ""))
     pool = req.get("state", {}).get("you", {}).get("mana_pool_colors")
     return ["法術力來源（pay 每個來源只選一項，直接複製 id:顏色，不加方括號）：" + "、".join(sources),

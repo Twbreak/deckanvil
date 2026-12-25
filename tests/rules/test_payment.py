@@ -109,7 +109,7 @@ def test_card_cast_from_exile_is_paid_once(table):
 @feature("pilot.mana")
 def test_pay_any_number_of_times(table):
     """「付 {2}{R} 任意次」結算時才問：駕駛寫付一次、用哪三座山，Forge AI 不會改成付得起的最多次。
-    之後複製哪張、要不要施放、目標也都問駕駛。"""
+    之後要不要施放、目標也都問駕駛（「最多一個目標」可以不選，照問；複製哪張只有 Shock 一種答案，不問）。"""
     t = table(me={"battlefield": ["Mountain"] * 8, "hand": ["Bloodthirsty Adversary"], "graveyard": ["Shock"]}, opp={})
     t.me.play("Bloodthirsty Adversary", mana=["Mountain:R"] * 2)
     t.resolve()
@@ -120,7 +120,6 @@ def test_pay_any_number_of_times(table):
     assert t.me.tapped == ["Mountain"] * 5
     t.me.trigger("Bloodthirsty Adversary", targets=[["graveyard:Shock"]])
     t.resolve()
-    t.me.choose("Shock")
     t.me.accept(True)
     t.me.trigger("Shock", targets=["opp"])
     t.resolve()
@@ -234,3 +233,74 @@ def test_underpaying_generic_is_refused_when_answering(table):
     t.me.play("Lightning Strike", targets=["opp"], mana=["Mountain:R", "Mountain:R"])
     t.resolve()
     assert t.opp.life == 17
+
+
+def _twice(t, name, pay, targets=()):
+    """同一題連續兩次交出一樣的錯付款：第一次退回，第二次是最後一次。"""
+    action = {"action": t.me.actions(name)[0]["id"], "targets": list(targets), "pay": pay}
+    t.answer(action)
+    assert t.outcome["status"] == "retry" and "pay_fixed" not in t.outcome
+    t.answer({**action, "action": t.me.actions(name)[0]["id"]})
+    return t.outcome
+
+
+@scenario("CR 601.2h")
+@feature("pilot.pay_repair")
+def test_last_wrong_payment_is_completed(table):
+    """重問後還是少付：照駕駛寫的山脈付，不夠的補沒有代價的地；Island 和會痛的 Karplusan Forest 不動。"""
+    t = table(me={"battlefield": ["Island", "Karplusan Forest", "Forest", "Mountain"], "hand": ["Grizzly Bears"]}, opp={})
+    mountain = t.me.card("Mountain")["id"]
+    out = _twice(t, "Grizzly Bears", [f"{mountain}:R"])
+    assert out["status"] == "ok" and "不夠付" in out["pay_fixed"]["reason"]
+    assert sorted(t.me.tapped) == ["Forest", "Mountain"] and t.me.life == 20
+    assert "Grizzly Bears" in t.board.stack
+
+
+@scenario("CR 601.2h")
+@feature("pilot.pay_repair")
+def test_unreadable_payment_is_completed(table):
+    """付款格式錯（payment_error）、多列、橫置過的都一樣：最後一次補成剛好付清，出的牌還是駕駛選的那張。"""
+    t = table(me={"battlefield": ["Forest"] * 3, "hand": ["Grizzly Bears"]}, opp={})
+    action = {"action": t.me.actions("Grizzly Bears")[0]["id"], "pay": ["Forest"], "payment_error": "pay 的每一項要寫成「牌的 id:顏色」"}
+    t.answer(action)
+    assert t.outcome["status"] == "retry"
+    t.answer(action)
+    assert t.outcome["status"] == "ok" and len(t.outcome["pay_fixed"]["pay"]) == 2 and len(t.me.tapped) == 2
+
+
+@scenario("CR 107.4f", "CR 601.2h")
+@feature("pilot.pay_repair")
+def test_repair_never_pays_life_or_sacrifices_unasked(table):
+    """只有付生命或犧牲來源（Lotus Petal、寶藏）才付得清：不替駕駛決定，照舊交給 Forge AI；駕駛自己寫了 life 就照用。"""
+    t = table(me={"battlefield": ["Lotus Petal"], "hand": ["Shock"]}, opp={})
+    assert _twice(t, "Shock", [], [["p1"]])["status"] == "fallback" and "Lotus Petal" in t.me.battlefield
+    t = table(me={"battlefield": ["Mountain", "Island"], "hand": ["Gitaxian Probe"]}, opp={})
+    mountain = t.me.card("Mountain")["id"]
+    out = _twice(t, "Gitaxian Probe", ["life", f"{mountain}:R"], [["p1"]])
+    assert out["status"] == "ok" and out["pay_fixed"]["pay"] == ["life"] and t.me.life == 18 and not t.me.tapped
+
+
+@scenario("CR 702.21a", "CR 118.12")
+@feature("pilot.pay_repair")
+def test_ward_payment_is_completed(table):
+    """守護選了支付但寫錯兩次：付得起就補成付得清的，咒語不會因此被反擊。"""
+    t = table(me={"battlefield": ["Mountain"] * 3, "hand": ["Shock"]}, opp={"battlefield": ["Waterfall Aerialist"]})
+    t.me.play("Shock", targets=["opp:Waterfall Aerialist"], mana=["Mountain:R"])
+    t.resolve()
+    t.me.pick("支付", mana=["Mountain:R"], refuses="不夠付")
+    t.me.pick("支付", mana=["Mountain:R"])
+    assert t.outcome["pay_fixed"] and len(t.me.tapped) == 3
+
+
+@scenario("Secluded Courtyard 的規則敘述")
+@feature("pilot.mana")
+def test_restricted_mana_is_marked(table):
+    """Secluded Courtyard 的彩色只能用在選的類別：法術力來源標出哪些顏色有限制、限制是什麼、選了哪個類別。"""
+    t = table(me={"battlefield": ["Mountain", "Goblin Piker"], "hand": ["Secluded Courtyard", "Shock"]}, opp={})
+    t.answer({"action": t.me.actions("Secluded Courtyard")[0]["id"]})
+    t.me.pick("Goblin")
+    limit = {m["name"]: m.get("limit") for m in t.question["mana_sources"]}
+    assert limit["Mountain"] is None
+    court = limit["Secluded Courtyard"]
+    assert "C" not in court["colors"] and "R" in court["colors"] and court["chosen"] == "Goblin"
+    assert court["text"].startswith("Spend this mana only to cast a creature spell")

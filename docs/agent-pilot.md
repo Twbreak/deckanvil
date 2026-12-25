@@ -249,7 +249,11 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 
 效果要我付法術力時（觸發異能結算時的費用，例如 Bloodthirsty Adversary 的「付 {2}{R} 任意次」），Forge 要付的當下問一題 `trigger_choices`，附 `pay_cost` 和 `mana_sources`；可以付任意次的（牌的腳本寫 `Announce$ NumTimes`）另外附 `x` 能選的次數，駕駛寫 `x` 和全部次數加起來的 `pay`。Forge AI 原本會把次數改成付得起的最多次，現在次數和總費用都照駕駛寫的。「要不要付」如果是「你可以」，在這之前已經另外問過（`trigger`）。
 
-第 17 版的付款項目限制為 `數字:顏色`、`pool:顏色` 或 `life`。若後端不遵守 JSON schema，但其他欄位合法，橋接會送出 `payment_error` 讓 Forge 重問。
+第 17 版的付款項目限制為 `數字:顏色`、`pool:顏色` 或 `life`。若後端不遵守 JSON schema，但其他欄位合法，橋接會送出 `payment_error`（連同其他欄位）讓 Forge 重問。
+
+**最後一次還是寫錯，由程式補**（2026-12-25）。小模型常常選對了動作、付款寫錯，以前重問後還是錯就整個動作作廢。現在第一次照樣退回、告訴它原因；最後一次還是錯時，`ManaPayment.repair` 補成剛好付清的明細：駕駛寫的來源能用的先用，不夠的從法術力池、只要橫置而且沒有副作用的來源補（顏色少的先用，生物最後）。付生命、犧牲寶藏、會受傷的地都不會替駕駛選，除非它自己寫了。補不出來才照以前的方式處理。`outcome` 帶 `pay_fixed`（`reason`、`pay`），兩種紀錄都留；這種決策不算模型自己的決定（`skip_reason` 是 `pay_fixed`）。嚴格評測（`DECKANVIL_STRICT_PILOT`）和戰術推演不補，量到的才是模型自己的能力。
+
+**有使用限制的來源**：只能用在特定地方的顏色（例如 Secluded Courtyard 的彩色只能施放選定類別的生物）在 `mana_sources` 多一個 `limit`：`colors`（哪些顏色）、`text`（牌面的限制）、`chosen`（選了哪個類別）。
 
 觸發、守護和攻防額外付款要等實付成功才回報成功並提交筆記。付款被退回時保留舊筆記。這些付款重問後仍失敗就不支付，不再交給 Forge AI。一般施放則等 `played` 回報後提交。這是針對法術力明細的預檢，不是任意 Forge 腳本或替代效應的全盤快照復原。
 
@@ -454,6 +458,20 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 每次退回都記在 log 的 `fallback` 欄位，對局摘要會統計次數。一局退回超過 5 次（可以設定），這局就標記為「LLM 駕駛不完整」，比較時預設排除。
 
 施放後才失敗的情況（例如付完費才發現目標不合法）由 Forge 處理：`MagicStack` 會退還法術力、把牌放回原處，跟 Forge AI 失敗時一樣。
+
+### 8.1 格式不對：不送進 Forge，擋下來重寫
+
+「格式」和「合不合規則」分開管。格式由 Python 檢查：不是 JSON、缺欄位、型別不對、寫到一半被截斷，都不送進 Forge，附上原因同一題再問一次（`Backend.check_format`），還是不對才交給 Forge AI。被截斷的那次要它寫短一點，Ollama 會思考的模型那一次先關掉思考。合不合規則由 Forge 檢查，用上面的重問次數，兩邊各算各的。逾時、連不上、拒答不是格式問題，不多問；只有 `pay` 寫法不對時照舊送進 Forge 退回，因為其他欄位還用得上。
+
+記在 `reasked`（第一次的原因）和 `first_response`（第一次的原文），每局統計多 `reasked`。
+
+### 8.2 只有一種答案的題目不問
+
+模式、X、目標合起來只有一種合法的填法，或候選全部都要選時，Java 端直接套用（`ActionDetails.onlyAnswer`、`selectCards`、`numberedOptions`），不花一次模型呼叫，也少一次答錯的機會。「最多一個目標」可以不選、「你可以」可以不要、排順序有先後，都還是問。
+
+### 8.3 打牌指示放得下多少
+
+放得下的 token 數 ＝ context − 說明和牌表 − 4,800（量過的最長一題）− 4,096（思考和答案；有設 `max_tokens` 就用它），至少 500。context：Ollama 用設定的 Context 長度，OpenAI 相容伺服器用它回報的 `max_model_len`、沒有就用設定的，Claude 用 20 萬。token 數是估的（中日文一個字 0.75、英數 3.2 個字元一個）。放不下時從後面整行略過，在結尾註明，結果的警告寫出原本和送出的字數，訓練檔的 `start.pilot` 記 `instructions_trimmed`。
 
 ## 9. 呼叫次數、費用與速度估計
 

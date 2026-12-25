@@ -224,6 +224,7 @@ def export_markdown(results: Path, run_id: str, games: list[str] | None = None,
         out += ["", "LLM 決策統計："]
         for seat, st in sorted(stats.items()):
             out.append(f"- {SIDE[int(seat)]}：{st.get('decisions', 0)} 次決策，被引擎拒絕重問 {st.get('retries', 0)} 次，"
+                       f"格式不對重問 {st.get('reasked', 0)} 次，"
                        f"交給 Forge AI {st.get('fallbacks', 0) + st.get('delegated', 0)} 次，"
                        f"平均每次 {st.get('seconds', 0) / max(1, st.get('decisions', 0)):.1f} 秒")
 

@@ -259,6 +259,7 @@ def decision_metrics(lines: list[dict], games: int) -> dict:
         "legal_rate": rate(accepted, len(answered)),
         "retry_rate": rate(retried, n),
         "fallback_rate": rate(illegal + gave_up, n),
+        "reasked": sum(bool(r.get("reasked")) for r in lines),
         "fallbacks": {"illegal": illegal, "gave_up": gave_up},
         "seconds": {"total": round(sum(secs), 1),
                     "mean": round(statistics.fmean(secs), 2) if secs else None,

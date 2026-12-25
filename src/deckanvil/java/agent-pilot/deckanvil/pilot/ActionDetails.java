@@ -549,6 +549,35 @@ final class ActionDetails {
 
     // ------------------------------------------------------------------ 套用回答
 
+    /** 模式、X、目標合起來只剩一種合法的填法時，回傳那個答案；還有得選就是 null。「最多一個目標」可以不選，算有得選。 */
+    JsonObject onlyAnswer() {
+        if (xs != null && xs.size() != 1) return null;
+        JsonArray picked = new JsonArray();
+        List<Slot> all = new ArrayList<>(slots);
+        if (modes != null) {
+            if (sa.hasParam("CanRepeatModes") || sa.hasParam("Pawprint") || modeRange()[0] < openModes.size()) return null;
+            for (int i : modeSlots.keySet()) {
+                picked.add(i);
+                all.addAll(modeSlots.get(i));
+            }
+        }
+        JsonArray groups = new JsonArray();
+        for (Slot slot : all) {
+            boolean divide = slot.s.isDividedAsYouChoose();
+            if (slot.dependsOnX || slot.min != slot.max || slot.candidates.size() != slot.min || (divide && slot.min != 1)) return null;
+            JsonArray refs = new JsonArray();
+            for (String ref : slot.candidates.keySet()) {
+                for (int i = 0; i < (divide ? slot.divide : 1); i++) refs.add(ref);
+            }
+            groups.add(refs);
+        }
+        JsonObject out = new JsonObject();
+        out.add("modes", picked);
+        out.add("targets", groups);
+        if (xs != null) out.addProperty("x", xs.get(0));
+        return out;
+    }
+
     /** 套用 agent 的回答。成功回傳 null；失敗回傳原因，選過的東西都清掉。 */
     String apply(JsonObject ans) {
         return apply(ans, true);
