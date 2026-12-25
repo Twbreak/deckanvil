@@ -63,7 +63,7 @@ state = combo.check_combos(job, ForgeEnv(anvil / "forge", anvil / "forge-user"),
 }
 ```
 
-**盤面**（`me`、`opp`）：`life`、`battlefield`、`hand`、`graveyard`、`exile`、`library`，沒寫的是空的（牌庫預設 10 張 Plains）。從我方第 3 回合的第一主階段開始，場上的牌沒有召喚失調。牌名後面可以接 Forge 的標記（`|Tapped`、`|SummonSick`、`|Counters:LOYALTY=3`…，見 [rules-scenarios.md](rules-scenarios.md)）。戰場上的衍生物寫 `T:腳本名稱`，腳本在 Forge 的 `res/tokenscripts/`，例如 `T:c_a_treasure_sac` 是寶藏；在 `claims` 和 `steps` 裡用它在 Forge 的名稱（`Treasure Token`）。
+**盤面**（`me`、`opp`）：`life`、`battlefield`、`hand`、`graveyard`、`exile`、`library`，沒寫的是空的（牌庫預設 10 張 Plains）。擺盤面時牌進場會問的（例如 Blood Crypt 要不要付 2 點生命）不問駕駛：可以不要的都不要，生命和橫置照盤面寫的；一定要選的（例如選顏色）由 Forge AI 選。從我方第 3 回合的第一主階段開始，場上的牌沒有召喚失調。牌名後面可以接 Forge 的標記（`|Tapped`、`|SummonSick`、`|Counters:LOYALTY=3`…，見 [rules-scenarios.md](rules-scenarios.md)）。戰場上的衍生物寫 `T:腳本名稱`，腳本在 Forge 的 `res/tokenscripts/`，例如 `T:c_a_treasure_sac` 是寶藏；在 `claims` 和 `steps` 裡用它在 Forge 的名稱（`Treasure Token`）。
 
 **宣稱的結果**（`claims`）：每一項從盤面算出一個數字，至少要 `at_least`（預設 1）。回合中任何一刻達到就算，所以「這回合力量變成 5」也查得到。
 
@@ -114,7 +114,7 @@ state = combo.check_combos(job, ForgeEnv(anvil / "forge", anvil / "forge-user"),
 | `delegated` | 駕駛沒有答（後端出錯、逾時、回答格式不對） |
 | `too_long` | 問了 `max_decisions` 題還沒打完 |
 | `script` | 還有步驟沒有機會做（例如法術力不夠） |
-| `setup` | 盤面擺不出來：Forge 沒有這張牌，或寫法不對 |
+| `setup` | 盤面擺不出來：Forge 沒有這張牌、寫法不對，或一擺上去就離場（例如防禦力 0） |
 
 Forge 沒回應、行程結束這類問題不是組合技的結果，會直接報錯停下來。
 
@@ -131,4 +131,4 @@ Forge 沒回應、行程結束這類問題不是組合技的結果，會直接�
 
 ## 驗收（Forge 2.0.16）
 
-`tests/test_combo_forge.py` 用真的 Forge 跑 16 個已知的組合技，判定都正確：10 個成立（閃電擊、Giant Growth 加攻擊、致命傷害、犧牲哥布林換法術力、場上的寶藏、協商、枯萎、可選的觸發、付兩次的觸發、觸發的目標），6 個不成立（不用可選的觸發、沒付協商、宣稱太多是 `claims`，法術力不夠是 `script`，觸發的目標沒寫是 `delegated`，不存在的牌是 `setup`）。
+`tests/test_combo_forge.py` 用真的 Forge 跑 18 個已知的組合技，判定都正確：12 個成立（進場會問要不要付生命的地、減費後的費用、閃電擊、Giant Growth 加攻擊、致命傷害、犧牲哥布林換法術力、場上的寶藏、協商、枯萎、可選的觸發、付兩次的觸發、觸發的目標），6 個不成立（不用可選的觸發、沒付協商、宣稱太多是 `claims`，法術力不夠是 `script`，觸發的目標沒寫是 `delegated`，不存在的牌是 `setup`）。

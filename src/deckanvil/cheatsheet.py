@@ -240,6 +240,23 @@ def render(entries: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def leftover(c: Combo, trial: dict, cards: list[dict]) -> str:
+    """試打結束時 Forge 盤面上還剩什麼：哪些起始手牌沒打出來、還有幾塊地沒用。模型靠它分辨是法術力不夠還是算錯結果。
+
+    只說事實，不在試打前用費用總和擋掉提案：減費、替代費用、會產法術力的牌都可能讓看起來不夠的組合成立。"""
+    if not trial["steps"]:
+        return ""
+    me = trial["steps"][-1]["board"]["players"][0]
+    info = {x["name"]: x for x in cards}
+    unplayed = Counter(me["hand"]) & Counter(c.me.get("hand", []))
+    lands = [x for x in me["battlefield"] if "Land" in str(info.get(x["name"], {}).get("type", ""))]
+    free = sum(1 for x in lands if not x.get("tapped"))
+    hand = ("手上沒打出來的：" + "、".join(f"{n} {info.get(n, {}).get('cost', '')}".strip() for n in unplayed.elements())
+            if unplayed else "起始手牌都打出來了")
+    mana = f"場上 {len(lands)} 塊地" + ("都用完了，要再付任何費用得多擺地" if lands and not free else f"還有 {free} 塊沒用")
+    return f"{hand}；{mana}"
+
+
 # ---------------------------------------------------------------------- 整條流程
 
 def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], Backend], out: Path, *,
@@ -316,7 +333,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
             else:
                 log(f"{c.name}：沒通過（{r['reason']}）{r['detail']}")
                 failed.append({"name": c.name, "round": round_, "stage": "trial", "reason": r["reason"],
-                               "detail": r["detail"], "proposal": raw, "record": r.get("record"),
+                               "detail": r["detail"], "left": leftover(c, r, forge_cards), "proposal": raw, "record": r.get("record"),
                                "played": [s["choice"] for s in r["steps"] if not s["auto"]]})
         return failed
 
@@ -334,6 +351,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
             log(f"{len(failed)} 條沒過，請模型重寫一次…")
             listing = "\n\n".join(f"{json.dumps(f['proposal'], ensure_ascii=False)}\n沒通過的原因：{f['detail']}"
                                   + (f"\n你實際打的：{' → '.join(f['played'])}" if f.get("played") else "")
+                                  + (f"\n打完的時候：{f['left']}" if f.get("left") else "")
                                   for f in failed)
             rejected += failed
             user = deck_text + "\n\n" + REWRITE % {"max": len(failed), "failed": listing}

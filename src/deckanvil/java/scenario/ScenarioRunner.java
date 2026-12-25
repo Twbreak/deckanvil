@@ -226,6 +226,7 @@ public class ScenarioRunner {
     private static final class ScenarioBridge extends Bridge {
         private final SynchronousQueue<JsonObject> answers = new SynchronousQueue<>();
         private volatile boolean waiting = false;
+        private volatile boolean arranging = false; // 正在把指定的盤面擺上去
         private int asked = 0;
 
         void answer(JsonObject m) {
@@ -244,6 +245,7 @@ public class ScenarioRunner {
 
         @Override
         public JsonObject request(JsonObject req) {
+            if (arranging) return whileArranging(req);
             asked++;
             link.send(req);
             waiting = true;
@@ -256,6 +258,26 @@ public class ScenarioRunner {
             } catch (InterruptedException e) {
                 throw new Stopped();
             }
+        }
+
+        /** 擺盤面時牌進場問的（例如 Blood Crypt 要不要付 2 點生命）：不是這一局的決定，不問駕駛，不然盤面只擺到一半。
+         *  可以不要的一律不要（橫置與否、生命照盤面寫的），一定要選的（例如選顏色）交給 Forge AI。 */
+        private static JsonObject whileArranging(JsonObject req) {
+            JsonObject ans = new JsonObject();
+            if (req.has("modes") && req.get("modes").isJsonObject()) {
+                for (var e : req.getAsJsonObject("modes").getAsJsonArray("options")) {
+                    JsonObject option = e.getAsJsonObject();
+                    if (!Set.of("不支付", "否").contains(option.get("text").getAsString())) continue;
+                    JsonArray no = new JsonArray();
+                    no.add(option.get("mode").getAsInt());
+                    ans.add("modes", no);
+                    ans.add("pay", new JsonArray());
+                    return ans;
+                }
+            }
+            ans.addProperty("delegate", true);
+            ans.addProperty("reason", "擺盤面");
+            return ans;
         }
 
         void onlyPass(int seat) {
@@ -394,7 +416,12 @@ public class ScenarioRunner {
             match.startGame(game, () -> {
                 GameState s = new GameState();
                 s.parse(state);
-                s.applyToGame(game);
+                bridge.arranging = true;
+                try {
+                    s.applyToGame(game);
+                } finally {
+                    bridge.arranging = false;
+                }
                 if (gui != null) gui.pushState();
             });
         }

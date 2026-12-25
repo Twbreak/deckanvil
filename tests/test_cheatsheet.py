@@ -84,6 +84,7 @@ def test_failed_combos_get_one_rewrite_with_the_reason(proj):
     state, asked, log = sheet(proj, [GOOD, TOO_MUCH], [fixed, GOOD])
     assert [(e["name"], e["round"]) for e in state["combos"]] == [("打臉", 1), ("打很大", 2)]
     assert len(asked) == 2 and "要至少 9，實際 3" in asked[1][1] and "你實際打的：Lightning Bolt → 對手" in asked[1][1]
+    assert "打完的時候：起始手牌都打出來了；場上 1 塊地都用完了" in asked[1][1]
     assert "打很大" in asked[1][1] and '"name": "打臉"' not in asked[1][1]  # 只重寫沒過的
     assert len(state["asks"]) == 2
 
@@ -92,6 +93,15 @@ def test_failed_combos_get_one_rewrite_with_the_reason(proj):
     assert [e["name"] for e in state["combos"]] == ["打臉"] and len(asked) == 2 and len(state["rejected"]) == 2
     state, _, log = sheet(proj, [GOOD, TOO_MUCH], "抱歉我不知道", "還是不知道")
     assert [e["name"] for e in state["combos"]] == ["打臉"] and any("重寫沒有成功" in x for x in log)
+
+
+@feature("cli.cheatsheet")
+def test_rewrite_says_which_cards_could_not_be_paid_for(proj):
+    """兩張 Bolt 只有一塊地：重寫時看得到哪張沒打出來、要多少費用、地用完了。"""
+    short = {**TOO_MUCH, "hand": ["Lightning Bolt", "Lightning Bolt"]}
+    state, asked, _ = sheet(proj, [short], [])
+    assert "打完的時候：手上沒打出來的：Lightning Bolt {R}；場上 1 塊地都用完了，要再付任何費用得多擺地" in asked[1][1]
+    assert state["rejected"][0]["left"].startswith("手上沒打出來的：Lightning Bolt")
 
 
 @feature("cli.cheatsheet")

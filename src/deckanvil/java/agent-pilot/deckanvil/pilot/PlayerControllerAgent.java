@@ -37,6 +37,7 @@ import forge.game.card.Card;
 import forge.game.card.CardLists;
 import forge.ai.AiCostDecision;
 import forge.game.cost.CostDecisionMakerBase;
+import forge.game.cost.CostAdjustment;
 import forge.game.cost.CostDiscard;
 import forge.game.cost.CostPart;
 import forge.game.replacement.ReplacementEffect;
@@ -322,6 +323,36 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         bridge.send(result);
         return paid;
     }
+
+    /** 現在實際要付的費用：場上的減費、加費都算進去，跟 precheckPay 用同一個算法，題目寫的才會是 Forge 真的要收的。
+     *  沒有變動或算不出來時照牌面寫。看目標才知道的減費，選目標之前算不進來。 */
+    private String actualCost(SpellAbility sa) {
+        Cost cost = sa.getPayCosts();
+        String printed = cost.toSimpleString();
+        if (!cost.hasManaCost()) return printed;
+        pricing = true;
+        try {
+            Cost raised = CostAdjustment.adjust(cost, sa, false);
+            ManaCostBeingPaid plain = new ManaCostBeingPaid(cost.getTotalMana());
+            ManaCostBeingPaid need = new ManaCostBeingPaid(raised.getTotalMana());
+            CostAdjustment.adjust(need, sa, getPlayer(), null, true, false);
+            String was = plain.toManaCost().getSimpleString();
+            String now = need.toManaCost().getSimpleString();
+            return was.equals(now) || !printed.contains(was) ? printed : printed.replace(was, now); // 只換法術力的部分
+        } catch (RuntimeException e) {
+            return printed;
+        } finally {
+            pricing = false;
+        }
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDelve(int genericAmount, CardCollection grave) {
+        CardCollectionView picked = super.chooseCardsToDelve(genericAmount, grave);
+        return pricing ? forced(picked) : picked; // 只是算費用，還沒有真的放逐
+    }
+
+    private boolean pricing; // 正在算費用：召集、即興要不要橫置是駕駛的選擇，不先扣掉
 
     /** 出牌的 pay 在回答當下先試付：費用照 Forge 算（含 X、減費、加費），算不出來就留到施放時再檢查。 */
     private String precheckPay(SpellAbility sa, ManaPayment plan) {
@@ -1183,7 +1214,10 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
             a.addProperty("text", label);
             if (sa.getPayCosts() != null && !sa.isLandAbility()) {
-                a.addProperty("cost", sa.getPayCosts().toSimpleString());
+                String printed = sa.getPayCosts().toSimpleString();
+                String actual = ActionDetails.withoutGameRandom(() -> actualCost(sa));
+                a.addProperty("cost", actual);
+                if (!actual.equals(printed)) a.addProperty("printed_cost", printed);
             }
             if (d != null) {
                 d.describe(a);
@@ -1742,6 +1776,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
     @Override
     public Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost cost, CardCollectionView untapped,
                                                                      boolean artifacts, boolean creatures, Integer max) {
+        if (pricing) return forced(Map.of());
         if (agentPays && explicitPay != null) {
             Map<Card, ManaCostShard> chosen = explicitPay.tapToPay(cost, untapped, artifacts, creatures);
             if (max != null && chosen.size() > max) {

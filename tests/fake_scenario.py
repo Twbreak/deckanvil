@@ -40,7 +40,8 @@ class Table:
         if job.get("deck") is not None:
             send(type="hello", game=0, seat=0, players=[{"ref": "p0", "name": "me", "deck": "試打", "pilot": "agent"},
                                                         {"ref": "p1", "name": "opp", "deck": "空場", "pilot": "forge"}],
-                 deck=[{**c, "cost": "{R}", "type": "Instant", "text": "deals 3 damage"} for c in job["deck"]
+                 deck=[{**c, "cost": "{R}", "type": "Basic Land - Mountain" if c["name"] == "Mountain" else "Instant",
+                       "text": "deals 3 damage"} for c in job["deck"]
                        if "Missing" not in c["name"]],
                  missing=[c["name"] for c in job["deck"] if "Missing" in c["name"]], stops=self.stops)
         self.ask()

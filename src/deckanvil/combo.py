@@ -565,7 +565,7 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
             have = sorted(TOKEN if c.get("token") else c["name"] for c in start["players"][seat][z])
             if have != want:
                 lost = sorted((Counter(want) - Counter(have)).elements())
-                return done("fail", "setup", f"{('我方', '對手')[seat]}的 {z} 擺不出來，Forge 沒有這些牌或寫法不對："
+                return done("fail", "setup", f"{('我方', '對手')[seat]}的 {z} 擺不出來，Forge 沒有這些牌、寫法不對，或一擺上去就離場："
                                              f"{'、'.join(lost) or have}")
     if hello.get("missing"):
         return done("fail", "setup", f"Forge 沒有這些牌：{'、'.join(hello['missing'])}")

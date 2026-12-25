@@ -67,6 +67,28 @@ def test_wrong_payment_is_rolled_back(table):
     assert len(t.me.tapped) == 2
 
 
+@scenario("CR 601.2f", "Cunning Nightbonder 的規則敘述", "Thalia, Guardian of Thraben 的規則敘述")
+@feature("pilot.mana")
+def test_listed_cost_is_what_forge_charges(table):
+    """減費、加費都反映在題目的費用上：照寫的付就過，照牌面多付會被退回，原因寫的是實際費用。"""
+    t = table(me={"battlefield": ["Cunning Nightbonder", "Island", "Island"], "hand": ["Omen of the Sea"]}, opp={})
+    (a,) = t.me.actions("Omen of the Sea")
+    assert (a["cost"], a["printed_cost"]) == ("{U}", "{1}{U}")
+    t.me.play("Omen of the Sea", mana=["Island:U", "Island:U"], refuses=r"只要付 \{U\}")
+    t.me.play("Omen of the Sea", mana=["Island:U"])
+    assert t.me.tapped == ["Island"]
+
+    t = table(me={"battlefield": ["Thalia, Guardian of Thraben", "Mountain", "Mountain"], "hand": ["Lightning Bolt"]}, opp={})
+    (a,) = t.me.actions("Lightning Bolt")
+    assert (a["cost"], a["printed_cost"]) == ("{1}{R}", "{R}")
+    t.me.play("Lightning Bolt", targets=["opp"], mana=["Mountain:R", "Mountain:R"])
+
+    # 召集要不要橫置是駕駛的選擇，不先扣；沒有變動時不多寫牌面費用
+    t = table(me={"battlefield": ["Grizzly Bears"] * 3 + ["Forest"] * 4, "hand": ["Siege Wurm"]}, opp={})
+    (a,) = t.me.actions("Siege Wurm")
+    assert a["cost"] == "{5}{G}{G}" and "printed_cost" not in a
+
+
 @scenario("CR 601.2h", "Light Up the Stage 的規則敘述")
 @feature("pilot.mana")
 def test_card_cast_from_exile_is_paid_once(table):

@@ -62,6 +62,16 @@ COMBOS = [
      "opp": {"battlefield": ["Grizzly Bears", "Hill Giant"]},
      "claims": [{"type": "left_battlefield", "name": "Hill Giant", "side": "opp"}],
      "steps": [{"play": "Flametongue Kavu", "choose": ["opp:Hill Giant"]}]},
+    # 進場時會問問題的地（要不要付 2 點生命）：以前盤面只擺到一半（2026-12-25 修正）
+    {"name": "shock-lands-on-board",
+     "me": {"hand": ["Lightning Bolt"], "battlefield": ["Forest", "Blood Crypt", "Stomping Ground|Tapped", "Grizzly Bears"]},
+     "claims": [{"type": "opp_life_lost", "at_least": 5}],
+     "steps": [{"play": "Lightning Bolt", "targets": ["opp"]}, {"attack": ["Grizzly Bears"]}]},
+    # 題目寫的費用要是減費後的：以前寫原價 {2}{R}，照著付會被 Forge 退回（2026-12-25 修正）
+    {"name": "reduced-cost",
+     "me": {"hand": ["Skewer the Critics"], "battlefield": ["Goblin Electromancer", "Mountain", "Mountain", "Mountain"]},
+     "claims": [{"type": "opp_life_lost", "at_least": 3}],
+     "steps": [{"play": "Skewer the Critics", "targets": ["opp"]}]},
     # 不成立
     {"name": "optional-trigger-declined",
      "me": {"hand": ["Boggart Mischief"], "battlefield": ["Swamp"] * 3 + ["Grizzly Bears"]},
@@ -86,6 +96,7 @@ COMBOS = [
      "claims": [{"type": "opp_life_lost", "at_least": 3}], "steps": []},
 ]
 EXPECTED = {"bolt": None, "growth-attack": None, "lethal": None, "sacrifice-for-mana": None, "treasure-on-board": None,
+            "shock-lands-on-board": None, "reduced-cost": None,
             "bargain": None, "optional-blight-cost": None, "optional-trigger": None, "optional-trigger-paid-twice": None,
             "optional-trigger-declined": "claims", "bargain-not-paid": "claims", "bolt-claims-too-much": "claims",
             "not-enough-mana": "script", "trigger-target-not-chosen": "delegated", "trigger-target-chosen": None, "no-such-card": "setup"}
@@ -124,7 +135,7 @@ def test_known_combos_are_judged_correctly(state):
     got = {c["name"]: c["reason"] for c in data["combos"]}
     assert got == EXPECTED, json.dumps([{k: c[k] for k in ("name", "status", "reason", "detail")}
                                         for c in data["combos"]], ensure_ascii=False, indent=1)
-    assert data["passed"] == 10 and data["total"] == 16
+    assert data["passed"] == 12 and data["total"] == 18
 
 
 def test_pilot_makes_the_choices_itself(state):

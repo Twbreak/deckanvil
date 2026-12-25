@@ -207,6 +207,7 @@ final class ManaPayment {
         String problem = validate(cost, sa, me, false);
         if (problem == null) return null;
         int mana = (int) items.stream().filter(i -> !i.life()).count();
+        if (problem.startsWith("已經付清了")) return problem + "（這個動作只要付 " + cost + "，pay 列了 " + mana + " 個法術力來源）";
         return problem + "（這個動作要付 " + cost + "，pay 列了 " + mana + " 個法術力來源；每一點通用 {1} 也要再列一個來源）";
     }
 
