@@ -28,6 +28,8 @@ from .viewer import recorder
 
 MAX_LINKS = 12
 MAX_ROLES, MAX_AVOID = 6, 5
+MIN_ANSWER = 2048  # 思考加回答至少要留這麼多 token；留不出來就不問，問了也只會被截斷
+PROMPT_MARGIN = 512  # prompt 的 token 數是估的（estimate_tokens），對話格式也佔一點，多留這些才不會超過 context
 QUOTE_LIKE = 0.8  # 引用跟牌面某一句像到這個程度，就當成抄錯幾個字，換成牌面的原文
 
 SYSTEM = """\
@@ -94,15 +96,38 @@ class SheetError(RuntimeError):
 Ask = Callable[[str, str, dict], dict]  # （系統提示, 問題, 回答的 JSON schema）→ {"text", "usage", "cost", "seconds", …}
 
 
+def _context(profile: dict) -> int:
+    """這組設定的模型 context 有多長。OpenAI 相容伺服器有說（vLLM）就用它的，不然用設定裡填的，跟打牌時一樣。"""
+    from . import report
+    from .pilot import openai_compat
+
+    if profile["backend"] != "openai":
+        return report.num_ctx(profile)
+    served = openai_compat.list_models(profile["base_url"]).get("models") or [] if profile.get("base_url") else []
+    known = next((m.get("max_model_len") for m in served if m["id"] == profile.get("model")), None)
+    return int(known or profile.get("num_ctx") or 16384)
+
+
 def profile_ask(profile: dict) -> Ask:
     """用駕駛設定裡的模型回答一個自由的問題（跟 AI 分析報告同一套呼叫方式）。"""
     from . import report
 
     quiet = lambda text, status: None  # noqa: E731
-    # 思考也算在輸出上限裡：留給思考和答案的空間要夠，不然答案寫到一半被截斷
-    room = max(report.num_ctx(profile) - 4096, report.OUTPUT_TOKENS * 2)
-    runners = {"ollama": lambda s, u, f: report._run_ollama(profile, s, u, quiet, max_tokens=room, schema=f),
-               "openai": lambda s, u, f: report._run_openai(profile, s, u, quiet, max_tokens=room, schema=f),
+    context: list[int] = []  # 問第一題時才查，查一次就好
+
+    def room(system: str, user: str) -> int:
+        """這一題的 prompt 之外，context 還剩多少給思考和回答。prompt 加回答超過 context 時，vLLM 會直接回 400。"""
+        if not context:
+            context.append(_context(profile))
+        prompt = estimate_tokens(system) + estimate_tokens(user)
+        left = context[0] - prompt - PROMPT_MARGIN
+        if left < MIN_ANSWER:
+            raise SheetError(f"牌表和說明約 {prompt:,} token，回答至少要留 {MIN_ANSWER:,}，這個模型的 context（{context[0]:,}）放不下。"
+                             "請調大 context 長度，或換 context 比較大的模型")
+        return left
+
+    runners = {"ollama": lambda s, u, f: report._run_ollama(profile, s, u, quiet, max_tokens=room(s, u), schema=f),
+               "openai": lambda s, u, f: report._run_openai(profile, s, u, quiet, max_tokens=room(s, u), schema=f),
                "claude": lambda s, u, f: report._run_claude(profile, s, u, quiet, schema=f)}
     if profile.get("backend") not in runners:
         raise JobError("寫小抄的駕駛要是本機模型（Ollama）、OpenAI 相容伺服器或 Claude API")
@@ -290,8 +315,8 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
     parsed = parse_deck(deck)
     entries = [{"name": e.name, "count": e.count} for e in parsed.main]
     out.mkdir(parents=True, exist_ok=True)
-    runner = combo.open_runner(env, [c["name"] for c in entries] + [synergy.BEAR, *synergy.BASICS.values()], out,
-                               cache_dir=cache_dir, javac=javac)
+    names = [c["name"] for c in entries] + [synergy.BEAR, *synergy.BASICS.values()]
+    forge = combo.Forge(lambda: combo.open_runner(env, names, out, cache_dir=cache_dir, javac=javac), out / "forge.log")
     asks: list[dict] = []
     rejected: list[dict] = []
 
@@ -325,9 +350,24 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
     checked: dict[tuple, dict] = {}  # 同一條（連引用都一樣）只驗證一次
 
     def add(link: dict) -> None:
-        """同樣兩張牌、同一句反應只留一條。"""
-        if not any(all(x[k] == link[k] for k in ("from", "to", "to_quote")) for x in links):
+        """同樣兩張牌、同一句反應只留一條，有確認過的就留確認過的。"""
+        same = next((x for x in links if all(x[k] == link[k] for k in ("from", "to", "to_quote"))), None)
+        if same is None:
             links.append(link)
+        elif link["verified"] and not same["verified"]:
+            links[links.index(same)] = link
+
+    def check(link: dict) -> dict:
+        """在 Forge 裡驗證一條。Forge 沒回應或結束時回傳 {"error"}，下一條再重開 Forge 接著驗。"""
+        try:
+            checker.runner = forge.get()
+            return checker.check(link["from"], link["to"], (link["from_quote"], link["to_quote"]))
+        except combo.TrialError as e:
+            forge.drop()
+            return {"verified": False, "error": str(e)}
+
+    def unverified(link: dict, round_: int, **more: Any) -> None:
+        add({**link, "verified": False, "by": "model", "flipped": False, "seen": None, "evidence": None, "round": round_, **more})
 
     def review(raw_links: list[dict], round_: int) -> list[dict]:
         """檢查並驗證一批串聯，通過的加進 links。回傳有問題的（原文、原因；引擎沒看到反應的附整理好的 link）。"""
@@ -341,7 +381,11 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
                 continue
             key = tuple(link[k] for k in ("from", "to", "from_quote", "to_quote"))
             again = key in checked
-            result = checked[key] = checked.get(key) or checker.check(link["from"], link["to"], (link["from_quote"], link["to_quote"]))
+            result = checked[key] = checked.get(key) or check(link)
+            if "error" in result:  # 不是模型的錯，不請它重讀：留著，列在還沒驗證的那一段
+                log(f"{label}：沒有驗證到（{result['error']}），留著當還沒驗證")
+                unverified(link, round_, error=result["error"])
+                continue
             if result["verified"]:
                 if result["flipped"]:  # 模型把方向寫反了：照 Forge 看到的方向寫
                     link |= {"from": link["to"], "to": link["from"], "from_quote": link["to_quote"], "to_quote": link["from_quote"]}
@@ -364,7 +408,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
         return failed
 
     try:
-        hello = combo.forge_deck(runner, entries)
+        hello = combo.forge_deck(forge.get(), entries)
         if missing := hello.get("missing"):
             raise JobError(f"Forge 沒有牌表裡的這些牌：{'、'.join(missing)}")
         forge_cards = hello["deck"]
@@ -377,7 +421,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
             backend.close()
         cards = Cards(forge_cards)
         tokens = deck_tokens(env, [c["name"] for c in forge_cards])
-        checker = synergy.Checker(runner, forge_cards, tokens)
+        checker = synergy.Checker(forge.get(), forge_cards, tokens)
         deck_text = deck_listing(forge_cards, tokens)
         schema = notes_schema([c["name"] for c in forge_cards if not str(c.get("type", "")).startswith("Basic")])
         system = SYSTEM % {"links": max_links, "roles": MAX_ROLES, "avoid": MAX_AVOID}
@@ -399,11 +443,11 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
                 again = failed
             for f in again:
                 if f["stage"] == "forge":
-                    add({**f["link"], "verified": False, "by": "model", "flipped": False, "seen": None, "evidence": None, "round": f["round"]})
+                    unverified(f["link"], f["round"])
                 else:
                     rejected.append(f)
     finally:
-        runner.close()
+        forge.drop()
     links.sort(key=lambda x: not x["verified"])  # 確認過的在前面，其他照模型寫的順序
     notes = {"plan": _line(notes["plan"], 300), "roles": roles, "links": links, "avoid": avoid}
     text, length = fit(notes, room)

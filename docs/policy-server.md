@@ -6,7 +6,7 @@ DeckAnvil 對戰時，每個決策都送到你的 HTTP 伺服器，由它回答�
 
 ## 開始用
 
-範例 `examples/policy_server.py` 永遠選第一個合法動作，只用標準函式庫。先開伺服器：
+範例 `examples/policy_server.py` 永遠選第一個合法、付得起的動作，只用標準函式庫。怎麼從 `mana_sources` 算出 `pay` 可以參考它的 `pick_mana`（簡單的挑法，不會用召集和有使用限制的顏色）。先開伺服器：
 
 ```powershell
 uv run python examples/policy_server.py --port 9000
@@ -116,7 +116,7 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | `surveil` | 刺探看到的牌 | `{"cards":[6,2],"graveyard":[8]}`，全部各一次，6 在牌庫頂 |
 | `scry` | `candidates` 是這次看到的牌 | `{"cards":[6,2],"bottom":[8]}`，兩組合計每張剛好一次，從上往下排，下一張抽 6 |
 | `trigger` | 可選觸發或效果確認，`source` 和 `prompt` | `{"accept":false}` 拒絕，true 接受 |
-| `priority` | `actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`），要選模式、X 的見下面 | `{"action": "a2", "targets": [[45], ["p1"]]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |
+| `priority` | 要付法術力的一定要寫 `pay`（見「指定法術力來源」）。`actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`），要選模式、X 的見下面 | `{"action": "a2", "targets": [[45], ["p1"]], "pay": ["11:U"]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |
 | `attack` | `attackers`（每個有 `can_attack`）、`defenders` | `{"attacks": [{"attacker": 12, "defender": "p1"}]}`，不攻擊是 `[]` |
 | `block` | `attackers`、`blockers`（每個有 `can_block`） | `{"blocks": [{"blocker": 20, "attacker": 12}]}`，不阻擋是 `[]` |
 
@@ -135,7 +135,7 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 
 候選的 `ref` 有三種：牌是整數 id，玩家是 `"p0"`、`"p1"`，堆疊上的咒語和異能是 `"s1"`、`"s2"`（`s1` 最先結算，順序跟 `state.stack` 一樣）。
 
-沒寫 `modes` 或 `x` 的舊伺服器還是能用，但要選模式或 X 的動作會被退回重問，還是沒寫就交給 Forge AI。
+沒寫 `modes` 或 `x` 的舊伺服器還是能用，但要選模式或 X 的動作會被退回重問，還是沒寫就交給 Forge AI。沒寫 `pay` 的（2026-12-18 起必填）打不出要付法術力的牌。
 
 ### `/decide` 的回應
 
@@ -187,4 +187,4 @@ priority 請求會附上 `mana_sources`，`state.you.mana_pool_colors` 是法術
 | `{"action":"a4","pay":["life"]}` | 用 2 點生命付一個非瑞克西亞法術力。 |
 | `{"action":"a5","pay":["12:R","45:G","46:C"]}` | 召集：山脈加上兩隻生物（綠色的付 {G}、另一隻付無色）。 |
 
-要付法術力時一定要寫 `pay`，引擎不會替你挑；不用付（上地、讓過、免費的咒語）給 `[]`。要剛好付清：少付或多列都會讓這次施放失敗、整個退回，下一題的 `error` 會說原因。重問後還是寫錯時，引擎會照你寫的來源補成付得清的（不替你付生命、不犧牲東西），紀錄裡有 `pay_fixed`。來源有 `limit` 代表那幾個顏色只能用在 `text` 說的地方；有 `amounts`（例如 `{"R": 5}`）代表那個顏色一次產好幾點，`pay` 只寫一次，沒用完的留在法術力池；有 `together`（例如 `"GU"`）代表寫哪一色都會同時產這幾點，也只寫一次；有 `bonus`（`color`、`amount`、`text`）代表用途符合 `text` 時最多可以產那麼多點，照樣只寫一次。`mana_sources` 只列現在付得出來的顏色；過濾地、Springleaf Drum 這種要先付別的費用的在 `actions` 裡，起動後用 `pool` 付。格式不對、來源不存在、已經橫置、產不出那個顏色、同一張寫兩次，會直接重問。`effect_options` 的「除非支付」（包括對手的守護）選支付時也一樣寫 `pay`，請求會附 `pay_cost`（要付的法術力）和 `mana_sources`。效果要你付法術力時（觸發異能結算時的費用）會問一題 `trigger_choices`，附 `pay_cost`，回答 `pay`；可以付任意次的另外附 `x`（能選的次數），例如 `{"x": 1, "pay": ["11:R", "12:R", "13:R"]}` 是付一次 {2}{R}，`{"x": 0, "pay": []}` 是不付。
+要付法術力時一定要寫 `pay`，引擎不會替你挑；不用付（上地、讓過、免費的咒語）給 `[]`。要剛好付清：少付或多列都會讓這次施放失敗、整個退回，下一題的 `error` 會說原因。重問後還是寫錯時，引擎會照你寫的來源補成付得清的（不替你付生命、不犧牲東西），紀錄裡有 `pay_fixed`；補不出來就交給 Forge AI。費用在你回答之後才變少的（Harmonize 橫置生物減費）不算多列，用不到的來源會略過。來源有 `limit` 代表那幾個顏色只能用在 `text` 說的地方；有 `amounts`（例如 `{"R": 5}`）代表那個顏色一次產好幾點，`pay` 只寫一次，沒用完的留在法術力池；有 `together`（例如 `"GU"`）代表寫哪一色都會同時產這幾點，也只寫一次；有 `bonus`（`color`、`amount`、`text`）代表用途符合 `text` 時最多可以產那麼多點，照樣只寫一次。`mana_sources` 只列現在付得出來的顏色；過濾地、Springleaf Drum 這種要先付別的費用的在 `actions` 裡，起動後用 `pool` 付。格式不對、來源不存在、已經橫置、產不出那個顏色、同一張寫兩次，會直接重問。`effect_options` 的「除非支付」（包括對手的守護）選支付時也一樣寫 `pay`，請求會附 `pay_cost`（要付的法術力）和 `mana_sources`。效果要你付法術力時（觸發異能結算時的費用）會問一題 `trigger_choices`，附 `pay_cost`，回答 `pay`；可以付任意次的另外附 `x`（能選的次數），例如 `{"x": 1, "pay": ["11:R", "12:R", "13:R"]}` 是付一次 {2}{R}，`{"x": 0, "pay": []}` 是不付。

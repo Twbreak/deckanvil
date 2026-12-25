@@ -47,7 +47,8 @@ final class ManaPayment {
         }
     }
 
-    private final List<Item> items;
+    private List<Item> items;
+    private int agreed = -1; // 回答當下算出來要付多少（法術力值）；-1 是沒算過
 
     private ManaPayment(List<Item> items) {
         this.items = items;
@@ -419,6 +420,60 @@ final class ManaPayment {
         int mana = (int) items.stream().filter(i -> !i.life() && !i.tapOnly()).count();
         if (problem.startsWith("已經付清了")) return problem + "（這個動作只要付 " + cost + "，pay 列了 " + mana + " 個法術力來源）";
         return problem + "（這個動作要付 " + cost + "，pay 列了 " + mana + " 個法術力來源；每一點通用 {1} 也要再列一個來源）";
+    }
+
+    /** 記下回答當下的費用。之後才變少的（見 trim），付款時略過用不到的來源。 */
+    void agree(ManaCostBeingPaid cost) {
+        agreed = cost.getConvertedManaCost();
+    }
+
+    /**
+     * 費用在作答之後才變少（Harmonize 在 pay 寫好之後才問要橫置哪隻生物減費）：駕駛照原來的費用寫，不是它多列，
+     * 只留付得清要用的來源，不多橫置、不多付生命。taken 是選去付其他費用的牌（要橫置減費的那隻），不能再拿來付；其他的先省有代價的，再省寫在後面的。
+     * 費用沒有變少時不動；剩下的付不清時不替它補，照原本的規則退回。
+     */
+    void trim(ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect, Set<Card> taken) {
+        if (agreed < 0 || cost.getConvertedManaCost() >= agreed) return;
+        List<Item> keep = new ArrayList<>(items);
+        keep.removeIf(i -> i.card() != null && taken.contains(i.card()) || i.tapOnly() && !tapped.contains(i));
+        items = keep;
+        if (!covers(keep, cost, sa, me, effect)) return;
+        List<Item> order = new ArrayList<>(keep);
+        java.util.Collections.reverse(order);
+        order.sort(java.util.Comparator.comparing(i -> !costly(i, me)));
+        for (boolean again = true; again; ) { // 拿掉一個之後，前面留下的可能也用不到了
+            again = false;
+            for (Item item : order) {
+                List<Item> less = new ArrayList<>(keep);
+                if (item.tapOnly() || !less.remove(item) || !covers(less, cost, sa, me, effect)) continue;
+                keep = less;
+                again = true;
+            }
+        }
+        items = keep;
+    }
+
+    /** 這些來源付得清 cost；多的不管。 */
+    private boolean covers(List<Item> some, ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect) {
+        List<Item> now = new ArrayList<>();
+        for (Item item : some) {
+            now.add(item);
+            String problem = with(now).validate(cost, sa, me, effect);
+            if (problem == null) return true;
+            if (!problem.startsWith(SHORT)) now.remove(now.size() - 1);
+        }
+        return with(now).validate(cost, sa, me, effect) == null;
+    }
+
+    private ManaPayment with(List<Item> some) {
+        ManaPayment out = new ManaPayment(some);
+        out.tapped.addAll(tapped);
+        return out;
+    }
+
+    /** 用掉它除了橫置還有別的代價或副作用（付生命、犧牲、傷害）。 */
+    private static boolean costly(Item item, Player me) {
+        return item.life() || (item.card() != null && !item.tapOnly() && !free(item.card(), me).contains(item.color()));
     }
 
     List<String> describe() {

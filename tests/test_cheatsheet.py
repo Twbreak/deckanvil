@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -136,6 +137,32 @@ def test_a_different_reaction_does_not_confirm_the_claim(proj):
     assert [(x["by"], x["verified"], x["to_quote"]) for x in state["links"]] == [("forge", True, WATCH), ("model", False, "Flying")]
     sure, maybe = state["text"].split("可能也有帶動，但引擎裡沒試出來")
     assert "讓它飛起來" in maybe and "讓它飛起來" not in sure and f"Storm Watcher 觸發：{WATCH}" in sure
+
+
+@feature("cli.cheatsheet")
+@pytest.mark.parametrize("reopens", [True, False])
+def test_forge_trouble_keeps_the_link_unverified_and_the_sheet_is_written(proj, monkeypatch, reopens):
+    """驗證到一半 Forge 壞了：那一條留著當還沒驗證，重開後接著驗；重開不了就剩下的都還沒驗證。小抄照樣寫出來。"""
+    (proj / "deck.txt").write_text("Deck\n4 Crash Bolt\n4 Lightning Bolt\n4 Trigger Bolt\n4 Storm Watcher\n20 Mountain\n", encoding="utf-8")
+    opened = []
+
+    def open_runner(env, cards, out, **kw):
+        opened.append(out)
+        if len(opened) > 1 and not reopens:
+            raise combo.TrialError("Forge 沒有連回來")
+        return combo.Runner(FAKE, proj, out / "forge.log")
+
+    monkeypatch.setattr(combo, "open_runner", open_runner)
+    asked = []
+    state = make_sheet(proj / "deck.txt", ForgeEnv(proj / "forge", proj / "user"),
+                       lambda *a: asked.append(a) or {"text": json.dumps(notes({**GOOD, "from": "Crash Bolt"}, GOOD), ensure_ascii=False)},
+                       Pilot, proj / "out", log=lambda s: None)
+    assert sorted(pairs(state)) == [("Crash Bolt", "Storm Watcher", False), ("Lightning Bolt", "Storm Watcher", reopens)]
+    broken = next(x for x in state["links"] if x["from"] == "Crash Bolt")
+    assert "行程結束" in broken["error"] and len(opened) == 2
+    assert len(asked) == 1  # 不是模型的錯，不請它重讀
+    assert "Crash Bolt → Storm Watcher" in state["text"].split("可能也有帶動")[1]
+    assert cheatsheet.read_sheet(proj / "out" / "cheatsheet.json") == state
 
 
 @feature("cli.cheatsheet")
@@ -290,3 +317,58 @@ def test_every_backend_is_held_to_the_answer_format(monkeypatch):
     assert sent == {"ollama": schema, "openai": schema, "claude": schema}
     objects = list(_objects(schema))
     assert len(objects) == 5 and all(o["additionalProperties"] is False and o["required"] == list(o["properties"]) for o in objects)
+
+
+@feature("cli.cheatsheet")
+def test_answer_room_is_what_the_prompt_leaves(monkeypatch):
+    """留給回答的長度照這一題的 prompt 算：prompt 加回答不能超過 context（vLLM 會回 400）；放不下就說清楚，不送出去。"""
+    from deckanvil import report
+    from deckanvil.pilot import openai_compat
+
+    sent, served = [], {}
+    for name in ("ollama", "openai"):
+        monkeypatch.setattr(report, f"_run_{name}", lambda *a, _n=name, **kw: sent.append((_n, kw["max_tokens"])) or {"text": "{}"})
+    monkeypatch.setattr(openai_compat, "list_models", lambda url: {"ok": True, "models": [{"id": "m", **served}]})
+    size = lambda *texts: sum(cheatsheet.estimate_tokens(t) for t in texts)  # noqa: E731
+    system, long = "系統" * 100, "Whenever you cast a spell, draw a card. " * 700
+    assert 8000 < size(system, long) < 9500
+
+    def ask(backend, user, **profile):
+        cheatsheet.profile_ask({"backend": backend, "model": "m", "base_url": "http://x/v1", **profile})(system, user, {})
+        return sent.pop()[1]
+
+    for backend in ("ollama", "openai"):
+        room = ask(backend, long, num_ctx=16384)
+        assert 4096 < room <= 16384 - size(system, long)
+        assert ask(backend, "短的", num_ctx=16384) > room and ask(backend, long, num_ctx=32768) > 16384
+    # 伺服器有說自己的 context 多長就用它的（跟打牌時一樣），比設定裡填的準
+    served["max_model_len"] = 12000
+    assert ask("openai", long, num_ctx=32768) <= 12000 - size(system, long)
+    served["max_model_len"] = 8192
+    with pytest.raises(SheetError, match="8,192.*放不下|放不下.*8,192"):
+        ask("openai", long, num_ctx=32768)
+    with pytest.raises(SheetError, match="放不下"):
+        ask("ollama", long * 2, num_ctx=16384)
+    assert sent == []
+
+
+def test_summary_tool_reads_the_current_format(proj, tmp_path):
+    """tools/cheatsheet_summary.py：統計每次小抄確認、還沒驗證、拿掉的串聯和原因；舊格式、寫不出來的也列出來。"""
+    spec = importlib.util.spec_from_file_location("cheatsheet_summary", Path(__file__).resolve().parents[1] / "tools" / "cheatsheet_summary.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    wrong = {**GOOD, "to_quote": "Flying", "effect": "讓它飛起來"}
+    sheet(proj, notes(GOOD, wrong, BAD_QUOTE, NO_REACTION), notes(NO_REACTION, NOT_IN_DECK))
+    (proj / "out").rename(runs / "a")
+    for name, file, text in (("b", "asks.json", "[{}, {}]"), ("c", "cheatsheet.json", '{"schema": "deckanvil-cheatsheet/1"}')):
+        (runs / name).mkdir()
+        (runs / name / file).write_text(text, encoding="utf-8")
+    a, b, c = rows = [tool.one(runs / n) for n in "abc"]
+    assert (a["confirmed"], a["seen_by_forge"], a["unverified"], a["round2"]) == (1, 0, 1, 1)
+    assert a["static"] == 2 and a["forge"] == 2 and a["errors"] == 0  # 第一輪的引用不對、第二輪的牌名不對；第一輪兩條沒看到反應
+    assert a["reasons"] == {"牌面上沒有這句話": 2, "牌表裡沒有": 2, "Forge 沒看到引用的反應": 2}
+    assert not b["ok"] and not c["ok"] and b["asks"] == 2
+    text = tool.table(rows)
+    assert "Lightning Bolt → Storm Watcher" in text and "舊格式" in text and "寫不出小抄" in text

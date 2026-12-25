@@ -212,11 +212,15 @@ class ScriptBackend(Backend):
         self.steps = list(steps)
         self.at = 0
         self.answers: list = []  # 已經做的步驟寫好的選擇（choose），還沒問到的
+        self._before = (0, [])  # 答上一題之前的 at、answers
 
     def remaining(self) -> list[dict]:
         return self.steps[self.at:]
 
     def decide(self, req: dict) -> Decision:
+        if req.get("error"):  # 上一題的答案被退回、又問了一次：那一步還沒做，照同一步再答
+            self.at, self.answers = self._before[0], list(self._before[1])
+        self._before = (self.at, list(self.answers))
         step = self.steps[self.at] if self.at < len(self.steps) else None
         kind = req.get("kind")
         if kind == "attack":
@@ -372,7 +376,7 @@ class Runner:
         log.parent.mkdir(parents=True, exist_ok=True)
         with socket.create_server(("127.0.0.1", 0)) as server:
             server.settimeout(180)
-            self._out = open(log, "w", encoding="utf-8")
+            self._out = open(log, "a", encoding="utf-8")  # 中途重開時，前一個行程的輸出留著
             self.proc = subprocess.Popen(command([*cmd, "--link", f"127.0.0.1:{server.getsockname()[1]}"]), cwd=cwd,
                                          stdout=self._out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             try:
@@ -382,7 +386,11 @@ class Runner:
                 self._out.close()
                 raise TrialError(f"Forge 沒有連回來，看 {log}") from None
         threading.Thread(target=self._read, daemon=True).start()
-        self.receive("ready", wait=180)
+        try:
+            self.receive("ready", wait=180)
+        except TrialError:
+            self.close()
+            raise
 
     def _read(self) -> None:
         try:
@@ -398,9 +406,9 @@ class Runner:
         except OSError as e:
             raise TrialError(f"Forge 行程結束了，看 {self.log}：{e}") from None
 
-    def receive(self, until: str, n: int | None = None, wait: float = WAIT) -> list[dict]:
+    def receive(self, until: str, n: int | None = None, wait: float | None = None) -> list[dict]:
         """讀到這種訊息為止，回傳讀到的全部。"""
-        out, limit = [], time.monotonic() + wait
+        out, limit = [], time.monotonic() + (WAIT if wait is None else wait)
         while True:
             try:
                 m = self.inbox.get(timeout=max(0.1, limit - time.monotonic()))
@@ -429,6 +437,33 @@ def open_runner(env: ForgeEnv, cards: list[str], out: Path, *, cache_dir: Path =
     classes = build_runner(env, cache_dir / "forge-scenario", javac)
     write_card_loading(env, env.lazy_cards and not lazy_unsafe_cards(env, cards))
     return Runner(_command(env, classes), env.forge_dir, out / "forge.log")
+
+
+class Forge:
+    """一批試打共用的 Forge。出錯（TrialError）之後呼叫 drop() 關掉，下次 get() 再開一個新的接著打。
+    重開失敗一次就不再試：之後每次 get() 都直接丟同一個 TrialError。第一次就開不起來時，建立物件就會丟出來。"""
+
+    def __init__(self, open_: Callable[[], Runner], log: Path):
+        log.unlink(missing_ok=True)  # 上一批的輸出
+        self._open = open_
+        self.runner: Runner | None = open_()
+        self.dead: str | None = None
+
+    def get(self) -> Runner:
+        if self.dead:
+            raise TrialError(self.dead)
+        if self.runner is None:
+            try:
+                self.runner = self._open()
+            except (TrialError, OSError) as e:
+                self.dead = f"Forge 重開失敗，沒有試打：{e}"
+                raise TrialError(self.dead) from None
+        return self.runner
+
+    def drop(self) -> None:
+        if self.runner is not None:
+            self.runner.close()
+            self.runner = None
 
 
 # ---------------------------------------------------------------------- 一次試打
@@ -688,33 +723,45 @@ def deck_cards(path: Path) -> list[dict]:
 def check_combos(job: ComboJob, env: ForgeEnv, make_backend: Callable[[Combo], Backend], *,
                  cache_dir: Path = recorder.DEFAULT_CACHE, javac: str | None = None,
                  log: Callable[[str], None] = print) -> dict:
-    """試打任務檔裡的每個組合技，寫 combo.json，回傳它的內容。make_backend 每個組合技給一個新的駕駛。"""
+    """試打任務檔裡的每個組合技，寫 combo.json，回傳它的內容。make_backend 每個組合技給一個新的駕駛。
+
+    每打完一個就寫一次檔。Forge 中途沒回應或結束時，正在打的那一個記成失敗（reason 是 error），重開 Forge 接著打下一個。"""
     job.out.mkdir(parents=True, exist_ok=True)
     deck = deck_cards(job.deck) if job.deck else None
     names = sorted({_bare(c) for combo in job.combos for side in (combo.me, combo.opp) for z in ZONES
                     for c in side.get(z, []) if not c.startswith(TOKEN)} | set(DEFAULT_LIBRARY) | {c["name"] for c in deck or []})
-    runner = open_runner(env, names, job.out, cache_dir=cache_dir, javac=javac)
-    results = []
+    forge = Forge(lambda: open_runner(env, names, job.out, cache_dir=cache_dir, javac=javac), job.out / "forge.log")
+    results: list[dict] = []
     pilot: dict | None = None
+    environment = _environment(env)
+    state: dict = {}
     try:
         for i, combo in enumerate(job.combos):
             backend = make_backend(combo)
             pilot = pilot or {k: v for k, v in backend.config().items() if k != "instructions"}
+            steps: list[dict] = []  # 問過駕駛的，Forge 出錯時留著看打到哪裡
+
+            def on_step(s: dict, steps: list[dict] = steps) -> None:
+                steps.append(s)
+                log(f"  {s['phase'] or '-'} {s['kind']} → {s['choice']}" + (f"｜{s['error']}" if s["error"] else ""))
+
+            t0 = time.monotonic()
             try:
-                r = run_trial(runner, combo, backend, deck=deck, max_decisions=job.max_decisions, strict=job.strict,
-                              record=job.out / "trials" / f"trial-{i:03d}{records.SUFFIX}",
-                              on_step=lambda s: log(f"  {s['phase'] or '-'} {s['kind']} → {s['choice']}"
-                                                    + (f"｜{s['error']}" if s["error"] else "")))
+                r = run_trial(forge.get(), combo, backend, deck=deck, max_decisions=job.max_decisions, strict=job.strict,
+                              record=job.out / "trials" / f"trial-{i:03d}{records.SUFFIX}", on_step=on_step)
+            except TrialError as e:
+                forge.drop()
+                r = {"name": combo.name, "status": "fail", "reason": "error", "detail": str(e), "claims": [], "forge_chose": [],
+                     "decisions": len(steps), "seconds": round(time.monotonic() - t0, 1), "steps": steps}
             finally:
                 backend.close()
             results.append(r)
+            state = {"schema": schemas.COMBO, "job": job.raw, "pilot": pilot, "environment": environment,
+                     "passed": sum(r["status"] == "pass" for r in results), "total": len(job.combos), "combos": results}
+            write_atomic(job.out / "combo.json", json.dumps(state, ensure_ascii=False, indent=1))
             log(f"{combo.name}：{'通過' if r['status'] == 'pass' else '沒通過（' + r['reason'] + '）' + r['detail']}")
     finally:
-        runner.close()
-    state = {"schema": schemas.COMBO, "job": job.raw, "pilot": pilot,
-             "environment": _environment(env), "passed": sum(r["status"] == "pass" for r in results),
-             "total": len(results), "combos": results}
-    write_atomic(job.out / "combo.json", json.dumps(state, ensure_ascii=False, indent=1))
+        forge.drop()
     return state
 
 

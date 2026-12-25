@@ -236,8 +236,10 @@ def locate(q: Question, src: SourceGame) -> None:
     q.info = {"turn": state.get("turn"), "phase": state.get("phase"), "active": state.get("active"),
               "recorded_by_forge": by_forge}
     if "recorded" in q.candidates:
+        # 付款由程式補正過的（pay_fixed），真的打出去的是補過的明細，不是模型寫的
+        answer = {**last["answer"], **({"pay": last["pay_fixed"]["pay"]} if last.get("pay_fixed") else {})}
         q.candidates["recorded"] = (dict(FORGE_ANSWER) if by_forge else
-                                    {k: v for k, v in last["answer"].items() if k in ANSWER_KEYS and v is not None})
+                                    {k: v for k, v in answer.items() if k in ANSWER_KEYS and v is not None})
     if obs.get("kind") != "priority":
         q.unusable("unsupported_kind", f"目前只支援出牌的決策（priority），這一題是 {obs.get('kind')}")
     elif state.get("stack"):

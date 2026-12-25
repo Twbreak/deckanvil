@@ -1,4 +1,4 @@
-"""外部策略伺服器的範例：永遠選第一個合法動作。格式見 docs/policy-server.md。
+"""外部策略伺服器的範例：永遠選第一個合法、付得起的動作。格式見 docs/policy-server.md。
 
 只用標準函式庫，不需要安裝 DeckAnvil。用法：
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCHEMA = "deckanvil-decide/1"
@@ -44,12 +45,29 @@ def choose(body: dict) -> dict:
         return {"attacks": [{"attacker": a["id"], "defender": a["can_attack"][0]} for a in req["attackers"]]}
     if kind == "block":
         return {"blocks": []}
-    resolution = kind in ("trigger_choices", "effect_options")
-    first = req if resolution else next((a for a in req["actions"] if a["id"] != "pass"), None)
-    if first is None or (not resolution and req.get("error")):  # 有 error 是 Forge 不接受上一個回答、又問了一次
+    if kind == "number":  # 付幾點生命、減多少費用這類：選最小的
+        return {"x": req["min"]}
+    if kind == "name":  # 說一個牌名：這局看過的優先，沒有就說自己牌表裡的。都不行就交給 Forge AI
+        names = req.get("seen") or [c["name"] for c in body.get("hello", {}).get("deck", []) if "Land" not in c.get("type", "")]
+        return {"action": names[0]} if names and not req.get("error") else {"delegate": True}
+    if kind == "priority":
+        if not req.get("error"):  # 有 error 是 Forge 不接受上一個回答、又問了一次
+            for action in req["actions"]:
+                if action["id"] != "pass" and (answer := details(req, action, kind)) is not None:
+                    return {"action": action["id"], **answer}
         return {"action": "pass"}
+    # trigger_choices、effect_options：選項直接寫在題目上。付不起、或上次付錯了，就不付
+    answer = details(req, req, kind) if not (req.get("pay_cost") and req.get("error")) else None
+    if answer is None:
+        return {"modes": [1], "pay": []} if kind == "effect_options" else {"x": 0, "pay": []}
+    return answer
+
+
+def details(req: dict, first: dict, kind: str) -> dict | None:
+    """這個動作（或題目）的目標、模式、X、付款明細；算不出怎麼付是 None。"""
     x = max(first["x"]) if first.get("x") else None  # 選 X 的動作：選能選的最大值
-    answer = {} if resolution else {"action": first["id"]}
+    answer: dict = {}
+    cost = first.get("cost") or ""
     if kind != "effect_options":
         answer["targets"] = pick_targets(first.get("targets", []), x)
     if x is not None:
@@ -60,7 +78,65 @@ def choose(body: dict) -> dict:
         # 只寫選到的模式的目標組，照 modes 的順序接起來
         if kind != "effect_options":
             answer["targets"] = [group for m in picked for group in pick_targets(m.get("targets", []), x)]
+        cost += "".join(m.get("cost") or "" for m in picked)  # 有些模式要加付費用
+    if req.get("pay_cost"):  # 效果要你付的：有 x 時是付幾次
+        cost = req["pay_cost"] * (1 if x is None else x)
+    if kind == "priority" or req.get("pay_cost"):  # 引擎不會替你挑來源，要付的一定要寫 pay
+        answer["pay"] = pick_mana(req, cost, x or 0, first.get("card"))
+        if answer["pay"] is None:
+            return None
     return answer
+
+
+def pick_mana(req: dict, cost: str, x: int, card: int | None) -> list[str] | None:
+    """從 mana_sources 和法術力池挑出剛好付清 cost 的來源；不用付是 []，付不出來是 None。
+
+    很簡單的挑法：先付有顏色的，挑能產的顏色最少的來源。不會用召集、即興，也不用有使用限制的顏色。"""
+    need = []
+    for symbol in re.findall(r"\{([^}]+)\}", cost):
+        if symbol == "X":
+            need += ["1"] * x
+        elif symbol.isdigit():
+            need += ["1"] * int(symbol)
+        elif symbol not in ("T", "Q", "E"):  # 橫置、重置、能量不是法術力
+            need.append(symbol)
+    pool = list(((req.get("state") or {}).get("you") or {}).get("mana_pool_colors") or "")
+    extra: list[str] = []  # 一次產好幾點的來源還沒用掉的
+    pay: list[str] = []
+    left = {}  # 來源 → 能用的顏色
+    for s in req.get("mana_sources") or []:
+        limited = (s.get("limit") or {}).get("colors", "")
+        colors = [c for c in s["colors"] if c not in limited and (s.get("amounts") or {}).get(c, 1) > 0]
+        if colors and not s.get("tapped") and not ("{T}" in cost and s["id"] == card):  # 要橫置自己的異能不能再拿自己付
+            left[s["id"]] = (colors, s)
+
+    def take(colors: str) -> bool:
+        for have, name in ((extra, None), (pool, "pool")):
+            for c in colors:
+                if c in have:
+                    have.remove(c)
+                    if name:
+                        pay.append(f"{name}:{c}")
+                    return True
+        fits = [i for i, (can, _) in left.items() if any(c in can for c in colors)]
+        if not fits:
+            return False
+        best = min(fits, key=lambda i: len(left[i][0]))
+        can, source = left.pop(best)
+        color = next(c for c in colors if c in can)
+        pay.append(f"{best}:{color}")
+        # together：寫哪一色都同時產這幾點；amounts：這個顏色一次產幾點。都只寫一次
+        made = source.get("together") or color * (source.get("amounts") or {}).get(color, 1)
+        extra.extend(made.replace(color, "", 1))
+        return True
+
+    for symbol in sorted(need, key=lambda n: n == "1"):
+        colors = "WUBRGC" if symbol == "1" else "".join(c for c in symbol if c in "WUBRGC")
+        if not take(colors):
+            if not symbol.endswith("/P"):
+                return None
+            pay.append("life")  # 非瑞克西亞法術力：沒有那個顏色就付 2 點生命
+    return pay
 
 
 def pick_targets(slots: list[dict], x: int | None) -> list[list]:
@@ -96,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
         if body.get("schema") != SCHEMA:
             self.reply({"error": f"這個伺服器只懂 {SCHEMA}"}, 400)
         elif self.path == "/decide":
-            self.reply({**choose(body), "reason": "第一個合法動作", "meta": {"model": MODEL}})
+            self.reply({**choose(body), "reason": "第一個付得起的合法動作", "meta": {"model": MODEL}})
         else:
             self.send_error(404)  # /start_game、/end_game 選填，這裡用不到
 
@@ -118,7 +194,7 @@ def make_server(port: int = 9000, host: str = "127.0.0.1") -> ThreadingHTTPServe
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="範例策略伺服器：永遠選第一個合法動作")
+    ap = argparse.ArgumentParser(description="範例策略伺服器：永遠選第一個合法、付得起的動作")
     ap.add_argument("--port", type=int, default=9000)
     args = ap.parse_args()
     print(f"策略伺服器在 http://127.0.0.1:{args.port}，按 Ctrl+C 結束", flush=True)
