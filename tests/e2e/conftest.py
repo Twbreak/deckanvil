@@ -26,7 +26,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 讓 e2e 測試也能 import tests/ 底下的共用模組
 
 import uvicorn  # noqa: E402
-from playwright.sync_api import Browser, Page, expect, sync_playwright  # noqa: E402
+from playwright.sync_api import Browser, Page, Playwright, expect, sync_playwright  # noqa: E402
 
 from deckanvil.forge import ForgeEnv  # noqa: E402
 from deckanvil.scryfall import CardDB, CardNotFound, norm  # noqa: E402
@@ -287,25 +287,28 @@ def serve_site(folder: Path, monkeypatch):
     thread.join(timeout=10)
 
 
-# 跟朋友打的測試：兩個網頁只走 127.0.0.1 互連，不碰區域網路（macOS 會跳出權限視窗，沒人按就連不上）
-LOOPBACK_RTC = ["--allow-loopback-in-peer-connection"]
+def launch_browser(p: Playwright, args: tuple[str, ...] = ()) -> Browser:
+    problems = []
+    for channel in ("msedge", "chrome", None):  # None：playwright 自己下載的 Chromium
+        try:
+            return p.chromium.launch(channel=channel, headless=True, args=list(args))
+        except Exception as e:  # noqa: BLE001 - 每一種都試，最後一起報
+            problems.append(f"{channel or 'chromium'}：{str(e).splitlines()[0]}")
+    pytest.fail("找不到可以用的瀏覽器（Edge、Chrome 都沒有）。可以執行 uv run playwright install chromium 下載一個。\n"
+                + "\n".join(problems))
 
 
 @pytest.fixture(scope="session")
-def browser() -> Browser:
+def playwright() -> Playwright:
     with sync_playwright() as p:
-        problems = []
-        for channel in ("msedge", "chrome", None):  # None：playwright 自己下載的 Chromium
-            try:
-                b = p.chromium.launch(channel=channel, headless=True, args=LOOPBACK_RTC)
-                break
-            except Exception as e:  # noqa: BLE001 - 每一種都試，最後一起報
-                problems.append(f"{channel or 'chromium'}：{str(e).splitlines()[0]}")
-        else:
-            pytest.fail("找不到可以用的瀏覽器（Edge、Chrome 都沒有）。可以執行 uv run playwright install chromium 下載一個。\n"
-                        + "\n".join(problems))
-        yield b
-        b.close()
+        yield p
+
+
+@pytest.fixture(scope="session")
+def browser(playwright: Playwright) -> Browser:
+    b = launch_browser(playwright)
+    yield b
+    b.close()
 
 
 @dataclass

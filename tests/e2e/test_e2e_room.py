@@ -14,15 +14,27 @@ import threading
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, Page, Playwright, expect
 
-from conftest import PageErrors, Site, open_page, open_tab, serve_site
+from conftest import PageErrors, Site, launch_browser, open_page, open_tab, serve_site
 from deckanvil.viewer import server as viewer_server
 from featuremark import feature
 from test_e2e_battle import FakeForge, open_battle
 from test_e2e_play import ME, OPP, PRIORITY, state
 
 WAIT = 30_000  # 第一次找到對方要幾秒
+
+
+@pytest.fixture(scope="module")
+def browser(playwright: Playwright) -> Browser:
+    """這裡的瀏覽器另外開：兩個網頁只走 127.0.0.1 互連。
+
+    預設會把本機位址換成 xxx.local 的名字，要查區域網路才知道是誰；macOS 會跳出權限視窗，沒有人按允許
+    （例如 GitHub 的主機）就連不上。--disable-features 會蓋掉 Playwright 自己的那一份，所以其他測試不用這個。
+    """
+    b = launch_browser(playwright, ("--allow-loopback-in-peer-connection", "--disable-features=WebRtcHideLocalIpsWithMdns"))
+    yield b
+    b.close()
 
 
 class FakeRelay:

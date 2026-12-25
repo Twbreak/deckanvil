@@ -647,8 +647,8 @@ def test_deck_share_pies(page: Page, forge, site: Site):
         assert [s.get_attribute("data-deck") for s in pie(page, key).locator(".tn-pie-slice").all()] == \
             [f for f in order if f in counts]
     red = cut.get("decks/red.txt", 0)
-    if red:
-        expect(pie(page, "cut").locator(".tn-pie-labels")).to_contain_text(f"{round(red / 8 * 100)}%・{red} 人次")
+    if red:  # 網頁的 Math.round 是四捨五入；Python 的 round 會把 62.5 變成 62
+        expect(pie(page, "cut").locator(".tn-pie-labels")).to_contain_text(f"{int(red / 8 * 100 + 0.5)}%・{red} 人次")
     expect(pie(page, "field").locator("svg")).to_have_attribute("aria-label", "參賽：Test Blue 56%、Test Red 44%")
     expect(pie(page, "field").locator(".tn-pie-labels")).to_contain_text("56%・5 人")
     assert pie(page, "field").locator(".tn-pie-slice title").first.text_content() == "Test Blue：5 人（56%）"
