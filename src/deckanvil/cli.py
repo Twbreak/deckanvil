@@ -334,7 +334,7 @@ def cmd_cheatsheet(args: argparse.Namespace) -> int:
             f"cheatsheet-{args.deck.stem}-" + re.sub(r"[^\w.-]+", "-", pilot.name))
         env = _env(args)
         _ = env.jar
-        state = make_sheet(args.deck, env, ask, lambda: make_backend(pilot.profile), out, max_combos=args.max_combos,
+        state = make_sheet(args.deck, env, ask, lambda: make_backend(pilot.profile), out, max_links=args.max_links,
                            javac=args.javac, log=lambda s: print(s, flush=True))
     except JobError as e:
         print(f"錯誤：{e}", file=sys.stderr)
@@ -343,9 +343,10 @@ def cmd_cheatsheet(args: argparse.Namespace) -> int:
         print(f"錯誤：小抄寫不出來：{e}", file=sys.stderr)
         return 1
     print()
-    print(state["text"] or "（沒有通過試打的組合，小抄是空的）")
-    print(f"\n通過 {len(state['combos'])} 條，沒過 {len(state['rejected'])} 次，{state['seconds']} 秒。"
-          f"結果：{out}（cheatsheet.json、cheatsheet.txt；每次試打的紀錄在 trials/）")
+    print(state["text"] or "（模型沒有整理出任何內容，小抄是空的）")
+    ok = sum(x["verified"] for x in state["links"])
+    print(f"\n串聯：Forge 確認 {ok} 條，還沒驗證 {len(state['links']) - ok} 條，拿掉 {len(state['rejected'])} 項，{state['seconds']} 秒。"
+          f"結果：{out}（cheatsheet.json、cheatsheet.txt）")
     return 0
 
 
@@ -865,11 +866,11 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
     forge_args(cc)
     cc.set_defaults(func=cmd_combo_check)
-    cs = sub.add_parser("cheatsheet", help="（進階）開局前的小抄：駕駛模型自己看牌表提出組合技，每一條都在 Forge 裡"
-                                           "自己打成一次，通過的才寫進小抄")
+    cs = sub.add_parser("cheatsheet", help="（進階）開局前的小抄：駕駛模型讀牌表整理牌和牌怎麼互相帶動，"
+                                           "每一條串聯由 Forge 驗證")
     cs.add_argument("deck", type=Path, help="牌表")
     cs.add_argument("--pilot", required=True, help="寫小抄的駕駛：profile:<網頁設定的 id>，或駕駛設定 JSON 檔")
-    cs.add_argument("--max-combos", type=int, default=5, help="最多提幾條（預設 5）")
+    cs.add_argument("--max-links", type=int, default=12, help="最多寫幾條串聯（預設 12）")
     cs.add_argument("--out", help="結果資料夾（預設 results/cheatsheet-<牌表檔名>-<駕駛名稱>）")
     cs.add_argument("--xmx", default="3g", help="Java 的記憶體上限（預設 3g）")
     cs.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")

@@ -20,7 +20,7 @@ BRANCH = "deckanvil-branch/1"          # branch.json：分支重跑的設定、�
 PLAYOUT = "deckanvil-playout/1"        # playouts.jsonl 的每一行：一個候選打法、一次發牌，打完誰贏
 COMBO_JOB = "deckanvil-combo-job/1"    # 組合技試打的任務檔（輸入）：起始盤面、宣稱的結果、腳本步驟
 COMBO = "deckanvil-combo/1"            # combo.json：每個組合技試打通過或失敗、原因、每一步的盤面
-CHEATSHEET = "deckanvil-cheatsheet/1"  # cheatsheet.json：駕駛模型開局前自己寫、通過 Forge 試打的組合技小抄
+CHEATSHEET = "deckanvil-cheatsheet/2"  # cheatsheet.json：駕駛模型開局前自己整理的牌與牌怎麼互相帶動，串聯經過 Forge 驗證
 DECIDE = "deckanvil-decide/1"          # 不是檔案：送給外部策略伺服器的 HTTP 請求（pilot/http_policy.py）
 PROMPT = "deckanvil-prompt/26"          # 不是檔案：pilot/prompt.py 組出的文字和答案格式，改一個字就要升版
 

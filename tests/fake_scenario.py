@@ -3,6 +3,7 @@
 規則很簡單，只是讓每一種結果都走得到：
 - 手上的牌只要有一張沒橫置的 Mountain 就能打，打了就橫置一張 Mountain、進墳墓場、對目標玩家造成 3 點傷害。
 - 「Free Bolt」不用地也不離開手牌；「Trigger Bolt」打出去時 Forge AI 會代選一個東西。
+- 「Storm Watcher」在場上時，打出任何一張牌它都會觸發（只寫在堆疊上，沒有效果）。
 - 牌名有「Missing」的擺不出來（Forge 找不到牌時就是這樣）。
 - 讓過就換對手的回合。答案的 action 不在清單上就退回，同一題第二次再錯就交給 Forge AI。
 """
@@ -40,8 +41,10 @@ class Table:
         if job.get("deck") is not None:
             send(type="hello", game=0, seat=0, players=[{"ref": "p0", "name": "me", "deck": "試打", "pilot": "agent"},
                                                         {"ref": "p1", "name": "opp", "deck": "空場", "pilot": "forge"}],
-                 deck=[{**c, "cost": "{R}", "type": "Basic Land - Mountain" if c["name"] == "Mountain" else "Instant",
-                       "text": "deals 3 damage"} for c in job["deck"]
+                 deck=[{**c, "cost": "{R}", "type": "Basic Land - Mountain" if c["name"] == "Mountain"
+                       else "Creature - Bird 1 / 1" if c["name"] == "Storm Watcher" else "Instant",
+                       "text": "Whenever you cast a spell, this creature gets excited.\nFlying" if c["name"] == "Storm Watcher"
+                       else "deals 3 damage"} for c in job["deck"]
                        if "Missing" not in c["name"]],
                  missing=[c["name"] for c in job["deck"] if "Missing" in c["name"]], stops=self.stops)
         self.ask()
@@ -64,7 +67,7 @@ class Table:
         if seat == 0:
             for i, c in enumerate(me["hand"]):
                 if lands or c["name"] == "Free Bolt":
-                    actions.append({"id": f"a{i + 1}", "kind": "spell", "card": c["id"], "name": c["name"],
+                    actions.append({"id": f"a{i + 1}", "kind": "spell", "card": c["id"], "name": c["name"], "from": "Hand",
                                     "text": f"施放 {c['name']}", "cost": "{R}",
                                     "targets": [{"slot": 0, "min": 1, "max": 1, "candidates": [
                                         {"ref": "p1", "text": "對手"}, {"ref": "p0", "text": "你"}]}]})
@@ -77,6 +80,7 @@ class Table:
 
     def answer(self, m: dict) -> None:
         me, opp = self.board["players"]
+        self.board["stack"] = []
         act = next((a for a in self.question["actions"] if a["id"] == m.get("action")), None)
         if act is None:
             if self.attempt == 1:
@@ -98,6 +102,9 @@ class Table:
             next(c for c in me["battlefield"] if c["name"] == "Mountain" and not c["tapped"])["tapped"] = True
             me["hand"].remove(card)
             me["graveyard"].append(card)
+        self.board["stack"] = [{"name": c["name"], "seat": 0, "trigger": True, "targets": 0, "candidates": 0,
+                                "text": f"Whenever you cast a spell, this creature gets excited. [Card: {card['name']} ({card['id']})]"}
+                               for c in me["battlefield"] if c["name"] == "Storm Watcher"]
         hit = opp if m.get("targets") == [["p1"]] else me
         hit["life"] -= 3
         send(type="played", problem=None)

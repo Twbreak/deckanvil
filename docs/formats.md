@@ -35,7 +35,7 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-branch` | `branch.json` | `branch.py` | 分支重跑：種子、執行環境、每一局能不能重打、每一題能不能用和原因、耗時。見 [branch.md](branch.md) |
 | `deckanvil-playout` | `playouts.jsonl` | `branch.py` | 分支重跑的每一次：題目、候選、第幾次發牌、誰贏、怎麼結束、失敗原因。見 [branch.md](branch.md) |
 | `deckanvil-branch-job` | 任務檔（使用者寫的） | — | 分支重跑的輸入：哪些決策、哪些候選打法、每個打幾次。見 [branch.md](branch.md) |
-| `deckanvil-cheatsheet` | `cheatsheet.json` | `cheatsheet.py` | 開局前的小抄：通過試打的組合技（起始條件、Forge 接受的動作、Forge 看到的結果）、沒過的和原因、小抄文字、問模型的原文。見 [cheatsheet.md](cheatsheet.md) |
+| `deckanvil-cheatsheet` | `cheatsheet.json` | `cheatsheet.py` | 開局前的小抄：主軸、角色、誰帶動誰（牌面原文、Forge 看到的反應）、不要做的事、拿掉的和原因、小抄文字、問模型的原文。見 [cheatsheet.md](cheatsheet.md) |
 | `deckanvil-combo` | `combo.json` | `combo.py` | 組合技試打：每個組合技通過或沒通過、原因、宣稱的結果 Forge 看到多少、每一題之後的盤面。見 [combo-check.md](combo-check.md) |
 | `deckanvil-combo-job` | 任務檔（使用者寫的） | — | 組合技試打的輸入：起始盤面、宣稱的結果、照著打的步驟。見 [combo-check.md](combo-check.md) |
 | `deckanvil-decide` | 不是檔案，是 HTTP 請求（`/start_game`、`/decide`、`/end_game`）的 `schema` | `pilot/http_policy.py` | 送給外部策略伺服器的請求和它的回應。見 [policy-server.md](policy-server.md) |
@@ -71,6 +71,7 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-branch-job/1` | 2026-12-14 | 第一版 |
 | `deckanvil-branch/1` | 2026-12-14 | 第一版 |
 | `deckanvil-playout/1` | 2026-12-14 | 第一版 |
+| `deckanvil-cheatsheet/2` | 2026-12-25 | 小抄改成「牌和牌怎麼互相帶動」：`combos` 換成 `plan`、`roles`、`links`、`avoid`，`max_combos` 換成 `max_links`，多 `forge_runs`；沒有 `trials/`。舊檔讀不進來，要重跑 |
 | `deckanvil-cheatsheet/1` | 2026-12-23 | 第一版。2026-12-25：多 `length`、`room`、`full_text`（新增欄位，不升版） |
 | `deckanvil-combo-job/1` | 2026-12-23 | 第一版。2026-12-25：步驟多 `optional`、`choose`，盤面可以放衍生物（`T:腳本名稱`） |
 | `deckanvil-combo/1` | 2026-12-23 | 第一版。2026-12-25：盤面上的牌多 `token`（是不是衍生物） |
