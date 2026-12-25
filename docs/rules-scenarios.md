@@ -70,6 +70,7 @@ def test_trample_needs_lethal_first(table):
 - Forge AI 替駕駛座位做了選擇 → 失敗，訊息會寫是哪個方法。跟結論無關的才用 `forge_may=("方法",)` 放行，並註明原因。攔截的清單是從 Forge 的 `PlayerController` 自動產生的，升級後多出來的選擇也會攔。判斷方式是 `PlayerControllerAgent.settled()`：方法結束時駕駛回答過的題數沒有變多，就是退回了 Forge AI。
 - 規則上只剩一種做法的（只有一個合法對象、只有一個選項）不問，也不算 Forge AI 代選。同時進墳墓場的順序會問擁有者，情境要用 `choose(..., kind="order")` 回答。
 - 已知漏洞：一個選擇裡面又套了另一個由駕駛回答的選擇時，外層退回 Forge AI 不會被抓到。
+- **列成動作的法術力異能**（過濾地、Springleaf Drum）不進堆疊，用 `make_mana("Flooded Grove", mana=["Island:U"])` 起動。
 - **付費也把關**：法術力怎麼付由駕駛的 `pay` 決定。`play()`、`pick()`、`trigger()` 可以用 `mana=["Forest:G", "pool:B", "life"]` 寫明細（`trigger()` 的 `x` 是付幾次）（牌名會換成未橫置那張的 id，同名的依序用不同張）；沒寫時 `deckanvil.pilot.manapay` 用簡單的貪婪法補上（只會用法術力來源，不會召集）。列動作時的「付不付得起」試算不算選擇。費用裡的其他選擇（例如犧牲哪一隻）Forge AI 不經過控制器，攔不到，這種牌要檢查盤面或避開。
 
 每次問駕駛座位時，還會自動核對 `StateBuilder` 給它看的盤面跟 Forge 的是否一樣、有沒有洩漏對手手牌。

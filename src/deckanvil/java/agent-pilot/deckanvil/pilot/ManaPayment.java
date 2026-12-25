@@ -16,6 +16,7 @@ import forge.game.cost.CostPayment;
 import forge.game.cost.CostPart;
 import forge.game.cost.CostTap;
 import forge.game.cost.CostPayLife;
+import forge.game.cost.CostRemoveCounter;
 import forge.game.cost.CostSacrifice;
 import forge.game.mana.ManaCostBeingPaid;
 import forge.game.mana.ManaPool;
@@ -92,28 +93,84 @@ final class ManaPayment {
             }
             if (card == null) return "pay：戰場上沒有你的 " + id + " 號牌";
             if (!used.add(card)) return "pay：" + id + " 號牌只能用一次";
-            if (ability(card, color, me) != null) {
+            if (ability(card, color, me, null) != null) {
                 items.add(new Item(card, color, false, false));
             } else if (!card.isTapped() && (card.isCreature() || card.isArtifact())) {
                 items.add(new Item(card, color, false, true)); // 召集、即興、水馭：施放時才知道能不能這樣付
             } else {
-                return "pay：[" + id + "] " + card.getName() + " 現在不能產生 " + color
-                        + (card.isTapped() ? "（已經橫置）" : "");
+                return cannot(card, color);
             }
         }
         out[0] = new ManaPayment(items);
         return null;
     }
 
-    /** 這張牌能產生這個顏色、而且現在能啟動的法術力異能；自己要付法術力的（例如過濾地）先不支援。 */
-    private static SpellAbility ability(Card card, String color, Player me) {
+    /**
+     * 這張牌現在能照 pay 產生這個顏色的法術力異能，沒有就回傳 null。題目列的來源（ManaPlan）和付款都看這裡，
+     * 列出來的才會真的付得出來。同一個顏色有好幾個時，挑法術力能用在 sa 上的、再挑只要橫置的；sa 是 null 時不看用途。
+     */
+    static SpellAbility ability(Card card, String color, Player me, SpellAbility sa) {
+        return ability(card, color, me, sa, false);
+    }
+
+    /** big：同一個顏色有產得比較多的異能（Tablet of Discovery 的 {R}{R} 只能施放瞬間和法術）、而且能用在 sa 上時，用那個。 */
+    private static SpellAbility ability(Card card, String color, Player me, SpellAbility sa, boolean big) {
+        SpellAbility best = null;
+        int rank = 0;
         for (SpellAbility ma : card.getManaAbilities()) {
             ma.setActivatingPlayer(me);
-            if (!ma.canPlay() || !ma.canProduce(color)) continue;
-            if (ma.getPayCosts() != null && ma.getPayCosts().hasManaCost()) continue;
-            return ma;
+            if (!writable(ma) || !ma.canProduce(color) || !ma.canPlay()) continue;
+            if (ma.getPayCosts() != null && !CostPayment.canPayAdditionalCosts(ma.getPayCosts(), ma, false, me)) continue;
+            if (produced(ma, color).isEmpty()) continue;
+            int now = (sa == null || ma.getManaPart().meetsManaRestrictions(sa) ? 2 : 0) + (onlyTaps(ma) ? 1 : 0) + 1;
+            if (big && now >= 3) now += 4 * produced(ma, color).size();
+            if (now > rank) {
+                best = ma;
+                rank = now;
+            }
         }
-        return null;
+        return best;
+    }
+
+    private static boolean onlyTaps(SpellAbility ma) {
+        return ma.getPayCosts() == null || ma.getPayCosts().getCostParts().stream().allMatch(p -> p instanceof CostTap);
+    }
+
+    /**
+     * pay 寫得了的法術力異能：費用只有橫置、付生命、犧牲自己、拿掉自己的指示物，產量也先算得出來。其他的（過濾地和
+     * Signet 要付法術力、Springleaf Drum 要橫置別的牌、任意組合的好幾點）列成自己的動作，見 PlayerControllerAgent.needsOwnActivation。
+     */
+    static boolean writable(SpellAbility ma) {
+        if (ma.getManaPart() == null) return false;
+        if (ma.getPayCosts() != null) {
+            if (ma.getPayCosts().hasManaCost()) return false;
+            for (CostPart part : ma.getPayCosts().getCostParts()) {
+                boolean self = part instanceof CostSacrifice || part instanceof CostRemoveCounter;
+                if (!(part instanceof CostTap || part instanceof CostPayLife || (self && part.payCostFromSource()))) return false;
+            }
+        }
+        return amount(ma) != null;
+    }
+
+    /** 為什麼這張牌現在不能產生這個顏色，寫給駕駛看。 */
+    private static String cannot(Card card, String color) {
+        return cannot(card, color, "");
+    }
+
+    private static String cannot(Card card, String color, String more) {
+        String why = "";
+        if (card.isTapped()) {
+            why = "（已經橫置）";
+        } else if (card.getManaAbilities().isEmpty()) {
+            why = "（它不是法術力來源）";
+        } else if (card.isCreature() && card.isSick()) {
+            why = "（召喚失調）";
+        } else {
+            for (SpellAbility ma : card.getManaAbilities()) {
+                if (ma.canProduce(color) && !writable(ma)) why = "（那個異能要先當成動作起動，再用 pool 付）";
+            }
+        }
+        return "pay：[" + card.getId() + "] " + card.getName() + " 現在不能產生 " + color + why + more;
     }
 
     /**
@@ -127,6 +184,17 @@ final class ManaPayment {
         if (!count.matches("[0-9]+") && (count + ma.getSVar(count)).contains("Random")) return null;
         int n = AbilityUtils.calculateAmount(ma.getHostCard(), count, ma);
         return part.isComboMana() && n != 1 ? null : Integer.valueOf(n);
+    }
+
+    /** 選這個顏色啟動一次，會一起產生哪些法術力。Simic Growth Chamber 這種「加 {G}{U}」的，寫哪一色都是兩點一起產。 */
+    static List<String> produced(SpellAbility ma, String color) {
+        Integer n = amount(ma);
+        if (n == null) return List.of();
+        String all = ma.getManaPart().getOrigProduced();
+        List<String> each = all.matches("[WUBRGC]( [WUBRGC])+") ? List.of(all.split(" ")) : List.of(color);
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < n; i++) out.addAll(each);
+        return out;
     }
 
     static byte colorByte(String color) {
@@ -156,8 +224,21 @@ final class ManaPayment {
         return out;
     }
 
-    /** 在費用副本上依序試付。先核對整份明細，再啟動任何法術力異能或支付生命。 */
+    private boolean big; // 照一點算不夠付時，改用產得比較多的異能
+
+    /** 照明細試付。先當每個來源產一般的量；不夠付，再看改用產得比較多、有使用限制的異能（見 ability）付不付得清。 */
     private String validate(ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect) {
+        big = false;
+        String problem = tryPay(cost, sa, me, effect);
+        if (problem == null || !problem.startsWith(SHORT)) return problem;
+        big = true;
+        if (tryPay(cost, sa, me, effect) == null) return null;
+        big = false;
+        return problem;
+    }
+
+    /** 在費用副本上依序試付。先核對整份明細，再啟動任何法術力異能或支付生命。 */
+    private String tryPay(ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect) {
         ManaCostBeingPaid left = new ManaCostBeingPaid(cost);
         ManaPool pool = me.getManaPool();
         List<Mana> available = new ArrayList<>();
@@ -166,7 +247,7 @@ final class ManaPayment {
         for (Item item : items) {
             if (item.tapOnly()) {
                 if (tapped.contains(item)) continue;
-                return "pay 的 " + item.text() + " 沒有用於召集或即興";
+                return cannot(item.card(), item.color(), "；這個費用也不能橫置它來付（召集、即興才可以）");
             }
             if (left.isPaid()) return "已經付清了，pay 多列了 " + item.text();
             if (item.life()) {
@@ -177,35 +258,34 @@ final class ManaPayment {
                 continue;
             }
             byte color = colorByte(item.color());
-            int amount = 1;
-            Mana mana;
             if (item.card() == null) {
-                mana = available.stream().filter(m -> m.getColor() == color && m.meetsManaRestrictions(sa)
+                Mana mana = available.stream().filter(m -> m.getColor() == color && m.meetsManaRestrictions(sa)
                         && left.isNeeded(m, pool)).findFirst().orElse(null);
+                if (mana == null) return "pay 的 " + item.text() + " 付不到剩下的 " + left;
                 available.remove(mana);
-            } else {
-                SpellAbility ma = ability(item.card(), item.color(), me);
-                if (ma == null || ma.getManaPart() == null || !ma.getManaPart().meetsManaRestrictions(sa))
-                    return "pay：" + item.text() + " 不能支付這個費用";
-                // 來源自身的費用只能是已確定的動作。不能在此讓 AiCostDecision 另挑犧牲品。
-                for (CostPart part : ma.getPayCosts().getCostParts()) {
-                    if (part instanceof CostTap || (part instanceof CostSacrifice && part.payCostFromSource())) continue;
-                    if (part instanceof CostPayLife) {
-                        life += part.getAbilityAmount(ma);
-                        if (!me.canPayLife(life, effect, sa)) return "pay：生命不足";
-                    } else {
-                        return "pay：" + item.text() + " 有尚未支援的啟動費用";
-                    }
-                }
-                mana = new Mana(color, item.card(), ma.getManaPart(), me);
-                Integer count = amount(ma);
-                if (count == null) return "pay：" + item.text() + " 無法預先確定產量或組合";
-                amount = count;
-                if (amount < 1) return "pay：" + item.text() + " 不會產生法術力";
-            }
-            if (mana == null || !left.isNeeded(mana, pool)) return "pay 的 " + item.text() + " 付不到剩下的 " + left;
-            for (int i = 0; i < amount && !left.isPaid() && left.isNeeded(mana, pool); i++)
                 left.payMana(mana, pool);
+                continue;
+            }
+            SpellAbility ma = ability(item.card(), item.color(), me, sa, big);
+            if (ma == null) return cannot(item.card(), item.color());
+            if (!ma.getManaPart().meetsManaRestrictions(sa)) {
+                return "pay：" + item.text() + " 不能支付這個費用（它產生的法術力有使用限制）";
+            }
+            if (ma.getPayCosts() != null) {
+                for (CostPart part : ma.getPayCosts().getCostParts()) {
+                    if (!(part instanceof CostPayLife)) continue;
+                    life += part.getAbilityAmount(ma);
+                    if (!me.canPayLife(life, effect, sa)) return "pay：生命不足";
+                }
+            }
+            boolean used = false;
+            for (String c : produced(ma, item.color())) {
+                Mana mana = new Mana(colorByte(c), item.card(), ma.getManaPart(), me);
+                if (left.isPaid() || !left.isNeeded(mana, pool)) continue; // 多的留在法術力池
+                left.payMana(mana, pool);
+                used = true;
+            }
+            if (!used) return "pay 的 " + item.text() + " 付不到剩下的 " + left;
         }
         return left.isPaid() ? null : "pay 不夠付：還欠 " + left;
     }
@@ -216,9 +296,9 @@ final class ManaPayment {
     /**
      * 駕駛重問後還是寫錯時，替它補成付得清的明細；付不清就回傳 null。它寫的來源能用的先用（包括它選的付生命、犧牲寶藏），
      * 不夠的只補沒有代價的：池裡的法術力、只要橫置而且沒有副作用的來源，顏色少的先用、生物留到最後。
-     * 不會替它付生命，也不會替它犧牲東西。
+     * 不會替它付生命，也不會替它犧牲東西。base 是它寫的、確定能召集或即興的牌（見 tapsIn），cost 已經扣掉這些。
      */
-    static ManaPayment repair(JsonObject answer, ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect) {
+    static ManaPayment repair(JsonObject answer, ManaPayment base, ManaCostBeingPaid cost, SpellAbility sa, Player me, boolean effect) {
         Card self = !sa.isSpell() && sa.getPayCosts() != null && sa.getPayCosts().hasTapCost() ? sa.getHostCard() : null;
         List<Item> spare = new ArrayList<>();
         me.getManaPool().forEach(m -> spare.add(new Item(null, MagicColor.toShortString(m.getColor()), false, false)));
@@ -230,22 +310,52 @@ final class ManaPayment {
         }
         for (List<Item> start : List.of(usable(answer, me, self), List.<Item>of())) {
             List<Item> now = new ArrayList<>();
-            String problem = new ManaPayment(now).validate(cost, sa, me, effect);
+            String problem = base.plus(now).validate(cost, sa, me, effect);
             for (Item item : start) {
                 if (problem == null || !problem.startsWith(SHORT)) break;
                 now.add(item);
-                String next = new ManaPayment(now).validate(cost, sa, me, effect);
+                String next = base.plus(now).validate(cost, sa, me, effect);
                 if (next == null || next.startsWith(SHORT)) problem = next;
                 else now.remove(now.size() - 1);
             }
-            if (problem == null || fill(now, spare, 0, cost, sa, me, effect, new int[] {3000})) return new ManaPayment(now);
+            if (problem == null || fill(now, spare, 0, base, cost, sa, me, effect, new int[] {3000})) return base.plus(now);
         }
         return null;
     }
 
+    /** 駕駛寫的明細裡，沒有法術力異能可用、只能拿來召集或即興的牌。算完費用（chooseCardsForConvokeOrImprovise）才知道哪些真的用得上。 */
+    static ManaPayment tapsIn(JsonObject answer, Player me) {
+        List<Item> out = new ArrayList<>();
+        for (JsonElement e : PlayerControllerAgent.arr(answer, "pay")) {
+            Matcher m = LOOSE.matcher(e.isJsonPrimitive() ? e.getAsString() : "");
+            if (!m.find() || m.group(1).equals("pool")) continue;
+            for (Card c : me.getCardsIn(ZoneType.Battlefield)) {
+                if (String.valueOf(c.getId()).equals(m.group(1)) && !c.isTapped() && (c.isCreature() || c.isArtifact())
+                        && ability(c, m.group(2), me, null) == null && out.stream().noneMatch(x -> x.card() == c)) {
+                    out.add(new Item(c, m.group(2), false, true));
+                }
+            }
+        }
+        return new ManaPayment(out);
+    }
+
+    /** 只留真的用來召集或即興的牌，再加上 more。 */
+    private ManaPayment plus(List<Item> more) {
+        List<Item> all = new ArrayList<>(items.stream().filter(tapped::contains).toList());
+        all.addAll(more);
+        ManaPayment out = new ManaPayment(all);
+        out.tapped.addAll(tapped);
+        return out;
+    }
+
+    /** 重新算一次費用之前呼叫：忘掉上次算的時候哪些牌用來召集或即興。 */
+    void begin() {
+        tapped.clear();
+    }
+
     /** 從 at 開始往 now 加來源，直到剛好付清。tries 是還能試幾次，盤面很大時不會卡住。 */
-    private static boolean fill(List<Item> now, List<Item> spare, int at, ManaCostBeingPaid cost, SpellAbility sa, Player me,
-                                boolean effect, int[] tries) {
+    private static boolean fill(List<Item> now, List<Item> spare, int at, ManaPayment base, ManaCostBeingPaid cost,
+                                SpellAbility sa, Player me, boolean effect, int[] tries) {
         Set<String> seen = new HashSet<>();
         for (int i = at; i < spare.size(); i++) {
             Item item = spare.get(i);
@@ -253,8 +363,8 @@ final class ManaPayment {
             if (!seen.add((item.card() == null ? "pool" : item.card().getName() + free(item.card(), me)) + ":" + item.color())) continue;
             if (tries[0]-- <= 0) return false;
             now.add(item);
-            String problem = new ManaPayment(now).validate(cost, sa, me, effect);
-            if (problem == null || (problem.startsWith(SHORT) && fill(now, spare, i + 1, cost, sa, me, effect, tries))) return true;
+            String problem = base.plus(now).validate(cost, sa, me, effect);
+            if (problem == null || (problem.startsWith(SHORT) && fill(now, spare, i + 1, base, cost, sa, me, effect, tries))) return true;
             now.remove(now.size() - 1);
         }
         return false;
@@ -268,9 +378,8 @@ final class ManaPayment {
     private static List<String> free(Card card, Player me) {
         List<String> out = new ArrayList<>();
         for (String color : List.of("W", "U", "B", "R", "G", "C")) {
-            SpellAbility ma = ability(card, color, me);
-            if (ma != null && ma.getSubAbility() == null && ma.getPayCosts() != null
-                    && ma.getPayCosts().getCostParts().stream().allMatch(p -> p instanceof CostTap)) out.add(color);
+            SpellAbility ma = ability(card, color, me, null);
+            if (ma != null && ma.getSubAbility() == null && ma.getPayCosts() != null && onlyTaps(ma)) out.add(color);
         }
         return out;
     }
@@ -292,7 +401,7 @@ final class ManaPayment {
                 String id = m.group(1);
                 for (Card c : me.getCardsIn(ZoneType.Battlefield)) {
                     if (!String.valueOf(c.getId()).equals(id) || c == self || out.stream().anyMatch(x -> x.card() == c)
-                            || ability(c, m.group(2), me) == null) continue;
+                            || ability(c, m.group(2), me, null) == null) continue;
                     out.add(new Item(c, m.group(2), false, false));
                 }
             }
@@ -302,19 +411,14 @@ final class ManaPayment {
 
     /**
      * 回答當下先在費用副本上試付一次，少付、多列、產不出來就直接重問，不用等到施放才失敗。
-     * 召集、即興的明細要在施放流程裡才知道橫置哪些牌能付哪一點，這裡不檢查。
+     * cost 是算過召集、即興之後剩下的（算的時候 tapToPay 已經記下 pay 裡哪些牌用得上）。
      */
     String precheck(ManaCostBeingPaid cost, SpellAbility sa, Player me) {
-        if (hasTapOnly()) return null;
         String problem = validate(cost, sa, me, false);
         if (problem == null) return null;
-        int mana = (int) items.stream().filter(i -> !i.life()).count();
+        int mana = (int) items.stream().filter(i -> !i.life() && !i.tapOnly()).count();
         if (problem.startsWith("已經付清了")) return problem + "（這個動作只要付 " + cost + "，pay 列了 " + mana + " 個法術力來源）";
         return problem + "（這個動作要付 " + cost + "，pay 列了 " + mana + " 個法術力來源；每一點通用 {1} 也要再列一個來源）";
-    }
-
-    boolean hasTapOnly() {
-        return items.stream().anyMatch(Item::tapOnly);
     }
 
     List<String> describe() {
@@ -331,7 +435,7 @@ final class ManaPayment {
         for (Item item : items) {
             if (item.tapOnly()) {
                 if (tapped.contains(item)) continue;
-                return "pay 的 " + item.text() + "：" + item.card().getName() + " 不是法術力來源，這個動作也不能用它召集或即興";
+                return cannot(item.card(), item.color());
             }
             if (cost.isPaid()) return "已經付清了，pay 多列了 " + item.text() + "；只列要用的";
             if (item.life()) {
@@ -349,13 +453,16 @@ final class ManaPayment {
                 }
                 continue;
             }
-            if (!cost.isAnyPartPayableWith(color, pool)) {
+            SpellAbility ma = ability(item.card(), item.color(), me, sa, big);
+            if (ma == null) return cannot(item.card(), item.color());
+            if (produced(ma, item.color()).stream().noneMatch(c -> cost.isAnyPartPayableWith(colorByte(c), pool))) {
                 return "pay 的 " + item.text() + "：" + item.color() + " 付不到剩下的 " + cost;
             }
-            SpellAbility ma = ability(item.card(), item.color(), me);
-            if (ma == null) return "pay：[" + item.card().getId() + "] " + item.card().getName() + " 現在不能產生 " + item.color();
-            AbilityManaPart part = ma.getManaPart();
-            if (part != null && (part.isAnyMana() || part.isComboMana())) part.setExpressChoice(item.color());
+            // 接在後面的也要設：Gemstone Caverns 有幸運指示物時，任意顏色寫在子異能裡
+            List<AbilityManaPart> parts = ma.getAllManaParts();
+            for (AbilityManaPart part : parts) {
+                if (part.isAnyMana() || part.isComboMana()) part.setExpressChoice(item.color());
+            }
             try {
                 CostPayment payment = new CostPayment(ma.getPayCosts(), ma);
                 if (!payment.payComputerCosts(new AiCostDecision(me, ma, effect))) {
@@ -364,7 +471,7 @@ final class ManaPayment {
                 me.getGame().getStack().addAndUnfreeze(ma);
                 pool.payManaFromAbility(sa, cost, ma);
             } finally {
-                if (part != null) part.clearExpressChoice();
+                parts.forEach(AbilityManaPart::clearExpressChoice);
             }
         }
         if (!cost.isPaid()) return "pay 不夠付：還欠 " + cost;

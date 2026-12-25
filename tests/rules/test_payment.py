@@ -364,3 +364,141 @@ def test_howlsquad_heavy_pays_at_max_speed(table):
 
     t = table(me=side | {"speed": 3}, opp={})
     assert [s["name"] for s in t.question["mana_sources"]] == ["Mountain"]
+
+
+def sources(t) -> dict[str, str]:
+    """題目列的法術力來源：牌名 → 現在能付的顏色。"""
+    return {s["name"]: s["colors"] for s in t.question["mana_sources"]}
+
+
+@scenario("CR 602.5b", "Gloomlake Verge 的規則敘述")
+@feature("pilot.mana")
+def test_only_colors_that_can_pay_now_are_listed(table):
+    """Gloomlake Verge 要控制海島或沼澤才能產 {B}：沒有時只列 U，寫 B 退回；旁邊有 Island 就兩色都列。"""
+    t = table(me={"battlefield": ["Gloomlake Verge", "Forest"], "hand": ["Fatal Push", "Opt"]}, opp={"battlefield": ["Grizzly Bears"]})
+    assert sources(t) == {"Gloomlake Verge": "U", "Forest": "G"}
+    t.me.play("Opt", mana=["Gloomlake Verge:B"], refuses="現在不能產生 B")
+    t = table(me={"battlefield": ["Gloomlake Verge", "Island"], "hand": ["Fatal Push"]}, opp={"battlefield": ["Grizzly Bears"]})
+    assert sources(t)["Gloomlake Verge"] == "UB"
+    t.me.play("Fatal Push", targets=["Grizzly Bears"], mana=["Gloomlake Verge:B"])
+
+
+@scenario("CR 302.6", "CR 605.1a")
+@feature("pilot.mana")
+def test_summoning_sick_creature_is_not_a_source(table):
+    """剛進場的 Llanowar Elves 還不能橫置產法術力：不列，寫了也在回答當下退回，說是召喚失調。"""
+    t = table(me={"battlefield": ["Forest"] * 3, "hand": ["Llanowar Elves", "Grizzly Bears"]}, opp={})
+    t.me.play("Llanowar Elves")
+    t.resolve()
+    assert "Llanowar Elves" not in sources(t)
+    t.me.play("Grizzly Bears", mana=["Forest:G", "Llanowar Elves:G"], refuses="召喚失調")
+    assert t.me.hand == ["Grizzly Bears"] and len(t.me.tapped) == 1
+    t.me.play("Grizzly Bears", mana=["Forest:G", "Forest:G"])
+
+
+@scenario("CR 106.1", "Flooded Grove 的規則敘述")
+@feature("pilot.cost_choices")
+def test_filter_land_is_activated_first(table):
+    """Flooded Grove 的 {G}{G} 要先付 {G/U}：來源只列 C，過濾的異能列成動作，產的兩點留在池裡付 Kalonian Tusker。"""
+    t = table(me={"battlefield": ["Flooded Grove", "Island"], "hand": ["Kalonian Tusker"]}, opp={})
+    assert sources(t)["Flooded Grove"] == "C"
+    t.me.make_mana("Flooded Grove", mana=["Island:U"])
+    while t.question["kind"] == "effect_options":
+        t.me.pick("綠")
+    assert t.question["state"]["you"]["mana_pool_colors"] == "GG"
+    t.me.play("Kalonian Tusker", mana=["pool:G", "pool:G"])
+
+
+@scenario("CR 605.1a", "Springleaf Drum 的規則敘述")
+@feature("pilot.cost_choices")
+def test_drum_is_activated_first(table):
+    """Springleaf Drum 要橫置一個生物：不列在來源，列成動作，橫置哪一個由駕駛選。"""
+    t = table(me={"battlefield": ["Springleaf Drum", "Memnite", "Ornithopter"], "hand": ["Opt"]}, opp={})
+    assert "Springleaf Drum" not in sources(t)
+    t.me.make_mana("Springleaf Drum")
+    t.me.choose("Ornithopter", kind="effect")
+    t.me.pick("藍")
+    t.me.play("Opt", mana=["pool:U"])
+    assert t.me.tapped == ["Ornithopter", "Springleaf Drum"]
+
+
+@scenario("CR 106.1", "Simic Growth Chamber 的規則敘述")
+@feature("pilot.mana")
+def test_bounce_land_makes_both_colors_at_once(table):
+    """Simic Growth Chamber 一次產 {G}{U}：寫一次就付清 Coiling Oracle；只付 {U} 時多的 {G} 留在池裡。"""
+    t = table(me={"battlefield": ["Simic Growth Chamber"], "hand": ["Coiling Oracle"]}, opp={})
+    (s,) = t.question["mana_sources"]
+    assert (s["colors"], s["together"]) == ("UG", "GU") and "amounts" not in s
+    t.me.play("Coiling Oracle", mana=["Simic Growth Chamber:G"])
+    assert t.me.tapped == ["Simic Growth Chamber"]
+    t = table(me={"battlefield": ["Simic Growth Chamber", "Grizzly Bears"], "hand": ["Opt", "Giant Growth"]}, opp={})
+    t.me.play("Opt", mana=["Simic Growth Chamber:G"])
+    assert t.question["state"]["you"]["mana_pool_colors"] == "G"
+
+
+@scenario("CR 118.3", "Gemstone Mine 的規則敘述")
+@feature("pilot.mana")
+def test_land_that_removes_its_own_counter(table):
+    """Gemstone Mine 拿掉自己的指示物產法術力：不用選別的牌，照樣寫在 pay 裡。"""
+    t = table(me={"battlefield": ["Forest"], "hand": ["Gemstone Mine", "Opt"]}, opp={})
+    t.me.play("Gemstone Mine")
+    assert sources(t)["Gemstone Mine"] == "WUBRG"
+    t.me.play("Opt", mana=["Gemstone Mine:U"])
+    assert t.me.tapped == ["Gemstone Mine"]
+
+
+@scenario("CR 715.3a", "Hearth Elemental 的規則敘述", "Thalia, Guardian of Thraben 的規則敘述")
+@feature("pilot.mana")
+def test_adventure_costs_are_its_own(table):
+    """歷險那一半的費用不套用生物那一半的減費；Thalia 對它加 {1}，對生物那一半不加。"""
+    t = table(me={"battlefield": ["Mountain"] * 6, "graveyard": ["Opt", "Shock"], "hand": ["Hearth Elemental"]}, opp={})
+    cost = {a["cost"] for a in t.me.actions("Hearth Elemental")}
+    assert cost == {"{3}{R}", "{1}{R}"}
+    (stoke,) = [a for a in t.me.actions("Hearth Elemental") if a["cost"] == "{1}{R}"]
+    pay = t.me._mana(["Mountain:R", "Mountain:R"])
+    t.me._answer({"action": stoke["id"], "pay": pay[:1]}, "不夠付")
+    t.me._answer({"action": stoke["id"], "pay": pay}, None)
+    assert t.board.stack == ["Stoke Genius"] and len(t.me.tapped) == 2
+    t = table(me={"battlefield": ["Island"] * 3, "hand": ["Picklock Prankster"]},
+              opp={"battlefield": ["Thalia, Guardian of Thraben"]})
+    assert {a["cost"] for a in t.me.actions("Picklock Prankster")} == {"{1}{U}", "{2}{U}"}
+
+
+@scenario("CR 702.51a", "Stoke the Flames 的規則敘述")
+@feature("pilot.mana")
+def test_convoke_is_checked_before_casting(table):
+    """召集也在回答當下試付：橫置 Memnite 付一點，少付就退回；不能召集的咒語寫了生物，說它不是法術力來源。"""
+    t = table(me={"battlefield": ["Mountain"] * 3 + ["Memnite"], "hand": ["Stoke the Flames", "Shock"]}, opp={})
+    t.me.play("Shock", targets=["opp"], mana=["Memnite:R"], refuses="不是法術力來源")
+    t.me.play("Shock", targets=["opp"], mana=["Mountain:R"])
+    t = table(me={"battlefield": ["Mountain"] * 3 + ["Memnite"], "hand": ["Stoke the Flames"]}, opp={})
+    t.me.play("Stoke the Flames", targets=["opp"], mana=["Mountain:R", "Mountain:R", "Memnite:C"], refuses="不夠付")
+    assert not t.me.tapped
+    t.me.play("Stoke the Flames", targets=["opp"], mana=["Mountain:R", "Mountain:R", "Mountain:R", "Memnite:C"])
+    assert len(t.me.tapped) == 4
+
+
+@scenario("CR 106.6", "Tablet of Discovery 的規則敘述")
+@feature("pilot.mana")
+def test_source_that_makes_more_for_some_spells(table):
+    """Tablet of Discovery 產 {R}，施放瞬間和法術時可以產 {R}{R}：寫一次就付清 {R}{R} 的法術；付生物還是一點。"""
+    t = table(me={"battlefield": ["Tablet of Discovery", "Mountain"], "hand": ["Pyroclasm", "Gray Ogre", "Goblin Piker"]}, opp={})
+    bonus = next(s for s in t.question["mana_sources"] if s["name"] == "Tablet of Discovery")["bonus"]
+    assert (bonus["color"], bonus["amount"]) == ("R", 2) and "instant and sorcery" in bonus["text"]
+    t.me.play("Goblin Piker", mana=["Tablet of Discovery:R"], refuses="不夠付")
+    t.me.play("Pyroclasm", mana=["Tablet of Discovery:R"])
+    assert t.me.tapped == ["Tablet of Discovery"]
+    t = table(me={"battlefield": ["Tablet of Discovery", "Mountain"], "hand": ["Pyroclasm"]}, opp={})
+    t.me.play("Pyroclasm", mana=["Tablet of Discovery:R", "Mountain:R"])
+    assert t.question.get("state", {}).get("you", {}).get("mana_pool_colors") is None and len(t.me.tapped) == 2
+
+
+@scenario("CR 106.1b", "Gemstone Caverns 的規則敘述")
+@feature("pilot.mana")
+def test_color_written_in_pay_reaches_the_sub_ability(table):
+    """Gemstone Caverns 有幸運指示物時產任意一色：寫 R 就產 {R}；沒有指示物只列 C。"""
+    t = table(me={"battlefield": ["Gemstone Caverns|Counters:LUCK=1", "Mountain"], "hand": ["Shock"]}, opp={})
+    assert sources(t)["Gemstone Caverns"] == "WUBRG"
+    t.me.play("Shock", targets=["opp"], mana=["Gemstone Caverns:R"])
+    t = table(me={"battlefield": ["Gemstone Caverns", "Mountain"], "hand": ["Shock"]}, opp={})
+    assert sources(t)["Gemstone Caverns"] == "C"

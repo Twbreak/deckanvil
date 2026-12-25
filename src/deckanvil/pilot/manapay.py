@@ -73,7 +73,10 @@ def autopay(req: dict, action: dict, x: int | None = None, convoke: bool = False
         sources.remove(s)
         color = next(c for c in colors if c in s["colors"] and (s.get("amounts") or {}).get(c, 1))
         pay.append(f"{s['id']}:{color}")
-        extra.extend(color * ((s.get("amounts") or {}).get(color, 1) - 1))
+        if together := s.get("together"):  # 「加 {G}{U}」的地：寫哪一色都一起產
+            extra.extend(together.replace(color, "", 1))
+        else:
+            extra.extend(color * ((s.get("amounts") or {}).get(color, 1) - 1))
         return True
 
     for s in sorted(need, key=lambda s: s == "1"):

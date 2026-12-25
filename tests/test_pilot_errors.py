@@ -134,6 +134,7 @@ def test_every_java_error_message_has_a_code():
     assert len(messages) > 60
     unknown = [f"{name}:{line} {text}" for name, line, text in messages
                if text not in _NOT_ERRORS and classify(text) == errors.error("INVALID_ANSWER")]
+    assert classify("選的力量合計只有 0，至少要 1")["code"] == "INVALID_CHOICE"  # AgentCosts 組出來的，上面抓不到
     assert not unknown, f"errors.RULES 認不得這些 Java 訊息，請加規則：{unknown}"
 
 

@@ -38,25 +38,41 @@ final class ManaPlan {
         for (Card card : player.getCardsIn(ZoneType.Battlefield)) {
             if (card.getManaAbilities().isEmpty()) continue;
             List<String> colors = new ArrayList<>();
-            for (SpellAbility mana : card.getManaAbilities()) {
-                for (String color : COLORS) {
-                    if (!colors.contains(color) && mana.canProduce(color)) colors.add(color);
-                }
+            for (String color : COLORS) {
+                if (source(card, color, player) != null) colors.add(color);
             }
             sources.put(card, colors);
         }
     }
 
+    /** 付款時會用的那個法術力異能；現在付不了的（條件不符、召喚失調、要先付法術力）是 null。已橫置的列出重置後能產的顏色。 */
+    private static SpellAbility source(Card card, String color, Player me) {
+        if (!card.isTapped()) return ManaPayment.ability(card, color, me, null);
+        for (SpellAbility mana : card.getManaAbilities()) {
+            if (mana.canProduce(color) && ManaPayment.writable(mana)) return mana;
+        }
+        return null;
+    }
+
     JsonArray describe() {
         JsonArray result = new JsonArray();
         sources.forEach((card, colors) -> {
+            if (colors.isEmpty()) return; // 現在一個顏色都付不了，列出來只會害駕駛寫錯
             JsonObject o = new JsonObject();
             o.addProperty("id", card.getId());
             o.addProperty("name", card.getName());
             o.addProperty("colors", String.join("", colors));
             o.addProperty("tapped", card.isTapped());
-            JsonObject amounts = amounts(card, colors);
-            if (amounts != null) o.add("amounts", amounts);
+            JsonObject amounts = new JsonObject();
+            for (String color : colors) {
+                List<String> made = ManaPayment.produced(source(card, color, player), color);
+                if (made.stream().distinct().count() > 1) o.addProperty("together", String.join("", made));
+                else if (made.size() != 1) amounts.addProperty(color, made.size());
+            }
+            // 哪些顏色一次不是剛好產一點、現在產幾點（Howlsquad Heavy 每隻哥布林一點）
+            if (amounts.size() > 0) o.add("amounts", amounts);
+            JsonObject bonus = card.isTapped() ? null : bonus(card, colors);
+            if (bonus != null) o.add("bonus", bonus);
             JsonObject limit = limit(card, colors);
             if (limit != null) o.add("limit", limit);
             result.add(o);
@@ -64,18 +80,23 @@ final class ManaPlan {
         return result;
     }
 
-    /** 哪些顏色一次不是剛好產一點、現在產幾點（Howlsquad Heavy 每隻哥布林一點）。都是一點時回傳 null。 */
-    private static JsonObject amounts(Card card, List<String> colors) {
-        JsonObject o = new JsonObject();
+    /** 同一個顏色還有產得更多、但有使用限制的異能（Tablet of Discovery 的 {R}{R} 只能施放瞬間和法術）：哪個顏色、幾點、什麼限制。 */
+    private JsonObject bonus(Card card, List<String> colors) {
         for (String color : colors) {
+            int usual = ManaPayment.produced(source(card, color, player), color).size();
             for (SpellAbility mana : card.getManaAbilities()) {
-                if (!mana.canProduce(color) || (mana.getPayCosts() != null && mana.getPayCosts().hasManaCost())) continue;
-                Integer n = ManaPayment.amount(mana); // 跟付款時選同一個異能：第一個產得出這個顏色的
-                if (n != null && n != 1) o.addProperty(color, n);
-                break;
+                if (!mana.canProduce(color) || !ManaPayment.writable(mana) || !mana.canPlay()) continue;
+                int n = ManaPayment.produced(mana, color).size();
+                if (n <= usual || mana.getManaPart().getManaRestrictions().isBlank()) continue;
+                JsonObject o = new JsonObject();
+                o.addProperty("color", color);
+                o.addProperty("amount", n);
+                Matcher m = ONLY.matcher(String.valueOf(mana.getDescription()));
+                o.addProperty("text", m.find() ? m.group() : "Spend this mana only as the card says.");
+                return o;
             }
         }
-        return o.size() == 0 ? null : o;
+        return null;
     }
 
     private static final Pattern ONLY = Pattern.compile("Spend this mana only[^.]*\\.");
@@ -87,7 +108,7 @@ final class ManaPlan {
             boolean free = false;
             String why = "";
             for (SpellAbility mana : card.getManaAbilities()) {
-                if (!mana.canProduce(color) || mana.getManaPart() == null) continue;
+                if (!mana.canProduce(color) || !ManaPayment.writable(mana) || (!card.isTapped() && !mana.canPlay())) continue;
                 if (mana.getManaPart().getManaRestrictions().isBlank()) {
                     free = true;
                 } else {

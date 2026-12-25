@@ -93,6 +93,7 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-prompt/15` | 2026-12-18 | 法術力怎麼付改由模型寫：回答的 `pay`（「牌 id:顏色」「pool:顏色」「life」，召集、即興寫生物或神器）取代 `pay_from`、`reserve_colors`，引擎照著付、不再自動付；`effect_options` 的「除非支付」也可以帶 `pay`，請求有 `pay_cost`、`mana_sources`。狀態的 `you` 多了 `mana_pool_colors`（池裡每一點的顏色）。 |
 | `deckanvil-prompt/16` | 2026-12-19 | `trigger_choices` 的答案多了 `x` 和 `pay`（之前 `x` 會被 Python 端丟掉）。效果要付法術力時（觸發異能結算時的費用）問 `trigger_choices`，附 `pay_cost`、`mana_sources`，可以付任意次的附 `x`（次數）；題目顯示「要付」或「每次要付」。 |
 | `deckanvil-prompt/25` | 2026-12-22 | 觸發排序的候選改成跟占卜一樣的清單，每行開頭方括號裡是 `id`，說明文字裡的牌改寫成「牌 71」；系統提示寫明 `arrange` 的 `id` 取自候選清單。第 24 版兩個模型都把牌的編號當成 `id` |
+| `deckanvil-prompt/29` | 2026-12-25 | `mana_sources` 只列現在付得出來的來源和顏色（條件不符、召喚失調、要先付法術力的不列），要先付法術力的（過濾地、Signet）改列成動作；一次產兩種顏色的地多了 `together`（`"GU"`）；同一個顏色還有產得更多、但有使用限制的異能時多了 `bonus`（Tablet of Discovery）。盤面多了：永久物的 `gained`、`lost`（得到、失去的關鍵字異能）、`chosen`（進場時選的）、`class_level`、`status`、`text_as`（同名但敘述不同時看哪一份），放逐區的 `counters`，玩家的 `counters`（能量等）、`marks`（城市祝福、君主、先機）、`emblems`、`land_plays`，以及 `spells_cast_this_turn`、`day`。攻擊候選多了 `must_attack`。內容完全一樣的動作只列一次；選牌、選顏色的說明不再是空的。系統提示配合改寫。 |
 | `deckanvil-prompt/28` | 2026-12-25 | 戰鬥中每個攻擊者多了 `blocked`（`true`、`false`，還沒宣告阻擋是 `null`）：阻擋者死了或離場，題目改寫成「仍算被阻擋」，不再寫「沒有被阻擋」；宣告阻擋之前寫「還沒宣告」。雙方多了 `speed`（有速度才有），寫在生命後面。 |
 | `deckanvil-prompt/27` | 2026-12-25 | `mana_sources` 多了 `amounts`：一次不是剛好產一點的來源，現在每個顏色產幾點（Sol Ring、Howlsquad Heavy），題目在來源旁邊寫「R 一次產 5 點，只寫一次」。 |
 | `deckanvil-prompt/26` | 2026-12-25 | 答案不符合格式時同一題再問一次，後面多一段原因；法術力來源註明哪些顏色有使用限制；打牌指示放不下時從後面整行略過並註明；選生物類別時只列用得到的。答案格式不變 |

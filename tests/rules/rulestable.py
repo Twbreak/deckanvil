@@ -212,6 +212,13 @@ class Pilot(Seat):
         if not done:
             raise ScenarioError(f"{name} 執行後不在該在的地方：堆疊 {after.stack}，戰場 {after.names(self.index)}")
 
+    def make_mana(self, name: str, mana: list[str] | None = None) -> None:
+        """起動列成動作的法術力異能（過濾地、Springleaf Drum）：不進堆疊，法術力進池裡。接著可能會問橫置哪張、選哪色。"""
+        found = [a for a in self.actions(name) if "法術力異能" in a["text"]]
+        if len(found) != 1:
+            raise ScenarioError(f"{name} 要剛好有一個法術力異能的動作：{found or self.actions()}")
+        self._answer({"action": found[0]["id"], "pay": self._mana(mana or [])}, None)
+
     def _mana(self, mana: list[str]) -> list[str]:
         """付款明細用牌名寫：「Forest:G」「Grizzly Bears:G」（同名的依序用不同張）、「pool:U」「life」。"""
         left = [c for c in self.table.board.raw["players"][self.index]["battlefield"] if not c["tapped"]]
