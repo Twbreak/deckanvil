@@ -74,6 +74,11 @@ jobs:
         env:
           DECKANVIL_INSTALL_TEST: "1"
           DECKANVIL_EXE: dist/DeckAnvil.exe
+      - name: 雙擊 exe：沒有終端機、獨立視窗、關掉後自己結束
+        run: uv run --locked pytest tests/test_windows_desktop.py
+        env:
+          DECKANVIL_DESKTOP_TEST: "1"
+          DECKANVIL_EXE: dist/DeckAnvil.exe
       - name: Checksum
         run: |
           $hash = (Get-FileHash dist/DeckAnvil.exe -Algorithm SHA256).Hash.ToLower()
