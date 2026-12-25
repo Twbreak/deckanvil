@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 
 from conftest import MULTI_RUN, PNG, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images, wait_js
 from featuremark import feature
@@ -194,3 +196,54 @@ def test_unsaved_changes_block_leaving(page: Page, site: Site):
     page.locator("#pilot-list li button").first.click()
     page.fill("#pf-name", "改過的名字")
     assert page.evaluate(UNLOAD_BLOCKED) is True
+
+
+def ask_to_quit(page: Page, answer: bool) -> str:
+    """按「結束」，回答確認框；回傳框裡寫了什麼。"""
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.accept() if answer else d.dismiss()))
+    page.click("#app-quit")
+    expect(page.locator("#app-quit")).to_be_enabled()
+    return asked[0]
+
+
+@feature("app.quit")
+def test_quit_button(page: Page, site: Site):
+    expect(page.locator("#app-quit")).to_be_hidden()  # 沒有開放結束（例如給區域網路用）
+    done = threading.Event()
+    site.app.state.quit = done.set
+    page.reload()
+    expect(page.locator("#app-quit")).to_be_visible()
+    page.evaluate("window.close = () => { window.closedByApp = true; }")
+    assert ask_to_quit(page, False) == "要結束 DeckAnvil 嗎？"
+    expect(page.locator("#app-ended")).to_be_hidden()
+    assert not done.is_set()
+
+    open_tab(page, "decks")
+    page.click("#deck-new")
+    page.fill("#deck-text", "60 Mountain")
+    assert "沒儲存的改動" in ask_to_quit(page, True)
+    expect(page.locator("#app-ended")).to_contain_text("已經結束")
+    assert done.wait(5) and page.evaluate("window.closedByApp")
+    assert not page.evaluate(UNLOAD_BLOCKED)  # 剛剛問過了，關視窗時不再問一次
+
+
+@feature("app.autoquit")
+def test_page_says_when_it_opens_and_closes(page: Page, site: Site):
+    pages = site.app.state.presence.pages
+
+    def becomes(n: int) -> None:
+        end = time.monotonic() + 5
+        while len(pages) != n:
+            assert time.monotonic() < end, pages
+            page.wait_for_timeout(20)
+
+    becomes(1)
+    [first] = pages
+    page.reload()
+    end = time.monotonic() + 5
+    while first in pages or len(pages) != 1:  # 舊的走了、新的來了
+        assert time.monotonic() < end, pages
+        page.wait_for_timeout(20)
+    page.goto(site.url + "static/license.txt")
+    becomes(0)

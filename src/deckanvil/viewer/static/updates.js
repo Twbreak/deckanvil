@@ -43,7 +43,7 @@ function renderAppUpdate(s) {
   const items = [el("p", { text: `目前版本：${s.current}` })];
   clearTimeout(upTimer);
   if (s.job.status === "running" || s.job.status === "restarting") {
-    items.push(upProgress(s.job.line, s.job.percent), upNote("完成後會自動重新啟動，這一頁也會重新整理。黑色視窗會換成新的一個。"));
+    items.push(upProgress(s.job.line, s.job.percent), upNote("完成後會自動重新啟動，這一頁也會重新整理。"));
     upFill(box, items);
     upTimer = setTimeout(() => followAppUpdate(s.current), 700);
     return;

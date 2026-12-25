@@ -13,10 +13,10 @@
 
 **[⬇ 下載 DeckAnvil.exe（Windows，最新版）](https://github.com/Twbreak/deckanvil/releases/latest/download/DeckAnvil.exe)**
 
-不需要安裝 Python，下載後雙擊就會打開瀏覽器。所有版本見 [Releases](https://github.com/Twbreak/deckanvil/releases)。
+不需要安裝 Python，下載後雙擊就會打開 DeckAnvil 的視窗（用電腦上的 Edge 或 Chrome 顯示）。所有版本見 [Releases](https://github.com/Twbreak/deckanvil/releases)。
 
 - 執行檔沒有數位簽章，Windows SmartScreen 可能會警告：按「其他資訊」→「仍要執行」。想先確認檔案沒有被改過，見下面「確認下載的 exe」。
-- 使用時不要關掉跟著出現的黑色視窗，關掉就會結束。
+- 用完按右上角的「結束」。直接關掉視窗也可以，沒有對局在跑的話，過一下會自己結束。
 - **要對打的話，另外安裝 [JDK 17 以上](https://adoptium.net/temurin/releases/?version=17)**。只用抽牌模擬可以跳過。
 
 ### macOS、Linux，或想用指令安裝
@@ -30,6 +30,8 @@ uv tool install git+https://github.com/Twbreak/deckanvil
 ```bash
 deckanvil viewer
 ```
+
+想要獨立視窗，改成 `deckanvil viewer --app`。
 
 如果說找不到 `deckanvil`，執行 `uv tool update-shell`，再重新開啟終端機。
 
@@ -49,7 +51,7 @@ gh attestation verify .\DeckAnvil.exe --repo Twbreak/deckanvil
 
 ## 開始使用
 
-瀏覽器會自動打開 <http://127.0.0.1:8765/>。
+DeckAnvil 會自動打開（網址是 <http://127.0.0.1:8765/>）。
 
 1. 到「牌組」貼上牌表。已經放了兩副範例牌組可以先試。
 2. 點進一副牌，切到「抽牌模擬」就能跑。

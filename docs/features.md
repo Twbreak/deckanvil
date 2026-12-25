@@ -17,7 +17,11 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 
 | 代號 | 功能 | 怎樣算正常 | 驗證 |
 |---|---|---|---|
-| `app.exe` | 雙擊 DeckAnvil.exe | 沒有參數時直接開網頁；啟動失敗時視窗停住，看得到錯誤；加參數時跟 `deckanvil` 指令一樣 | 自動 |
+| `app.exe` | 雙擊 DeckAnvil.exe | 沒有參數時直接開獨立視窗，終端機藏起來；啟動失敗時跳出訊息視窗寫原因，完整內容存在 `~/DeckAnvil/startup-error.log`；加參數時跟 `deckanvil` 指令一樣，輸出印在終端機 | 自動 |
+| `app.exe.real` | 在 Windows 上雙擊真的 exe | 終端機最多閃一下就不見，之後工作列只有 DeckAnvil 的視窗；對打時也不會跳出 Java 的黑色視窗 | 手動（要 Windows）：雙擊 `DeckAnvil.exe`，確認終端機不見、獨立視窗打開；再雙擊一次，確認工作管理員裡的 DeckAnvil 沒有變多；打一局 Forge AI 對 Forge AI，確認沒有黑色視窗；打到一半按「結束」，用工作管理員確認 DeckAnvil 和 Java 都不見了；再打開一次、直接關掉視窗，約一分鐘後確認 DeckAnvil 不見了；在 PowerShell 執行 `.\DeckAnvil.exe forge-check --quick`，確認看得到輸出 |
+| `app.window` | 獨立視窗 | 雙擊 exe 或 `deckanvil viewer --app` 時，用 Edge 或 Chrome 開沒有網址列的視窗（預設瀏覽器是其中一個就用它）；都沒有時用預設瀏覽器開分頁；已經開著時再執行一次，不會再開一個 DeckAnvil，只多一個連到原本那個的視窗；連接埠被別的程式佔用時說清楚 | 自動 |
+| `app.quit` | 結束按鈕 | 右上角「結束」先確認：有對局、安裝、更新、自己打或跟朋友打的局、沒存的改動時寫出會中斷什麼；同意後先停掉 Forge 再關伺服器，獨立視窗跟著關掉（分頁關不掉時寫「已經結束」）；用 `--host` 開放給其他電腦時沒有這個按鈕 | 自動 |
+| `app.autoquit` | 關掉視窗後自動結束 | 只有獨立視窗模式：網頁都關掉約 30 秒後結束；對打、店家賽、報告、安裝、更新還在跑時等它做完；自己打到一半留 10 分鐘可以回來接；重新整理、最小化、電腦睡眠不會結束 | 自動 |
 | `app.tabs` | 上方分頁 | 結果、對打、店家賽、牌組、設定五個分頁可以切換，一打開網頁在「結果」 | 自動 |
 | `app.dark` | 深色模式 | 系統是深色模式時，網頁背景和文字跟著變深色 | 自動 |
 | `app.legacy_keys` | 舊版設定搬家 | 改名前（mtgsim）存在瀏覽器裡的設定會搬到新名稱，舊的刪掉 | 自動 |
@@ -202,7 +206,7 @@ DeckAnvil 所有使用者看得到的功能。這份清單用來防止「改版�
 | `settings.sysinfo.bench.real` | 用真的 Forge 實測 | 實測選出來的數量真的是這台電腦最划算的 | 手動（要 Forge）：關掉其他吃 CPU 的程式；「設定 → 對打」打開大量對局，按「依這台電腦的配置設定…」、勾「實際開 Forge 測一次」、同意；確認表格一級一級填上、每一級的倍數大致遞增，最後寫「已依實測設定成同時跑 N 個 Forge」和理由，全程約 3～5 分鐘；再測一次，N 一樣或只差 1；確認 results/ 沒有多出資料夾、forge-user/decks/constructed/ 裡沒有留下 deckanvil_bench_*.dck；到對打頁用 Forge AI 對 Forge AI 跑 100 局，確認進度寫同時開了 N 個 Forge、正常打完 |
 | `settings.cache` | 快取 | 列出各種快取的大小，可以清除 | 自動 |
 | `settings.update.app` | 更新 DeckAnvil | 「設定 → 更新」顯示目前版本；按「檢查更新」才連到 GitHub，說已經是最新版或有新版。DeckAnvil.exe 可以按「更新到 X」：下載、核對 SHA-256、試跑新版，通過才換掉並自動重新啟動，網頁跟著重新整理；失敗時原本的 exe 不動並說明原因。用 uv 或 git 安裝的只顯示要執行的指令。有對局、AI 報告或 Forge 更新在跑時拒絕 | 自動 |
-| `settings.update.app.real` | 真的更新 DeckAnvil.exe | 舊版 exe 更新後自動變成新版 | 手動（要 Windows、連網、公開的 Release）：下載上一版的 `DeckAnvil.exe` 雙擊，到「設定 → 更新」檢查並更新，確認黑色視窗換成新的、網頁自己重新整理、版本變成新的，旁邊沒有留下 `DeckAnvil.old.exe` |
+| `settings.update.app.real` | 真的更新 DeckAnvil.exe | 舊版 exe 更新後自動變成新版 | 手動（要 Windows、連網、公開的 Release）：下載上一版的 `DeckAnvil.exe` 雙擊，到「設定 → 更新」檢查並更新，確認沒有跳出黑色視窗、網頁自己重新整理、版本變成新的，旁邊沒有留下 `DeckAnvil.old.exe` |
 | `settings.update.forge` | 更新 Forge | 「設定 → 更新」顯示 Forge 的版本和位置，用 DeckAnvil 裝的還會寫佔多少空間、略過了多少用不到的檔案；「檢查更新」照目前的頻道（正式版或每日快照）查，有新版才出現「更新到 X」；跟 `forge-update` 同一套流程，顯示進度，失敗時繼續用原本的版本。有對局在跑時不能更新，更新時不能開始對打和店家賽 | 自動 |
 | `settings.notice` | 聲明 | 「設定 → 聲明」說明 DeckAnvil 的授權（GPL-3.0-only，可以打開全文，只包含程式碼、不包含卡牌內容）、資料來源和要遵守的規定：Wizards 粉絲內容政策要求的非官方聲明（英文原文）、卡牌資料和卡圖來自 Scryfall（跟 Scryfall 無關、直接從 Scryfall 下載不轉發、遵守速率上限、完整卡圖照原樣顯示、哪些地方只用插畫、畫家列在哪裡、聯名牌的其他權利人沒有列）、Forge 是另一個開源專案（GPL-3.0）、哪些資料會送到這台電腦以外（Scryfall、GitHub、LLM 伺服器）、分享和拿去訓練模型要注意的事；外部連結在新分頁開 | 自動 |
 

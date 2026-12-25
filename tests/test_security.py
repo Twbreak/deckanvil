@@ -22,6 +22,7 @@ from deckanvil.forge import ForgeEnv
 from deckanvil.forgelog import _CMD_DECKS, find_dck
 from deckanvil.report import ReportError, report_path
 from deckanvil.scryfall import CardDB
+from deckanvil.viewer import appwindow
 from deckanvil.viewer.server import LOCAL_HOSTS, create_app
 from deckanvil.viewer.textlog import split_games
 from featuremark import feature
@@ -113,6 +114,69 @@ def test_page_cannot_be_framed_and_only_runs_its_own_scripts(client: TestClient)
 def test_network_paths_in_urls_never_reach_the_file_system(client: TestClient, touched: list[str], path: str):
     assert client.get(path).status_code == 404
     assert not [p for p in touched if "evil" in p or "C:x" in p]
+
+
+@feature("security.web", "app.quit")
+def test_other_sites_cannot_quit_or_keep_it_alive(client: TestClient):
+    """結束、回報網頁開關：別的網站按不到，也不能讓沒人用的程式一直開著。"""
+    left, state = [], client.app.state
+    state.quit = lambda: left.append(1)
+    state.presence.last = before = -1e9
+    for headers in (EVIL, {"Origin": "null"}, {"Origin": "http://127.0.0.1:9999"}, {"Sec-Fetch-Site": "same-site"}):
+        assert client.get("/api/app", headers=headers).status_code == 403
+        assert client.post("/api/app/quit", json={}, headers=headers).status_code == 403
+        assert client.post("/api/app/page", json={"id": "x", "open": True}, headers=headers).status_code == 403
+    assert client.post("/api/app/quit", json={}, headers={"Host": "evil.example"}).status_code == 400  # DNS rebinding
+    assert state.presence.last == before and not state.presence.pages
+    # 網頁表單不用問過瀏覽器就送得出去的格式，就算沒有 Origin 也不收
+    for kind in ("text/plain", "application/x-www-form-urlencoded"):
+        assert client.post("/api/app/quit", content="{}", headers={"Content-Type": kind}).status_code == 422
+    assert client.get("/api/app/quit").status_code == 405  # 放在 <img> 裡沒有用
+    time.sleep(0.2)
+    assert not left
+
+
+@feature("security.web", "app.quit")
+@pytest.mark.parametrize(("host", "allowed"), [("127.0.0.1", True), ("localhost", True), ("0.0.0.0", False),
+                                              ("::", False), ("192.168.1.5", False)])
+def test_other_computers_cannot_quit(tmp_path: Path, monkeypatch, host: str, allowed: bool):
+    import uvicorn
+
+    from deckanvil.viewer import server
+
+    apps = []
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self: apps.append(self.config.app))
+    monkeypatch.setattr("socket.socket.connect_ex", lambda self, addr: 1)
+    server.serve(tmp_path, ForgeEnv(tmp_path / "forge", tmp_path / "forge-user"), host=host, open_browser=False)
+    c = TestClient(apps[0], base_url="http://127.0.0.1")
+    assert c.get("/api/app").json()["can_quit"] is allowed
+    if not allowed:
+        assert c.post("/api/app/quit", json={}).status_code == 409
+
+
+@feature("security.web")
+def test_page_reports_are_bounded(client: TestClient):
+    for i in range(appwindow.MAX_PAGES + 50):
+        assert client.post("/api/app/page", json={"id": f"p{i}", "open": True}).status_code == 200
+    assert len(client.app.state.presence.pages) == appwindow.MAX_PAGES
+    assert client.post("/api/app/page", json={"id": "x" * 65, "open": True}).status_code == 422
+
+
+@feature("security.programs", "app.window")
+def test_browser_is_never_taken_from_the_current_folder(tmp_path: Path, monkeypatch):
+    """環境變數是相對路徑、或目前資料夾有同名程式，都不能執行到它。"""
+    fake = tmp_path / "Google/Chrome/Application/chrome.exe"
+    fake.parent.mkdir(parents=True)
+    fake.write_bytes(b"")
+    (tmp_path / "msedge.exe").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(appwindow, "WINDOWS", True)
+    monkeypatch.setattr(appwindow, "_windows_default", lambda: None)
+    for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        monkeypatch.setenv(k, ".")
+    assert appwindow.browsers() == []
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert appwindow.browsers() == [fake]
 
 
 # ================================================================ 別人給的結果 zip

@@ -108,19 +108,50 @@ def test_runtime_files_live_inside_the_package():
 
 
 @feature("app.exe")
-def test_double_clicked_exe_opens_the_viewer(monkeypatch):
+def test_double_clicked_exe_opens_its_own_window(monkeypatch, tmp_path: Path):
     from deckanvil import __main__ as entry
 
-    calls, pauses = [], []
-    codes = iter([0, 1, 0, 0])
-    monkeypatch.setattr(entry, "main", lambda argv: calls.append(argv) or next(codes))
-    monkeypatch.setattr("builtins.input", lambda prompt: pauses.append(prompt))
-    entry.run([], frozen=True)
-    assert calls == [["viewer"]] and pauses == []
-    assert entry.run([], frozen=True) == 1 and len(pauses) == 1  # 出錯時視窗要停住
+    calls, shown = [], []
+
+    def fake_main(argv):
+        calls.append(argv)
+        if len(calls) == 2:
+            print("錯誤：連接埠 8765 已經有程式在用", file=entry.sys.stderr)
+            return 1
+        if len(calls) == 3:
+            raise RuntimeError("沒想到的錯誤")
+        return 0
+
+    monkeypatch.setattr(entry, "main", fake_main)
+    monkeypatch.setattr(entry, "show_error", shown.append)
+    assert entry.run([], frozen=True) == 0 and calls == [["viewer", "--app"]] and not shown
+    # 終端機藏起來了：說好的錯誤和沒想到的錯誤都要跳出來
+    assert entry.run([], frozen=True) == 1 and "連接埠 8765" in shown[0]
+    assert entry.run(["--home", "x", "viewer", "--app"], frozen=True) == 1 and "沒想到的錯誤" in shown[1]  # 更新後重新啟動的
     entry.run(["goldfish", "x.txt"], frozen=True)
     entry.run([], frozen=False)  # python -m deckanvil：跟 deckanvil 指令一樣
-    assert calls[2:] == [["goldfish", "x.txt"], []]
+    assert calls[3:] == [["goldfish", "x.txt"], []] and len(shown) == 2
+
+
+@feature("app.exe")
+def test_error_window_keeps_a_copy(monkeypatch, tmp_path: Path, capsys):
+    import ctypes
+
+    from deckanvil import __main__ as entry
+
+    boxes = []
+    user32 = type("user32", (), {"MessageBoxW": staticmethod(lambda *a: boxes.append(a))})
+    monkeypatch.setattr(ctypes, "windll", type("windll", (), {"user32": user32}), raising=False)
+    monkeypatch.setattr(entry, "ERROR_LOG", tmp_path / "new" / "startup-error.log")
+    entry.show_error("很長" * 5000 + "真正的原因")
+    assert "真正的原因" in boxes[0][1] and "startup-error.log" in boxes[0][1] and len(boxes[0][1]) < 1500
+    assert entry.ERROR_LOG.read_text("utf-8").startswith("很長")
+
+
+@feature("app.exe")
+def test_exe_hides_the_console():
+    spec = (ROOT / "DeckAnvil.spec").read_text("utf-8")
+    assert "hide_console='hide-early'" in spec and "console=True" in spec  # 指令用法還是要有輸出
 
 
 @feature("cli.viewer")
