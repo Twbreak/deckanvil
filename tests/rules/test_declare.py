@@ -24,7 +24,8 @@ def test_creature_that_must_attack_cannot_stay_home(table):
     """Juggernaut 每次戰鬥都要攻擊：不攻擊、或只派別的生物，都要退回。"""
     t = table(me={"battlefield": ["Juggernaut", "Grizzly Bears"]}, opp={})
     t.pass_until("attack")
-    t.me.attack("Grizzly Bears", refuses="攻擊宣告不符合規則")
+    assert [a["name"] for a in t.question["attackers"] if a.get("must_attack")] == ["Juggernaut"]
+    t.me.attack("Grizzly Bears", refuses=r"攻擊宣告不符合規則：.*必須攻擊.*Juggernaut$")
     t.me.attack("Juggernaut")
     t.pass_until("COMBAT_DAMAGE")
     assert t.opp.life == 15 and t.me.tapped == ["Juggernaut"]  # 被退回的 Grizzly Bears 沒有跟著攻擊

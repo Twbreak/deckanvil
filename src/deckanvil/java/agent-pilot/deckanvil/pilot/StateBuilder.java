@@ -2,6 +2,8 @@ package deckanvil.pilot;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import forge.StaticData;
+import forge.card.ICardFace;
 import forge.game.Game;
 import forge.game.GameEntity;
 import forge.game.GameLogEntry;
@@ -10,6 +12,7 @@ import forge.game.card.Card;
 import forge.game.card.CardView;
 import forge.game.card.CounterType;
 import forge.game.combat.Combat;
+import forge.game.keyword.KeywordInterface;
 import forge.game.phase.PhaseHandler;
 import forge.game.player.Player;
 import forge.game.player.PlayerView;
@@ -113,7 +116,7 @@ public final class StateBuilder {
                 }
             }
             m.addProperty("controller", si.getActivatingPlayer() == null ? null : who(si.getActivatingPlayer()));
-            m.addProperty("text", si.getStackDescription());
+            m.addProperty("text", String.valueOf(si.getStackDescription()).replace("\\n", "\n").replace("\r", ""));
             stack.add(m);
         }
         s.add("stack", stack);
@@ -143,6 +146,9 @@ public final class StateBuilder {
             }
             s.add("combat", atk);
         }
+        int cast = game.getStack().getSpellsCastThisTurn().size();
+        if (cast > 0) s.addProperty("spells_cast_this_turn", cast); // 雙方合計，風暴看這個
+        if (game.getDayTime() != null) s.addProperty("day", game.isDay());
         return s;
     }
 
@@ -157,10 +163,30 @@ public final class StateBuilder {
         if (p.getSpeed() > 0) {
             m.addProperty("speed", p.getSpeed());
         }
+        JsonObject counters = new JsonObject();
+        for (CounterType ct : p.getCounters().elementSet()) { // 能量、經驗、輻射……；毒性上面寫過了
+            if (!"poison".equalsIgnoreCase(ct.getName())) counters.addProperty(ct.getName(), p.getCounters(ct));
+        }
+        if (counters.size() > 0) m.add("counters", counters);
+        JsonArray marks = new JsonArray();
+        if (p.hasBlessing()) marks.add("citys_blessing");
+        if (p.isMonarch()) marks.add("monarch");
+        if (p.hasInitiative()) marks.add("initiative");
+        if (!marks.isEmpty()) m.add("marks", marks);
+        JsonArray emblems = new JsonArray();
+        for (Card c : p.getCardsIn(ZoneType.Command)) {
+            if (!c.isEmblem() && c != p.getTheRing()) continue;
+            JsonObject e = new JsonObject();
+            e.addProperty("name", c.getName());
+            e.addProperty("text", plain(c.getAbilityText(), c.getName()));
+            emblems.add(e);
+        }
+        if (!emblems.isEmpty()) m.add("emblems", emblems);
         m.addProperty("library", p.getCardsIn(ZoneType.Library).size());
         if (self) {
             m.add("hand", zone(p, ZoneType.Hand, false));
             m.addProperty("lands_played_this_turn", p.getLandsPlayedThisTurn());
+            if (!p.getMaxLandPlaysInfinite() && p.getMaxLandPlays() != 1) m.addProperty("land_plays", p.getMaxLandPlays());
             int pool = p.getManaPool().totalMana();
             if (pool > 0) {
                 m.addProperty("mana_pool", pool);
@@ -210,7 +236,8 @@ public final class StateBuilder {
         boolean vis = visible(c);
         if (vis && !c.isFaceDown()) {
             m.addProperty("name", c.getName());
-            noteText(c);
+            String text = noteText(c);
+            if (text != null && !text.equals(c.getName())) m.addProperty("text_as", text);
         } else if (c.isFaceDown() && vis) {
             m.addProperty("name", c.getName());
             m.addProperty("face_down", true);
@@ -247,6 +274,9 @@ public final class StateBuilder {
             } else if (att instanceof Player ap) {
                 m.addProperty("attached_to", ref(ap));
             }
+            if (vis && !c.isFaceDown()) changes(c, m);
+        }
+        if (vis) { // 放逐區也有：懸置的時間指示物
             JsonObject counters = new JsonObject();
             for (CounterType ct : c.getCounters().elementSet()) {
                 counters.addProperty(ct.getName(), c.getCounters(ct));
@@ -258,11 +288,61 @@ public final class StateBuilder {
         return m;
     }
 
-    /** 記下這張牌的牌面文字（同名牌只記一次）。 */
-    public void noteText(Card c) {
+    /** 牌面上看不出來、會影響怎麼打的現況：得到或失去的關鍵字異能、進場時選的東西、職業等級和其他狀態。 */
+    private void changes(Card c, JsonObject m) {
+        Set<String> now = new java.util.LinkedHashSet<>(), printed = new java.util.LinkedHashSet<>();
+        for (KeywordInterface k : c.getCurrentState().getIntrinsicKeywords()) printed.add(title(k));
+        for (KeywordInterface k : c.getKeywords()) now.add(title(k));
+        JsonArray gained = new JsonArray(), lost = new JsonArray();
+        now.stream().filter(k -> !k.isBlank() && !printed.contains(k)).forEach(gained::add);
+        printed.stream().filter(k -> !k.isBlank() && !now.contains(k)).forEach(lost::add);
+        for (String k : c.getHiddenExtrinsicKeywords()) gained.add(plain(k, c.getName()));
+        if (!gained.isEmpty()) m.add("gained", gained);
+        if (!lost.isEmpty()) m.add("lost", lost);
+
+        JsonArray chosen = new JsonArray();
+        for (String t : new String[] {c.getChosenType(), c.getChosenType2(), c.getChosenMode()}) {
+            if (t != null && !t.isBlank()) chosen.add(t);
+        }
+        for (String t : c.getChosenColors()) chosen.add(t);
+        for (String t : c.getNamedCards()) if (t != null && !t.isBlank()) chosen.add(t);
+        if (c.getChosenNumber() != null) chosen.add(String.valueOf(c.getChosenNumber()));
+        if (c.getChosenPlayer() != null) chosen.add(ref(c.getChosenPlayer()));
+        for (Card o : c.getChosenCards()) if (visible(o)) chosen.add("[" + o.getId() + "] " + o.getName());
+        if (!chosen.isEmpty()) m.add("chosen", chosen);
+
+        if (c.isClassCard()) m.addProperty("class_level", c.getClassLevel());
+        JsonArray status = new JsonArray();
+        if (c.isMonstrous()) status.add("monstrous");
+        if (c.isRenowned()) status.add("renowned");
+        if (c.isSaddled()) status.add("saddled");
+        if (c.isSuspected()) status.add("suspected");
+        if (c.isSolved()) status.add("solved");
+        if (c.isPrepared()) status.add("prepared");
+        if (c.isGoaded()) status.add("goaded");
+        if (c.isDetained()) status.add("detained");
+        if (c.isRingBearer()) status.add("ring_bearer");
+        if (!status.isEmpty()) m.add("status", status);
+    }
+
+    private static String title(KeywordInterface k) {
+        String t = k.getTitle();
+        return plain(t == null || t.isBlank() ? k.getOriginal() : t, "this");
+    }
+
+    /** Forge 腳本裡的 CARDNAME 換成牌名，換行統一成 \n。 */
+    static String plain(String s, String name) {
+        return s == null ? "" : s.replace("\\n", "\n").replace("\r", "").replace("CARDNAME", name).replace("NICKNAME", name).trim();
+    }
+
+    /**
+     * 記下這張牌的牌面文字，回傳記在哪個名字底下。同名牌只記一次；名字一樣、敘述不一樣的（Superior Spider-Man 變成別的牌的複製品）
+     * 另外記成「牌名 [id]」，不能共用一份。
+     */
+    public String noteText(Card c) {
         String name = c.getName();
-        if (name == null || name.isEmpty() || texts.containsKey(name)) {
-            return;
+        if (name == null || name.isEmpty()) {
+            return null;
         }
         CardView.CardStateView st = c.getView().getCurrentState();
         JsonObject t = new JsonObject();
@@ -272,11 +352,25 @@ public final class StateBuilder {
         if (text == null || text.isBlank()) {
             text = c.getAbilityText();
         }
-        t.addProperty("text", text == null ? "" : text.replace("\\n", "\n").trim());
+        t.addProperty("text", text == null ? "" : plain(text, name));
         if (c.isCreature()) {
             t.addProperty("pt", st.getPower() + "/" + st.getToughness());
         }
-        texts.put(name, t);
+        String key = name;
+        String printed = texts.containsKey(name) ? texts.get(name).get("text").getAsString() : c.isCloned() ? printed(name) : null;
+        if (printed != null && !words(printed).equals(words(t.get("text").getAsString()))) key = name + " [" + c.getId() + "]";
+        texts.putIfAbsent(key, t);
+        return key;
+    }
+
+    /** 這個牌名印在牌上的敘述；衍生物之類查不到的是 null。 */
+    private static String printed(String name) {
+        ICardFace face = StaticData.instance().getCommonCards().getFaceByName(name);
+        return face == null ? null : plain(face.getOracleText(), name);
+    }
+
+    private static String words(String s) {
+        return s.replaceAll("\\s+", " ").trim();
     }
 
     public void noteText(SpellAbility sa) {
@@ -301,7 +395,7 @@ public final class StateBuilder {
         java.util.List<String> lines = new java.util.ArrayList<>();
         for (GameLogEntry e : fresh) {
             if (PUBLIC_LOG.contains(e.type())) {
-                lines.add(e.message());
+                lines.add(e.message().replace("\r", ""));
             }
         }
         if (lines.size() > MAX_RECENT) {

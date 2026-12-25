@@ -238,14 +238,14 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 
 ### 3.3.1 付款明細（pay）
 
-法術力怎麼付是玩家的決定，所以由駕駛寫在回答的 `pay` 裡，Forge 只照著付，不用 Forge AI 的付款程式（prompt 第 15 版起）。每個 priority 請求的 `mana_sources` 列出自己戰場上有法術力異能的卡牌 ID、名稱、可能產出的顏色和橫置狀態；`state.you.mana_pool_colors` 列出法術力池裡每一點的顏色。`pay` 的每一項是：
+法術力怎麼付是玩家的決定，所以由駕駛寫在回答的 `pay` 裡，Forge 只照著付，不用 Forge AI 的付款程式（prompt 第 15 版起）。每個 priority 請求的 `mana_sources` 列出自己戰場上現在能拿來付的卡牌 ID、名稱、付得出的顏色和橫置狀態（已橫置的也列；條件不符、召喚失調的不列，跟付款用同一個判斷 `ManaPayment.ability`）；`state.you.mana_pool_colors` 列出法術力池裡每一點的顏色。`pay` 的每一項是：
 
 - `"牌的 id:顏色"`：啟動這張牌能產這個顏色的法術力異能，例如痛苦地寫 `G` 就是選了會受傷的那個異能。顏色是 W/U/B/R/G/C。
 - `"pool:顏色"`：用池裡的一點。
 - `"life"`：用 2 點生命付一個非瑞克西亞法術力。
 - 不是法術力來源的生物或神器：拿來召集、即興或水馭（`"45:G"` 是綠色生物付 {G}，`"46:C"` 付無色）。
 
-回答時先檢查格式、這張牌在不在、能不能產這個顏色、有沒有重複，不對就重問。真的付是在施放流程裡（`ManaPayment.pay`，從 `payManaCost` 和 `chooseCardsForConvokeOrImprovise` 接手）：先在費用副本上照明細試付，檢查累計生命、可用池中法術力、來源限制和剩餘費用。整份通過才會支付生命或啟動來源。產量隨盤面變動的來源（Howlsquad Heavy「每有一個哥布林就加 {R}」）照當下的盤面算；任意顏色組合的好幾點、特殊寫法與需要另選牌的來源啟動費用還是會退回。Forge 會把咒語退回手上、地也還原，駕駛下一題看到原因再選一次（Forge AI 記住的「這張牌施放失敗過」會清掉，不會因此不讓駕駛再打）。「除非支付」（包括對手的守護 ward）和攻擊、阻擋的額外費用選「支付」時，也要附上 `pay`，請求裡有 `pay_cost` 和 `mana_sources`。
+回答時先檢查格式、這張牌在不在、能不能產這個顏色、有沒有重複，不對就重問。真的付是在施放流程裡（`ManaPayment.pay`，從 `payManaCost` 和 `chooseCardsForConvokeOrImprovise` 接手）：先在費用副本上照明細試付，檢查累計生命、可用池中法術力、來源限制和剩餘費用。整份通過才會支付生命或啟動來源。產量隨盤面變動的來源（Howlsquad Heavy「每有一個哥布林就加 {R}」）照當下的盤面算；任意顏色組合的好幾點、特殊寫法與需要另選牌的來源啟動費用寫不進 `pay`，列成自己的動作（`needsOwnActivation`）：先起動，法術力留在法術力池再用 `pool` 付。Forge 會把咒語退回手上、地也還原，駕駛下一題看到原因再選一次（Forge AI 記住的「這張牌施放失敗過」會清掉，不會因此不讓駕駛再打）。「除非支付」（包括對手的守護 ward）和攻擊、阻擋的額外費用選「支付」時，也要附上 `pay`，請求裡有 `pay_cost` 和 `mana_sources`。
 
 效果要我付法術力時（觸發異能結算時的費用，例如 Bloodthirsty Adversary 的「付 {2}{R} 任意次」），Forge 要付的當下問一題 `trigger_choices`，附 `pay_cost` 和 `mana_sources`；可以付任意次的（牌的腳本寫 `Announce$ NumTimes`）另外附 `x` 能選的次數，駕駛寫 `x` 和全部次數加起來的 `pay`。Forge AI 原本會把次數改成付得起的最多次，現在次數和總費用都照駕駛寫的。「要不要付」如果是「你可以」，在這之前已經另外問過（`trigger`）。
 
@@ -253,7 +253,7 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 
 **最後一次還是寫錯，由程式補**（2026-12-25）。小模型常常選對了動作、付款寫錯，以前重問後還是錯就整個動作作廢。現在第一次照樣退回、告訴它原因；最後一次還是錯時，`ManaPayment.repair` 補成剛好付清的明細：駕駛寫的來源能用的先用，不夠的從法術力池、只要橫置而且沒有副作用的來源補（顏色少的先用，生物最後）。付生命、犧牲寶藏、會受傷的地都不會替駕駛選，除非它自己寫了。補不出來才照以前的方式處理。`outcome` 帶 `pay_fixed`（`reason`、`pay`），兩種紀錄都留；這種決策不算模型自己的決定（`skip_reason` 是 `pay_fixed`）。嚴格評測（`DECKANVIL_STRICT_PILOT`）和戰術推演不補，量到的才是模型自己的能力。
 
-**一次產好幾點的來源**（prompt 第 27 版）：`mana_sources` 多一個 `amounts`，寫一次不是剛好產一點的顏色現在各產幾點，例如 `{"R": 5}`；`pay` 只寫一次，沒用完的留在法術力池。
+**一次產好幾點的來源**（prompt 第 27 版）：`mana_sources` 多一個 `amounts`，寫一次不是剛好產一點的顏色現在各產幾點，例如 `{"R": 5}`；`pay` 只寫一次，沒用完的留在法術力池。同時產兩種顏色的（Simic Growth Chamber「加 {G}{U}」）是 `together`（`"GU"`，prompt 第 29 版）：寫哪一色都兩點一起產，也只寫一次。同一個顏色另有產得更多、但有使用限制的異能時附 `bonus`（Tablet of Discovery：`{T}: Add {R}{R}`，只能施放瞬間和法術）：先照一般的量試付，不夠才改用那個。
 
 **有使用限制的來源**：只能用在特定地方的顏色（例如 Secluded Courtyard 的彩色只能施放選定類別的生物）在 `mana_sources` 多一個 `limit`：`colors`（哪些顏色）、`text`（牌面的限制）、`chosen`（選了哪個類別）。
 

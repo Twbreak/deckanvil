@@ -77,7 +77,7 @@ RULES: list[tuple[re.Pattern, str, str | int | None, dict[str, int]]] = [(re.com
     (r"^必須分配全部 (\d+) 點傷害", "INVALID_ASSIGNMENT", "damage", {"total": 1}),
     (r"^(damage 必須|傷害不能是負數|必須先對前面所有對象分配致命傷害)", "INVALID_ASSIGNMENT", "damage", {}),
     # 選牌與其他回答值
-    (r"^(卡牌 .* 不在手上|必須剛好選 \d+ 張|卡牌 id 重複|要選 \d+～\d+ [張個]|每張牌都要分配恰好一次)", "INVALID_CHOICE", None, {}),
+    (r"^(卡牌 .* 不在手上|必須剛好選 \d+ 張|卡牌 id 重複|要選 \d+～\d+ [張個]|選的\S+只有 \d+，至少要 \d+|每張牌都要分配恰好一次)", "INVALID_CHOICE", None, {}),
     (r"^(action 要寫英文完整牌名|找不到叫做「)| 不符合這次的條件$", "INVALID_CHOICE", "action", {}),
     # 推演
     (r"^推演步驟與當前決策不符", "INVALID_PLAN_FORMAT", "simulate", {}),

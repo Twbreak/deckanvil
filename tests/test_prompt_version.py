@@ -66,7 +66,9 @@ def _busy_state() -> dict:
     """什麼都有的盤面：毒性、法術力池、放逐區、公開的手牌、堆疊、戰鬥，以及牌的每一種狀態。"""
     return {
         "turn": 9, "active": "opponent", "phase": "COMBAT_DECLARE_BLOCKERS",
-        "you": {"ref": "p0", "life": 5, "poison": 3, "speed": 4, "library": 30, "lands_played_this_turn": 0, "mana_pool": 2, "mana_pool_colors": "RR",
+        "spells_cast_this_turn": 3, "day": False,
+        "you": {"ref": "p0", "life": 5, "poison": 3, "speed": 4, "counters": {"Energy": 2}, "marks": ["citys_blessing"], "land_plays": 2,
+                "emblems": [{"name": "Emblem — Chandra", "text": "Whenever you cast a spell,\nit deals 5 damage."}], "library": 30, "lands_played_this_turn": 0, "mana_pool": 2, "mana_pool_colors": "RR",
                 "hand": [], "graveyard": [{"id": 21, "name": "Shock"}], "exile": [{"id": 22, "name": "Opt"}]},
         "opponent": {"ref": "p1", "life": 8, "poison": 2, "speed": 1, "hand_count": 2, "library": 31,
                      "revealed_hand": [{"id": 61, "name": "Counterspell"}],
@@ -75,7 +77,10 @@ def _busy_state() -> dict:
             "you": [{"id": 11, "name": "Goblin", "power": 1, "toughness": 1, "token": True, "sick": True, "tapped": True},
                     {"id": 12, "name": "Monastery Swiftspear", "power": 3, "toughness": 4, "damage": 2,
                      "counters": {"P1P1": 2, "SHIELD": 1}},
-                    {"id": 13, "name": "Chandra", "loyalty": 4, "owner": "opponent"}],
+                    {"id": 13, "name": "Chandra", "loyalty": 4, "owner": "opponent"},
+                    {"id": 15, "name": "Superior Spider-Man", "power": 4, "toughness": 4, "gained": ["Flying", "Ward {2}"], "lost": ["Haste"],
+                     "text_as": "Superior Spider-Man [15]", "status": ["monstrous", "goaded"]},
+                    {"id": 16, "name": "Artist's Talent", "class_level": 2}, {"id": 17, "name": "Pithing Needle", "chosen": ["Shock"]}],
             "opponent": [{"id": 41, "face_down": True, "power": 2, "toughness": 2},
                          {"id": 42, "name": "Den Protector", "face_down": True, "owner": "you"},
                          {"id": 43, "name": "Pacifism", "attached_to": 12}],
@@ -167,7 +172,10 @@ def _requests() -> list[tuple[str, dict, str]]:
                 "colors": "R", "chosen": "Goblin", "text": "Spend this mana only to cast a creature spell of the chosen type."}},
             {"id": 14, "name": "Mishra's Workshop", "colors": "C", "tapped": False, "limit": {
                 "colors": "C", "text": "Spend this mana only to cast artifact spells."}},
-            {"id": 15, "name": "Howlsquad Heavy", "colors": "R", "tapped": False, "amounts": {"R": 5}}]), ""),
+            {"id": 15, "name": "Howlsquad Heavy", "colors": "R", "tapped": False, "amounts": {"R": 5}},
+            {"id": 16, "name": "Simic Growth Chamber", "colors": "UG", "tapped": False, "together": "GU"},
+            {"id": 17, "name": "Tablet of Discovery", "colors": "R", "tapped": False, "bonus": {
+                "color": "R", "amount": 2, "text": "Spend this mana only to cast instant and sorcery spells."}}]), ""),
         ("重問", retry, "對手只剩 3 點"),
         ("重問，占卜漏了一張", {"kind": "scry", "state": opening, "prompt": "占卜", "min": 0, "max": 2, "candidates": hand,
                                 "attempt": 2, "error": "每張牌都要分配恰好一次",
@@ -180,13 +188,18 @@ def _requests() -> list[tuple[str, dict, str]]:
                                        "Den Protector": {"type": "Creature", "pt": "2/1", "text": "Megamorph"},
                                        "Unknown Card": {},
                                        "Lightning Strike": {"text": "自己牌組裡的牌，不重複列"}}}, "留著燒傷"),
+        ("牌和玩家的其他狀態", {"kind": "priority", "actions": [{"id": "pass", "text": "讓過"}], "state": {
+            "day": True, "you": {"ref": "p0", "life": 20, "library": 50, "marks": ["monarch", "initiative"]},
+            "opponent": {"ref": "p1", "life": 20, "library": 50, "hand_count": 7, "emblems": [{"name": "The Ring", "text": "Legendary"}]},
+            "battlefield": {"you": [{"id": 11, "name": "Goblin", "power": 1, "toughness": 1, "status": [
+                "renowned", "saddled", "suspected", "solved", "prepared", "detained", "ring_bearer"]}]}}}, ""),
         ("要選模式、X、分配點數", {"kind": "priority", "state": _busy_state(), "actions": _choice_actions()}, ""),
         ("調度，先手", {"kind": "mulligan", "state": opening, "hand": hand, "on_play": True}, ""),
         ("調度，後手、重洗過", {"kind": "mulligan", "state": opening, "hand": hand, "cards_to_bottom_if_keep": 1}, ""),
         ("放到牌庫底", {"kind": "tuck", "state": opening, "hand": hand, "count": 1}, ""),
         ("攻擊", {"kind": "attack", "state": _busy_state(), "defenders": [{"ref": "p1", "text": "對手"},
                                                                                  {"ref": "45", "text": "Jace"}],
-                  "attackers": [dict(c, can_attack=["p1", "45"]) for c in creatures]}, ""),
+                  "attackers": [dict(c, can_attack=["p1", "45"], must_attack=c["id"] == 12) for c in creatures]}, ""),
         ("阻擋", {"kind": "block", "state": _busy_state(), "attackers": [dict(c, attacking="p0") for c in creatures],
                   "blockers": [{"id": 14, "name": "Wall", "pt": "0/4", "can_block": [11, 12]}]}, ""),
     ]

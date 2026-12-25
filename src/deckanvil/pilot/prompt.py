@@ -71,7 +71,7 @@ SYSTEM_PROMPT = """\
 - 一次只做一個動作。做完之後如果你還有優先權，會再問你一次，所以想連續打好幾張牌就一張一張選。
 - 「讓過」代表這個時點不做事：堆疊上有東西時會讓它結算，堆疊是空的就進入下一個步驟。
 - 動作要選模式、X 值或目標時，清單會列出能選的，都由你選。標示「目標由對手選」的動作，打出後由對手替它選目標。只有標示「Forge 決定細節」的少數動作（隨機或由對手選模式）由引擎替你選，引擎覺得不適合時會拒絕執行。
-- 先想好本回合後續動作和要留的反制費用。每次支付都要重新指定來源或保留顏色。清單是可能產出的種類，仍須符合費用與使用限制。
+- 先想好本回合後續動作和要留的反制費用。每次支付都要重新指定來源或保留顏色。法術力來源只列現在付得出來的，仍須符合費用與使用限制；標「法術力異能」的動作（過濾地、Springleaf Drum）要先起動，法術力進池後再用 pool 付。
 - 有召喚失調的生物不能攻擊，也不能起動需要橫置的異能。
 - 回答被引擎退回時，題目會附「錯誤」：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用，missing_ids、duplicate_ids、unknown_ids 是漏掉、重複、不在候選裡的編號；retryable 是 false 表示這個動作現在做不到，要換別的動作或讓過。
 - 「當〜進入戰場時」這類觸發只在那一刻觸發一次；已經在戰場上的永久物，只有敘述寫「每當」的才會對之後的事件觸發。看牌的效果要照規則敘述讀，不要憑印象。
@@ -508,6 +508,11 @@ def deck_block(hello: dict, hide_opponent: bool = False) -> str:
     return "\n".join(lines)
 
 
+_STATUS = {"monstrous": "已成巨", "renowned": "已揚名", "saddled": "已備鞍", "suspected": "有嫌疑", "solved": "已破案",
+           "prepared": "已備妥", "goaded": "被激將", "detained": "被扣留", "ring_bearer": "持戒人"}
+_MARKS = {"citys_blessing": "有城市祝福", "monarch": "是君主", "initiative": "有先機"}
+
+
 def _card(c: dict) -> str:
     if c.get("face_down") and not c.get("name"):
         s = f"[{c['id']}] （面朝下的牌）"
@@ -530,6 +535,17 @@ def _card(c: dict) -> str:
         tags.append("衍生物")
     if c.get("counters"):
         tags.append("指示物 " + "、".join(f"{k}×{v}" for k, v in c["counters"].items()))
+    if c.get("class_level"):
+        tags.append(f"職業等級 {c['class_level']}")
+    if c.get("gained"):
+        tags.append("現在還有 " + "、".join(c["gained"]))
+    if c.get("lost"):
+        tags.append("失去了 " + "、".join(c["lost"]))
+    if c.get("chosen"):
+        tags.append("選了 " + "、".join(c["chosen"]))
+    tags += [_STATUS.get(s, s) for s in c.get("status") or []]
+    if c.get("text_as"):
+        tags.append(f"規則敘述跟同名牌不同，看「{c['text_as']}」")
     if c.get("attached_to") is not None:
         tags.append(f"貼附於 [{c['attached_to']}]")
     if c.get("owner"):
@@ -551,6 +567,16 @@ def _speed(p: dict) -> str:
     return f"，速度 {n}{'（最高）' if n >= 4 else ''}" if n else ""
 
 
+def _extras(p: dict) -> str:
+    """玩家身上的指示物（能量等）和城市祝福、君主、先機，沒有就不寫。"""
+    counters = "".join(f"，{k} 指示物 {n} 個" for k, n in (p.get("counters") or {}).items())
+    return counters + "".join(f"，{_MARKS.get(m, m)}" for m in p.get("marks") or [])
+
+
+def _emblems(title: str, p: dict) -> list[str]:
+    return [f"{title}：{e['name']} — " + e["text"].replace("\n", " / ") for e in p.get("emblems") or []]
+
+
 def _blockers(a: dict) -> str:
     """攻擊者被誰擋。阻擋者死了它還是被阻擋；blocked 是 None 表示還沒宣告阻擋。舊紀錄沒有 blocked，照舊只看清單。"""
     if a.get("blockers"):
@@ -564,9 +590,11 @@ def render_state(state: dict) -> list[str]:
     out: list[str] = []
     you, opp = state.get("you", {}), state.get("opponent", {})
     out.append(f"你（{you.get('ref')}）：生命 {you.get('life')}"
-               + (f"，毒性 {you['poison']}" if you.get("poison") else "") + _speed(you)
+               + (f"，毒性 {you['poison']}" if you.get("poison") else "") + _speed(you) + _extras(you)
                + f"，牌庫 {you.get('library')} 張，本回合已上地 {you.get('lands_played_this_turn', 0)} 次"
+               + (f"（最多 {you['land_plays']} 次）" if "land_plays" in you else "")
                + (f"，法術力池 {you.get('mana_pool_colors') or you['mana_pool']}" if you.get("mana_pool") else ""))
+    out += _emblems("你的徽記", you)
     out += _cards("你的手牌", you.get("hand", []))
     out += _cards("你的戰場", state.get("battlefield", {}).get("you", []))
     out += _cards("你的墳墓場", you.get("graveyard", []))
@@ -575,8 +603,9 @@ def render_state(state: dict) -> list[str]:
     out.append("")
     if opp:
         out.append(f"對手（{opp.get('ref')}）：生命 {opp.get('life')}"
-                   + (f"，毒性 {opp['poison']}" if opp.get("poison") else "") + _speed(opp)
+                   + (f"，毒性 {opp['poison']}" if opp.get("poison") else "") + _speed(opp) + _extras(opp)
                    + f"，手牌 {opp.get('hand_count')} 張，牌庫 {opp.get('library')} 張")
+        out += _emblems("對手的徽記", opp)
         if opp.get("revealed_hand"):
             out += _cards("對手已公開的手牌", opp["revealed_hand"])
         out += _cards("對手的戰場", state.get("battlefield", {}).get("opponent", []))
@@ -584,6 +613,10 @@ def render_state(state: dict) -> list[str]:
         if opp.get("exile"):
             out += _cards("對手的放逐區", opp["exile"])
         out.append("")
+    if state.get("spells_cast_this_turn"):
+        out.append(f"這回合雙方一共施放了 {state['spells_cast_this_turn']} 個咒語")
+    if "day" in state:
+        out.append("現在是白天" if state["day"] else "現在是黑夜")
     stack = state.get("stack", [])
     if stack:
         out.append("堆疊（第一個最先結算）：")
@@ -605,8 +638,12 @@ def _mana_sources(req: dict) -> list[str]:
     sources = []
     for m in req["mana_sources"]:
         items = " 或 ".join(f'"{m["id"]}:{c}"' for c in m["colors"] or "")
+        if together := m.get("together"):
+            items += f"（一次同時產 {''.join(f'{{{c}}}' for c in together)}，寫哪一色都一樣，只寫一次）"
         if amounts := m.get("amounts"):
             items += "（" + "、".join(f"{c} 一次產 {n} 點" for c, n in amounts.items()) + "，只寫一次）"
+        if bonus := m.get("bonus"):
+            items += f"（用在符合限制的地方時 {bonus['color']} 一次最多產 {bonus['amount']} 點，照樣只寫一次：{bonus['text']}）"
         limit = m.get("limit")
         if limit:
             chosen = f"，選的類別是 {limit['chosen']}" if limit.get("chosen") else ""
@@ -770,6 +807,8 @@ def _brief(c: dict) -> str:
     s = f"[{c['id']}] {c['name']}"
     if c.get("pt"):
         s += f" {c['pt']}"
+    if c.get("must_attack"):
+        s += "（必須攻擊）"
     return s
 
 
@@ -779,7 +818,7 @@ def render_card_texts(texts: dict[str, dict], known: set[str]) -> list[str]:
         return []
     out = ["其他牌的規則敘述（不在你牌組裡的牌）："]
     for name, t in extra.items():
-        text = (t.get("text") or "").replace("\n", " / ")
+        text = re.sub(r"\s*\n\s*", " / ", t.get("text") or "")
         pt = f" {t['pt']}" if t.get("pt") else ""
         out.append(f"- {name} {t.get('cost', '')} — {t.get('type', '')}{pt} — {text}")
     return out

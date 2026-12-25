@@ -9,6 +9,7 @@ import forge.game.GameObject;
 import forge.game.ability.AbilityUtils;
 import forge.game.ability.ApiType;
 import forge.game.ability.effects.CharmEffect;
+import forge.card.CardStateName;
 import forge.game.card.Card;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPayment;
@@ -245,15 +246,22 @@ final class ActionDetails {
      * 當成正在施放 sa 來算。牌上「有沒有付增幅」看的是牌記得的施放（castSA），而 Forge 檢查能不能施放時會把它
      * 設成正在查的版本、查完不還原：同一張牌列完付增幅的版本後，不付的也會被當成有付，目標數量就反了
      * （Bloodchief's Thirst）。算完放回去。
+     * 歷險、雙面、分割的牌也先翻到要施放的那一面：費用和加減費看的是那一面（Hearth Elemental 自己的減費不能算到 Stoke Genius 上，
+     * Thalia 要算 Free the Fae 不是生物），Forge 施放時才翻。
      */
     static <T> T asCast(SpellAbility sa, Supplier<T> work) {
         if (!sa.isSpell()) return work.get();
         Card host = sa.getHostCard();
         SpellAbility before = host.getCastSA();
+        CardStateName face = host.getCurrentStateName();
+        CardStateName cast = sa.getCardStateName();
+        boolean flip = cast != null && cast != face && !host.isInPlay() && !host.isFaceDown() && host.hasState(cast);
         host.setCastSA(sa);
+        if (flip) host.setState(cast, false);
         try {
             return work.get();
         } finally {
+            if (flip) host.setState(face, false);
             host.setCastSA(before);
         }
     }
@@ -320,12 +328,15 @@ final class ActionDetails {
             max = Math.min(max, AbilityUtils.calculateAmount(sa.getHostCard(), sa.getParam("XMax"), sa));
         }
         Integer other = cost.getMaxForNonManaX(sa, me, false); // 例如鵬洛客的 -X：最多是忠誠度
-        if (other != null) {
+        int[] range = AgentCosts.xRange(sa, me); // Nethergoyf 的逃脫：X 張牌要湊得出四種類別。Forge 對這種費用只會算出 0
+        if (range != null) {
+            max = Math.min(max, range[1]);
+        } else if (other != null) {
             max = Math.min(max, other);
         }
         boolean mana = sa.costHasManaX();
         List<Integer> out = new ArrayList<>();
-        for (int x = mana ? cost.getCostMana().getXMin() : 0; x <= max; x++) {
+        for (int x = Math.max(mana ? cost.getCostMana().getXMin() : 0, range == null ? 0 : range[0]); x <= max; x++) {
             if (x > 0 && mana && !ComputerUtilMana.canPayManaCost(sa, me, x, false)) {
                 break;
             }
@@ -662,7 +673,8 @@ final class ActionDetails {
      *  橫置生物或神器來付的費用，見 PlayerControllerAgent.chooseCardsForConvokeOrImprovise。 */
     static boolean affordable(SpellAbility sa, Player me) {
         return ComputerUtilMana.canPayManaCost(sa.getPayCosts(), sa, me, 0, false)
-                && CostPayment.canPayAdditionalCosts(sa.getPayCosts(), sa, false, me);
+                && CostPayment.canPayAdditionalCosts(sa.getPayCosts(), sa, false, me)
+                && AgentCosts.enoughEvidence(sa, me);
     }
 
     private String chooseModes(JsonArray answer, JsonArray groups) {
