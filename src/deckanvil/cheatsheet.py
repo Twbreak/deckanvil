@@ -1,119 +1,97 @@
-"""開局前的小抄 deckanvil cheatsheet：駕駛模型自己看牌表提出組合技，每一條都要在 Forge 裡自己打成一次，
-通過的才寫進小抄。說明見 docs/cheatsheet.md。
+"""開局前的小抄 deckanvil cheatsheet：駕駛模型讀自己的牌表，整理「這副牌的牌和牌之間怎麼串」。說明見 docs/cheatsheet.md。
 
-流程：問模型（提案）→ 靜態檢查（牌在不在牌表裡、張數、宣稱的結果查不查得出來）→ 逐條試打（combo.run_trial，
-同一個模型當駕駛）→ 沒過的連同原因一起回給模型重寫一次 → 再檢查、再試打，還是沒過就丟掉。
+小抄寫四件事：主軸、每張牌的角色、誰帶動誰（附牌面原文）、不要做的事。不是「擺好這個盤面、照這幾步打」。
 
-小抄上寫的打法和結果都是 Forge 看到的，不是模型說的。
+流程：問模型 → 靜態檢查（牌在不在牌表裡、引用的原文是不是牌面上的字）→ 每一條串聯在 Forge 裡驗證 A 會不會帶動 B
+（synergy.Checker，由程式操作，不靠模型打牌）→ 引用不對和 Forge 沒看到反應的，連同原因請模型重讀一次。
+Forge 沒看到反應不代表串聯是錯的，所以重讀後模型還是認為對的會留著，另外列成「還沒驗證」。
 """
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import time
-from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import combo, schemas
-from .combo import Combo
+from . import combo, schemas, synergy
 from .deck import parse_deck
 from .fileio import write_atomic
 from .forge import ForgeEnv, deck_tokens
-from .pilot import records
 from .pilot.backends import Backend
 from .pilot.prompt import estimate_tokens, fit_text
 from .rollout import JobError
 from .viewer import recorder
 
-MAX_COMBOS = 5
-MAX_HAND, MAX_BATTLEFIELD = 7, 10
-# 對手是空場，所以只收看自己這邊和對手生命、牌庫的宣稱
-CLAIM_TYPES = ("opp_life_lost", "life_gained", "opp_library_lost", "win", "on_battlefield", "power", "counters")
-START_ZONES = ("hand", "battlefield", "graveyard")
+MAX_LINKS = 12
+MAX_ROLES, MAX_AVOID = 6, 5
+QUOTE_LIKE = 0.8  # 引用跟牌面某一句像到這個程度，就當成抄錯幾個字，換成牌面的原文
 
 SYSTEM = """\
-你是萬智牌牌手，正在開局前研究自己的牌組。請找出這副牌裡「一個回合內打得出來」的組合（兩三張牌一起用，效果比分開用好），
-之後每一條都會讓你在遊戲引擎裡實際打一次：對手是空場、不做任何事，從你的第一主階段開始，場上的牌沒有召喚失調。
-引擎看到宣稱的結果真的發生，這一條才算數；打不出來的會被丟掉。所以只寫你確定打得出來的，寧可少不要錯。
+你是萬智牌牌手，正在開局前研究自己的牌組。請整理出這副牌的牌和牌之間怎麼互相帶動，讓你對局時看到其中一張就知道要配哪一張。
+不要寫固定的盤面和一步一步的打法，也不要重述單張牌的功能。
 
 只輸出一個 JSON 物件，不要有其他文字：
-{"combos": [{
-  "name": "短名稱",
-  "hand": ["手上要有的牌", "…"],
-  "battlefield": ["場上要有的牌（包含需要的地，一張寫一次）", "…"],
-  "graveyard": [],
-  "how": "一句話：照什麼順序打、指定什麼",
-  "claims": [{"type": "opp_life_lost", "at_least": 5}]
-}]}
+{
+  "plan": "一兩句話：這副牌靠什麼贏、整副牌繞著哪件事轉",
+  "roles": [{"role": "角色名稱", "does": "這個角色做什麼", "cards": ["牌名", "…"]}],
+  "links": [{"card": "在等某件事的牌", "waits_quote": "它牌面上寫著在等什麼的那一句，照抄英文原文",
+             "fed_by": [{"card": "能讓那件事發生的另一張牌", "quote": "那張牌面上造成這件事的那一句，照抄英文原文",
+                         "effect": "一句話：這張牌做了什麼，所以前面那張得到什麼"}]}],
+  "avoid": [{"card": "牌名", "text": "一句話：不要做什麼、為什麼", "quote": "牌面上的根據，照抄英文原文"}]
+}
 
 規則：
-- 牌名要跟牌表完全一樣，每張牌用的張數不能超過牌表上的張數。手牌最多 %(hand)d 張，場上最多 %(battlefield)d 張。
-- 場上可以放這副牌做得出來的衍生物（牌表後面有列），一個寫一次，名稱照抄。手牌和墳墓場不行。
-- 法術力要夠：battlefield 裡的地要付得起這個回合要打的每一張牌。
-- claims 至少一項，type 只能是：
-  - opp_life_lost：對手少幾點生命（at_least）
-  - life_gained：自己多幾點生命（at_least）
-  - opp_library_lost：對手的牌庫少幾張（at_least）
-  - win：這個回合內獲勝
-  - on_battlefield：自己戰場上有幾張這個名稱的牌，衍生物也算（name、at_least）
-  - power：自己這個名稱的生物力量至少多少（name、at_least）
-  - counters：自己這個名稱的牌上有幾個某種指示物（name、counter、at_least）
-- 最多 %(max)d 條。不要重述牌的規則敘述。"""
+- links 的想法：先找「在等某件事」的牌（Whenever、When、As long as、額外費用、要犧牲或指定自己的東西），
+  再一張一張看牌表裡的其他牌，哪些會讓那件事發生（做出衍生物、讓東西死掉、放指示物、把牌送進墳墓場、下地…），全部列進 fed_by。
+- roles：做同一件事、可以互相代替的牌放在同一個角色。一張牌可以有好幾個角色。最多 %(roles)d 個。
+- fed_by 只寫別的牌，不寫它自己；衍生物寫做出它的那張牌。只是顏色相同、都很強、都能打傷害的不算。
+  所有 fed_by 加起來最多 %(links)d 張，最重要、最常用到的寫前面。
+- avoid：自己的牌互相妨礙、容易浪費的用法，最多 %(avoid)d 條，沒有就給 []。
+- 牌名要跟牌表完全一樣。引用只抄一句，不要改寫、不要翻譯。
+- 只根據牌面寫，沒有把握的就不要寫。"""
 
 REWRITE = """\
-下面這幾條沒有通過。請照原因修改後重寫（改起手條件、改宣稱的結果，或換成別的組合），確定不成立的就不要再寫。
-輸出格式跟之前一樣，只輸出一個 JSON 物件，最多 %(max)d 條。
+下面這幾條串聯有問題（from 是餵的牌，to 是在等的牌）。請重新讀這兩張牌的牌面，再決定每一條要改、要換成別的，還是拿掉：
+- 引用不對的：照抄牌面上的那一句。
+- 遊戲引擎沒看到反應的：先確認 to 真的會因為 from 做的事而有反應（類別對不對、是你的還是對手的、是不是每次都觸發）。
+  讀完還是確定成立（例如要跨回合才看得到）就照原樣再寫一次。
+輸出格式一樣，但 plan 給空字串，roles、avoid 給 []，links 只寫這幾條，fed_by 加起來最多 %(max)d 張。
 
 %(failed)s"""
 
-# Forge AI 替駕駛做的選擇，小抄上怎麼稱呼。沒列到的寫 Forge 的方法名稱
-FORGE_CHOICES = {"arrangeForScry": "占卜", "arrangeForSurveil": "刺探", "confirmTrigger": "可選的觸發要不要用",
-                 "confirmAction": "可選的效果要不要用", "chooseOptionalCosts": "要不要付可選的費用", "triggerTargets": "觸發式異能的目標",
-                 "chooseTargetsFor": "異能的目標", "orderSimultaneousSa": "觸發的順序",
-                 "orderAndPlaySimultaneousSa": "觸發的順序", "chooseSingleEntityForEffect": "效果要選的牌",
-                 "chooseCardsForEffect": "效果要選的牌", "chooseNumber": "數字", "chooseBinary": "二選一",
-                 "payManaOptional": "要不要付額外的費用", "payCost": "付費用選的牌", "assignCombatDamage": "戰鬥傷害的分配"}
-
-GOAL = "這是一次試打，不是正式對局。請在這個回合示範這個組合：%(how)s（用到 %(cards)s）。做完就讓過。"
-
-
 # 回答讀不出來、再問一次時接在同一題後面
-RETRY = '請重新回答：只輸出一個 JSON 物件 {"combos": […]}，前後不要加說明。'
-RETRY_SHORTER = '上一次還沒寫完就到了長度上限。這次想短一點、只寫最有把握的一兩條，把 JSON 完整寫出來。'
+RETRY = '請重新回答：只輸出一個 JSON 物件 {"plan", "roles", "links", "avoid"}，前後不要加說明。'
+RETRY_SHORTER = '上一次還沒寫完就到了長度上限。這次想短一點、links 只寫最重要的四五張牌，把 JSON 完整寫出來。'
 
-_NAMES = {"type": "array", "items": {"type": "string"}}
-# 提案的格式（用它限制輸出，一定是合法的 JSON）。內容對不對由 check_proposal 檢查
-PROPOSAL_SCHEMA = {"type": "object", "required": ["combos"], "properties": {"combos": {"type": "array", "items": {
-    "type": "object", "required": ["name", "hand", "battlefield", "how", "claims"], "properties": {
-        "name": {"type": "string"}, "hand": _NAMES, "battlefield": _NAMES, "graveyard": _NAMES, "how": {"type": "string"},
-        "claims": {"type": "array", "items": {"type": "object", "required": ["type"], "properties": {
-            "type": {"type": "string", "enum": list(CLAIM_TYPES)}, "at_least": {"type": "integer"},
-            "name": {"type": "string"}, "counter": {"type": "string"}}}}}}}}}
+_TEXT = {"type": "string"}
 
 
-def strict_schema(schema: Any) -> Any:
-    """改寫成嚴格模式收的樣子（OpenAI 相容伺服器、Claude）：每個欄位都必填、不准多填，原本可以不寫的改成可以填 null。"""
-    if not isinstance(schema, dict):
-        return schema
-    if schema.get("type") == "array":
-        return {**schema, "items": strict_schema(schema["items"])}
-    if schema.get("type") != "object":
-        return schema
-    need, props = schema.get("required", []), {}
-    for name, s in schema["properties"].items():
-        s = strict_schema(s)
-        props[name] = s if name in need or s["type"] == "array" else {**s, "type": [s["type"], "null"]}  # 清單沒有就寫 []
-    return {**schema, "properties": props, "required": list(props), "additionalProperties": False}
+def _object(**fields: dict) -> dict:
+    return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+
+def _list(item: dict) -> dict:
+    return {"type": "array", "items": item}
+
+
+def notes_schema(names: list[str]) -> dict:
+    """回答的格式（用它限制輸出，一定是合法的 JSON）。牌名只能從 names 選，拼不錯。每個欄位都必填、不准多填，
+    嚴格模式的服務也收。內容對不對由 check_* 檢查。"""
+    card = {"type": "string", "enum": names}
+    return _object(plan=_TEXT, roles=_list(_object(role=_TEXT, does=_TEXT, cards=_list(card))),
+                   links=_list(_object(card=card, waits_quote=_TEXT, fed_by=_list(_object(card=card, quote=_TEXT, effect=_TEXT)))),
+                   avoid=_list(_object(card=card, text=_TEXT, quote=_TEXT)))
 
 
 class SheetError(RuntimeError):
     """小抄寫不出來：模型沒有回應、回的不是 JSON…"""
 
 
-Ask = Callable[[str, str], dict]  # （系統提示, 問題）→ {"text", "usage", "cost", "seconds", …}
+Ask = Callable[[str, str, dict], dict]  # （系統提示, 問題, 回答的 JSON schema）→ {"text", "usage", "cost", "seconds", …}
 
 
 def profile_ask(profile: dict) -> Ask:
@@ -123,22 +101,21 @@ def profile_ask(profile: dict) -> Ask:
     quiet = lambda text, status: None  # noqa: E731
     # 思考也算在輸出上限裡：留給思考和答案的空間要夠，不然答案寫到一半被截斷
     room = max(report.num_ctx(profile) - 4096, report.OUTPUT_TOKENS * 2)
-    strict = strict_schema(PROPOSAL_SCHEMA)
-    runners = {"ollama": lambda s, u: report._run_ollama(profile, s, u, quiet, max_tokens=room, schema=PROPOSAL_SCHEMA),
-               "openai": lambda s, u: report._run_openai(profile, s, u, quiet, max_tokens=room, schema=strict),
-               "claude": lambda s, u: report._run_claude(profile, s, u, quiet, schema=strict)}
+    runners = {"ollama": lambda s, u, f: report._run_ollama(profile, s, u, quiet, max_tokens=room, schema=f),
+               "openai": lambda s, u, f: report._run_openai(profile, s, u, quiet, max_tokens=room, schema=f),
+               "claude": lambda s, u, f: report._run_claude(profile, s, u, quiet, schema=f)}
     if profile.get("backend") not in runners:
         raise JobError("寫小抄的駕駛要是本機模型（Ollama）、OpenAI 相容伺服器或 Claude API")
 
-    def ask(system: str, user: str) -> dict:
+    def ask(system: str, user: str, schema: dict) -> dict:
         try:
-            return runners[profile["backend"]](system, user)
+            return runners[profile["backend"]](system, user, schema)
         except report.ReportError as e:
             raise SheetError(str(e)) from None
     return ask
 
 
-# ---------------------------------------------------------------------- 提案和靜態檢查
+# ---------------------------------------------------------------------- 讀回答和靜態檢查
 
 def deck_listing(cards: list[dict], tokens: dict[str, str] | None = None) -> str:
     lines = ["我的主牌（張數、名稱、費用、類別、規則敘述）："]
@@ -150,178 +127,183 @@ def deck_listing(cards: list[dict], tokens: dict[str, str] | None = None) -> str
     return "\n".join(lines)
 
 
-def _token(name: str, tokens: dict[str, str]) -> str | None:
-    """模型寫的衍生物名稱（Treasure token、treasure 都收）→ Forge 的名稱；這副牌做不出來是 None。"""
-    key = lambda s: re.sub(r"\s+tokens?$", "", s.strip().lower())  # noqa: E731
-    return next((t for t in tokens if key(t) == key(name)), None)
+def parse_notes(text: str) -> dict:
+    """模型的回答 → {"plan", "roles", "links", "avoid"}（還沒檢查內容）。前後有多餘的文字或 ``` 也收，缺的欄位當成空的。
 
-
-def parse_proposals(text: str, limit: int) -> list[dict]:
-    """模型的回答 → 提案的清單（還沒檢查）。前後有多餘的文字或 ``` 也收。"""
+    links 攤平成一條一條：{"from": 餵的牌, "to": 在等的牌, "effect", "from_quote", "to_quote"}。寫自己餵自己的不算一條。"""
     start, end = text.find("{"), text.rfind("}")
     try:
         data = json.loads(text[start:end + 1]) if start >= 0 else None
     except ValueError:
         data = None
-    if not isinstance(data, dict) or not isinstance(data.get("combos"), list):
-        raise SheetError(f"模型的回答不是 {{\"combos\": […]}} 的 JSON：{text[:200]!r}")
-    return [c for c in data["combos"] if isinstance(c, dict)][:limit]
+    if not isinstance(data, dict) or not isinstance(data.get("links"), list):
+        raise SheetError(f"模型的回答不是有 links 的 JSON：{text[:200]!r}")
+    plan = data.get("plan")
+    items = {k: [x for x in data.get(k) or [] if isinstance(x, dict)] if isinstance(data.get(k) or [], list) else []
+             for k in ("roles", "links", "avoid")}
+    items["links"] = [{"from": f.get("card"), "to": x.get("card"), "effect": f.get("effect"), "from_quote": f.get("quote"),
+                       "to_quote": x.get("waits_quote")}
+                      for x in items["links"] if isinstance(x.get("fed_by"), list)
+                      for f in x["fed_by"] if isinstance(f, dict) and f.get("card") != x.get("card")]
+    return {"plan": plan if isinstance(plan, str) else "", **items}
 
 
-def check_proposal(raw: dict, deck: dict[str, int], tokens: dict[str, str] | None = None) -> tuple[Combo | None, str | None]:
-    """靜態檢查一條提案（不開 Forge）。回傳（可以試打的組合技, None）或（None, 原因）。deck 是牌名 → 張數，
-    tokens 是這副牌做得出來的衍生物（名稱 → Forge 的腳本）；場上的衍生物在盤面裡寫成 T:腳本名稱。"""
-    tokens = tokens or {}
-    name = raw.get("name")
-    if not isinstance(name, str) or not name.strip():
-        return None, "沒有 name"
-    zones: dict[str, list[str]] = {}
-    for z in START_ZONES:
-        cards = raw.get(z, [])
-        if not isinstance(cards, list) or not all(isinstance(c, str) for c in cards):
-            return None, f"{z} 要是牌名的陣列"
-        # 小模型有時會在牌名之間夾一段中文或日文（「打出的牌」），不是在寫牌，拿掉再看；拼錯的牌名不猜
-        zones[z] = [c.strip() for c in cards if c.strip() in deck or re.search(r"[A-Za-z]", c)]
-    # 衍生物換成 Forge 的名稱；同名的牌（真的有這張牌）優先
-    zones["battlefield"] = [c if c in deck else _token(c, tokens) or c for c in zones["battlefield"]]
-    if not zones["hand"] and not zones["battlefield"]:
-        return None, "hand 和 battlefield 都是空的"
-    used = Counter(c for z in START_ZONES for c in zones[z])
-    made = {c for c in zones["battlefield"] if c in tokens and c not in deck}
-    used = Counter({c: n for c, n in used.items() if c not in made})
-    if moved := sorted(made & {c for z in ("hand", "graveyard") for c in zones[z]}):
-        return None, f"衍生物只能在場上：{'、'.join(moved)}"
-    if unknown := sorted(c for c in used if c not in deck):
-        return None, f"牌表裡沒有：{'、'.join(unknown)}"
-    if over := sorted(c for c, n in used.items() if n > deck[c]):
-        return None, "用的張數超過牌表：" + "、".join(f"{c}（用 {used[c]} 張，牌表 {deck[c]} 張）" for c in over)
-    if len(zones["hand"]) > MAX_HAND or len(zones["battlefield"]) > MAX_BATTLEFIELD:
-        return None, f"手牌最多 {MAX_HAND} 張、場上最多 {MAX_BATTLEFIELD} 張"
-    claims = raw.get("claims")
-    if not isinstance(claims, list) or not claims:
-        return None, "claims 至少要一項"
-    cleaned = []
-    for c in claims:
-        if not isinstance(c, dict) or c.get("type") not in CLAIM_TYPES or c.get("side", "me") != "me":
-            return None, f"claims 的 type 只能是 {'、'.join(CLAIM_TYPES)}，而且只能看自己這邊"
-        # 這個種類用不到的欄位不算錯（輸出格式列了 name、counter，模型常常每一項都填）
-        need, _ = combo.CLAIMS[c["type"]]
-        c = {k: v for k, v in c.items() if k in ("type", "at_least", *need) and v not in ("", None)}
-        if isinstance(c.get("name"), str) and c["name"] not in deck:
-            c["name"] = _token(c["name"], tokens) or c["name"]
-        cleaned.append(c)
-        try:
-            combo._claim(c, "claims")
-        except JobError as e:
-            return None, str(e)
-    claims = cleaned
-    how = raw.get("how")
-    if not isinstance(how, str) or not how.strip():
-        return None, "沒有 how"
-    how = re.sub(r"\s+", " ", how).strip()[:200]
-    cards = "、".join(dict.fromkeys(c for z in ("hand", "battlefield", "graveyard") for c in zones[z]))
-    board = {**zones, "battlefield": [combo.TOKEN + tokens[c] if c in made else c for c in zones["battlefield"]]}
-    return Combo(name.strip()[:40], {z: board[z] for z in START_ZONES if board[z]}, {}, claims, None,
-                 GOAL % {"how": how, "cards": cards}), None
+def _same(text: str) -> str:
+    """比對用：不分大小寫、引號和破折號的寫法、空白。"""
+    for a, b in (("\u2019", "'"), ("\u2018", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2014", "-"), ("\u2013", "-"), ("\u2212", "-")):
+        text = text.replace(a, b)
+    return re.sub(r"\s+", " ", text).strip().strip('"').casefold()
+
+
+def _line(raw: Any, limit: int) -> str:
+    return re.sub(r"\s+", " ", raw).strip()[:limit] if isinstance(raw, str) else ""
+
+
+class Cards:
+    """牌表：認牌名、對牌面原文。"""
+
+    def __init__(self, cards: list[dict]):
+        self.info = {c["name"]: c for c in cards}
+        self.names = {_same(n): n for n in self.info} | {_same(n.split(" // ")[0]): n for n in self.info}
+
+    def name(self, raw: Any) -> str | None:
+        return self.names.get(_same(raw)) if isinstance(raw, str) else None
+
+    def quote(self, name: str, raw: Any) -> str | None:
+        """引用的那一句在牌面上的整段原文（只抄半句的補完整）；牌面上沒有這句話是 None。抄錯幾個字的換成牌面上最像的那一句。"""
+        text = str(self.info[name].get("text") or "").replace(" / ", "\n")
+        want = _same(raw) if isinstance(raw, str) else ""
+        if len(want) < 3 or not text:
+            return None
+        whole = next((line.strip() for line in text.splitlines() if want in _same(line)), "")
+        if whole:
+            return whole if len(whole) <= 300 else _line(raw, 300).strip('"')
+        if want in _same(text):  # 跨行抄的
+            return _line(raw, 300).strip('"')
+        parts = [s.strip() for line in text.splitlines() for s in (line, *re.split(r"(?<=[.)]) ", line)) if s.strip()]
+        best = max(parts, key=lambda s: difflib.SequenceMatcher(None, want, _same(s)).ratio())
+        return best if difflib.SequenceMatcher(None, want, _same(best)).ratio() >= QUOTE_LIKE else None
+
+
+def check_link(raw: dict, cards: Cards) -> tuple[dict | None, str | None]:
+    """靜態檢查一條串聯（不開 Forge）。回傳（整理好的串聯, None）或（None, 原因）。"""
+    names = {}
+    for side in ("from", "to"):
+        names[side] = cards.name(raw.get(side))
+        if names[side] is None:
+            return None, f"牌表裡沒有：{raw.get(side)!r}（衍生物要寫做出它的那張牌）"
+    if names["from"] == names["to"]:
+        return None, "from 和 to 要是兩張不同的牌"
+    if not (effect := _line(raw.get("effect"), 200)):
+        return None, "沒有 effect"
+    quotes = {}
+    for side in ("from", "to"):
+        quotes[side] = cards.quote(names[side], raw.get(f"{side}_quote"))
+        if quotes[side] is None:
+            return None, f"{names[side]} 的牌面上沒有這句話：{raw.get(f'{side}_quote')!r}"
+    return {**names, "effect": effect, "from_quote": quotes["from"], "to_quote": quotes["to"]}, None
+
+
+def check_roles(raw: list[dict], cards: Cards) -> tuple[list[dict], list[dict]]:
+    """角色：不在牌表裡的牌拿掉，沒剩牌的整個拿掉。回傳（留下的, 拿掉的和原因）。"""
+    kept, dropped = [], []
+    for r in raw[:MAX_ROLES]:
+        listed = r.get("cards") if isinstance(r.get("cards"), list) else []
+        found = list(dict.fromkeys(n for c in listed if (n := cards.name(c))))
+        if bad := [str(c) for c in listed if not cards.name(c)]:
+            dropped.append({"kind": "role", "detail": f"牌表裡沒有：{'、'.join(bad)}", "proposal": r})
+        if found and (role := _line(r.get("role"), 40)):
+            kept.append({"role": role, "does": _line(r.get("does"), 120), "cards": found})
+    return kept, dropped
+
+
+def check_avoid(raw: list[dict], cards: Cards) -> tuple[list[dict], list[dict]]:
+    """不要做的事：要有牌面上的根據，引用不對的拿掉。"""
+    kept, dropped = [], []
+    for a in raw[:MAX_AVOID]:
+        name = cards.name(a.get("card"))
+        quote = cards.quote(name, a.get("quote")) if name else None
+        text = _line(a.get("text"), 200)
+        if name and quote and text:
+            kept.append({"card": name, "text": text, "quote": quote})
+        else:
+            why = f"牌表裡沒有：{a.get('card')!r}" if not name else "沒有 text" if not text else f"{name} 的牌面上沒有這句話：{a.get('quote')!r}"
+            dropped.append({"kind": "avoid", "detail": why, "proposal": a})
+    return kept, dropped
 
 
 # ---------------------------------------------------------------------- 小抄的文字
 
-def _count(cards: list[str]) -> str:
-    return "、".join(f"{c}×{n}" if n > 1 else c for c, n in Counter(cards).items())
+def fit(notes: dict, tokens: int | None) -> tuple[str, str]:
+    """依模型的打牌指示放得下多少 token（Backend.room，None 是不限制）決定寫法，回傳（文字, "full"／"short"／"cut"）。
 
-
-def _start(me: dict, tokens: dict[str, str]) -> dict:
-    """起始條件，衍生物寫回名稱。"""
-    names = {combo.TOKEN + script: name for name, script in tokens.items()}
-    return {z: [names.get(c, c) for c in cards] for z, cards in me.items()}
-
-
-def _result(c: dict) -> str:
-    n, name = c["observed"], c.get("name", "")
-    return {"opp_life_lost": f"對手少 {n} 點生命", "life_gained": f"自己多 {n} 點生命",
-            "opp_library_lost": f"對手的牌庫少 {n} 張", "win": "這個回合獲勝",
-            "on_battlefield": f"戰場上有 {n} 張 {name}", "power": f"{name} 的力量到 {n}",
-            "counters": f"{name} 上有 {n} 個 {c.get('counter', '')} 指示物"}[c["type"]]
-
-
-def fit(entries: list[dict], tokens: int | None) -> tuple[str, str]:
-    """照模型放得下的長度選寫法：回傳（文字, "full"／"short"／"cut"）。
-
-    放得下就用完整的打法；放不下改用模型寫的一句話打法；還是放不下就從後面整條拿掉，註明少了幾條。"""
-    text = render(entries)
+    放得下就附牌面原文；放不下就不附；還是放不下先拿掉還沒驗證的，再從後面一條一條拿掉串聯，註明少了幾條。"""
+    text = render(notes)
     if tokens is None or estimate_tokens(text) <= tokens:
         return text, "full"
-    for n in range(len(entries), 0, -1):
-        text = render(entries[:n], short=True)
-        if n < len(entries):
-            text += f"\n（還有 {len(entries) - n} 條，這個模型的 context 放不下，略過）"
+    text = render(notes, short=True)
+    if estimate_tokens(text) <= tokens:
+        return text, "short"
+    links = [x for x in notes["links"] if x["verified"]] + [x for x in notes["links"] if not x["verified"]]
+    for n in range(len(links) - 1, -1, -1):
+        text = render({**notes, "links": links[:n]}, short=True) + f"\n（還有 {len(links) - n} 條串聯，這個模型的 context 放不下，略過）"
         if estimate_tokens(text) <= tokens:
-            return text, "short" if n == len(entries) else "cut"
-    return fit_text(render(entries[:1], short=True), tokens), "cut"
+            return text, "cut"
+    return fit_text(text, tokens), "cut"
 
 
-def render(entries: list[dict], *, short: bool = False) -> str:
-    """給駕駛看的小抄文字。沒有通過的組合技時是空字串。short：打法只寫模型的一句話，不列每一步。"""
-    if not entries:
+def render(notes: dict, *, short: bool = False) -> str:
+    """給駕駛看的小抄文字。什麼都沒有時是空字串。short：不附牌面原文。"""
+    links = notes["links"]
+    if not (notes["plan"] or notes["roles"] or links or notes["avoid"]):
         return ""
-    lines = ["開局前你自己驗證過的組合（每一條都在遊戲引擎裡實際打成過，對手空場時的結果）："]
-    for i, e in enumerate(entries, 1):
-        need = "；".join(f"{label} {_count(e['start'][z])}" for z, label in
-                        (("hand", "手上"), ("battlefield", "場上"), ("graveyard", "墳墓場")) if e["start"].get(z))
-        lines += [f"{i}. {e['name']}", f"   需要：{need}", f"   打法：{e['how'] if short and e.get('how') else ' → '.join(e['played'])}",
-                  f"   結果：{'、'.join(_result(c) for c in e['claims'])}"]
-        if e.get("forge_chose"):
-            kinds = "、".join(dict.fromkeys(FORGE_CHOICES.get(c["method"], c["method"]) for c in e["forge_chose"]))
-            lines.append(f"   註：試打時{kinds}是遊戲引擎替你決定的，正式對局也一樣，結果可能因此不同")
+    lines = ["這副牌的牌怎麼互相帶動（開局前你自己讀牌表整理的）："]
+    if notes["plan"]:
+        lines.append(f"主軸：{notes['plan']}")
+    if notes["roles"]:
+        lines.append("角色（同一個角色的牌可以互相代替）：")
+        lines += [f"- {r['role']}{'（' + r['does'] + '）' if r['does'] else ''}：{'、'.join(r['cards'])}" for r in notes["roles"]]
+    for title, some in (("誰帶動誰（遊戲引擎裡確認過會有反應）：", [x for x in links if x["verified"]]),
+                        ("可能也有帶動，但引擎裡沒試出來，用之前再讀一次牌面：", [x for x in links if not x["verified"]])):
+        if some:
+            lines.append(title)
+        for x in some:
+            lines.append(f"- {x['from']} → {x['to']}：{x['effect']}")
+            if not short and x["by"] == "model":  # 引擎自己看到的那幾條，effect 就是看到的內容
+                lines.append(f"  {x['from']}：「{x['from_quote']}」；{x['to']}：「{x['to_quote']}」")
+                if x["verified"] and x["evidence"]["kind"] != "trigger":  # 觸發的那一句就是上面的引用，不用再寫一次
+                    lines.append(f"  引擎看到：{x['seen']}")
+    if notes["avoid"]:
+        lines.append("不要做的事：")
+        lines += [f"- {a['card']}：{a['text']}" + ("" if short else f"「{a['quote']}」") for a in notes["avoid"]]
     return "\n".join(lines)
-
-
-def leftover(c: Combo, trial: dict, cards: list[dict]) -> str:
-    """試打結束時 Forge 盤面上還剩什麼：哪些起始手牌沒打出來、還有幾塊地沒用。模型靠它分辨是法術力不夠還是算錯結果。
-
-    只說事實，不在試打前用費用總和擋掉提案：減費、替代費用、會產法術力的牌都可能讓看起來不夠的組合成立。"""
-    if not trial["steps"]:
-        return ""
-    me = trial["steps"][-1]["board"]["players"][0]
-    info = {x["name"]: x for x in cards}
-    unplayed = Counter(me["hand"]) & Counter(c.me.get("hand", []))
-    lands = [x for x in me["battlefield"] if "Land" in str(info.get(x["name"], {}).get("type", ""))]
-    free = sum(1 for x in lands if not x.get("tapped"))
-    hand = ("手上沒打出來的：" + "、".join(f"{n} {info.get(n, {}).get('cost', '')}".strip() for n in unplayed.elements())
-            if unplayed else "起始手牌都打出來了")
-    mana = f"場上 {len(lands)} 塊地" + ("都用完了，要再付任何費用得多擺地" if lands and not free else f"還有 {free} 塊沒用")
-    return f"{hand}；{mana}"
 
 
 # ---------------------------------------------------------------------- 整條流程
 
 def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], Backend], out: Path, *,
-               max_combos: int = MAX_COMBOS, max_decisions: int = combo.MAX_DECISIONS,
-               cache_dir: Path = recorder.DEFAULT_CACHE, javac: str | None = None,
+               max_links: int = MAX_LINKS, cache_dir: Path = recorder.DEFAULT_CACHE, javac: str | None = None,
                log: Callable[[str], None] = print) -> dict:
-    """寫一副牌的小抄，存成 out/cheatsheet.json，回傳它的內容。ask 問模型提案，make_backend 給試打用的駕駛。"""
+    """寫一副牌的小抄，存成 out/cheatsheet.json，回傳它的內容。ask 問模型；make_backend 是對局時要用小抄的駕駛，
+    只拿它的設定和算打牌指示放得下多少，不會請它打牌。"""
     t0 = time.monotonic()
     parsed = parse_deck(deck)
-    cards = [{"name": e.name, "count": e.count} for e in parsed.main]
+    entries = [{"name": e.name, "count": e.count} for e in parsed.main]
     out.mkdir(parents=True, exist_ok=True)
-    runner = combo.open_runner(env, [c["name"] for c in cards] + combo.DEFAULT_LIBRARY, out, cache_dir=cache_dir, javac=javac)
+    runner = combo.open_runner(env, [c["name"] for c in entries] + [synergy.BEAR, *synergy.BASICS.values()], out,
+                               cache_dir=cache_dir, javac=javac)
     asks: list[dict] = []
-    entries: list[dict] = []
     rejected: list[dict] = []
-    pilot: dict | None = None
-    room: int | None = None  # 這個模型的打牌指示放得下多少 token（試打開局時算的）
-    trials = 0
 
     def save_asks() -> None:
         write_atomic(out / "asks.json", json.dumps(asks, ensure_ascii=False, indent=1))
 
-    def question(system: str, user: str) -> list[dict]:
+    def question(system: str, user: str) -> dict:
         """問模型一次；回答讀不出來（不是 JSON、被截斷、空的）就附上原因再問一次。每次的原文都存在 asks.json。"""
         text = user
         for attempt in (1, 2):
             t1 = time.monotonic()
-            got = ask(system, text)
+            got = ask(system, text, schema)
             asks.append({"user": text, "response": got.get("text", ""), "usage": got.get("usage") or {},
                          "cost": got.get("cost") or 0.0, "truncated": bool(got.get("truncated")),
                          "seconds": round(time.monotonic() - t1, 1)})
@@ -329,7 +311,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
             try:
                 if not (got.get("text") or "").strip():
                     raise SheetError("模型沒有寫出任何內容")
-                return parse_proposals(got["text"], max_combos)
+                return parse_notes(got["text"])
             except SheetError as e:
                 why = f"{e}{'（輸出被截斷）' if got.get('truncated') else ''}"
                 if attempt == 2:
@@ -339,78 +321,98 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
                 text = f"{user}\n\n上一次的回答讀不出來：{why}\n{how}"
         raise AssertionError
 
-    def attempt(proposals: list[dict], round_: int) -> list[dict]:
-        """檢查並試打一批提案；回傳沒過的（提案原文加原因）。"""
-        nonlocal pilot, room, trials
+    links: list[dict] = []
+    checked: dict[tuple, dict] = {}  # 同一條（連引用都一樣）只驗證一次
+
+    def add(link: dict) -> None:
+        """同樣兩張牌、同一句反應只留一條。"""
+        if not any(all(x[k] == link[k] for k in ("from", "to", "to_quote")) for x in links):
+            links.append(link)
+
+    def review(raw_links: list[dict], round_: int) -> list[dict]:
+        """檢查並驗證一批串聯，通過的加進 links。回傳有問題的（原文、原因；引擎沒看到反應的附整理好的 link）。"""
         failed = []
-        for raw in proposals:
-            name = str(raw.get("name") or "（沒有名稱）")[:40]
-            c, problem = check_proposal(raw, counts, tokens)
-            if c is not None and c.name in {e["name"] for e in entries}:
-                c, problem = None, "跟已經通過的組合同名"
-            if c is None:
-                log(f"{name}：靜態檢查沒過（{problem}）")
-                failed.append({"name": name, "round": round_, "stage": "static", "reason": "static", "detail": problem,
-                               "proposal": raw})
+        for raw in raw_links:
+            label = f"{raw.get('from')} → {raw.get('to')}"
+            link, problem = check_link(raw, cards)
+            if link is None:
+                log(f"{label}：靜態檢查沒過（{problem}）")
+                failed.append({"kind": "link", "round": round_, "stage": "static", "detail": problem, "proposal": raw})
                 continue
-            backend = make_backend()
-            pilot = pilot or {k: v for k, v in backend.config().items() if k != "instructions"}
-            log(f"{c.name}：試打中…")
-            try:
-                r = combo.run_trial(runner, c, backend, deck=forge_cards, max_decisions=max_decisions,
-                                    record=out / "trials" / f"trial-{trials:03d}{records.SUFFIX}", strict=False,
-                                    on_step=lambda s: log(f"  {s['phase'] or '-'} {s['kind']} → {s['choice']}"
-                                                          + (f"｜{s['error']}" if s["error"] else "")))
-            finally:
-                backend.close()
-            room = backend.room
-            trials += 1
-            if r["status"] == "pass":
-                log(f"{c.name}：通過")
-                entries.append({"name": c.name, "start": _start(c.me, tokens), "how": raw.get("how"), "claims": r["claims"],
-                                "played": [s["choice"] for s in r["steps"] if not s["auto"] and s["status"] == "ok"
-                                           and not s["choice"].startswith(("讓過", "不攻擊", "不阻擋"))],
-                                "forge_chose": r["forge_chose"], "round": round_, "decisions": r["decisions"], "seconds": r["seconds"],
-                                "record": r.get("record")})
-            else:
-                log(f"{c.name}：沒通過（{r['reason']}）{r['detail']}")
-                failed.append({"name": c.name, "round": round_, "stage": "trial", "reason": r["reason"],
-                               "detail": r["detail"], "left": leftover(c, r, forge_cards), "proposal": raw, "record": r.get("record"),
-                               "played": [s["choice"] for s in r["steps"] if not s["auto"]]})
+            key = tuple(link[k] for k in ("from", "to", "from_quote", "to_quote"))
+            again = key in checked
+            result = checked[key] = checked.get(key) or checker.check(link["from"], link["to"], (link["from_quote"], link["to_quote"]))
+            if result["verified"]:
+                if result["flipped"]:  # 模型把方向寫反了：照 Forge 看到的方向寫
+                    link |= {"from": link["to"], "to": link["from"], "from_quote": link["to_quote"], "to_quote": link["from_quote"]}
+                seen = synergy.describe(result["evidence"], link["from"], link["to"])
+                log(f"{link['from']} → {link['to']}：確認了{'（方向反過來）' if result['flipped'] else ''}。{seen}")
+                add({**link, "verified": True, "by": "model", "flipped": result["flipped"], "seen": seen,
+                     "evidence": result["evidence"], "round": round_})
+                continue
+            detail = f"遊戲引擎裡把兩張牌放在一起試了好幾種擺法，沒看到 {link['to']} 因為 {link['from']} 而發生引用的那件事"
+            for o in result["others"]:  # 有反應，但不是模型說的那件事：不替模型的說法背書，另外記一條
+                a, b, evidence = o["from"], o["to"], o["evidence"]
+                seen = synergy.describe(evidence, a, b)
+                detail += f"；看到的是別的：{seen}"
+                add({"from": a, "to": b, "effect": seen, "from_quote": "", "verified": True, "by": "forge", "flipped": False,
+                     "to_quote": (cards.quote(b, evidence["text"]) or evidence["text"]) if evidence["kind"] == "trigger" else "",
+                     "seen": seen, "evidence": evidence, "round": round_})
+            log(f"{label}：" + ("跟上次一樣，Forge 裡沒看到" if again else f"Forge 裡沒看到引用的反應（試了 {result['runs']} 次）")
+                + "".join(f"；另外看到 {synergy.describe(o['evidence'], o['from'], o['to'])}" for o in result["others"] if not again))
+            failed.append({"kind": "link", "round": round_, "stage": "forge", "proposal": raw, "link": link, "detail": detail})
         return failed
 
     try:
-        forge_cards, missing = combo.forge_deck(runner, cards)
-        if missing:
+        hello = combo.forge_deck(runner, entries)
+        if missing := hello.get("missing"):
             raise JobError(f"Forge 沒有牌表裡的這些牌：{'、'.join(missing)}")
-        counts = {c["name"]: c["count"] for c in forge_cards}
-        tokens = deck_tokens(env, counts)
+        forge_cards = hello["deck"]
+        backend = make_backend()
+        try:
+            backend.start_game(hello)
+            pilot = {k: v for k, v in backend.config().items() if k != "instructions"}
+            room = backend.room  # 這個模型的打牌指示放得下多少 token
+        finally:
+            backend.close()
+        cards = Cards(forge_cards)
+        tokens = deck_tokens(env, [c["name"] for c in forge_cards])
+        checker = synergy.Checker(runner, forge_cards, tokens)
         deck_text = deck_listing(forge_cards, tokens)
-        system = SYSTEM % {"hand": MAX_HAND, "battlefield": MAX_BATTLEFIELD, "max": max_combos}
-        log("問模型：這副牌有哪些組合…")
-        failed = attempt(question(system, deck_text), 1)
+        schema = notes_schema([c["name"] for c in forge_cards if not str(c.get("type", "")).startswith("Basic")])
+        system = SYSTEM % {"links": max_links, "roles": MAX_ROLES, "avoid": MAX_AVOID}
+        log("問模型：這副牌的牌怎麼互相帶動…")
+        notes = question(system, deck_text)
+        roles, bad = check_roles(notes["roles"], cards)
+        avoid, bad_avoid = check_avoid(notes["avoid"], cards)
+        rejected += bad + bad_avoid
+        failed = review(notes["links"][:max_links], 1)
         if failed:
-            log(f"{len(failed)} 條沒過，請模型重寫一次…")
-            listing = "\n\n".join(f"{json.dumps(f['proposal'], ensure_ascii=False)}\n沒通過的原因：{f['detail']}"
-                                  + (f"\n你實際打的：{' → '.join(f['played'])}" if f.get("played") else "")
-                                  + (f"\n打完的時候：{f['left']}" if f.get("left") else "")
-                                  for f in failed)
-            rejected += failed
+            log(f"{len(failed)} 條有問題，請模型重讀一次…")
+            listing = "\n\n".join(f"{json.dumps(f['proposal'], ensure_ascii=False)}\n問題：{f['detail']}" for f in failed)
             user = deck_text + "\n\n" + REWRITE % {"max": len(failed), "failed": listing}
             try:
-                rejected += attempt(question(system, user)[:len(failed)], 2)
-            except SheetError as e:  # 重寫失敗不影響已經通過的
-                log(f"重寫沒有成功：{e}")
+                again = review(question(system, user)["links"][:len(failed)], 2)
+                rejected += [{k: v for k, v in f.items() if k != "link"} for f in failed]
+            except SheetError as e:  # 重讀失敗不影響已經確認的；沒看到反應的照第一次的留著
+                log(f"重讀沒有成功：{e}")
+                again = failed
+            for f in again:
+                if f["stage"] == "forge":
+                    add({**f["link"], "verified": False, "by": "model", "flipped": False, "seen": None, "evidence": None, "round": f["round"]})
+                else:
+                    rejected.append(f)
     finally:
         runner.close()
-    text, length = fit(entries, room)
+    links.sort(key=lambda x: not x["verified"])  # 確認過的在前面，其他照模型寫的順序
+    notes = {"plan": _line(notes["plan"], 300), "roles": roles, "links": links, "avoid": avoid}
+    text, length = fit(notes, room)
     if length != "full":
-        log(f"完整的小抄放不進這個模型的 context（約能放 {room:,} token），改用" + ("精簡的寫法" if length == "short" else "精簡的寫法，只留前面幾條"))
+        log(f"完整的小抄放不進這個模型的 context（約能放 {room:,} token），不附牌面原文" + ("" if length == "short" else "，只留前面幾條"))
     state = {"schema": schemas.CHEATSHEET, "deck": {"name": parsed.name, "file": deck.name, "cards": forge_cards},
-             "pilot": pilot, "environment": combo._environment(env), "max_combos": max_combos,
-             "combos": entries, "rejected": rejected, "text": text, "length": length, "room": room,
-             "full_text": render(entries), "system": system, "asks": asks,
-             "seconds": round(time.monotonic() - t0, 1)}
+             "pilot": pilot, "environment": combo._environment(env), "max_links": max_links, **notes,
+             "rejected": rejected, "text": text, "length": length, "room": room, "full_text": render(notes),
+             "system": system, "asks": asks, "forge_runs": checker.runs, "seconds": round(time.monotonic() - t0, 1)}
     write_atomic(out / "cheatsheet.json", json.dumps(state, ensure_ascii=False, indent=1))
     write_atomic(out / "cheatsheet.txt", text + ("\n" if text else ""))
     return state

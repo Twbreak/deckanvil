@@ -479,15 +479,16 @@ def observe(claim: dict, start: dict, now: dict) -> int:
     raise ValueError(f"不認得的宣稱：{claim['type']}")
 
 
-def forge_deck(runner: Runner, cards: list[dict]) -> tuple[list[dict], list[str]]:
-    """這些牌在 Forge 裡的資料（名稱、張數、費用、類別、規則敘述，跟正式對局開局時給駕駛的一樣）和 Forge 沒有的牌。"""
+def forge_deck(runner: Runner, cards: list[dict]) -> dict:
+    """這些牌在 Forge 裡的資料：跟正式對局開局時給駕駛的 hello 一樣。deck 是牌表（名稱、張數、費用、類別、規則敘述），
+    missing 是 Forge 沒有的牌。"""
     runner.send({"type": "start", "human": False, "state": _lines({}, {}), "deck": cards})
     runner.send({"type": "settle", "n": 0})
     hello = next((m for m in runner.receive("settled", 0) if m["type"] == "hello"), None)
     runner.send({"type": "stop"})
     if hello is None:
         raise TrialError(f"Forge 沒有回報牌表（看 {runner.log}）")
-    return hello["deck"], list(hello.get("missing") or [])
+    return hello
 
 
 def _idle(q: dict) -> dict:
@@ -498,13 +499,15 @@ def _idle(q: dict) -> dict:
 
 def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict] | None = None,
               max_decisions: int = MAX_DECISIONS, record: Path | None = None, strict: bool = True,
-              on_step: Callable[[dict], None] | None = None) -> dict:
+              on_step: Callable[[dict], None] | None = None, on_board: Callable[[dict], None] | None = None) -> dict:
     """試打一個組合技，回傳結果（combo.json 的 combos 裡的一項）。backend 的停點照它自己的設定（沒設定就每次都問）。
 
     只打我方這一個回合：輪到對手的回合、對局結束、或出了下面任何一種狀況就停。
     status：pass 通過、fail 沒通過（reason 是原因的代號，detail 是給人看的說明）。
     strict：Forge AI 替駕駛做了選擇（駕駛在正式對局也不能選的：占卜、可選的觸發、觸發式異能的目標…）就算沒通過。
-    關掉時放行，選了什麼記在結果的 forge_chose。"""
+    關掉時放行，選了什麼記在結果的 forge_chose。
+    backend.hands_off 是 True 時（synergy.Probe），不會答的題目交給 Forge AI、答案被退回也繼續打，不算失敗。
+    on_board 收到每一步之後的完整盤面（含堆疊）。"""
     t0 = time.monotonic()
     n = [0]
     last: dict[str, Any] = {}
@@ -532,9 +535,12 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
         if r["error"] or r["waiting"] == "busy":
             raise TrialError(f"對局{'出錯：' + r['error'] if r['error'] else '沒有停下來'}（看 {runner.log}）")
         got["waiting"], got["board"] = r["waiting"], r["board"]
+        if on_board:
+            on_board(r["board"])
         last.clear()
         last.update(got)
 
+    hands_off = getattr(backend, "hands_off", False)
     steps: list[dict] = []
     chosen: list[dict] = []  # Forge AI 替駕駛做的選擇
     lines: list[dict] = [{"type": "header", "schema": records.SCHEMA, "game": 0}]
@@ -611,9 +617,9 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
             except Exception as e:  # noqa: BLE001 — 後端出錯算這次試打失敗，不讓整批停下來
                 d = Decision({"delegate": True}, error=f"{type(e).__name__}: {e}")
             d.seconds = d.seconds or time.perf_counter() - t1
-            if d.answer.get("delegate"):
+            if d.answer.get("delegate") and not hands_off:
                 problem = ("delegated", f"駕駛沒有答這一題：{d.error or d.answer.get('reason') or '交給 Forge AI'}")
-            ans = {k: v for k, v in d.answer.items() if k != "delegate"}
+            ans = {k: v for k, v in d.answer.items() if k != "delegate" or hands_off}
         if problem is None:
             do({"type": "pilot", "id": q["id"], **ans})
             boards.append(last["board"])
@@ -644,7 +650,7 @@ def run_trial(runner: Runner, combo: Combo, backend: Backend, *, deck: list[dict
             lines.append(line)
         if on_step and not auto:
             on_step(step)
-        if problem is None and not auto and outcome.get("status") == "fallback":
+        if problem is None and not auto and outcome.get("status") == "fallback" and not hands_off:
             problem = ("rejected", f"答案被 Forge 退回兩次：{outcome.get('error')}")
         new = [{"method": c["method"], "result": c["result"]} for c in last["chose"]]
         # 少數觸發式異能的目標 Forge AI 直接選，不經過控制器，上面攔不到：從堆疊看。駕駛選過的、只有一個目標可以選的不算

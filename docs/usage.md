@@ -474,7 +474,7 @@ deckanvil combo-check jobs/combo-try.json
 
 ## 開局前的小抄（cheatsheet）
 
-讓駕駛模型自己看牌表提出組合技，每一條都由它在 Forge 裡自己打成一次，通過的才寫進小抄。
+讓駕駛模型讀牌表，整理這副牌的牌怎麼互相帶動：主軸、角色、誰帶動誰、不要做的事。每一條串聯由程式在 Forge 裡確認真的會有反應。
 
 ```powershell
 deckanvil cheatsheet decks/my-deck.txt --pilot profile:abc12345
