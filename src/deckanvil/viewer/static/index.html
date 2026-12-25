@@ -193,6 +193,23 @@
         <button id="battle-cancel" hidden title="結束 Forge；已經打完的局會保留">停止</button>
         <span id="bt-estimate" class="muted small"></span>
       </div>
+      <!-- 跟朋友打（room.js）：用上面我方的牌組，對手從代碼連進來 -->
+      <section id="room" class="rm" aria-labelledby="rm-title">
+        <h3 id="rm-title">跟朋友打</h3>
+        <p class="muted small">用上面「我方」的牌組，跟另一台電腦上的朋友打一局。一個人開房間、把代碼傳給對方，對方在自己的 DeckAnvil 輸入代碼就進來。對局在房主的電腦上跑（只有房主要裝 Forge），打完房主可以看回放。兩邊直接連線，會知道對方的 IP 位址；牌局的內容房主的電腦都有，適合跟認識的人打。</p>
+        <div id="rm-start" class="rm-row">
+          <button type="button" id="room-open">開房間</button>
+          <span class="muted small">或</span>
+          <input id="room-code" type="text" maxlength="16" placeholder="朋友給的代碼" aria-label="房間代碼" autocomplete="off" spellcheck="false">
+          <button type="button" id="room-join">加入房間</button>
+        </div>
+        <div id="rm-wait" class="rm-row" hidden>
+          <span id="rm-mine" class="rm-code" title="房間代碼"></span>
+          <button type="button" id="room-copy" class="small-btn">複製代碼</button>
+          <button type="button" id="room-close" class="small-btn">取消</button>
+        </div>
+        <p id="room-status" class="small" role="status"></p>
+      </section>
       <div id="battle-status" class="job idle">
         <div class="progress"><div id="battle-bar"></div></div>
         <p id="battle-msg" class="muted">還沒開始對打。按「開始對打」後，這裡會顯示進度、每局結果和 Forge 的輸出。</p>
@@ -229,6 +246,7 @@
           <div class="play-say">
             <div id="play-about" class="muted small"></div>
             <div id="play-prompt" role="status"></div>
+            <div id="play-peer" class="small" role="status" hidden></div>
           </div>
           <div class="play-buttons">
             <button type="button" id="play-undo" title="收回上一個還沒生效的動作，例如為了付費橫置的地">復原</button>
@@ -774,6 +792,7 @@ Sideboard
 <script src="/static/forgesetup.js"></script>
 <script src="/static/playfx.js"></script>
 <script src="/static/play.js"></script>
+<script src="/static/room.js"></script>
 <script src="/static/analysis.js"></script>
 <script src="/static/goldfish.js"></script>
 </body>

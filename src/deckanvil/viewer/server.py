@@ -57,6 +57,12 @@ STATIC = Path(__file__).parent / "static"
 DECK_DIR = "decks"  # 牌組都放這裡；對打時雙方各自挑，沒有分我方／對手資料夾
 DECK_SUFFIXES = {".dck", ".txt", ".dec"}
 HUMAN = "human"  # 我方駕駛選「我自己」：在網頁上自己打
+FRIEND = "friend"  # 對手是從房間代碼連進來的朋友（static/room.js），牌表跟著請求一起送來
+# 跟朋友打：兩邊的瀏覽器先在這些公開的 Nostr 中繼站找到對方（內容用房間代碼加密），之後直接互連，對局資料不經過中繼站。
+# 雙方要用同一份清單才碰得到面，改了要一起升級；CSP 也只准網頁連這幾個。
+ROOM_RELAYS = ["wss://relay.primal.net", "wss://relay.snort.social", "wss://relay.nostr.net", "wss://relay.ditto.pub",
+               "wss://nostr.data.haus", "wss://relay.mostro.network"]
+ROOM_STUN = ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"]
 BENCH_BUSY = "正在實測同時跑幾個 Forge（設定 → 對打），等它測完再開始"
 MAX_GAMES = 50
 MAX_BULK_GAMES = 1000  # 「設定 → 對打」打開大量對局後的上限（只限 Forge AI 對 Forge AI）
@@ -240,14 +246,22 @@ def recycle_problem(path: Path) -> str | None:
     return None
 
 
+class FriendDeck(BaseModel):
+    """朋友的牌組，從他的瀏覽器直接傳來。"""
+
+    name: str = Field(max_length=200)
+    text: str = Field(max_length=50_000)
+
+
 class BattleRequest(BaseModel):
     mine: str
-    opponent: str
+    opponent: str = ""  # opp_pilot 是 FRIEND 時不用，看 friend_deck
+    friend_deck: FriendDeck | None = None
     games: int = Field(5, ge=1, le=MAX_BULK_GAMES)
     seed: int | None = None
     bulk: bool = False  # 設定頁打開了「大量對局」：局數上限提高到 MAX_BULK_GAMES，可以同時跑好幾個 Forge
     parallel: int = Field(1, ge=1, le=sysinfo.MAX_PARALLEL)  # 大量對局時最多同時開幾個 Forge
-    # "forge"、HUMAN（自己打）或 LLM 設定的 id（見 /api/pilot/profiles）
+    # "forge"、HUMAN（自己打，只能我方）、FRIEND（朋友，只能對手）或 LLM 設定的 id（見 /api/pilot/profiles）
     mine_pilot: str = "forge"
     opp_pilot: str = "forge"
     # 駕駛是 forge 時的難度和風格（見 /api/forge-ai）
@@ -308,6 +322,7 @@ class Job:
     processes: int = 1  # 同時跑幾個 Forge
     note: str | None = None  # 開始時的狀況，例如 LLM 名額不夠、這次同時跑比較少局
     human: bool = False  # 我方是真人在網頁上打（畫面走 /api/jobs/{id}/play）
+    friend: bool = False  # 對手也是真人（畫面走 /api/jobs/{id}/play?seat=1，由房主的網頁轉給他）
 
 
 def land_colors(data: dict, face: dict) -> str:
@@ -362,7 +377,8 @@ LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"]
 # 只執行自己的程式檔、不能被別的網站嵌進框架（騙使用者點按鈕）
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                                "img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+                                "img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+                                f"connect-src 'self' {' '.join(ROOM_RELAYS)}"),
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -399,7 +415,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     db = db or CardDB(root / "data" / "cache" / "cards.json")
     jobs: dict[str, Job] = {}
     cancels: dict[str, threading.Event] = {}
-    plays: dict[str, PlaySession] = {}  # 工作 id → 人機對打的那一局
+    plays: dict[str, list[PlaySession]] = {}  # 工作 id → 自己打的那一局，每位真人一個（跟朋友打有兩個）
     lock = threading.Lock()
     # LLM 名額：每台伺服器同時幾局，對打和店家賽共用（上限每次拿的時候從設定讀）
     slots = LlmSlots(lambda key: pilot_settings.server_parallel(root, key))
@@ -1145,6 +1161,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             return ai.label
         if pilot_id == HUMAN:
             return "我自己"
+        if pilot_id == FRIEND:
+            return "朋友"
         p = pilot_settings.find_profile(root, pilot_id)
         return f"{p['name']}（{p['model']}）"
     def run_analysis(run_dir: Path, refresh: bool = False) -> str:
@@ -1331,14 +1349,39 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         bench_cancels[job_id].set()
         return job.to_json()
 
+    def check_friend_deck(body: FriendDeck) -> None:
+        """朋友的牌組有問題就在開局前說：這時他還在輸入代碼的畫面，看得到原因。"""
+        deck = parse_deck_text(body.text, default_name="朋友的牌組")
+        problem = deck_size_problem(deck)
+        if not problem:
+            try:
+                db.ensure(e.name for e in deck.main + deck.sideboard + deck.commander)
+            except CardNotFound as e:
+                raise HTTPException(400, f"朋友的牌組有找不到的牌：{e}") from None
+            except OSError as e:
+                raise HTTPException(502, f"房主這邊連不上 Scryfall，查不到朋友的牌：{e}") from None
+            deck, _ = without_tokens(deck, db)
+            problem = deck_size_problem(deck)
+            idx = index()
+            missing = check_deck([forge_name(db.get(e.name)) for e in deck.main + deck.commander], idx)[0] if idx is not None else []
+            if missing:
+                raise HTTPException(400, "房主的 Forge 沒有朋友牌組裡的這些牌：" + "、".join(missing))
+        if problem:
+            raise HTTPException(400, f"朋友的牌組：{problem}")
+
     @app.post("/api/battles")
     def battle(body: BattleRequest) -> dict:
         if app.state.forge_busy():
             raise HTTPException(409, "Forge 正在安裝或更新，等它完成再開始")
         if app.state.bench_busy():
             raise HTTPException(409, BENCH_BUSY)
-        mine, opp = deck_path(body.mine), deck_path(body.opponent)
-        for rel, p in ((body.mine, mine), (body.opponent, opp)):
+        friend = body.opp_pilot == FRIEND
+        if friend != (body.friend_deck is not None) or (friend and body.mine_pilot != HUMAN):
+            raise HTTPException(400, "跟朋友打的時候，要自己坐我方，並附上朋友的牌組")
+        mine, opp = deck_path(body.mine), None if friend else deck_path(body.opponent)
+        if friend:
+            check_friend_deck(body.friend_deck)
+        for rel, p in ((body.mine, mine), *(() if friend else ((body.opponent, opp),))):
             problem = deck_size_problem(parse_deck(p))
             if problem:
                 raise HTTPException(400, f"{rel}：{problem}，請先到「牌組」頁修正")
@@ -1353,7 +1396,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         # 要另外告訴 Forge 的座位；原本的 Forge AI（快速、預設風格）不用
         forge_ai = {s: ai for s, ai in ais.items() if pilot_ids[s] == "forge" and ai != forgeai.PLAIN}
         search = any(ai.search for ai in forge_ai.values())
-        if human and pilot_ids[1] != "forge":
+        if human and pilot_ids[1] not in ("forge", FRIEND):
             raise HTTPException(400, "自己打的時候，對手目前只能選 Forge AI")
         if human and body.games != 1:
             raise HTTPException(400, "自己打的時候一次打一局")
@@ -1361,7 +1404,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             labels = [pilot_label(pilot_ids[s], ais[s]) for s in (0, 1)]
         except pilot_settings.SettingsError as e:
             raise HTTPException(400, str(e)) from None
-        llm_seats = [s for s, pid in pilot_ids.items() if pid not in ("forge", HUMAN)]
+        llm_seats = [s for s, pid in pilot_ids.items() if pid not in ("forge", HUMAN, FRIEND)]
         profiles = {s: pilot_settings.find_profile(root, pilot_ids[s]) for s in llm_seats}
         keys = sorted({pilot_settings.server_key(p) for p in profiles.values()})  # 用到的 LLM 伺服器
         note = None
@@ -1394,10 +1437,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             parallel = body.parallel if body.bulk else 1
             processes = len(recorder.split_games(body.games, parallel))
         job = Job(uuid.uuid4().hex[:8], body.games, seed=body.seed if body.seed is not None else recorder.new_seed(),
-                  pilots=labels, llm=bool(llm_seats), processes=processes, note=note, human=human)
+                  pilots=labels, llm=bool(llm_seats), processes=processes, note=note, human=human, friend=friend)
         cancel = threading.Event()
         decision_lock = threading.Lock()  # 平行好幾局時，決策從好幾個 bridge 的執行緒來
         session = PlaySession() if human else None
+        friend_session = PlaySession() if friend else None
         with lock:  # 檢查和登記在同一段鎖裡，連按兩次「開始」只會開一局
             if human and any(j.human and j.status == "running" for j in jobs.values()):
                 raise HTTPException(409, "還有一局沒打完：重新整理對打頁可以接回去，或先結束那一局")
@@ -1405,7 +1449,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             cancels[job.id] = cancel
             if session:
                 plays.clear()  # 打完的那幾局不用再留著畫面
-                plays[job.id] = session
+                plays[job.id] = [s for s in (session, friend_session) if s]
 
         def add_output(*lines: str) -> None:
             job.output = (job.output + list(lines))[-MAX_OUTPUT_LINES:]
@@ -1445,15 +1489,22 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
         def work() -> None:
             agents = {}
+            friend_dir = None
             try:
                 job.message = "準備牌組、編譯錄製器…"
+                opp_file = opp
+                if friend:  # 錄製器會留一份牌表在結果資料夾，這個檔用完就刪；不放進自己的 decks/
+                    friend_dir = tempfile.TemporaryDirectory(prefix="deckanvil-friend-")
+                    slug = re.sub(r"[^\w-]+", "_", body.friend_deck.name).strip("_")[:40] or "牌組"
+                    opp_file = Path(friend_dir.name) / f"朋友-{slug}.txt"
+                    opp_file.write_text(body.friend_deck.text, encoding="utf-8")
                 if llm_seats:
                     job.message = "載入 LLM 設定…"
                     agents = make_agents()
                     job.message = starting
                 if note:
                     add_output(f"[deckanvil] {note}")
-                run = recorder.record_games(env, mine, opp, games=body.games, db=db, seed=job.seed,
+                run = recorder.record_games(env, mine, opp_file, games=body.games, db=db, seed=job.seed,
                                             on_game=on_game, on_output=on_output,
                                             cache_dir=root / "data" / "cache",
                                             out_dir=results / f"replay-{_stamp()}-{job.id}",
@@ -1462,7 +1513,8 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                                             agent_factory=make_agents if agents else None,
                                             on_decision=on_decision, cancel=cancel, parallel=parallel,
                                             forge_ai=forge_ai or None,
-                                            **({"human": session} if session else {}))
+                                            **({"human": session} if session else {}),
+                                            **({"friend": friend_session} if friend_session else {}))
                 free_slots()  # LLM 打完了，分析不需要名額
                 job.run_id = run.out_dir.name if run.games else None
                 if session and not run.games:  # 自己打到一半按「中止」：沒有東西可以看，空的結果資料夾不留
@@ -1481,8 +1533,11 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 add_output(*traceback.format_exc().splitlines())
             finally:
                 free_slots()
-                if session:
-                    session.close()
+                for s in (session, friend_session):
+                    if s:
+                        s.close()
+                if friend_dir:
+                    friend_dir.cleanup()
 
         try:
             threading.Thread(target=work, daemon=True).start()
@@ -1498,7 +1553,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
         with lock:
             items = list(jobs.values())
         return [{"id": j.id, "status": j.status, "total": j.total, "done": j.done, "llm": j.llm, "pilots": j.pilots,
-                 "human": j.human} for j in items]
+                 "human": j.human, "friend": j.friend} for j in items]
 
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str) -> dict:
@@ -1507,21 +1562,26 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             raise HTTPException(404, "找不到這個工作")
         return asdict(job)
 
-    def play_session(job_id: str) -> PlaySession:
-        session = plays.get(job_id)
-        if session is None:
+    def play_session(job_id: str, seat: int) -> PlaySession:
+        sessions = plays.get(job_id) or []
+        if not 0 <= seat < len(sessions):
             raise HTTPException(404, "找不到這一局")
-        return session
+        return sessions[seat]
+
+    @app.get("/api/rooms")
+    def room_config() -> dict:
+        """跟朋友打：網頁要連哪些中繼站找對方（見 ROOM_RELAYS）。"""
+        return {"relays": ROOM_RELAYS, "stun": ROOM_STUN}
 
     @app.get("/api/jobs/{job_id}/play")
-    def play_view(job_id: str, since: int = -1, frame: int = -1) -> dict:
-        """人機對打的畫面。長輪詢：有比 since 新的才回，最多等 20 秒。"""
-        return play_session(job_id).view(since, frame)
+    def play_view(job_id: str, since: int = -1, frame: int = -1, seat: int = 0) -> dict:
+        """自己打的畫面，seat 1 是朋友看到的。長輪詢：有比 since 新的才回，最多等 20 秒。"""
+        return play_session(job_id, seat).view(since, frame)
 
     @app.post("/api/jobs/{job_id}/play")
-    def play_act(job_id: str, body: PlayAction) -> dict:
+    def play_act(job_id: str, body: PlayAction, seat: int = 0) -> dict:
         try:
-            play_session(job_id).act(body.model_dump(exclude_none=True))
+            play_session(job_id, seat).act(body.model_dump(exclude_none=True))
         except PlayError as e:
             raise HTTPException(409, str(e)) from None
         return {}

@@ -17,6 +17,7 @@ import socket
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -230,7 +231,14 @@ def _free_port() -> int:
 
 @pytest.fixture
 def site(tmp_path: Path, monkeypatch) -> Site:
-    root = build_project(tmp_path / "project")
+    with serve_site(tmp_path / "project", monkeypatch) as out:
+        yield out
+
+
+@contextmanager
+def serve_site(folder: Path, monkeypatch):
+    """開一個假專案的 viewer。跟朋友打的測試會開兩個，當成兩台電腦。"""
+    root = build_project(folder)
     db = CardDB(root / "data" / "cache" / "cards.json")
     db.cards = dict(CARDS)
 
@@ -279,13 +287,17 @@ def site(tmp_path: Path, monkeypatch) -> Site:
     thread.join(timeout=10)
 
 
+# 跟朋友打的測試：兩個網頁只走 127.0.0.1 互連，不碰區域網路（macOS 會跳出權限視窗，沒人按就連不上）
+LOOPBACK_RTC = ["--allow-loopback-in-peer-connection"]
+
+
 @pytest.fixture(scope="session")
 def browser() -> Browser:
     with sync_playwright() as p:
         problems = []
         for channel in ("msedge", "chrome", None):  # None：playwright 自己下載的 Chromium
             try:
-                b = p.chromium.launch(channel=channel, headless=True)
+                b = p.chromium.launch(channel=channel, headless=True, args=LOOPBACK_RTC)
                 break
             except Exception as e:  # noqa: BLE001 - 每一種都試，最後一起報
                 problems.append(f"{channel or 'chromium'}：{str(e).splitlines()[0]}")
@@ -317,6 +329,13 @@ def errors() -> PageErrors:
 
 @pytest.fixture
 def page(browser: Browser, site: Site, errors: PageErrors) -> Page:
+    with open_page(browser, site, errors) as pg:
+        yield pg
+
+
+@contextmanager
+def open_page(browser: Browser, site: Site, errors: PageErrors):
+    """一個新的瀏覽器設定檔，打開 site；結束時檢查有沒有 JS 錯誤。"""
     ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="zh-TW")
     # 第一次打開的安裝步驟會蓋住整頁：測試預設當作已經看過（只在開新分頁時設一次，測試可以刪掉再重新整理）
     ctx.add_init_script("if (!sessionStorage.seeded) { sessionStorage.seeded = 1; localStorage.setItem('deckanvil.welcomeSeen', '1'); }")

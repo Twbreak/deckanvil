@@ -7,6 +7,7 @@ DeckAnvil 在自己的電腦上開一個網頁伺服器，會讀別人給的結�
 | 使用者同時開著惡意網站，它叫瀏覽器對 `127.0.0.1` 送請求 | 只聽本機；檢查 Host、Origin、Sec-Fetch-Site，不是自己的網頁就拒絕（`viewer/server.py` 的 `own_page_only`）；CSP、不准嵌入框架 |
 | 別人給的結果 zip 有問題 | 檔名、大小檢查（`viewer/runimport.py`）；裡面寫的路徑只用字串判斷，跑出結果資料夾就不用（`runs.inside`、`forgelog.find_dck`）；牌組代號只收固定格式（`report.valid_slug`）；解壓縮、log 每行長度有上限 |
 | Windows 上，別的程式被放在 DeckAnvil.exe 旁邊（例如「下載」資料夾） | 外部程式一律經過 `programs.command`／`programs.which`，換成 PATH 裡的完整路徑 |
+| 跟朋友打時，對方（或猜到代碼的人）送奇怪的東西過來 | 房主的網頁只轉送三種要求，而且只能動座位 1（`static/room.js` 的 `serve`、`PlayAction` 檢查格式）；第一個加入的人佔住房間，之後換人就拒絕；牌組只當成文字解析、有大小上限，不放進 `decks/`；給朋友的畫面在 Java 就濾掉房主的手牌；CSP 只准網頁連固定的幾個中繼站 |
 
 ## 寫程式時要注意
 
@@ -17,6 +18,7 @@ DeckAnvil 在自己的電腦上開一個網頁伺服器，會讀別人給的結�
 
 ## 已知的限制
 
+- 跟朋友打時雙方會知道彼此的 IP 位址；Forge 在房主的電腦上跑，懂技術的房主看得到朋友的手牌和牌庫。只跟認識的人打。
 - `--host 0.0.0.0` 開給區域網路時沒有密碼，同一個網路的人都能用，包括刪除結果、用你設定的 LLM。只在信任的網路用。
 - 匯出的結果仍然有 LLM 駕駛的設定：模型、額外指示、伺服器位址（不含金鑰）。
 - 「設定 → 更新」只從 `Twbreak/deckanvil` 的 GitHub Releases 下載 DeckAnvil.exe，一定要有 SHA-256 而且核對通過才換；雜湊和檔案都來自 GitHub，所以帳號或 repo 被入侵時擋不住。建置來源證明不會自動核對。

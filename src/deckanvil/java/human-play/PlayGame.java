@@ -33,9 +33,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * 真人（座位 0）在網頁上對 Forge AI 打一局，同時照樣錄回放。
- * 用法：PlayGame --link host:port --out 資料夾 --seed N [--ai-dir 資料夾] [--ai 1=設定檔] [--search 1=on|max] 我的牌組.dck 對手.dck
- * 畫面透過 --link 接到 Python 端（deckanvil.viewer.play），訊息格式見 WebGui。
+ * 真人（座位 0）在網頁上對 Forge AI 或另一位真人（座位 1，有給 --friend 時）打一局，同時照樣錄回放。
+ * 用法：PlayGame --link host:port [--friend host:port] --out 資料夾 --seed N [--ai-dir 資料夾] [--ai 1=設定檔] [--search 1=on|max] 我的牌組.dck 對手.dck
+ * 畫面透過 --link、--friend 接到 Python 端（deckanvil.viewer.play），每位真人一條，訊息格式見 WebGui。
  * 打完寫 game-000.json.gz，並在 stdout 印跟 ReplayRecorder 一樣的 REPLAY 進度行。
  */
 public class PlayGame {
@@ -60,6 +60,7 @@ public class PlayGame {
 
     public static void main(String[] args) throws Exception {
         String addr = null;
+        String friend = null;
         String out = null;
         long seed = 1;
         List<Deck> decks = new ArrayList<>();
@@ -70,6 +71,7 @@ public class PlayGame {
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--link" -> addr = args[++i];
+                case "--friend" -> friend = args[++i];
                 case "--out" -> out = args[++i];
                 case "--seed" -> seed = Long.parseLong(args[++i]);
                 case "--ai" -> ReplayRecorder.parseSeat("--ai", args[++i], profiles);
@@ -91,14 +93,16 @@ public class PlayGame {
             return null;
         });
         ReplayRecorder.loadProfiles(aiDir);
-        Link link = new Link(addr);
+        List<Link> links = new ArrayList<>(); // 第 n 條是座位 n 的真人
+        links.add(new Link(addr));
+        if (friend != null) links.add(new Link(friend));
         forge.util.MyRandom.setRandom(new ReplayRecorder.GameRandom(ReplayRecorder.gameSeed(seed, 0)));
 
         List<RegisteredPlayer> players = new ArrayList<>();
         for (int i = 0; i < 2; i++) {
             // 座位名稱跟 AI 對打一樣（Ai(1)-牌組名）：回放、文字 log 和分析都認這個格式，網頁上顯示成「我方」
-            LobbyPlayer lp = i == 0 ? new Human("Ai(1)-" + decks.get(0).getName())
-                    : GamePlayerUtil.createAiPlayer("Ai(2)-" + decks.get(1).getName(), 1);
+            String name = "Ai(" + (i + 1) + ")-" + decks.get(i).getName();
+            LobbyPlayer lp = i < links.size() ? new Human(name) : GamePlayerUtil.createAiPlayer(name, 1);
             if (profiles.containsKey(i)) ((forge.ai.LobbyPlayerAi) lp).setAiProfile(profiles.get(i));
             RegisteredPlayer rp = new RegisteredPlayer(decks.get(i));
             rp.setPlayer(lp);
@@ -116,26 +120,41 @@ public class PlayGame {
 
         // 接線順序照 forge.gamemodes.match.HostedMatch.startGame
         List<Player> seats = new ArrayList<>(game.getPlayers());
-        Player me = seats.get(0);
-        PlayerControllerHuman human = (PlayerControllerHuman) me.getController();
-        WebGui gui = new WebGui(link, game, me, seats);
-        human.setGui(gui);
-        gui.setGameView(game.getView());
-        gui.setOriginalGameController(me.getView(), human);
-        game.subscribeToEvents(new FControlGameEventHandler(human));
-        game.subscribeToEvents(human.getYieldController());
+        List<WebGui> guis = new ArrayList<>();
+        for (int i = 0; i < links.size(); i++) {
+            Player me = seats.get(i);
+            PlayerControllerHuman human = (PlayerControllerHuman) me.getController();
+            List<Player> order = new ArrayList<>(seats);
+            order.remove(me);
+            order.add(0, me);
+            WebGui gui = new WebGui(links.get(i), game, me, order);
+            human.setGui(gui);
+            gui.setGameView(game.getView());
+            gui.setOriginalGameController(me.getView(), human);
+            game.subscribeToEvents(new FControlGameEventHandler(human));
+            game.subscribeToEvents(human.getYieldController());
+            guis.add(gui);
+        }
         for (Player p : seats) p.updateOpponentsForView();
-        game.getGameLog().addObserver((o, a) -> gui.pushState());
-        link.listen(gui::receive, () -> System.exit(3)); // 伺服器不見了就不用打了
+        game.getGameLog().addObserver((o, a) -> guis.forEach(WebGui::pushState));
+        for (int i = 0; i < links.size(); i++) {
+            WebGui gui = guis.get(i);
+            links.get(i).listen(m -> {
+                // 一方投降時，另一方可能正停在一個問題上，不放行的話這一局結束不了
+                if ("concede".equals(m.get("type").getAsString())) guis.forEach(WebGui::releaseAsks);
+                gui.receive(m);
+            }, () -> System.exit(3)); // 伺服器不見了就不用打了
 
-        JsonObject hello = new JsonObject();
-        hello.addProperty("type", "hello");
-        hello.addProperty("you", decks.get(0).getName());
-        hello.addProperty("opponent", decks.get(1).getName());
-        JsonArray names = new JsonArray();
-        for (Player p : seats) names.add(p.getName());
-        hello.add("players", names);
-        link.send(hello);
+            JsonObject hello = new JsonObject();
+            hello.addProperty("type", "hello");
+            hello.addProperty("you", decks.get(i).getName());
+            hello.addProperty("opponent", decks.get(1 - i).getName());
+            JsonArray names = new JsonArray();
+            names.add(seats.get(i).getName());
+            names.add(seats.get(1 - i).getName());
+            hello.add("players", names);
+            links.get(i).send(hello);
+        }
 
         String file = "game-000.json.gz";
         long t0 = System.currentTimeMillis();
@@ -152,8 +171,8 @@ public class PlayGame {
         });
         done.await();
         long ms = System.currentTimeMillis() - t0;
-        gui.gameOver();
-        gui.pushState();
+        guis.forEach(WebGui::gameOver);
+        guis.forEach(WebGui::pushState);
         Path dir = Path.of(out);
         Files.createDirectories(dir);
         try (Writer w = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(dir.resolve(file))),
@@ -162,13 +181,16 @@ public class PlayGame {
         }
         System.out.println(String.join("\t", "REPLAY", "0", file, rec.winnerSeat() == null ? "-" : rec.winnerSeat().toString(),
                 String.valueOf(game.getPhaseHandler().getTurn()), String.valueOf(ms), String.valueOf(rec.steps.size())));
-        JsonObject over = new JsonObject();
-        over.addProperty("type", "game_over");
-        over.addProperty("winner", rec.winnerSeat());
-        over.addProperty("turns", game.getPhaseHandler().getTurn());
-        over.addProperty("steps", rec.steps.size());
-        over.addProperty("error", rec.error);
-        link.send(over);
+        for (int i = 0; i < links.size(); i++) {
+            JsonObject over = new JsonObject();
+            over.addProperty("type", "game_over");
+            Integer winner = rec.winnerSeat();
+            over.addProperty("winner", winner == null || i == 0 ? winner : Integer.valueOf(1 - winner)); // 0 是「你贏了」
+            over.addProperty("turns", game.getPhaseHandler().getTurn());
+            over.addProperty("steps", rec.steps.size());
+            over.addProperty("error", rec.error);
+            links.get(i).send(over);
+        }
         System.exit(0);
     }
 }

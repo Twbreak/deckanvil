@@ -41,10 +41,10 @@ class PlaySession:
 
     # ---------------------------------------------------------------- Forge 那一邊
 
-    def java_args(self) -> list[str]:
-        """開始聽連線（只聽本機），回傳要給 PlayGame 的參數。"""
+    def java_args(self, flag: str = "--link") -> list[str]:
+        """開始聽連線（只聽本機），回傳要給 PlayGame 的參數。flag 是 --friend 時是第二位真人。"""
         self._server = socket.create_server(("127.0.0.1", 0))
-        return ["--link", f"127.0.0.1:{self._server.getsockname()[1]}"]
+        return [flag, f"127.0.0.1:{self._server.getsockname()[1]}"]
 
     def start(self) -> None:
         threading.Thread(target=self._read, daemon=True, name="play-link").start()

@@ -403,6 +403,16 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .bt-adv { flex-basis: 100%; }
 .bt-go { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
 .bt-go .primary { padding: 8px 26px; font-size: 15px; font-weight: 600; }
+.rm { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.rm h3 { margin: 0 0 4px; font-size: 15px; }
+.rm-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0; }
+.rm-row[hidden] { display: none; }
+.rm-row input { width: 11em; text-transform: uppercase; }
+.rm-row input::placeholder { text-transform: none; }
+.rm-code { font: 600 22px/1.3 ui-monospace, Consolas, monospace; letter-spacing: 2px; user-select: all; }
+#room-status { margin: 4px 0 0; }
+#room-status:empty { display: none; }
+#room-status.bad, #play-peer:not(.muted) { color: var(--warn); }
 @media (max-width: 700px) {
   .bt-match { grid-template-columns: 1fr; }
   .bt-vs { flex-direction: row; justify-content: center; padding-top: 0; }

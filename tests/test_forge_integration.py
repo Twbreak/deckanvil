@@ -11,14 +11,18 @@ forge-user 的位置寫在 Forge 資料夾的 forge.profile.properties，只換 
 失敗時報告寫在 data/forge-check/，跟 deckanvil forge-check 一樣。
 """
 
+import json
 import os
 import re
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from deckanvil.forge import ForgeEnv
 from deckanvil.forgecheck import run_checks
+from deckanvil.viewer.play import PlayError, PlaySession
 from featuremark import feature
 
 FORGE_DIR = os.environ.get("DECKANVIL_FORGE_DIR")
@@ -1127,3 +1131,121 @@ def test_unpayable_repeat_cost_is_not_asked(tmp_path, forge_card_names):
     board = rows[at + 1]["obs"]["state"]["battlefield"]["you"]
     creature = next(c for c in board if c["name"] == "Bloodthirsty Adversary")
     assert not creature.get("counters") and sum(bool(c.get("tapped")) for c in board) == 2
+
+
+class TableBot:
+    """在 PlaySession 上打牌的簡單玩家：能用的牌就用、能攻擊就攻擊，問題都選最少的。記下收到的每一份畫面。"""
+
+    def __init__(self, session, concede_turn: int | None = None):
+        self.session, self.concede_turn, self.views, self.problem = session, concede_turn, [], None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        try:
+            self._play()
+        except Exception as e:  # noqa: BLE001 — 在測試的執行緒回報
+            self.problem = repr(e)
+
+    def _play(self) -> None:
+        since = frame = -1
+        tried: set = set()  # 這個階段點過的牌：點了沒反應的不要一直點
+        while True:
+            v = self.session.view(since, frame, timeout=5)
+            since = v["version"]
+            if v["frames"]:
+                frame = v["frames"][-1]["n"]
+            self.views.append(v)
+            if v["result"] or v["closed"]:
+                return
+            state = v["frames"][-1]["state"] if v["frames"] else None
+            if self.concede_turn and state and state["turn"] >= self.concede_turn:
+                self.concede_turn = None
+                self.session.act({"type": "concede"})
+                continue
+            action = self._answer(v["ask"]) if v["ask"] else self._input(v["input"], tried) if v["input"] else None
+            if action:
+                try:
+                    self.session.act(action)
+                except PlayError:
+                    pass  # 對手剛好結束了這一局
+                time.sleep(0.02)
+
+    @staticmethod
+    def _answer(ask: dict) -> dict:
+        if ask["kind"] == "text":
+            return {"type": "answer", "id": ask["id"], "text": "0"}
+        if ask["kind"] == "amounts":
+            amounts, left = [], ask["total"]
+            for i, o in enumerate(ask["options"]):
+                n = left if i == len(ask["options"]) - 1 else min(left, o.get("lethal", left))
+                amounts.append(n)
+                left -= n
+            return {"type": "answer", "id": ask["id"], "amounts": amounts}
+        return {"type": "answer", "id": ask["id"], "picks": list(range(max(ask["min"], min(1, ask["max"]))))}
+
+    @staticmethod
+    def _input(i: dict, tried: set) -> dict | None:
+        if i["prompt"].startswith("Priority:"):
+            key = i["prompt"]
+            for c in i["actionable"]:
+                if "card" in c and c["zone"] == "Hand" and (key, c["card"]) not in tried:
+                    tried.add((key, c["card"]))
+                    return {"type": "card", "id": c["card"]}
+            return {"type": "ok"}
+        if i["cancel"] == "Alpha Strike" and i["cancel_on"] and i["prompt"] not in tried:
+            tried.add(i["prompt"])
+            return {"type": "cancel"}
+        if i["ok_on"]:
+            return {"type": "ok"}
+        for o in [*i["targets"], *i["cards"]]:
+            if o not in i["chosen"]:
+                return {"type": "player", "ref": o["player"]} if "player" in o else {"type": "card", "id": o["card"]} if "card" in o else {"type": "stack", "id": o["stack"]}
+        return {"type": "cancel"} if i["cancel_on"] else None
+
+
+def _hidden_from(views: list[dict], replay: dict, seat: int) -> list[str]:
+    """對手從頭到尾沒公開過的牌，出現在這一位收到的盤面或可以點的東西裡（只比 id；堆疊項目自己的 id 是另一套編號）。"""
+    shown, hidden = set(), {}
+    for step in replay["steps"]:
+        for p in step["state"]["players"]:
+            for zone, cards in p["zones"].items():
+                for c in cards or []:
+                    if p["seat"] == seat or zone in ("battlefield", "graveyard", "exile", "command"):
+                        shown.add(c["id"])
+                    else:
+                        hidden[c["id"]] = c["name"]
+    boards = [f["state"] for v in views for f in v["frames"]]
+    for st in boards:
+        st["stack"] = [{k: x for k, x in s.items() if k != "id"} for s in st["stack"]]
+    wire = json.dumps([boards, [v["input"] for v in views]])
+    sent = {int(x) for x in re.findall(r'"(?:id|card|source|attacker|attached_to)": (\d+)', wire)}
+    return [f"{i} {hidden[i]}" for i in sorted(set(hidden) - shown) if i in sent]
+
+
+@pytest.mark.parametrize("concede", [None, 0, 1], ids=["full", "host-concedes", "friend-concedes"])
+def test_two_humans_play_a_whole_game(tmp_path: Path, concede: int | None):
+    """跟朋友打：兩位真人各接一條線，打得完、投降也收得掉，兩邊都只看得到自己該看的。"""
+    sessions = [PlaySession(), PlaySession()]
+    bots = [TableBot(s, 4 if concede == n else None) for n, s in enumerate(sessions)]
+    cancel = threading.Event()
+    timer = threading.Timer(240, cancel.set)
+    timer.start()
+    run = _record(tmp_path, "friends", games=1, human=sessions[0], friend=sessions[1], cancel=cancel)
+    timer.cancel()
+    for b in bots:
+        b.thread.join(10)
+    assert not cancel.is_set() and [b.problem for b in bots] == [None, None]
+    assert len(run.games) == 1
+    replay, winner = _replay(run.out_dir, 0), run.games[0].winner
+    mine, theirs = (b.views[-1] for b in bots)
+    assert mine["result"]["winner"] == winner and theirs["result"]["winner"] == 1 - winner  # 各自看都是「0＝我贏」
+    if concede is not None:
+        assert winner == 1 - concede
+    assert mine["hello"]["players"] == theirs["hello"]["players"][::-1]
+    for seat, bot in enumerate(bots):
+        states = [f["state"] for v in bot.views for f in v["frames"]]
+        assert len(states) > 20
+        assert all(s["you"]["ref"] == "p0" and s["opponent"]["ref"] == "p1" for s in states)
+        assert not any("hand" in s["opponent"] for s in states)
+        assert _hidden_from(bot.views, replay, seat) == []
