@@ -52,6 +52,8 @@ STOP_LEVELS = [
 ]
 STOP_LEVEL_IDS = tuple(x["id"] for x in STOP_LEVELS)
 DEFAULT_STOPS = "minimal"
+# 打牌指示最多幾個字，超過就不給存。真正放得下多少看模型的 context，開局時算（Backend._system_parts）
+MAX_INSTRUCTIONS = 40_000
 # 給網頁顯示的停點名稱
 STOP_POINT_LABELS = {
     "own:UPKEEP": "自己的維持步驟", "own:DRAW": "自己的抽牌步驟", "own:MAIN1": "自己的主要階段 1",
@@ -68,7 +70,7 @@ STOP_POINT_LABELS = {
 
 # 選填的開關，打開才會出現在設定和紀錄裡：keep_prompts 把送出的 prompt 原文存進訓練檔，
 # hide_opponent 讓模型看不到對手的牌組名稱、身分、玩家名稱。網頁的設定表單沒有，從網頁存檔時會留著
-SWITCHES = ("keep_prompts", "hide_opponent")
+SWITCHES = ("keep_prompts", "hide_opponent", "tactics")
 
 
 def switches(x: dict, name: str) -> dict:
@@ -302,6 +304,10 @@ def normalize(x: dict) -> dict:
             raise SettingsError(f"「{name}」的 {key} 要是整數") from None
         return max(lo, min(hi, v))
 
+    instructions = str(x.get("instructions") or "")
+    if len(instructions) > MAX_INSTRUCTIONS:
+        raise SettingsError(f"「{name}」的打牌指示有 {len(instructions):,} 個字，最多 {MAX_INSTRUCTIONS:,} 個字")
+
     # 選填欄位沒開就不放進去：批次指令續跑時逐字比對駕駛設定，多一個欄位會讓以前的結果不能接著跑
     optional = {**_sampling(x, name, backend), **switches(x, name)}
     return {
@@ -314,7 +320,7 @@ def normalize(x: dict) -> dict:
         "timeout": num("timeout", DEFAULT_TIMEOUT[backend], 10, 3600),
         "ollama_host": host.rstrip("/"),
         "base_url": base_url,
-        "instructions": str(x.get("instructions") or "")[:4000],
+        "instructions": instructions,
         "stops": stops,
         **optional,
     }
@@ -332,6 +338,7 @@ def make_backend(profile: dict, keep_prompts: bool = False, unload: bool = True)
     設定裡的 keep_prompts 是把送出的 prompt 存進訓練檔，不寫進 decisions.jsonl。"""
     backend = _make_backend(profile, keep_prompts or bool(profile.get("keep_prompts")))
     backend.prompts_in_decisions = keep_prompts
+    backend.tactics = bool(profile.get("tactics"))
     backend.hide_opponent = bool(profile.get("hide_opponent"))
     backend.stops = stop_points(profile.get("stops") or DEFAULT_STOPS)
     if not unload and isinstance(backend, OllamaBackend):
@@ -346,7 +353,7 @@ def _make_backend(profile: dict, keep_prompts: bool) -> Backend:
     if profile["backend"] == "openai":
         return OpenAICompatBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                                    base_url=profile["base_url"], timeout=float(profile["timeout"]),
-                                   keep_prompts=keep_prompts,
+                                   keep_prompts=keep_prompts, num_ctx=profile["num_ctx"],
                                    sampling={k: profile[k] for k in SAMPLING if k in profile})
     return OllamaBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                          host=profile["ollama_host"], num_ctx=profile["num_ctx"], timeout=float(profile["timeout"]),
@@ -423,7 +430,7 @@ def test_profile(profile: dict) -> dict:
         return {"ok": False, "error": str(e)}
     try:
         backend.start_game(dict(SAMPLE_HELLO))
-        d = backend.decide(json.loads(json.dumps(SAMPLE_REQUEST)))
+        d = backend.ask(json.loads(json.dumps(SAMPLE_REQUEST)))
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
     finally:

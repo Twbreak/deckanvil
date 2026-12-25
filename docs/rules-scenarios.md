@@ -8,7 +8,7 @@ Forge 是被測的對象之一，不是標準答案。這裡不替 Forge 的每�
 |---|---|
 | `tests/rules/test_*.py` | 情境 |
 | `tests/rules/rulestable.py` | 情境用的牌桌：擺盤面、動作、查盤面 |
-| `tools/rules-scenarios/src/ScenarioRunner.java` | Forge 端：擺盤面，把我們的控制器問的每一題轉給情境 |
+| `src/deckanvil/java/scenario/ScenarioRunner.java` | Forge 端：擺盤面，把我們的控制器問的每一題轉給情境。組合技試打（[combo-check.md](combo-check.md)）也用它 |
 
 ## 怎麼跑
 
@@ -36,13 +36,19 @@ def test_trample_needs_lethal_first(table):
 2. 選最普通的牌，讓盤面只剩要測的那件事。
 3. 跑過之後，把對應的程式暫時弄壞，確認情境真的會失敗，再還原。過得了的情境不一定測得到東西：召集那個第一版拿掉修正照樣通過，因為 Forge AI 要到第二主階段才會扣下阻擋者。
 
-**盤面**：`life`、`battlefield`、`hand`、`graveyard`、`exile`、`library`，沒寫的是空的（牌庫預設 10 張 Plains）。牌名後面可以接 Forge 的標記：`|Tapped`、`|SummonSick`、`|Damage:2`、`|Counters:LOYALTY=3`、`|Id:1` 搭配 `|AttachedTo:1`（其他的看 Forge 原始碼 `GameState.java`）。同名的第二張寫 `牌名#2`。
+**盤面**：`life`、`speed`（速度 1～4，Start your engines!）、`battlefield`、`hand`、`graveyard`、`exile`、`library`，沒寫的是空的（牌庫預設 10 張 Plains）。牌名後面可以接 Forge 的標記：`|Tapped`、`|SummonSick`、`|Damage:2`、`|Counters:LOYALTY=3`、`|Id:1` 搭配 `|AttachedTo:1`（其他的看 Forge 原始碼 `GameState.java`）。同名的第二張寫 `牌名#2`。
 
 **座位**：平常兩邊都是駕駛座位（`PlayerControllerAgent`）；`table(..., human=True)` 時我方是網頁「自己打」（`WebGui`）。
 
 | 駕駛座位 | |
 |---|---|
-| `play(牌名, x=, modes=, targets=, kind=, text=)` | 打牌或起動異能；`targets` 每組一項，要分配點數時寫 `{"Craw Wurm": 2, "opp": 1}`；有好幾種打法時用 `text` 指定 |
+| `play(牌名, x=, modes=, targets=, kind=, text=, pay=)` | 打牌或起動異能；`targets` 每組一項，要分配點數時寫 `{"Craw Wurm": 2, "opp": 1}`；有好幾種打法時用 `text` 指定；`pay` 是費用要犧牲或棄掉的牌 |
+| `trigger(牌名, modes=, targets=)` | 觸發進堆疊前選模式和目標（`trigger_choices`），寫法跟 `play` 一樣 |
+| `accept(True/False)` | 「你可以……」（`trigger`） |
+| `choose(牌名, ..., kind=)`、`candidates()` | 從候選選牌：搜尋、棄牌、犧牲、效果選牌、排序（同時進墳墓場的順序也是這題） |
+| `arrange(top=, other=)` | 占卜（`other` 放牌庫底）、刺探（`other` 進墳墓場） |
+| `options()`、`pick(文字, ...)` | 編號選項和觸發順序；每項寫選項文字的一段 |
+| `damage(點數, ...)` | 戰鬥傷害分配，照 `recipients` 的順序 |
 | `attack(...)`、`block((阻擋者, 攻擊者), ...)`、`pass_()` | 宣告攻擊、阻擋、讓過 |
 | `refuses="原因"` | 這個答案不合規則，應該被退回（同一題只能錯一次，下一次要給對的） |
 | `actions(牌名)` | 現在列出來的合法動作 |
@@ -54,16 +60,18 @@ def test_trample_needs_lethal_first(table):
 | `refused(牌名, 區域, seat=)` | 選目標時點一張不能選的牌：應該被拒絕、盤面和提示不變，回傳原因 |
 | `options(標題)`、`choose(標題, ...)`、`divide(標題, {...}, refuses=)` | 看選項、回答跳出來的問題、分配點數 |
 
-整桌：`t.resolve()`、`t.pass_until("attack")`（或 `block`、`input`、`ask`、階段名稱）、`t.board`。
+整桌：`t.resolve()`（結算到一半要駕駛選擇時會停下來）、`t.pass_until("attack")`（或 `block`、`input`、`ask`、階段名稱）、`t.board`。
 
 ## 嚴格模式
 
 情境沒寫到的事就失敗，不會有人默默代選：
 
 - 輪到別人、問的是別種問題、動作或目標不在清單上、答案被退回、動作沒有真的執行 → 失敗。
-- Forge AI 替座位做了選擇 → 失敗，訊息會寫是哪個方法。跟結論無關的才用 `forge_may=("方法",)` 放行，並註明原因。攔截的清單是從 Forge 的 `PlayerController` 自動產生的，升級後多出來的選擇也會攔。
-- 只有一種可能的（只有一個阻擋者、只有一個觸發）和同時進墳墓場的順序不算選擇。
-- **付費例外**：橫置哪些地或生物照設計就是交給 Forge，情境要自己檢查盤面。費用裡的其他選擇（例如犧牲哪一隻）Forge AI 不經過控制器，攔不到，這種牌要檢查盤面或避開。
+- Forge AI 替駕駛座位做了選擇 → 失敗，訊息會寫是哪個方法。跟結論無關的才用 `forge_may=("方法",)` 放行，並註明原因。攔截的清單是從 Forge 的 `PlayerController` 自動產生的，升級後多出來的選擇也會攔。判斷方式是 `PlayerControllerAgent.settled()`：方法結束時駕駛回答過的題數沒有變多，就是退回了 Forge AI。
+- 規則上只剩一種做法的（只有一個合法對象、只有一個選項）不問，也不算 Forge AI 代選。同時進墳墓場的順序會問擁有者，情境要用 `choose(..., kind="order")` 回答。
+- 已知漏洞：一個選擇裡面又套了另一個由駕駛回答的選擇時，外層退回 Forge AI 不會被抓到。
+- **列成動作的法術力異能**（過濾地、Springleaf Drum）不進堆疊，用 `make_mana("Flooded Grove", mana=["Island:U"])` 起動。
+- **付費也把關**：法術力怎麼付由駕駛的 `pay` 決定。`play()`、`pick()`、`trigger()` 可以用 `mana=["Forest:G", "pool:B", "life"]` 寫明細（`trigger()` 的 `x` 是付幾次）（牌名會換成未橫置那張的 id，同名的依序用不同張）；沒寫時 `deckanvil.pilot.manapay` 用簡單的貪婪法補上（只會用法術力來源，不會召集）。列動作時的「付不付得起」試算不算選擇。費用裡的其他選擇（例如犧牲哪一隻）Forge AI 不經過控制器，攔不到，這種牌要檢查盤面或避開。
 
 每次問駕駛座位時，還會自動核對 `StateBuilder` 給它看的盤面跟 Forge 的是否一樣、有沒有洩漏對手手牌。
 

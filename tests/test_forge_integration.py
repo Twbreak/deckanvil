@@ -5,6 +5,8 @@
     $env:DECKANVIL_FORGE_DIR = "D:\\code\\mtg-test\\forge"; uv run pytest tests/test_forge_integration.py -s
 
 forge-user 預設是 Forge 資料夾旁邊的 forge-user/（可以用 DECKANVIL_FORGE_USER_DIR 指定）。
+分成好幾份同時跑時，每一份要用自己的 Forge 複本（約 400 MB）和自己的 forge-user：牌組照檔名寫進 forge-user，共用會互相蓋掉；
+forge-user 的位置寫在 Forge 資料夾的 forge.profile.properties，只換 DECKANVIL_FORGE_USER_DIR 的話幾份會搶著改同一個檔。
 卡牌索引、錄製器編譯檔、Scryfall 快取用 data/cache/（DECKANVIL_CACHE_DIR 可以換）。
 失敗時報告寫在 data/forge-check/，跟 deckanvil forge-check 一樣。
 """
@@ -17,6 +19,7 @@ import pytest
 
 from deckanvil.forge import ForgeEnv
 from deckanvil.forgecheck import run_checks
+from featuremark import feature
 
 FORGE_DIR = os.environ.get("DECKANVIL_FORGE_DIR")
 pytestmark = pytest.mark.skipif(not FORGE_DIR, reason="沒有設定 DECKANVIL_FORGE_DIR（真的 Forge 才跑）")
@@ -38,6 +41,22 @@ def _replay(run_dir: Path, game: int) -> dict:
         return json.load(f)
 
 
+def _autopay(agent) -> None:
+    """測試駕駛的 priority 答案沒寫 pay 時，用 deckanvil.pilot.manapay 補上（真的駕駛要自己寫）。"""
+    decide = agent.decide
+    if getattr(decide, "autopay", False):
+        return
+
+    def wrapped(req):
+        from deckanvil.pilot.manapay import with_pay
+        d = decide(req)
+        if isinstance(getattr(d, "answer", None), dict):
+            d.answer = with_pay(req, d.answer)
+        return d
+    wrapped.autopay = True
+    agent.decide = wrapped
+
+
 def _record(tmp_path: Path, name: str, decks: tuple[Path, Path] | None = None, **kw):
     from deckanvil.forgecheck import SMOKE_DECKS
     from deckanvil.scryfall import CardDB
@@ -47,6 +66,8 @@ def _record(tmp_path: Path, name: str, decks: tuple[Path, Path] | None = None, *
     user_dir = Path(os.environ.get("DECKANVIL_FORGE_USER_DIR") or forge_dir.parent / "forge-user")
     cache = Path(os.environ.get("DECKANVIL_CACHE_DIR", "data/cache"))
     mine, opp = decks or SMOKE_DECKS
+    for agent in (kw.get("agents") or {}).values():
+        _autopay(agent)
     return record_games(ForgeEnv(forge_dir, user_dir), mine, opp, db=CardDB(cache / "cards.json"),
                         out_dir=tmp_path / name, timeout=300, cache_dir=cache, **{"seed": 20261211, **kw})
 
@@ -340,7 +361,8 @@ def test_branch_replays_redeals_and_is_repeatable(tmp_path: Path):
         assert ds, "這一局沒有可以用的題目，測不到東西"
         for d in {x["id"]: x for x in (ds[0], ds[len(ds) // 2])}.values():
             questions.append({"run": "source", "game": g, "seat": 0, "id": d["id"], "candidates": [
-                "recorded", {"name": "same", "action": d["answer"]["action"]}, {"name": "wait", "action": "pass"}]})
+                "recorded", {"name": "same", **{k: d["answer"][k] for k in ("action", "pay") if k in d["answer"]}},
+                {"name": "wait", "action": "pass"}]})
     forge_dir = Path(FORGE_DIR)
     user_dir = Path(os.environ.get("DECKANVIL_FORGE_USER_DIR") or forge_dir.parent / "forge-user")
     cache = Path(os.environ.get("DECKANVIL_CACHE_DIR", "data/cache"))
@@ -414,3 +436,694 @@ def test_creatures_can_always_be_tapped_to_pay(tmp_path: Path):
     assert not [x for x in tapper.recent if "沒有成功執行" in x]
     waterbend = {r["phase"] for r in chosen if "Waterbend" in r["choice"]}
     assert "MAIN1" in waterbend and any(p.startswith("COMBAT") for p in waterbend), waterbend
+
+
+@pytest.fixture
+def forge_card_names(monkeypatch):
+    # 牌名都是 Forge 的正面名稱，不需要連 Scryfall。
+    from deckanvil.scryfall import CardDB, norm
+
+    def local_names(db, names):
+        for name in names:
+            db.cards[norm(name)] = {"name": name}
+
+    monkeypatch.setattr(CardDB, "ensure", local_names)
+
+
+@pytest.mark.parametrize("opponent", ["Plains", "Ornithopter"])
+def test_last_loyalty_and_distinct_cards(tmp_path, forge_card_names, opponent):
+    """Gideon 進場就能用完 4 點忠誠度，不能因對面空場或 AI 擲硬幣而藏掉。"""
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    walker = "Gideon, Ally of Zendikar"
+    mine, opp = tmp_path / "loyalty.txt", tmp_path / "other.txt"
+    mine.write_text(f"Deck\n40 Plains\n20 {walker}\n")
+    opp.write_text(f"Deck\n60 {opponent}\n")
+
+    class Picker(PassBackend):
+        cast = False
+        activated = False
+        lands = 0
+        checked = 0
+        saw_creature = False
+        activation = None
+
+        def decide(self, req):
+            if req["kind"] == "priority":
+                actions = req["actions"]
+                lands = [a for a in actions if a.get("kind") == "land"]
+                self.lands = max(self.lands, len({a["card"] for a in lands}))
+                abilities = [a for a in actions if a.get("kind") == "ability" and a["name"] == walker]
+                if abilities and not self.activated:
+                    self.checked += 1
+                    self.saw_creature = any(c["name"] == "Ornithopter" for c in req["state"]["battlefield"]["opponent"])
+                    ult = next((a for a in abilities if "emblem" in a["text"].lower()), None)
+                    if ult:
+                        self.activated = True
+                        self.activation = req["id"]
+                        return Decision({"action": ult["id"]})
+                if not self.cast:
+                    if lands:
+                        return Decision({"action": lands[0]["id"]})
+                    spell = next((a for a in actions if a.get("name") == walker and a["kind"] == "spell"), None)
+                    if spell:
+                        self.cast = True
+                        return Decision({"action": spell["id"]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    assert picker.cast and picker.checked == 1 and picker.activated, (picker.cast, picker.checked, picker.activated)
+    assert picker.lands > 1
+    assert picker.saw_creature == (opponent == "Ornithopter")
+    assert_played(tmp_path, picker.activation)
+
+
+def assert_played(tmp_path, decision_id):
+    import json
+
+    rows = [json.loads(x) for x in (tmp_path / "game/decisions.jsonl").read_text(encoding="utf-8").splitlines()]
+    activation = [r for r in rows if r["id"] == decision_id]
+    assert len(activation) == 1 and activation[0]["status"] == "ok" and not activation[0].get("engine_error")
+
+
+@pytest.mark.parametrize("card, source, base, total, options", [
+    ("Goblin Bushwhacker", "Mountain", 1, 2, {"", "Kicker1"}),
+    ("Degavolver", "City of Brass", 2, 5, {"", "Kicker1", "Kicker2", "Kicker1、Kicker2"}),
+])
+def test_optional_kicker_is_a_separate_action(tmp_path, forge_card_names, card, source, base, total, options):
+    """只夠原費用時只能正常施放，費用充足時每種增幅組合都能選。"""
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "kicker.txt", tmp_path / "other.txt"
+    mine.write_text(f"Deck\n40 {source}\n20 {card}\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Picker(PassBackend):
+        def __init__(self):
+            self.costs = {}
+            self.kicked = None
+            self.power = None
+
+        def decide(self, req):
+            if req["kind"] != "priority":
+                return super().decide(req)
+            actions = req["actions"]
+            board = req["state"]["battlefield"]["you"]
+            mana = sum(c["name"] == source for c in board)
+            for c in board:
+                if c["name"] == card:
+                    self.power = c["power"]
+            spells = [a for a in actions if a.get("name") == card and a["kind"] == "spell"]
+            if spells and mana in (base, total) and mana not in self.costs:
+                variants = [a for a in spells if a["card"] == spells[0]["card"]]
+                self.costs[mana] = {a["text"].partition("選付：")[2].rstrip("）"): a["cost"] for a in variants}
+                if mana == total:
+                    both = max(variants, key=lambda a: a["text"].count("Kicker"))
+                    self.kicked = req["id"]
+                    return Decision({"action": both["id"]})
+            land = next((a for a in actions if a.get("kind") == "land"), None)
+            if land and mana < total:
+                return Decision({"action": land["id"]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    assert set(picker.costs[base]) == {""}
+    assert set(picker.costs[total]) == options
+    assert len(set(picker.costs[total].values())) == len(options)
+    assert_played(tmp_path, picker.kicked)
+    if card == "Degavolver":
+        assert picker.power == 4  # 1/1，兩種增幅分別加兩顆、一顆指示物
+
+
+@pytest.mark.parametrize("mode", ["explicit", "refused"])
+def test_pay_keeps_blue_for_next_spell(tmp_path, forge_card_names, mode):
+    """駕駛用 pay 指定山脈付 Bonesplitter，Island 留著，同一回合再用 Island 付 Merfolk of the Pearl Trident。
+    refused：第一次寫 Island 產紅色，要被退回重問。"""
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "mana.txt", tmp_path / "other.txt"
+    mine.write_text("Deck\n15 Island\n15 Mountain\n15 Bonesplitter\n15 Merfolk of the Pearl Trident\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Picker(PassBackend):
+        stage = 0
+        retry = None
+        after = None
+        second = None
+
+        def decide(self, req):
+            if req["kind"] != "priority" or self.stage == 2:
+                return super().decide(req)
+            actions = req["actions"]
+            sources = {s["name"]: s for s in req["mana_sources"] if not s["tapped"]}
+            spells = {a["name"]: a for a in actions if a.get("kind") == "spell"}
+            if self.stage == 1:
+                if "Merfolk of the Pearl Trident" in spells and "Island" in sources:
+                    self.after = req["mana_sources"]
+                    self.second = req["id"]
+                    self.stage = 2
+                    return Decision({"action": spells["Merfolk of the Pearl Trident"]["id"],
+                                     "pay": [f"{sources['Island']['id']}:U"]})
+                return super().decide(req)
+            for a in actions:
+                if a.get("kind") == "land" and a["name"] not in sources:
+                    return Decision({"action": a["id"]})
+            if len(sources) == 2 and len(spells) == 2:
+                artifact = spells["Bonesplitter"]["id"]
+                if mode == "refused" and not req.get("error"):
+                    return Decision({"action": artifact, "pay": [f"{sources['Island']['id']}:R"]})
+                self.retry = req.get("error")
+                self.stage = 1
+                return Decision({"action": artifact, "pay": [f"{sources['Mountain']['id']}:R"]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    assert picker.stage == 2, (picker.stage, picker.retry)
+    assert [s["name"] for s in picker.after if s["tapped"]] == ["Mountain"], picker.after
+    if mode == "refused":
+        assert "不能產生 R" in picker.retry
+    assert_played(tmp_path, picker.second)
+
+
+@pytest.mark.parametrize("deck,expected", [
+    ("20 Island\n20 Evolving Wilds\n20 Preordain", {"search", "scry", "discard"}),
+    ("40 Mountain\n20 Thrill of Possibility", {"discard"}),
+    ("20 Swamp\n20 Memnite\n20 Smallpox", {"discard", "sacrifice"}),
+    ("20 Plains\n20 Soul's Attendant\n20 Memnite", {"trigger"}),
+    ("20 Plains\n20 Soul's Attendant\n20 Ornithopter", {"trigger"}),
+    ("20 Swamp\n20 Putrid Imp\n20 Carrion Feeder", {"discard", "sacrifice"}),
+])
+def test_agent_effect_choices(tmp_path, forge_card_names, deck, expected):
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "effects.txt", tmp_path / "other.txt"
+    mine.write_text("Deck\n" + deck + "\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Picker(PassBackend):
+        def __init__(self):
+            self.seen = {}
+            self.played = set()
+
+        def decide(self, req):
+            kind = req["kind"]
+            if kind in ("search", "discard", "sacrifice", "scry", "trigger"):
+                self.seen.setdefault(kind, req)
+                if kind == "trigger":
+                    return Decision({"accept": "Ornithopter" in deck})
+                options = req["candidates"]
+                ids = [o["id"] for o in options]
+                if kind == "scry":
+                    if req["attempt"] == 1:
+                        return Decision({"cards": ids, "bottom": ids[:1]})  # 同一張不能放兩處
+                    return Decision({"cards": ids[1:], "bottom": ids[:1]})
+                if kind == "sacrifice":
+                    ids.sort(key=lambda i: next(c["name"] for c in options if c["id"] == i) != "Putrid Imp")
+                return Decision({"cards": ids[:req["max"]]})
+            if kind != "priority" or expected <= self.seen.keys():
+                return super().decide(req)
+            actions = req["actions"]
+            names = [c["name"] for c in req["state"]["battlefield"]["you"]]
+            board = set(names)
+            if "Thrill of Possibility" in deck:
+                for a in actions:
+                    if a.get("name") == "Thrill of Possibility" or (a.get("kind") == "land" and len(names) < 2):
+                        return Decision({"action": a["id"]})
+                return super().decide(req)
+            if "Smallpox" in deck:
+                for name in ("Swamp", "Memnite", "Smallpox"):
+                    if names.count(name) >= 2 or (name == "Smallpox" and names.count("Memnite") < 2):
+                        continue
+                    for action in actions:
+                        if action.get("name") == name:
+                            return Decision({"action": action["id"]})
+                return super().decide(req)
+            for name in ("Evolving Wilds", "Island", "Swamp", "Plains", "Soul's Attendant", "Memnite", "Ornithopter",
+                         "Preordain", "Carrion Feeder", "Putrid Imp"):
+                for a in actions:
+                    if a.get("name") != name or (name, a["kind"]) in self.played:
+                        continue
+                    if name in ("Memnite", "Ornithopter") and "Soul's Attendant" not in board:
+                        continue
+                    if name in ("Putrid Imp", "Carrion Feeder") and a["kind"] == "ability":
+                        if not {"Putrid Imp", "Carrion Feeder"} <= board:
+                            continue
+                        if name == "Carrion Feeder" and ("Putrid Imp", "ability") not in self.played:
+                            continue
+                    self.played.add((name, a["kind"]))
+                    return Decision({"action": a["id"]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    assert expected <= picker.seen.keys(), (picker.played, list(picker.seen))
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    for kind in expected:
+        attempts = [r for r in rows if r["id"] == picker.seen[kind]["id"]]
+        if kind == "scry":
+            assert [r["status"] for r in attempts] == ["retry", "ok"]
+        row = attempts[-1]
+        assert row["status"] == "ok" and not row.get("engine_error")
+        after = rows[rows.index(row) + 1]["obs"]["state"]
+        if kind == "trigger":
+            assert row["obs"]["prompt"] and after["you"]["life"] == (21 if "Ornithopter" in deck else 20)
+            continue
+        chosen = set(row["answer"]["cards"])
+        assert chosen
+        if kind == "search":
+            assert chosen <= {c["id"] for c in after["battlefield"]["you"]}
+        elif kind == "scry":
+            assert chosen <= {c["id"] for c in after["you"]["hand"]}
+        else:
+            if "Smallpox" in deck:
+                assert row["obs"]["source"] == "Smallpox"
+            if "Putrid Imp" in deck or "Thrill of Possibility" in deck:
+                assert "支付費用" in row["obs"]["prompt"]
+            assert chosen <= {c["id"] for c in after["you"]["graveyard"]}
+
+
+@pytest.mark.parametrize("card,kind,mode", [
+    ("Sparkmage Apprentice", "trigger_choices", None),
+    ("Aether Channeler", "trigger_choices", 1),
+    ("Aether Channeler", "trigger_choices", 0),
+    ("Curate", "surveil", None),
+    ("Impulse", "effect", None),
+    ("Fortune's Favor", "effect_options", None),
+])
+def test_resolution_control(tmp_path, forge_card_names, card, kind, mode):
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    land = "Mountain" if card == "Sparkmage Apprentice" else "Island"
+    mine, opp = tmp_path / "resolve.txt", tmp_path / "other.txt"
+    mine.write_text(f"Deck\n30 {land}\n15 Memnite\n15 {card}\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Picker(PassBackend):
+        cast = False
+        memnite = None
+
+        def decide(self, req):
+            if req["kind"] == "priority" and not self.cast:
+                for a in req["actions"]:
+                    if a.get("name") == "Memnite" and self.memnite is None:
+                        self.memnite = a["card"]
+                        return Decision({"action": a["id"]})
+                    if a.get("kind") == "land":
+                        return Decision({"action": a["id"]})
+                    if a.get("name") == card and (card != "Aether Channeler" or self.memnite is not None):
+                        self.cast = True
+                        if kind == "effect_options":
+                            return Decision({"action": a["id"], "targets": [["p1"]]})
+                        return Decision({"action": a["id"]})
+            if req["kind"] == "effect_options":
+                return Decision({"modes": [99 if req["attempt"] == 1 else 1]})
+            if req["kind"] == kind and req["attempt"] == 1:
+                if kind == "trigger_choices":
+                    return Decision({"targets": [["p999"]]} if card == "Sparkmage Apprentice" else {"modes": [99]})
+                if kind == "surveil":
+                    first = req["candidates"][0]["id"]
+                    return Decision({"cards": [first], "graveyard": [first]})
+                return Decision({"cards": [99999]})
+            if req["kind"] == "trigger_choices":
+                if card == "Sparkmage Apprentice":
+                    return Decision({"targets": [["p0"]]})
+                return Decision({"modes": [mode], "targets": [[str(self.memnite)]] if mode else []})
+            if req["kind"] in ("effect", "surveil", "order"):
+                ids = [c["id"] for c in req["candidates"]]
+                if req["kind"] == "surveil":
+                    return Decision({"cards": ids[1:], "graveyard": ids[:1]})
+                if req["kind"] == "order":
+                    return Decision({"cards": ids[::-1]})
+                return Decision({"cards": ids[-1:]})
+            return super().decide(req)
+
+    picker = Picker()
+    picker.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: picker})
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    # 開局問誰先手也是 effect_options，這裡只看 Fortune's Favor 的分牌堆
+    choices = [r for r in rows if r["obs"]["kind"] == kind
+               and (kind != "effect_options" or r["obs"].get("prompt") == "選一堆牌")]
+    assert [r["status"] for r in choices] == ["retry", "ok"], (
+        picker.cast, picker.memnite, len(rows), choices[:2], [r["answer"] for r in rows[:6]])
+    if kind == "trigger_choices":
+        assert choices[-1]["obs"]["prompt"]
+    answer = choices[-1]["answer"]
+    state = next(r["obs"]["state"] for r in rows[rows.index(choices[-1]) + 1:]
+                 if r["obs"]["kind"] == "priority" and not r["obs"]["state"]["stack"])
+    after = state["you"]
+    hand = {c["id"] for c in after["hand"]}
+    if card == "Sparkmage Apprentice":
+        assert after["life"] == 19
+    elif card == "Aether Channeler":
+        if mode == 1:
+            assert picker.memnite in hand
+        else:
+            board = state["battlefield"]["you"]
+            assert any(c["name"] == "Bird Token" and c["token"] for c in board)
+            assert any(c["id"] == picker.memnite for c in board)
+    elif kind == "effect_options":
+        hidden, visible = choices[-1]["obs"]["modes"]["options"]
+        assert re.fullmatch(r"牌面朝下，共 [0-4] 張", hidden["text"])
+        ids = {int(i) for i in re.findall(r"\[(\d+)\]", visible["text"])}
+        assert ids and ids <= hand
+    else:
+        assert set(answer["cards"]) <= hand
+        if kind == "effect":
+            order = next(r for r in rows if r["obs"]["kind"] == "order")
+            assert order["status"] == "ok"
+            assert order["answer"]["cards"] == [c["id"] for c in reversed(order["obs"]["candidates"])]
+        if kind == "surveil":
+            assert set(answer["graveyard"]) <= {c["id"] for c in after["graveyard"]}
+
+
+@pytest.mark.parametrize("creature,blocker,invalid,valid", [
+    ("Soul Warden", None, [0, 0], [1, 0]),
+    ("Colossal Dreadmaw", "Memnite", [0, 0, 6], [4, 1, 1]),
+    ("Memnite", "Palace Guard", [-1, 2], [0, 1]),
+    ("Craw Wurm", "Memnite", [0, 7], [0, 6]),
+    ("Thornweald Archer", "Ornithopter", [1, 0], [1, 1]),
+])
+def test_stack_and_damage(tmp_path, forge_card_names, creature, blocker, invalid, valid):
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    ordering = blocker is None
+    defending = blocker == "Palace Guard"
+    kind = "trigger_order" if ordering else "combat_damage"
+    mine, opp = tmp_path / f"attack-{creature}.txt", tmp_path / f"defend-{blocker}.txt"
+    if defending:
+        mine.write_text("Deck\n60 Memnite\n")
+        opp.write_text("Deck\n40 Plains\n20 Palace Guard\n")
+    else:
+        mine.write_text("Deck\n30 Plains\n20 Soul Warden\n10 Healing Salve\n" if ordering else
+                        f"Deck\n40 Forest\n20 {creature}\n")
+        opp.write_text("Deck\n60 Plains\n" if ordering else f"Deck\n60 {blocker}\n")
+
+    class Picker(PassBackend):
+        done = False
+        played = 0
+
+        def decide(self, req):
+            k = req["kind"]
+            if self.done:
+                return super().decide(req)
+            if k == "priority":
+                for a in req["actions"]:
+                    if a.get("kind") == "land":
+                        return Decision({"action": a["id"]})
+                    name = blocker if req["seat"] else creature
+                    limit = (3, 0) if ordering else (2, 1) if defending else (1, 2)
+                    if name and a.get("name") == name and self.played < limit[req["seat"]]:
+                        self.played += 1
+                        return Decision({"action": a["id"]})
+            if k == "trigger_order":
+                self.done = req["attempt"] == 2
+                return Decision({"modes": valid if self.done else invalid})
+            if k == "attack" and req["seat"] == 0 and not ordering:
+                if defending and not any(c["name"] == blocker for c in req["state"]["battlefield"]["opponent"]):
+                    return Decision({"attacks": []})
+                return Decision({"attacks": [{"attacker": c["id"], "defender": "p1"} for c in req["attackers"]]})
+            if k == "block":
+                return Decision({"blocks": [{"blocker": b["id"], "attacker": a["id"]}
+                                            for b in req["blockers"] for a in req["attackers"]]})
+            if k == "combat_damage":
+                self.done = req["attempt"] == 2
+                return Decision({"damage": valid if self.done else invalid})
+            return super().decide(req)
+
+    agents = {0: Picker(), 1: Picker()}
+    for agent in agents.values():
+        agent.stops = stop_points("standard") + ["stack:own"]
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents=agents)
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    attempts = [r for r in rows if r["obs"]["kind"] == kind]
+    assert [r["status"] for r in attempts] == ["retry", "ok"]
+    row = attempts[-1]
+    states = [r["obs"]["state"] for r in rows[rows.index(row) + 1:] if r["obs"]["seat"] == 0]
+    if ordering:
+        ids = [int(re.match(r"\[(\d+)\]", o["text"])[1]) for o in row["obs"]["modes"]["options"]]
+        stack = next(s["stack"] for s in states if len(s["stack"]) == 2)
+        assert [item["source"] for item in stack] == ids
+    else:
+        recipients = row["obs"]["recipients"]
+        assert [c.get("lethal") for c in recipients[:2]] == [1, 1]
+        assert len(recipients) == len(valid)
+        assert states[0]["opponent"]["life"] == (19 if len(valid) == 3 else 20)
+        assert row["obs"]["seat"] == int(defending)
+        side = "you" if defending else "opponent"
+        survivors = {c["id"] for c in states[0]["battlefield"][side]}
+        for c, damage in zip(recipients[:2], valid[:2]):
+            assert (c["ref"] in survivors) == (damage == 0)
+
+
+@pytest.mark.parametrize("spell,land", [("Sparkmage Apprentice", "Mountain"), ("Curate", "Island")])
+def test_live_tactics(tmp_path, forge_card_names, spell, land):
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+    from deckanvil.pilot import records
+
+    mine, opp = tmp_path / f"tactics-{spell}.txt", tmp_path / "tactics-opp.txt"
+    mine.write_text(f"Deck\n30 {land}\n30 {spell}\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Planner(PassBackend):
+        tactics = True
+        report = None
+
+        def decide(self, req):
+            if req["kind"] == "priority" and self.report is None:
+                for a in req["actions"]:
+                    if a.get("kind") == "land":
+                        return Decision({"action": a["id"]})
+                    if a.get("name") == spell:
+                        from deckanvil.pilot.manapay import with_pay
+                        start = with_pay(req, {"kind": "priority", "action": a["id"]})
+                        if spell == "Curate":
+                            self.report = self.mcp("tools/call", {"name": "forge_simulate",
+                                                                 "arguments": {"lines": [[start], [start]]}})
+                            obs = self.report["structuredContent"]["results"][0]["decision"]
+                            ids = [c["id"] for c in obs["candidates"]]
+                            plans = [[start, {"kind": "surveil", "cards": order, "graveyard": []}]
+                                     for order in (ids, ids[::-1])]
+                            self.second = self.mcp("tools/call", {"name": "forge_simulate",
+                                                                  "arguments": {"lines": plans}})
+                            return Decision({"action": "pass"})
+                        lines = [[start], [start, {"kind": "trigger_choices", "targets": [["p0"]]}],
+                                 [start, {"kind": "trigger_choices", "targets": [["p1"]]}],
+                                 [{"kind": "priority", "action": "a9999"}]]
+                        self.report = self.mcp("tools/call", {"name": "forge_simulate", "arguments": {"lines": lines}})
+                        return Decision({"action": a["id"]})
+            if req["kind"] == "trigger_choices":
+                return Decision({"targets": [["p1"]]})
+            return super().decide(req)
+
+    planner = Planner()
+    planner.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: planner})
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    assert planner.report and not planner.report["isError"], planner.report
+    results = planner.report["structuredContent"]["results"]
+    if spell == "Curate":
+        assert results[0] == results[1]
+        assert results[0]["status"] == "needs_choice"
+        assert results[0]["decision"]["kind"] == "surveil"
+        next_results = planner.second["structuredContent"]["results"]
+        for card, row in zip(results[0]["decision"]["candidates"], next_results, strict=True):
+            assert row["status"] == "resolved"
+            assert card["id"] in {c["id"] for c in row["decision"]["state"]["you"]["hand"]}
+        assert not any(r["obs"]["kind"] == "surveil" for r in rows)
+        return
+    assert [r["status"] for r in results] == ["needs_choice", "resolved", "resolved", "illegal"]
+    assert results[0]["decision"]["kind"] == "trigger_choices"
+    for r, life in zip(results[1:3], [(19, 20), (20, 19)]):
+        state = r["decision"]["state"]
+        assert (state["you"]["life"], state["opponent"]["life"]) == life
+        assert not state["stack"]
+    assert sum(r["obs"]["kind"] == "trigger_choices" for r in rows) == 1
+    assert any(r["obs"]["state"]["opponent"]["life"] == 19 for r in rows)
+    assert all(r["obs"]["state"]["you"]["life"] == 20 for r in rows)
+
+
+@pytest.mark.parametrize("land,spell", [("Island", "Counterspell"), ("Mountain", "Lightning Bolt"),
+                                        ("Forest", "Giant Growth"), ("Memnite", "Shock")])
+def test_response_preview(tmp_path, forge_card_names, land, spell):
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+    from deckanvil.pilot import records
+
+    trick = spell == "Giant Growth"
+    mine, opp = tmp_path / f"risk-{land}.txt", tmp_path / f"basic-{land}.txt"
+    mine.write_text("Deck\n30 Mountain\n30 Lightning Bolt\n" if trick else "Deck\n60 Memnite\n")
+    opp.write_text("Deck\n30 Forest\n30 Memnite\n" if trick else f"Deck\n60 {land}\n")
+
+    class Picker(PassBackend):
+        report = None
+        played = False
+
+        def decide(self, req):
+            if req["kind"] == "attack" and req["seat"]:
+                return Decision({"attacks": [{"attacker": req["attackers"][0]["id"], "defender": "p0"}]})
+            if req["kind"] != "priority" or self.report:
+                return super().decide(req)
+            state = req["state"]
+            board = state["battlefield"]
+            for a in req["actions"]:
+                if a.get("kind") == "land":
+                    return Decision({"action": a["id"]})
+                if a.get("name") == "Memnite" and (not self.played or (req["seat"] and land == "Memnite")):
+                    self.played = True
+                    return Decision({"action": a["id"]})
+                if req["seat"]:
+                    continue
+                if trick and a.get("name") == "Lightning Bolt" and state.get("combat"):
+                    ref = str(state["combat"][0]["attacker"])
+                    move = {"kind": "priority", "action": a["id"], "targets": [[ref]]}
+                elif not trick and a.get("name") == "Memnite" and len(board["opponent"]) >= 2 and board["you"]:
+                    ref = "s1" if land == "Island" else str(board["you"][0]["id"])
+                    move = {"kind": "priority", "action": a["id"]}
+                else:
+                    continue
+                from deckanvil.pilot.manapay import with_pay
+                move = with_pay(req, move)
+                color = {"Island": "U", "Mountain": "R", "Forest": "G", "Memnite": "R"}[land]
+                sources = [f"{c['id']}:{color}" for c in board["opponent"]
+                           if c["name"] == land and not c.get("tapped")]
+                response = {"kind": "response", "action": spell, "targets": [[ref]],
+                            "pay": sources[:2 if land == "Island" else 1]}
+                self.cast_id = a["card"]
+                wrong = dict(response, action="Lightning Bolt" if land == "Island" else "Counterspell",
+                             targets=[["p0" if land == "Island" else "s1"]])
+                self.report = self.mcp("tools/call", {"name": "forge_simulate",
+                    "arguments": {"lines": [[move], [move, response], [move, wrong]]}})
+                return Decision({"action": "pass"})
+            return super().decide(req)
+
+    planner = Picker()
+    planner.tactics = True
+    planner.stops = stop_points("full")
+    # 也覆蓋平常對手由 Forge AI 駕駛，分岔後才換成假設回應的路徑。
+    agents = {0: planner} if land == "Island" else {0: planner, 1: Picker()}
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents=agents)
+    assert planner.report and not planner.report["isError"], planner.report
+    results = planner.report["structuredContent"]["results"]
+    if land == "Memnite":
+        assert results[0]["decision"]["state"]["opponent"]["hand_count"] == 0
+        assert [r["status"] for r in results] == ["resolved", "no_slot", "no_slot"]
+        return
+    assert [r["status"] for r in results] == ["resolved", "resolved", "response_unavailable"]
+    baseline, risk = [r["decision"]["state"] for r in results[:2]]
+    assert not risk["stack"] and "hand" not in risk["opponent"]
+    assert risk["opponent"]["hand_count"] == baseline["opponent"]["hand_count"] - 1
+    assert spell in [c["name"] for c in risk["opponent"]["graveyard"]]
+    if trick:
+        assert not any(c["name"] == "Memnite" for c in baseline["battlefield"]["opponent"])
+        assert any(c["power"] == 4 for c in risk["battlefield"]["opponent"] if c["name"] == "Memnite")
+    else:
+        assert len(baseline["battlefield"]["you"]) == 2
+        assert len(risk["battlefield"]["you"]) == 1
+        # 反擊打掉新施放的生物，移除則打掉原本在場上的那一隻。
+        assert (risk["battlefield"]["you"][0]["id"] == planner.cast_id) == (spell == "Lightning Bolt")
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    assert all(spell not in records.opponent_cards(r["obs"]) for r in rows if r["obs"]["seat"] == 0)
+
+
+def test_preview_trigger_payments(tmp_path, forge_card_names):
+    """同一盤面測省略、零次、一次付款，推演完實戰仍保有五座未橫置的山。"""
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "pay-trigger.txt", tmp_path / "pay-other.txt"
+    mine.write_text("Deck\n40 Mountain\n20 Bloodthirsty Adversary\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Planner(PassBackend):
+        tactics = True
+        report = None
+        live = None
+
+        def decide(self, req):
+            if req["kind"] == "priority" and not self.report:
+                for action in req["actions"]:
+                    if action.get("kind") == "land":
+                        return Decision({"action": action["id"]})
+                    sources = [f"{m['id']}:R" for m in req["mana_sources"] if not m["tapped"]]
+                    if action.get("name") != "Bloodthirsty Adversary" or len(sources) < 5:
+                        continue
+                    cast = {"kind": "priority", "action": action["id"]}
+                    start = [dict(cast, pay=sources[:2]), {"kind": "trigger", "accept": True}]
+                    lines = [[cast], start,
+                             [*start, {"kind": "trigger_choices", "x": 0, "pay": []}],
+                             [*start, {"kind": "trigger_choices", "x": 1, "pay": sources[2:5]},
+                              {"kind": "trigger_choices", "targets": [[]]}]]
+                    self.report = self.mcp("tools/call", {"name": "forge_simulate", "arguments": {"lines": lines}})
+                    return Decision({"action": "pass"})
+            elif req["kind"] == "priority" and self.live is None:
+                self.live = req["state"]
+            return super().decide(req)
+
+    agent = Planner()
+    agent.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: agent})
+    assert agent.report and not agent.report["isError"], agent.report
+    rows = agent.report["structuredContent"]["results"]
+    assert [r["status"] for r in rows] == ["illegal", "needs_choice", "resolved", "resolved"], rows
+    assert rows[1]["decision"]["pay_cost"] == "{2}{R}"
+    for row, taps in zip(rows[2:], (2, 5), strict=True):
+        board = row["decision"]["state"]["battlefield"]["you"]
+        assert sum(bool(c.get("tapped")) for c in board if c["name"] == "Mountain") == taps
+    assert all(c["name"] == "Mountain" and not c.get("tapped") for c in agent.live["battlefield"]["you"])
+
+
+@feature("pilot.player_choices")
+def test_unpayable_repeat_cost_is_not_asked(tmp_path, forge_card_names):
+    """兩座山剛好施放 Bloodthirsty Adversary，進場觸發的 {2}{R} 一次都付不起：只剩付 0 次，不再問次數。"""
+    from deckanvil.pilot import records
+    from deckanvil.pilot.backends import PassBackend, Decision
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "no-pay.txt", tmp_path / "no-pay-other.txt"
+    mine.write_text("Deck\n40 Mountain\n20 Bloodthirsty Adversary\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Caster(PassBackend):
+        cast = False
+
+        def decide(self, req):
+            if req["kind"] == "trigger":
+                return Decision({"accept": True})
+            if req["kind"] == "priority" and not self.cast:
+                for action in req["actions"]:
+                    if action.get("kind") == "land":
+                        return Decision({"action": action["id"]})
+                    sources = [f"{m['id']}:R" for m in req["mana_sources"] if not m["tapped"]]
+                    if action.get("name") == "Bloodthirsty Adversary" and len(sources) == 2:
+                        self.cast = True
+                        return Decision({"action": action["id"], "pay": sources})
+            return super().decide(req)
+
+    agent = Caster()
+    agent.stops = stop_points("standard")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: agent})
+    rows = records.read_game(tmp_path / "game/games/game-000.pilot.jsonl.gz")["decisions"]
+    at = next(i for i, r in enumerate(rows) if r["obs"]["kind"] == "trigger")
+    assert rows[at]["status"] == "ok" and rows[at + 1]["obs"]["state"]["turn"] == rows[at]["obs"]["state"]["turn"]
+    assert not any(r["obs"]["kind"] == "trigger_choices" for r in rows)
+    board = rows[at + 1]["obs"]["state"]["battlefield"]["you"]
+    creature = next(c for c in board if c["name"] == "Bloodthirsty Adversary")
+    assert not creature.get("counters") and sum(bool(c.get("tapped")) for c in board) == 2

@@ -47,7 +47,7 @@ MAX_CRASHES = 2  # 同一次打到一半 Forge 當掉這麼多次，就記成失
 SAVE_SECONDS = 10.0  # branch.json 最多每幾秒更新一次（playouts.jsonl 是每打完一次就寫）
 SPECIAL = ("recorded", "forge")
 FORGE_ANSWER = {"delegate": True}
-ANSWER_KEYS = {"action", "targets", "modes", "x"}
+ANSWER_KEYS = {"action", "pay", "targets", "modes", "x"}
 _JOB_KEYS = {"schema", "seed", "deals", "parallel", "timeout", "out", "questions"}
 _QUESTION_KEYS = {"key", "run", "game", "seat", "id", "candidates"}
 
@@ -236,8 +236,10 @@ def locate(q: Question, src: SourceGame) -> None:
     q.info = {"turn": state.get("turn"), "phase": state.get("phase"), "active": state.get("active"),
               "recorded_by_forge": by_forge}
     if "recorded" in q.candidates:
+        # 付款由程式補正過的（pay_fixed），真的打出去的是補過的明細，不是模型寫的
+        answer = {**last["answer"], **({"pay": last["pay_fixed"]["pay"]} if last.get("pay_fixed") else {})}
         q.candidates["recorded"] = (dict(FORGE_ANSWER) if by_forge else
-                                    {k: v for k, v in last["answer"].items() if k in ANSWER_KEYS and v is not None})
+                                    {k: v for k, v in answer.items() if k in ANSWER_KEYS and v is not None})
     if obs.get("kind") != "priority":
         q.unusable("unsupported_kind", f"目前只支援出牌的決策（priority），這一題是 {obs.get('kind')}")
     elif state.get("stack"):

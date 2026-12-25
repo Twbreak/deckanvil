@@ -52,7 +52,9 @@ Forge 路徑參數跟其他指令一樣（`--forge-dir`、`--user-dir`），另�
 
 | 寫法 | 意思 |
 |---|---|
-| `forge` | Forge AI |
+| `forge` | Forge AI（快速，出手前不試算） |
+| `forge:<難度>` | Forge AI 的難度，跟對打頁一樣：`Fast`（快速，不試算）、`Normal`、`Hard`、`Hardest`；最難是 `forge:Hardest`。後三種出手前先試算，每個決定最多試算 1.5 秒，一局會慢很多，雙方都是 Forge AI 時每局逾時預設改成 600 秒；同一個種子重跑不保證一樣 |
+| `forge:<難度>:<風格>` | 再加上風格（`res/ai/*.ai` 的檔名：`Default`、`Cautious`、`Reckless`、`Experimental`），例如 `forge:Hard:Reckless`。以前只寫風格的（`forge:Reckless`）照舊，是最難的試算加那個風格 |
 | `policy:<名稱>` | 任務檔 `policies` 裡的設定。欄位跟網頁「設定 → LLM 駕駛」的一樣：`backend`（`openai`、`ollama`、`claude`）、`model`、`effort`、`base_url`、`ollama_host`、`num_ctx`、`timeout`、`instructions`、`stops`。另外可以加 `keep_prompts`、`hide_opponent`（見下面）；`openai` 還可以加取樣參數 `temperature`、`top_p`、`max_tokens`、`seed`、`chat_template_kwargs`（見 [agent-pilot.md](agent-pilot.md) 7.3 節） |
 | `profile:<id>` | 網頁「設定 → LLM 駕駛」存的設定（`data/pilot-settings.json` 裡的 id） |
 

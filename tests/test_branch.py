@@ -285,3 +285,24 @@ def test_cli(proj: Proj, monkeypatch, capsys):
     assert state["seed"] == 8 and state["deals"] == 2 and state["timing"][0]["parallel"] == 1
     (proj.root / "try.json").write_text("{}", encoding="utf-8")
     assert cli.main(args) == 2 and "schema" in capsys.readouterr().err
+
+
+@feature("cli.branch")
+def test_recorded_uses_the_payment_that_was_really_paid(proj):
+    """付款由程式補正的決策（pay_fixed）：當時真的打出去的是補過的明細，照模型寫錯的重打會被當成不合法。"""
+    wrong = {"action": "a1", "targets": [["o1"]], "pay": ["4:U"], "payment_error": "pay 的格式不對"}
+    fixed = {**decision(2, wrong, attempt=2), "pay_fixed": {"reason": "pay 不夠付：還欠 {R}", "pay": ["4:U", "5:R"]}}
+    path = records.record_path(proj.root / "results/batch/matches/m01", 0)
+    records.write_game(path, [{"type": "header", "schema": schemas.PILOT, "game": 0},
+                              *({"type": "start", "game": 0, "seat": s, "hello": {}, "pilot": {"stops": ["own:MAIN1"]}} for s in (0, 1)),
+                              *DECISIONS[:2], fixed])
+    state, _ = proj.run(proj.job())
+    assert state["questions"][0]["candidates"]["recorded"] == {"action": "a1", "targets": [["o1"]], "pay": ["4:U", "5:R"]}
+
+
+def test_mana_payment_is_preserved_in_branch_candidates(proj):
+    job = proj.job()
+    plan = {"action": "a1", "pay": ["4:U", "5:U"]}
+    job["questions"][0]["candidates"].append({"name": "keep-blue", **plan})
+    state, _ = proj.run(job)
+    assert state["questions"][0]["candidates"]["keep-blue"] == plan

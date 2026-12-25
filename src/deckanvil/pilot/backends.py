@@ -8,8 +8,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .prompt import (ANSWER_FIELDS, ANSWER_SCHEMA, OPTIONAL_FIELDS, VERSION, answer_problem, deck_block,
-                     opponent_name, render_request, system_prompt)
+from .prompt import (ANSWER_FIELDS, OPTIONAL_FIELDS, TRUNCATED, VERSION, answer_fields, answer_problem, answer_schema,
+                     deck_block, estimate_tokens, fit_text, format_retry, opponent_name, render_request, system_prompt)
+from .protocol import ARRANGE, arrange_problem, model_field, to_engine
 
 # 每百萬 token 的價格（美元）：輸入、輸出、快取讀取。快取寫入（5 分鐘）是輸入的 1.25 倍。
 PRICES: dict[str, tuple[float, float, float]] = {
@@ -33,6 +34,8 @@ class Decision:
     response: dict[str, Any] | None = None
     model: str | None = None    # 這一題實際回答的模型（外部策略自己說的）；None 就是後端的 model
     reasked: str | None = None  # 第一次因為連線或格式問題失敗、又問了一次時，第一次失敗的原因
+    malformed: str | None = None  # 模型有回答，但不符合答案格式（或被截斷）的原因；逾時、連線錯誤、拒答不算
+    first_response: dict[str, Any] | None = None  # 又問了一次時，第一次的原始回應
 
 
 def _response(**fields: Any) -> dict[str, Any]:
@@ -40,8 +43,11 @@ def _response(**fields: Any) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v not in (None, "")}
 
 
-def parse_answer(raw: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, Any], str | None]:
+def parse_answer(raw: str, kind: str, *, model: bool = False) -> tuple[dict[str, Any] | None, dict[str, Any], str | None]:
     """LLM 輸出的文字 → （要送回 Java 的欄位, 整個 JSON, 錯誤）。
+
+    model 是 True 時讀模型的答案格式（排列類是 arrange，見 protocol.py）再轉成引擎的欄位；外部策略伺服器直接用
+    引擎的欄位（False）。
 
     有錯誤時欄位是 None，呼叫端要交給 Forge AI。以前回傳空答案，Java 端把缺少的 attacks 當成空陣列，
     結果變成「不攻擊」，狀態還記成成功；Ollama 用完 num_ctx、輸出被截斷時就會這樣。
@@ -52,14 +58,32 @@ def parse_answer(raw: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, 
         return None, {}, f"回答不是 JSON：{raw[:200]}"
     if not isinstance(data, dict):
         return None, {}, f"回答不是 JSON 物件：{raw[:200]}"
+    if model and kind in ARRANGE:
+        if problem := arrange_problem(kind, data.get("arrange")):
+            return None, data, f"回答格式不對（{problem}）：{raw[:200]}"
+        return to_engine(kind, {"arrange": data["arrange"]}), data, None
     answer = {k: data.get(k) for k in ANSWER_FIELDS.get(kind, ()) if k not in OPTIONAL_FIELDS or data.get(k) is not None}
     problem = answer_problem(kind, answer)
+    # 不遵守 schema 的後端仍可能輸出「[53]:R」。讓引擎重問，不把付款錯誤轉成委派；其他欄位留著，重問後還是寫錯時引擎會補付款。
+    if problem and "pay" in answer and not answer_problem(kind, {**answer, "pay": []}):
+        return {**answer, "payment_error": problem}, data, None
     if problem:
         return None, data, f"回答格式不對（{problem}）：{raw[:200]}"
     return answer, data, None
 
 
+# 打牌指示能用多少 token：context 扣掉系統提示和牌表（開局時算）、最長的一題、思考加答案。
+# 最長的一題是三局實際對局量到的（4,782 token）；答案跟 report.OUTPUT_TOKENS 一樣。
+QUESTION_TOKENS = 4800
+OUTPUT_TOKENS = 4096
+MIN_INSTRUCTION_TOKENS = 500  # context 再小也留這麼多
+
+
 class Backend:
+    tactics = False
+    risk = True
+    calibration = None
+    mcp = None
     name = "base"
     model: str | None = None
     # 停點：什麼時候拿到優先權要問這個後端（見 settings.STOP_LEVELS）；None 用 Java 端的預設（精簡）
@@ -84,13 +108,203 @@ class Backend:
         """會組 prompt 的後端開局時共用：清掉筆記、記下自己的牌和要藏的名稱。"""
         self.notes = ""
         self.known = {c["name"] for c in hello.get("deck", [])}
+        if self.tactics:
+            self.hide_opponent = True
         self.hidden_name = opponent_name(hello) if self.hide_opponent else None
 
+    # 模型一次能處理多少 token（輸入加輸出）；None 是不限制
+    context: int | None = None
+    # 上次開局時算的：指示最多放多少 token（None 是不限制）、實際送出的指示、刪短了多少（原本和送出的字數）
+    room: int | None = None
+    sent_instructions: str | None = None
+    trimmed: dict[str, int] | None = None
+
+    def _system_parts(self, hello: dict) -> tuple[str, str]:
+        """系統提示的兩段：說明（含打牌指示）、牌表。指示放不下時從後面整行刪，刪了多少記在 trimmed。"""
+        text = (getattr(self, "instructions", "") or "").strip()
+        deck = deck_block(hello, self.hide_opponent)
+        self.room = None
+        if self.context:
+            output = (getattr(self, "sampling", None) or {}).get("max_tokens") or OUTPUT_TOKENS
+            self.room = max(MIN_INSTRUCTION_TOKENS, self.context - estimate_tokens(system_prompt() + deck)
+                            - QUESTION_TOKENS - output)
+        self.sent_instructions = text if self.room is None else fit_text(text, self.room)
+        self.trimmed = ({"from": len(text), "to": len(self.sent_instructions)} if self.sent_instructions != text else None)
+        return system_prompt(self.sent_instructions), deck
+
     def _render(self, req: dict) -> str:
-        return render_request(req, self.notes or "", self.known, self.hidden_name)
+        return render_request(req, self.notes or "", self.known, self.hidden_name) + self._suffix
 
     def decide(self, req: dict) -> Decision:
         raise NotImplementedError
+
+    def ask(self, req: dict) -> Decision:
+        """問一題；答案不符合格式就擋下來，附上原因再問一次（見 check_format）。"""
+        return self.check_format(req, self.decide(req))
+
+    def check_format(self, req: dict, first: Decision) -> Decision:
+        """答案不符合格式時不送進引擎：附上原因再問一次，記在 reasked 和 first_response。還是不對才交給 Forge AI。
+
+        只管格式（不是 JSON、缺欄位、型別不對、被截斷）。答案合不合規則由引擎檢查，它有自己的重問次數。"""
+        if not first.malformed:
+            return first
+        self._suffix, self._brief = format_retry(first.malformed), first.malformed.startswith(TRUNCATED)
+        try:
+            d = self.decide(req)
+        finally:
+            self._suffix, self._brief = "", False
+        d.usage = {k: first.usage.get(k, 0) + d.usage.get(k, 0) for k in {**first.usage, **d.usage}}
+        d.cost += first.cost
+        d.seconds += first.seconds
+        d.reasked, d.first_response = first.malformed, first.response
+        return d
+
+    _suffix = ""
+    _brief = False  # 上一次想太久、答案被截斷：能關掉思考的後端這一次先不思考
+    # 戰術推演時覆寫這一題的 schema；None 時照題型用最小 schema（prompt.answer_schema）
+    _schema: dict | None = None
+    # 排列類的 schema 要不要依每一題的候選收緊（protocol.arrange_schema）。只看這個服務處理 schema 的方式，不看是哪個模型
+    question_schema = True
+
+    def _schema_for(self, req: dict) -> dict:
+        return self._schema or answer_schema(req["kind"], req if self.question_schema else None)
+
+    def decide_with_tools(self, req: dict, rpc) -> Decision:
+        """各模型共用結構化工具請求。只有最後一次回答能修改筆記或送入實戰。
+
+        兩種額度分開算（見 prompt.MAX_SIMULATIONS、MAX_FORMAT_FIXES）：真的送去 Forge 推演的次數，
+        和請求格式不對、沒有執行就退回的次數。任一種用完，就只問實戰答案。每一次沒有回答實戰都會用掉
+        其中一種額度，所以一題最多問模型 MAX_SIMULATIONS + MAX_FORMAT_FIXES 次（兩種都是 2 時是 4 次）。"""
+        from .prompt import (FOLLOWUP_RULES, MAX_FORMAT_FIXES, MAX_SIMULATIONS, TACTICAL_FINAL, TACTICAL_PROBLEMS,
+                             TACTICAL_RESULT, TACTICAL_RULES, budget_line, continuation, followup_schema,
+                             preview_options, response_context, tactical_schema)
+        from .errors import error, with_ids
+        from .opponent import advice
+        from .tactics import RESPONSE_FIELDS, PlanError, expand_move
+
+        notes = self.notes
+        usage = {}
+        cost = 0.0
+        start = time.perf_counter()
+        history = []   # 推演路線的結果（步驟照模型的寫法），line_id 從 1 起，resume／repair 用這個編號
+        pending = {}   # 路線編號 → 那條路線停下來等補選的題目
+        problems = []  # 沒有執行的請求（格式錯誤、工具失敗），不佔路線編號
+        sims = fixes = 0
+        context = response_context(req, self.opponent_cards, risk=self.risk, factors=self.calibration)
+        self.mcp = rpc
+        try:
+            while True:
+                final = sims >= MAX_SIMULATIONS or fixes >= MAX_FORMAT_FIXES
+                if final:
+                    self._schema = answer_schema("priority")
+                    self._suffix = ("\n" + TACTICAL_FINAL + "\n"
+                                    + (advice(req, self.opponent_cards, self.calibration) if self.risk else ''))
+                else:
+                    self._schema = followup_schema(tactical_schema(req), history, pending if self.question_schema else None)
+                    self._suffix = (TACTICAL_RULES + context + preview_options(req)
+                                    + budget_line(MAX_SIMULATIONS - sims, MAX_FORMAT_FIXES - fixes))
+                    if any(continuation(r)[0] for r in history):
+                        self._suffix += FOLLOWUP_RULES
+                if problems:
+                    self._suffix += "\n" + TACTICAL_PROBLEMS + "\n" + json.dumps(problems, ensure_ascii=False)
+                if history:
+                    self._suffix += "\n" + TACTICAL_RESULT + "\n" + json.dumps(history, ensure_ascii=False)
+                d = self.decide(req)
+                for k, v in d.usage.items():
+                    usage[k] = usage.get(k, 0) + v
+                cost += d.cost
+                raw = (d.response or {}).get("content")
+                data = parse_answer(raw, "priority")[1] if raw else {}
+                lines = data.get("simulate") if isinstance(data, dict) else None
+                intent = data.get("intent") if isinstance(data, dict) else None
+                if final and (lines or intent == "compare"):
+                    # 不支援嚴格 schema 的伺服器可能仍送推演。禁止誤執行假設動作。
+                    self.notes = notes
+                    d.answer = {"action": "pass"}
+                    d.notes = None
+                    d.error = "模型未在推演上限內提交實戰動作，讓過"
+                if final or (not lines and intent != "compare"):
+                    d.usage, d.cost, d.seconds = usage, cost, time.perf_counter() - start
+                    if d.response is not None:
+                        d.response["tactical_prompt"] = self._suffix
+                        d.response["budget"] = {"simulations": sims, "format_fixes": fixes}
+                        if problems:
+                            d.response["plan_errors"] = problems
+                    return d
+                self.notes = notes
+                if intent == "play" or not lines:
+                    fixes += 1
+                    problems.append(error("INVALID_PLAN_FORMAT", "intent",
+                                          message="compare 要提供 simulate 路線，play 則填 []。請重新選擇。"))
+                    continue
+                try:
+                    if not isinstance(lines, list):
+                        raise PlanError("simulate 要是陣列")
+                    if len(lines) > 4:
+                        raise PlanError("最多四條路線")
+                    flat = [isinstance(move, dict) for move in lines]
+                    if all(flat):
+                        lines = [expand_move(move, history) for move in lines]
+                    elif any(flat):
+                        raise PlanError("扁平格式和進階格式不可混用")
+                    plans = []
+                    asked = [pending.get(move.get("resume")) if isinstance(move, dict) else None
+                             for move in data["simulate"]]  # 接續的路線最後一步在回答哪一題
+                    for line in lines:
+                        if not isinstance(line, list) or not all(isinstance(s, dict) and "kind" in s for s in line):
+                            raise PlanError("進階格式每條路線是步驟陣列，每一步都要填 kind")
+                        plan = []
+                        for step in line:
+                            kind = step["kind"]
+                            if kind != "response" and kind not in ANSWER_FIELDS:
+                                raise PlanError(f"不支援的 kind「{str(kind)[:30]}」", "kind")
+                            fields = RESPONSE_FIELDS if kind == "response" else answer_fields(kind)
+                            plan.append({"kind": kind, **{k: step[k] for k in fields if k in step}})
+                            if kind in ARRANGE and (problem := arrange_problem(kind, step.get("arrange"))):
+                                raise PlanError(problem, "arrange")
+                        plans.append(plan)
+                    # 工具收引擎的欄位，歷程留模型自己的寫法
+                    result = rpc("tools/call", {"name": "forge_simulate", "arguments": {
+                        "lines": [[to_engine(step["kind"], step) for step in plan] for plan in plans]}})
+                    if result["isError"]:
+                        info = (result.get("structuredContent") or {}).get("error")
+                        if info and info.get("code") == "INVALID_PLAN_FORMAT":
+                            fixes += 1
+                            problems.append(info)
+                        else:  # 工具自己失敗（逾時、無法重播）也算一次推演，避免一直重送
+                            sims += 1
+                            problems.append({"message": result["content"][0]["text"]})
+                        continue
+                    sims += 1
+                    for plan, choice, row in zip(plans, asked, result["structuredContent"]["results"], strict=True):
+                        obs = row.pop("decision", None)
+                        if obs:
+                            row["kind"] = obs["kind"]
+                            row["view"] = render_request(obs, "", self.known, self.hidden_name)
+                            if row.get("status") == "needs_choice":
+                                pending[len(history) + 1] = obs
+                        if isinstance(row.get("error"), dict):
+                            # 接續的路線只多一步，退回的就是那一步，可以指出錯的編號。其他路線只換欄位名稱
+                            if choice:
+                                row["error"] = with_ids(row["error"], choice, to_engine(plan[-1]["kind"], plan[-1]))
+                            elif kinds := [s["kind"] for s in plan if model_field(s["kind"], row["error"].get("field")) == "arrange"]:
+                                row["error"] = {**row["error"], "field": model_field(kinds[0], row["error"]["field"])}
+                        entry = {"line_id": len(history) + 1, "line": plan, **row}
+                        key, fields = continuation(entry)
+                        if key:
+                            entry["continue_with"] = f"{key}={entry['line_id']}, " + ", ".join(fields)
+                        history.append(entry)
+                except PlanError as exc:
+                    # 格式錯誤講出原因，模型下一輪才知道要改哪裡；沒有執行，不算推演次數
+                    fixes += 1
+                    problems.append(exc.info)
+                except (KeyError, TypeError, ValueError, OSError):
+                    sims += 1
+                    problems.append({"message": "推演失敗，請檢查步驟或直接決定"})
+        finally:
+            self.mcp = None
+            self._suffix = ""
+            self._schema = None
 
     def memory(self) -> dict[str, Any]:
         """這一題的記憶，會隨對局改變：之前留下的筆記、對手到這一題為止秀過的牌（prompt.py 只用筆記）。
@@ -101,9 +315,11 @@ class Backend:
     def config(self) -> dict[str, Any]:
         """這個駕駛的設定，寫進訓練檔的開局資料。額外指示會放進系統提示，重組系統提示要用；
         prompt_version 是組 prompt 的 prompt.py 版本，重組時靠它發現 prompt 改過。"""
+        sent = self.sent_instructions
         return {"backend": self.name, "model": self.model, "effort": getattr(self, "effort", None),
-                "instructions": getattr(self, "instructions", "") or "", "stops": self.stops,
-                "prompt_version": VERSION, **({"hide_opponent": True} if self.hide_opponent else {})}
+                "instructions": (getattr(self, "instructions", "") or "") if sent is None else sent, "stops": self.stops,
+                "prompt_version": VERSION, **({"instructions_trimmed": self.trimmed} if self.trimmed else {}), **({"hide_opponent": True} if self.hide_opponent else {}),
+                **({"tactics": True} if self.tactics else {})}
 
     def sent_system(self) -> str | None:
         """這一局送給模型的系統提示全文；不呼叫模型的後端是 None。Claude 分兩段送，這裡接成一段，
@@ -158,6 +374,29 @@ class PassBackend(Backend):
         return Decision(answer, reason="pass 駕駛：什麼都不做")
 
 
+# Claude 結構化輸出不支援這些限制，送出會被 API 退回（400）。其他後端照原樣送，限制仍有效。
+# https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules
+_CLAUDE_UNSUPPORTED = frozenset({"minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
+                                 "exclusiveMaximum", "multipleOf", "maxItems", "uniqueItems"})
+
+
+def claude_schema(schema: Any) -> Any:
+    """拿掉 Claude 不支援的限制，結構不變。properties 底下是欄位名稱，不當成關鍵字處理。"""
+    if isinstance(schema, list):
+        return [claude_schema(s) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for key, value in schema.items():
+        if key in _CLAUDE_UNSUPPORTED or key == "minItems" and value > 1:
+            continue
+        if key in ("properties", "$defs", "definitions"):
+            out[key] = {name: claude_schema(s) for name, s in value.items()}
+        else:
+            out[key] = claude_schema(value)
+    return out
+
+
 def price(model: str, usage: dict[str, int]) -> float:
     p = PRICES.get(model)
     if not p:
@@ -173,6 +412,10 @@ class ClaudeBackend(Backend):
     """Claude API。系統提示加牌表放在快取前綴；每次決策是一個獨立請求，記憶靠 notes。"""
 
     name = "claude"
+    context = 200_000
+    # API 每換一份 schema 就要重新編譯，送太多種還會被限流，所以排列類的題目用依題型的版本
+    # https://platform.claude.com/docs/en/build-with-claude/structured-outputs/later-models
+    question_schema = False
 
     def __init__(self, model: str = "claude-sonnet-5-5", effort: str = "medium", instructions: str = "",
                  fallbacks: bool = True, timeout: float = 120.0, keep_prompts: bool = False):
@@ -189,21 +432,22 @@ class ClaudeBackend(Backend):
 
     def start_game(self, hello: dict) -> None:
         self._open_game(hello)
+        rules, deck = self._system_parts(hello)
         self.system = [
-            {"type": "text", "text": system_prompt(self.instructions)},
-            {"type": "text", "text": deck_block(hello, self.hide_opponent), "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": rules},
+            {"type": "text", "text": deck, "cache_control": {"type": "ephemeral"}},
         ]
 
     def config(self) -> dict[str, Any]:
         return dict(super().config(), fallbacks=self.fallbacks)
 
-    def _call(self, text: str):
+    def _call(self, text: str, schema: dict):
         kwargs: dict[str, Any] = dict(
             model=self.model,
             max_tokens=16000,
             system=self.system,
             messages=[{"role": "user", "content": text}],
-            output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}},
+            output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": claude_schema(schema)}},
         )
         if self.fallbacks and self.model in ("claude-opus-5-5", "claude-sonnet-5-5"):
             return self.client.beta.messages.create(
@@ -215,7 +459,7 @@ class ClaudeBackend(Backend):
         t0 = time.perf_counter()
         a = self.anthropic
         try:
-            resp = self._call(text)
+            resp = self._call(text, self._schema_for(req))
         except a.RateLimitError as e:
             return self._fail(f"速率限制：{e.message}", t0, text)
         except a.APIStatusError as e:
@@ -231,13 +475,15 @@ class ClaudeBackend(Backend):
         thinking = "\n".join(getattr(b, "thinking", "") or "" for b in resp.content if b.type == "thinking")
         response = _response(content=raw, thinking=thinking, stop_reason=resp.stop_reason)
         if resp.stop_reason in ("refusal", "max_tokens"):
-            d = self._fail(f"模型停止：{resp.stop_reason}", t0, text)
+            cut = resp.stop_reason == "max_tokens"
+            d = self._fail(f"{TRUNCATED}（max_tokens）" if cut else f"模型停止：{resp.stop_reason}", t0, text)
             d.usage, d.cost, d.response = usage, cost, response
+            d.malformed = d.error if cut else None
             return d
-        answer, data, problem = parse_answer(raw, req["kind"])
+        answer, data, problem = parse_answer(raw, req["kind"], model=True)
         if answer is None:
             d = self._fail(problem, t0, text)
-            d.usage, d.cost, d.response = usage, cost, response
+            d.usage, d.cost, d.response, d.malformed = usage, cost, response, problem
             return d
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
@@ -306,6 +552,10 @@ class OllamaBackend(Backend):
         except urllib.error.URLError as e:
             raise RuntimeError(f"連不到 Ollama（{self.host}），請確認 Ollama 有在執行：{e.reason}") from e
 
+    @property
+    def context(self) -> int:
+        return self.num_ctx
+
     def config(self) -> dict[str, Any]:
         return dict(super().config(), host=self.host, num_ctx=self.num_ctx, think=self.think)
 
@@ -317,20 +567,20 @@ class OllamaBackend(Backend):
     def start_game(self, hello: dict) -> None:
         self._open_game(hello)
         # 系統提示放前面且每次一樣，Ollama 會重用這段前綴的 KV 快取
-        self.system = system_prompt(self.instructions) + "\n\n" + deck_block(hello, self.hide_opponent)
+        self.system = "\n\n".join(self._system_parts(hello))
 
     def decide(self, req: dict) -> Decision:
         text = self._render(req)
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
-            "format": ANSWER_SCHEMA,
+            "format": self._schema_for(req),
             "stream": False,
             "keep_alive": "30m",
             "options": {"num_ctx": self.num_ctx},
         }
         if self.think is not None:
-            body["think"] = self.think
+            body["think"] = self.think if not self._brief else "low" if isinstance(self.think, str) else False
         t0 = time.perf_counter()
         try:
             resp = self._post("/api/chat", body)
@@ -343,12 +593,12 @@ class OllamaBackend(Backend):
         message = resp.get("message") or {}
         raw = message.get("content", "")
         response = _response(content=raw, thinking=message.get("thinking"), done_reason=resp.get("done_reason"))
-        answer, data, problem = parse_answer(raw, req["kind"])
+        answer, data, problem = parse_answer(raw, req["kind"], model=True)
         if answer is None:
             if resp.get("done_reason") == "length":
-                problem = f"輸出被截斷（num_ctx {self.num_ctx} 不夠），{problem}"
+                problem = f"{TRUNCATED}（num_ctx {self.num_ctx} 不夠），{problem}"
             return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, seconds=secs,
-                            prompt=text if self.keep_prompts else None, response=response)
+                            prompt=text if self.keep_prompts else None, response=response, malformed=problem)
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
         return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
@@ -380,7 +630,7 @@ class OpenAICompatBackend(Backend):
 
     def __init__(self, model: str, effort: str = "medium", instructions: str = "",
                  base_url: str = "http://127.0.0.1:1234/v1", timeout: float = 300.0, keep_prompts: bool = False,
-                 sampling: dict[str, Any] | None = None):
+                 sampling: dict[str, Any] | None = None, num_ctx: int = 16384):
         from . import openai_compat as oc
 
         self.oc = oc
@@ -408,6 +658,8 @@ class OpenAICompatBackend(Backend):
         self.server_model = {k: v for m in info["models"] if m["id"] == model for k, v in m.items() if k != "id"}
         if self.server_model.get("owned_by") == "llamacpp" and (slots := oc.total_slots(self.base_url)):
             self.server_model["slots"] = slots
+        # 伺服器有說（vLLM）就用它的，不然用設定裡填的
+        self.context = int(self.server_model.get("max_model_len") or num_ctx)
 
     def config(self) -> dict[str, Any]:
         out = dict(super().config(), base_url=self.base_url, reasoning_effort=self.reasoning, **self.sampling)
@@ -418,14 +670,14 @@ class OpenAICompatBackend(Backend):
     def start_game(self, hello: dict) -> None:
         self._open_game(hello)
         # 系統提示放前面且每次一樣，伺服器可以重用這段前綴的 KV 快取（llama-server、LM Studio 預設都會）
-        self.system = system_prompt(self.instructions) + "\n\n" + deck_block(hello, self.hide_opponent)
+        self.system = "\n\n".join(self._system_parts(hello))
 
     def decide(self, req: dict) -> Decision:
         text = self._render(req)
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
-            "response_format": self.oc.response_format(ANSWER_SCHEMA),
+            "response_format": self.oc.response_format(self._schema_for(req)),
             **self.sampling,
         }
         if self.reasoning:
@@ -448,14 +700,14 @@ class OpenAICompatBackend(Backend):
         # 思考內容：vLLM 放在 reasoning，llama-server、LM Studio 放在 reasoning_content
         response = _response(content=raw, reasoning=message.get("reasoning") or message.get("reasoning_content"),
                              finish_reason=choice.get("finish_reason"))
-        answer, data, problem = parse_answer(raw, req["kind"])
+        answer, data, problem = parse_answer(raw, req["kind"], model=True)
         if answer is None:
             if choice.get("finish_reason") == "length":
                 limit = self.sampling.get("max_tokens")
                 why = f"max_tokens {limit} 或伺服器的 context 長度不夠" if limit else "伺服器的 context 長度不夠"
-                problem = f"輸出被截斷（{why}），{problem}"
+                problem = f"{TRUNCATED}（{why}），{problem}"
             return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, seconds=secs,
-                            prompt=prompt, response=response)
+                            prompt=prompt, response=response, malformed=problem)
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
         return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,

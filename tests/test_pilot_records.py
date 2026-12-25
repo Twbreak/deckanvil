@@ -31,6 +31,7 @@ from test_viewer_server import _replay
 REPLIES = [
     ('{"reason": "打臉", "notes": "對手只剩 3 點", "action": "a1", "targets": [["p1"]]}', "先算傷害"),
     ("{壞掉", "想太久了"),
+    ("{壞掉", None),  # 格式不對會附原因再問一次，這次還是壞的
     ('{"reason": "先下生物", "notes": "第二則筆記", "action": "a2", "targets": []}', None),
 ]
 
@@ -38,8 +39,12 @@ REPLIES = [
 @pytest.fixture
 def fake_server(monkeypatch):
     """OpenAI 相容伺服器：依序回 REPLIES，記下每次收到的請求。"""
+    return fake_server_setup(monkeypatch, REPLIES)
+
+
+def fake_server_setup(monkeypatch, responses):
     sent: list[dict] = []
-    replies = iter(REPLIES)
+    replies = iter(responses)
     monkeypatch.setattr(openai_compat, "list_models", lambda url: {"ok": True, "models": [{"id": "m1"}]})
 
     def chat(url, body, timeout):
@@ -55,7 +60,7 @@ def fake_server(monkeypatch):
     return sent
 
 
-def play(bridge: PilotBridge, games: list[list[dict]]) -> list[dict]:
+def play(bridge: PilotBridge, games: list[list[dict]], *, outcomes=None) -> list[dict]:
     """假的 Java 端：每局送 hello、每個決策送請求並回報 outcome、最後 game_over。回傳收到的答案。"""
     bridge.start()
     answers = []
@@ -74,8 +79,21 @@ def play(bridge: PilotBridge, games: list[list[dict]]) -> list[dict]:
                 answers.append(json.loads(f.readline()))
                 ans = answers[-1]
                 status = "delegated" if ans.get("delegate") else "ok"
-                send({"type": "outcome", "id": next_id, "status": status})
-                next_id += 1
+                if outcomes is not None:
+                    status = next(outcomes)
+                if status == "paying":
+                    pending_id = next_id
+                    send({"type": "outcome", "id": next_id, "status": "ok", "await_play": True})
+                elif status in ("cost_paid", "cost_failed"):
+                    send({"type": "outcome", "id": next_id, "status": "ok"})
+                    send({"type": "played", "id": pending_id, "error": "退回費用" if status == "cost_failed" else None})
+                elif status in ("played", "failed"):
+                    send({"type": "outcome", "id": next_id, "status": "ok", "await_play": True})
+                    send({"type": "played", "id": next_id, "error": "退回費用" if status == "failed" else None})
+                else:
+                    send({"type": "outcome", "id": next_id, "status": status})
+                if status != "retry":
+                    next_id += 1
             send({"type": "game_over", "game": g, "winner": 0, "draw": False, "turns": 7, "ms": 1000})
         send({"type": "bye"})
     bridge.join(5)
@@ -118,6 +136,7 @@ def test_training_file_rebuilds_the_exact_prompts(tmp_path: Path, fake_server):
     # 模型的原始回應，包括思考內容；解析失敗的那題也留著
     assert ds[0]["response"] == {"content": REPLIES[0][0], "reasoning": "先算傷害", "finish_reason": "stop"}
     assert ds[1]["response"]["content"] == "{壞掉" and ds[1]["error"] and ds[1]["status"] == "delegated"
+    assert ds[1]["first_response"]["content"] == "{壞掉" and "不是 JSON" in ds[1]["reasked"]  # 擋下來又問了一次
     assert ds[0]["answer"] == {"action": "a1", "targets": [["p1"]]} and ds[0]["status"] == "ok"
 
     # B1 的完成條件：只用紀錄重組的 prompt，跟 --keep-prompts 當時存下的逐字相同
@@ -127,11 +146,14 @@ def test_training_file_rebuilds_the_exact_prompts(tmp_path: Path, fake_server):
         assert records.rebuild_prompt(d, start) == k["prompt"]
     # 系統提示也重組得出來，跟真的送出去的一樣
     assert all(body["messages"][0]["content"] == records.rebuild_system(start) for body in fake_server)
-    assert [body["messages"][1]["content"] for body in fake_server] == [k["prompt"] for k in kept]
+    asked = [body["messages"][1]["content"] for body in fake_server]
+    assert len(asked) == 4 and asked[2].startswith(asked[1]) and "上一次的回答格式不對" in asked[2]
+    last = [asked[0], *asked[2:]]  # 重問的那題，紀錄存的是最後送出的那一則
+    assert last == [k["prompt"] for k in kept]
     # 訓練檔也存了送出的原文（解析失敗那題也有），並記下 prompt 格式版本
     assert start["pilot"]["prompt_version"] == schemas.PROMPT
     assert start["system"] == fake_server[0]["messages"][0]["content"]
-    assert [d["prompt"] for d in ds] == [body["messages"][1]["content"] for body in fake_server]
+    assert [d["prompt"] for d in ds] == last
 
 
 @feature("pilot.keep_prompts")
@@ -163,7 +185,8 @@ def test_hidden_opponent_is_what_the_server_gets(tmp_path: Path, fake_server):
         assert opp["name"] not in sent and opp["deck"] not in sent and "內建 AI" not in sent
         assert "對手是 p1，牌組未知。" in sent
     ds = list(records.iter_decisions(out))
-    assert [records.rebuild_prompt(d) for d in ds] == [b["messages"][1]["content"] for b in fake_server]
+    sent = [b["messages"][1]["content"] for b in fake_server]
+    assert [records.rebuild_prompt(d) for d in ds] == [sent[0], *sent[2:]]  # 第二題格式不對，問了兩次
     assert records.rebuild_system(ds[0]["start"]) == fake_server[0]["messages"][0]["content"]
     assert ds[0]["start"]["pilot"]["hide_opponent"] is True
     assert ds[0]["obs"] == dict(SAMPLE_REQUEST, id=1, seat=0) and ds[0]["start"]["hello"]["players"][1] == opp
@@ -512,3 +535,53 @@ def test_find_leaks_reads_replay_at_decision_time(tmp_path: Path):
     # 第一個決策（log_index 1）時對手手上還沒有 Counterspell；第二個（log_index 2）時有，而且被看到了
     assert [(x["id"], x["card"], x["where"]) for x in records.find_leaks(tmp_path)] == [
         (2, "Counterspell", "state.battlefield.opponent[4].id")]
+
+
+@feature("pilot.records")
+def test_notes_follow_execution_not_proposed_action(tmp_path, monkeypatch):
+    statuses = ["played", "retry", "fallback", "delegated", "failed", "ok", "played"]
+    replies = [(json.dumps({"action": "pass" if status == "ok" else "a2", "notes": str(i)}), None)
+               for i, status in enumerate(statuses)]
+    sent = fake_server_setup(monkeypatch, replies)
+    backend = OpenAICompatBackend("m1", base_url="http://127.0.0.1:1234/v1", keep_prompts=True)
+    bridge = PilotBridge({0: backend}, tmp_path, accept_timeout=5)
+    reqs = [dict(SAMPLE_REQUEST, attempt=2 if i == 2 else 1) for i in range(len(statuses))]
+    play(bridge, [reqs], outcomes=iter(statuses))
+    assert not bridge.error
+    ds = records.read_game(tmp_path / "games/game-000.pilot.jsonl.gz")["decisions"]
+    assert [d["memory"]["notes"] for d in ds] == ["", "0", "0", "0", "0", "0", "5"]
+    assert ds[1]["id"] == ds[2]["id"]
+    assert ds[4]["engine_error"] == "退回費用"
+    assert backend.notes == "6"
+    assert len(sent) == len(statuses)
+
+
+@pytest.mark.parametrize("outcome,expected", [("cost_paid", "已犧牲衍生物"), ("cost_failed", "原計畫")])
+def test_payment_choice_uses_provisional_notes(tmp_path, monkeypatch, outcome, expected):
+    replies = [{"action": "pass", "notes": "原計畫"}, {"action": "a2", "notes": "留著組合技生物"},
+               {"cards": [42], "notes": "已犧牲衍生物"}, {"action": "pass"}]
+    fake_server_setup(monkeypatch, [(json.dumps(r), None) for r in replies])
+    backend = OpenAICompatBackend("m1", base_url="http://127.0.0.1:1234/v1", keep_prompts=True)
+    bridge = PilotBridge({0: backend}, tmp_path)
+    cost = dict(SAMPLE_REQUEST, kind="sacrifice", min=1, max=1, candidates=[{"id": 42, "name": "Goblin"}])
+    play(bridge, [[SAMPLE_REQUEST, SAMPLE_REQUEST, cost, SAMPLE_REQUEST]],
+         outcomes=iter(["ok", "paying", outcome, "ok"]))
+    ds = records.read_game(tmp_path / "games/game-000.pilot.jsonl.gz")["decisions"]
+    assert [d["memory"]["notes"] for d in ds] == ["", "原計畫", "留著組合技生物", expected]
+    assert backend.notes == expected
+
+
+@feature("pilot.records")
+def test_trigger_payment_retry_discards_rejected_notes(tmp_path, monkeypatch):
+    replies = [{"action": "pass", "notes": "保留山脈"},
+               {"x": 1, "pay": ["1:R", "2:R"], "notes": "多付了"},
+               {"x": 1, "pay": ["1:R"], "notes": "已付一點"}, {"action": "pass"}]
+    fake_server_setup(monkeypatch, [(json.dumps(r), None) for r in replies])
+    backend = OpenAICompatBackend("m1", base_url="http://127.0.0.1:1234/v1", keep_prompts=True)
+    bridge = PilotBridge({0: backend}, tmp_path)
+    cost = dict(SAMPLE_REQUEST, kind="trigger_choices", pay_cost="{R}", x=[0, 1])
+    play(bridge, [[SAMPLE_REQUEST, cost, dict(cost, attempt=2), SAMPLE_REQUEST]],
+         outcomes=iter(["ok", "retry", "ok", "ok"]))
+    ds = records.read_game(tmp_path / "games/game-000.pilot.jsonl.gz")["decisions"]
+    assert [d["memory"]["notes"] for d in ds] == ["", "保留山脈", "保留山脈", "已付一點"]
+    assert backend.notes == "已付一點"

@@ -194,3 +194,22 @@ def test_one_broken_profile_does_not_break_the_settings_page(tmp_path):
     path.write_text("{壞掉", encoding="utf-8")
     problems = []
     assert settings.load_profiles(tmp_path, problems) and "讀不進來" in problems[0]
+
+
+@feature("pilot.mana")
+def test_mana_plan_answer():
+    from deckanvil.pilot.backends import parse_answer
+
+    raw = '{"action":"a2","pay":["11:R","12:G","pool:U","life"]}'
+    answer, _, problem = parse_answer(raw, "priority")
+    assert not problem and answer == {"action": "a2", "targets": None, "pay": ["11:R", "12:G", "pool:U", "life"]}
+    req = dict(SAMPLE_REQUEST, mana_sources=[{"id": 11, "name": "Mountain"}, {"id": 12, "name": "Forest"}])
+    choice = describe_choice(req, Decision(answer))
+    assert "付 [11] Mountain R、[12] Forest G、池 U、生命" in choice
+    for invalid in ({"pay": [11]}, {"pay": ["11"]}, {"pay": ["11:X"]}, {"pay": "11:R"}, {"pay": ["pool"]},
+                    {"pay": ["lifes"]}):
+        assert answer_problem("priority", {"action": "a1", **invalid})
+    assert not answer_problem("effect_options", {"modes": [0], "pay": ["11:R"]})
+    for item in ("[53]:R", "Mountain 53:R"):
+        bad, _, problem = parse_answer('{"action":"a1","pay":["' + item + '"]}', "priority")
+        assert not problem and bad["payment_error"] and bad["action"] == "a1"  # 選了什麼留著，補付款時用得到

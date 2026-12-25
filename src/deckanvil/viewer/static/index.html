@@ -435,6 +435,10 @@
               <select id="pf-effort"></select>
               <span id="pf-effort-hint" class="hint"></span>
             </label>
+            <div class="field">
+              <label><input type="checkbox" id="pf-tactics"> MCP 戰術推演</label>
+              <span class="hint">錄製對局時，允許模型在出牌前比較不同打法。每次決策最多兩輪，會增加時間與模型用量。模型可依公開資訊假設對手反擊、移除或使用戰鬥詭計，未指定時假設對手讓過。</span>
+            </div>
             <div class="field pf-stops">
               <label for="pf-stops">停點：拿到優先權時，什麼時候要問 LLM</label>
               <input type="range" id="pf-stops" min="0" max="2" step="1" value="0">
@@ -460,8 +464,8 @@
               <span class="hint">對打頁選單裡顯示的名字，預設跟著模型。</span>
             </label>
             <label class="field">打牌指示（選填）
-              <textarea id="pf-instructions" rows="3" placeholder="例如：你是快攻牌組，優先打對手的臉；除非能換掉關鍵威脅，否則不要用燒傷打生物。"></textarea>
-              <span class="hint">會加進給 LLM 的說明裡，用來告訴它這副牌該怎麼打。</span>
+              <textarea id="pf-instructions" rows="3" maxlength="40000" placeholder="例如：你是快攻牌組，優先打對手的臉；除非能換掉關鍵威脅，否則不要用燒傷打生物。"></textarea>
+              <span class="hint">會加進給 LLM 的說明裡，用來告訴它這副牌該怎麼打。最多 40,000 字；實際能送多少看模型的 Context 長度，放不下時從後面整行略過，打完會提醒。</span>
             </label>
             <details class="pf-advanced">
               <summary>進階設定</summary>

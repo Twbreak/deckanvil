@@ -1,11 +1,153 @@
 # Agent 駕駛（agent-pilot）設計
 
-> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama`、`openai`（OpenAI 相容伺服器）四個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。`human` 後端與第二階段決策還沒做。Claude Code 不駕駛對局，只用來分析（見第 15 節）。
+> 狀態：原型。第一階段決策（調度、主要動作含目標、攻擊、阻擋）與 `forge`、`claude`、`ollama`、`openai`（OpenAI 相容伺服器）四個後端已實作；`ollama` 已實際跑完 1 局（見第 13 節），`claude` 還沒用真的 API 跑過。檢索、棄牌、犧牲、占卜、刺探、效果選牌與觸發決策已接入（見 3.4）。Claude Code 不駕駛對局，只用來分析（見第 15 節）。
 > 依據：Forge 2.0.16 原始碼（tag `forge-2.0.16`）、`results/` 裡現有的 Forge 對局 log、Claude API 現行文件（2026-11 版）。
+
+目前分支的交付範圍、驗證結果和待辦事項見 [LLM 駕駛開發進度](pilot-progress.md)。
+
+## Forge AI 還會在哪裡介入（Forge 2.0.16）
+
+以下盤點以 `PlayerControllerAgent.java` 和安裝版的 `PlayerControllerAi` 為準。這些是可能走到的路徑，沒有量測出現頻率。
+
+| 時機 | 控制權與影響 |
+|---|---|
+| 列出動作前 | `legalActions` 按卡片 ID 分開列出，付費版本由駕駛選。列舉和執行前共用 `ActionDetails.affordable`。法術力異能由支付流程處理；要選別的牌付費的（Bolg's Company 犧牲另一個哥布林）`pay` 寫不了，所以列成動作。檢查時拋例外的動作可能漏列。 |
+| 優先權 | `StopPoints.shouldAsk` 沒開的窗口自動讓過。相同回合、階段與堆疊大小連續超過 15 次會轉交 AI。前者是設定，後者是防迴圈保護。 |
+| 選擇施放細節 | `ActionDetails.leftToForge` 的對手或隨機選擇，以及列選項拋例外的牌會走 `getAi().canPlaySa`。AI 判斷不是 WillPlay 就拒絕。規則指定的選擇者仍應保留，應拆開處理 AI 對施放意願的判斷。 |
+| 支付 | 駕駛在 `pay` 逐項寫出橫置哪個來源、產什麼顏色、用池裡哪一點、付不付生命、召集或即興橫置哪些牌，Forge 只照著付（3.3.1）。效果要求的法術力費用（觸發異能結算時的費用，例如「付 {2}{R} 任意次」）在付的當下問駕駛次數和明細；守護走「除非支付」。還沒接管：自己要付法術力的法術力異能（過濾地）、一次產多種組合的異能（`specifyManaCombo`）、掘穴、合併施放。 |
+| 結算 | 駕駛決定檢索、棄牌、犧牲、占卜與可選觸發確認（見 3.4）。駕駛也決定觸發的模式和目標、刺探、效果選牌及移區排序。 |
+| 繼承的決策 | 選顏色、數字、牌名、二選一、取代效應等已改問駕駛（`pilot.player_choices`）。還沒接管：擲骰重骰、黏貼、Attractions、協力付費、出價、換備牌。 |
+| 接管 | 明確委派、後端錯誤、斷線或兩次無效答案走 AI。攻防沒有候選也會走父類別。分支重跑在指定動作後交給 AI，這是模擬策略，與實戰分開。 |
+
+**已修正的旅法師案例**。Forge 2.0.16 的 `ComputerUtilCost.canPayCost(sa, me, false)` 會把用完忠誠度的固定費用視為策略選擇。對手沒有生物時一律拒絕，有生物時有一半機率拒絕。現在不經過這個判斷。`tests/test_forge_integration.py` 用 Gideon, Ally of Zendikar 驗證兩種盤面，確認進場就能用 4 點忠誠度換徽記。
+
+### MCP 戰術推演
+
+在駕駛設定勾選「MCP 戰術推演」，或在 `deckanvil pilot` 加上 `--tactics`。設定檔對應 `"tactics": true`，預設關閉。適用於經錄製器進行的 Claude、Ollama 和 OpenAI 相容模型對局。店家賽的多局換備牌模式尚未接入。
+
+模型在拿到優先權時可直接回答，或先用 `simulate` 列出要比較的路線。每條路線從該題的實戰狀態開始。以下省略無關的空欄位，假定 a1 是 Sparkmage Apprentice。
+
+```json
+{"simulate":[
+  [{"kind":"priority","action":"a1","pay":["11:R"]},{"kind":"trigger_choices","targets":[["p1"]]}],
+  [{"kind":"priority","action":"pass"}]
+]}
+```
+
+駕駛程式把結構化輸出轉成 MCP `tools/call`，呼叫 `forge_simulate`。工具接收 `lines`，只在這次決策的本機 HTTP 工作階段內可用。每次最多四條路線，每條最多十二步。推演次數和格式修正次數分開算（見下方「決策協議」），任一種用完就只接受實戰答案。若模型仍送出推演要求，駕駛會讓過並保留原筆記。每輪會另外啟動 JVM，模型用量、耗時和費用合併計入該決策。訓練檔的 `response.tactical_prompt` 可查模型最後看到的假設盤面。
+
+- 錄製器在另一個 JVM 用原種子重播歷史，逐題比對觀測與結果。到達分岔點才重發不可見手牌與牌庫，保留已知牌。同一題各條路線和第二輪使用同一個假設種子。推演中的抽牌不能當成實戰資訊。
+- 推演沿用原本的模式、目標、支付與選牌驗證。未指定假設回應時雙方讓過堆疊上的回應。到達己方下一個空堆疊優先權時回傳 `resolved`、盤面及可選動作。可以把下一個 priority 接在原路線後繼續推演。讓過空堆疊時可能進入下一個步驟。
+- `needs_choice` 表示還需要己方決定，將指定 kind 的答案接在原路線後重送。對手須選擇時會停在 `opponent_choice`。非法動作、無法重播、超時和已知仍需 AI 代選的特殊選擇各自回報狀態，不會當成已結算。未接管的特殊卡牌機制仍可能走 Forge 內部處理。
+- 模型最後必須用原題的動作 ID 作答。只有實戰回答會送進原對局，推演中提議的筆記會撤回。離線分支評測仍使用原本的 AI 續打流程。
+- 路線格式錯誤（`tactics.PlanError`）在下一次提示寫出錯誤物件和具體原因，例如未知路線編號、扁平和進階格式混用、步驟缺 `kind`、不支援的 `kind`、超過四條，以及 `forge_simulate` 本身的步驟檢查。這些訊息只用固定文字或模型自己填的值。重播、連線或引擎的錯誤只回「推演失敗」或「無法完成推演」，不把內部訊息放進提示。
+
+#### 決策協議（prompt 第 23 版起）
+
+小模型用來驗證規格能不能跑通，大模型之後沿用同一套。協議有四個部分，都不分後端：
+
+**錯誤物件**（`pilot/errors.py`）。引擎退回答案的原因分類成
+
+```json
+{"code": "INSUFFICIENT_MANA", "field": "pay", "retryable": true, "missing": "{1}"}
+```
+
+`code` 是固定的代碼（清單和意思在 `errors.CODES`），`field` 是要改的回答欄位，`retryable` 是 false 時這個動作現在做不到（`ACTION_UNAVAILABLE`），要換動作或讓過。細節只放規則表用正規式抽出的費用符號或整數，選牌、排列和重複阻擋另外附錯的編號（第 24 版起）：`missing_ids` 是漏掉的、`duplicate_ids` 是重複的、`unknown_ids` 是不在候選裡的，從這一題的候選和模型上一次的答案算出來（`errors.explain`），紀錄不用多存。推演裡只有接續補選（`resume`）的路線附編號，因為只有它知道退回的是哪一步。分類在 Python 端照 Java 訊息的固定開頭做，Java 不用改，舊紀錄也能重算；`test_pilot_errors.py` 會掃 Java 原始碼，新的驗證訊息沒有規則就失敗。同一種物件出現在四個地方：
+
+| 地方 | 怎麼出現 |
+|---|---|
+| 實戰重問 | prompt 的「你上一次的回答被引擎拒絕」多一行 `錯誤：{…}`，在原因上面。從 `req["error"]` 算，紀錄不用多存欄位 |
+| 推演結果 | `illegal`、`not_played` 的路線附 `error`，取代第 22 版只有付款的 `payment` 字串，而且不放 Java 原文 |
+| MCP 工具錯誤 | `isError` 時 `structuredContent.error` 是 `INVALID_PLAN_FORMAT`，`message` 是可以原文給模型的說明 |
+| 外部策略伺服器 | 請求最外層的 `error_info`（見 [policy-server.md](policy-server.md)） |
+
+**三種次數**。實戰重問由 Java 管（`MAX_ATTEMPTS`，評測 5 次、平常 2 次），重問時只要求改正答案，不重開推演。推演裡分兩種：真的送去 Forge 的推演最多 2 次（`prompt.MAX_SIMULATIONS`，工具自己失敗也算一次，避免一直重送），請求格式不對、沒有執行就退回的最多 2 次（`MAX_FORMAT_FIXES`，包括 intent 和 simulate 對不上、`PlanError`、工具回 `INVALID_PLAN_FORMAT`）。提示寫出兩種各剩幾次。任一種用完就只問實戰答案，所以一題最多問模型 4 次（第 22 版是 3 次）。沒有執行的請求列在「以下推演請求沒有執行」，不佔路線編號；路線結果帶 `line_id`，`resume`／`repair` 用它。`response.budget` 記下兩種各用了幾次，`response.plan_errors` 記下沒有執行的請求。
+
+**每題最小 schema**。答案格式只有 `reason`、`notes` 和這種決策的欄位（`prompt.answer_schema(kind)`），例如調度只有 `keep`。推演進階格式的每一步依 `kind` 分開，`kind` 是單值 enum，只帶那種決策的欄位。三個後端都用同一份；Claude 再拿掉 API 不支援的長度限制。
+
+**排列類的通用格式**（`pilot/protocol.py`，第 24 版起）。占卜、刺探、`order`、`trigger_order` 都是「每個候選剛好用到一次」，共用一個欄位：
+
+```json
+{"arrange": [{"id": 52, "to": "top"}, {"id": 51, "to": "bottom"}]}
+```
+
+- `id` 一律是這一題候選清單每行開頭方括號裡的數字。說明文字裡提到的牌寫成「牌 71」，不用方括號，一題才不會有兩種編號。
+- 每個候選一項，陣列順序就是順序，有不同去處時寫 `to`（占卜是 `top`／`bottom`，刺探是 `top`／`graveyard`，排序沒有）。分組和排序在同一個陣列裡，不會互相矛盾。
+- 模型填這個格式，`protocol.to_engine` 轉成引擎的欄位（`cards`、`bottom`、`graveyard`、`modes`）。Java、紀錄的 `answer`、外部策略伺服器和 `forge_simulate` 都沒有改。轉換只搬位置：漏掉或重複的照樣送給引擎退回，不替模型補。訓練目標要從紀錄的 `answer` 還原成模型的寫法時，用 `protocol.from_engine(kind, answer)`。
+- schema 有兩種鬆緊，形狀相同。`Backend.question_schema` 是 `True` 的後端（Ollama、OpenAI 相容）把這一題的候選編號寫成 enum、長度固定為候選數；Claude 是 `False`，同一種題型永遠用同一份，因為 API 每換一份 schema 就要重新編譯，送太多種還會回 429（[官方說明](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/later-models)）。戰術推演的首步付款清單（`tactical_schema`）從第 20 版起就依題目變動，Claude 也是，這部分沒有改。
+- 不用 `{"52": "top"}` 這種以編號當鍵的寫法：Claude 的 schema 要事先列出所有鍵，每題都得換一份。
+
+**答案的種類**。19 種決策可以歸成下面幾類。目前只有排列類統一了格式，其他維持原本的欄位：
+
+| 種類 | 決策 | 目前的欄位 |
+|---|---|---|
+| 是非 | `mulligan`、`trigger` | `keep`、`accept` |
+| 從候選選幾個 | `tuck`、`search`、`discard`、`sacrifice`、`effect`、`effect_options` | `cards`、`modes` |
+| 排列（每個候選剛好一次，可以有去處） | `scry`、`surveil`、`order`、`trigger_order` | `arrange` |
+| 指派（每個對象對到一個或幾個去處） | `attack`、`block`、所有的付款 | `attacks`、`blocks`、`pay` |
+| 分配點數（總和固定） | `combat_damage` | `damage` |
+| 數字、文字 | `number`、`name` | `x`、`action` |
+| 組合 | `priority`、`trigger_choices` | 動作、模式、目標、X、付款 |
+
+付款屬於指派：費用的每一格對應一個來源。如果題目先列出每一格、模型逐格填來源，少付、多付和重複使用同一個來源都會在答案裡直接看得到。還沒有改，因為費用會隨模式、目標、X、增幅改變，送出題目時不一定知道有幾格，召集、即興和瑞克西亞法術力也讓一格有好幾種付法。`block` 也沒有改：有些生物可以擋不只一個攻擊者，請求裡沒有這項資訊，直接改成一對一會拿掉合法的選擇。
+
+**換模型時先檢查規格**。`uv run python -m deckanvil.pilot.conformance --base-url … --model … --out …` 用 `benches/protocol-questions.json` 的 120 題固定題目（100 題來自本專案的對局，20 題是把占卜擴成 2～3 張或改成刺探的合成題）問一個模型，列出各題型的第一次合法率和重問後合法率。要跟實際對局同樣條件時，用 `--instructions` 帶上同一段額外指示：第 23 版的占卜不帶指示時 Gemma 對 24／26，帶了只對 2／26。`--schema kind` 也要跑，因為依題目收緊的 schema 會把題目寫法的歧義蓋過去。兩個不同系列的模型錯同一種題，先懷疑規格；只有一個錯，當成那個模型的能力，不為它改規格。
+
+#### 對手可能怎麼回應
+
+開啟戰術推演時，模型看不到對手玩家名稱或牌組名稱。模型根據戰場、未橫置的永久物、手牌張數、曾公開的牌和目前堆疊判斷是否值得測試。曾經展示過某張牌，不代表它還在手上。從 prompt 第 10 版起，模型會收到下列公開資訊估計。
+
+**如何讀持牌率**
+
+[對手模型](../src/deckanvil/pilot/opponent.py) 對每種風格給一分起始權重。每個曾公開的牌名只提供一次線索。具名代表牌加三分，特定回應類型按風格給予不同權重。其餘可見牌面上的反擊、清場、回手、敏捷、靈技或進場賺牌等文字提供較弱的線索。顯示時扣掉起始分數。單有地牌不會判定為特定風格。
+
+下表是**人工先驗**，表示某種風格在顏色相符時採用某一單張的假設機率。實作依四種風格的相對權重取加權平均，若尚未看到對應顏色線索則乘以 0.25。這些數字未經對局資料校準。
+
+| 單張所屬類別 | 控制 | 節奏 | 快攻 | 中速 |
+|---|---:|---:|---:|---:|
+| 反擊 | 65% | 50% | 8% | 15% |
+| 移除，含 Disfigure | 45% | 30% | 15% | 50% |
+| 直傷 | 25% | 45% | 65% | 30% |
+| 生物強化 | 3% | 25% | 45% | 15% |
+
+1. 若仍在公開手牌中，標示「已展示在手」。未知手牌格數 H 等於公開手牌總數減已展示張數。未知池 N 採牌庫張數加 H。
+2. 令 k 為假設投入張數，未採用為 0，採用時 1 到 4 張等權。曾公開就排除 k = 0。對手目前在戰場、墳墓場及放逐區的同名非衍生牌按 ID 去重，得到手外張數 s。排除 k 小於 s 及剩餘複本超過 N 的情況，以組合數 C(k, s) 調整權重。
+3. 剩餘 r = k − s 張。均勻分配時，至少持一張的條件機率為 `1 − C(N − H, r) / C(N, r)`。對各 k 加權平均。沒有未知手牌格或四張都已在手外時，未展示的持牌率為零。
+4. 用公開未橫置來源粗估顏色與總費用，雙色地只算一個來源。再看己方可施放的咒語種類、場上生物和戰鬥狀態。把同時符合來源與用途的候選按持牌率排列，提示前三張。模型仍可直接出牌或自行推演其他假設。
+
+持牌率不等於施放率，也不等於威脅造成的損失。條件式產費、法術力池、費用調整、已知牌庫順序、調度和玩家刻意留牌都可能造成誤差。估計不會改寫合法動作，不會自動呼叫 MCP，也不會將選擇交給 Forge AI。
+
+例如你準備用 11 號山脈施放費用為 {R} 的 a1，對手有兩座未橫置的海島（42、43），可以比較對手讓過、對手反擊和自己先不打。
+
+```json
+{"simulate":[
+  [{"kind":"priority","action":"a1","pay":["11:R"]}],
+  [{"kind":"priority","action":"a1","pay":["11:R"]},{"kind":"response","action":"Counterspell","targets":[["s1"]],"pay":["42:U","43:U"]}],
+  [{"kind":"priority","action":"pass"}]
+]}
+```
+
+從 prompt 第 17 版起，`response` 必須帶 `pay`，用公開戰場上的對手來源指定付款。己方推演步驟省略 `pay` 等同空明細，不能自動補費。結算遇到待決的付款會回傳 `needs_choice`，把 `trigger_choices` 和對應的 `x`、`pay` 補在原路線後再推演。
+
+`response` 只能跟在 `priority` 後面，指定對手在下一次拿到優先權時嘗試的一個瞬間。堆疊頂是 `s1`，移除或強化戰場上的生物則指定它的卡牌 ID，例如 `[["41"]]`。推演沒有再對這次回應反擊的窗口。模型可以改測另一條出牌路線。
+
+| 風險 | 可用的假設牌 |
+|---|---|
+| 反擊 | Counterspell、Negate、Essence Scatter |
+| 移除與直傷 | Lightning Bolt、Shock、Doom Blade、Murder、Swords to Plowshares |
+| 戰鬥詭計 | Giant Growth、Titanic Growth、Disfigure |
+
+這份清單固定，與實際牌組無關。推演沿用已知的同名手牌，否則用 Forge 卡庫建立一張假設牌，替換重發後的一個未知手牌位置。對手的候選動作只從這張牌建立。Forge 檢查時機、目標和支付，模型看不到對手的私人決策畫面。沒有空位會得到 `no_slot`，無法施放會得到 `response_unavailable`，不合法的目標可能得到 `illegal`。這些結果都不能用來查證對手的暗牌。推演中的假設牌不會寫進實戰已知牌清單。
+
+### 筆記提交時機
+
+`decisions.jsonl` 的 notes 是模型提議。下次決策的 `memory.notes` 才是已採用的筆記。每次 retry、fallback、delegated 都丟掉該次提議，保留已公開的對手資訊。重試共用 id，但每次都有自己的 outcome。
+
+非讓過的 priority 回答通過驗證時，Java 送 `outcome(ok, await_play=true)`，讓 ReplayBridge 照原順序比對。Python 等同 id 的 `played` 才提交。沿用 Forge 退費偵測（堆疊大小與來源區域未變且 hasFailedToCast），偵測到失敗時保留舊筆記，紀錄為 status=ok 並附 engine_error。分析施放成功率時要同時檢查兩欄。這不是結算成功保證，咒語成功施放後被反擊仍算已施放。舊版 Java 沒有 await_play 時按原本的 outcome 判斷。
 
 ## 1. 目標與定位
 
-讓 LLM 實際在 Forge 裡替一方做出牌決策。規則、合法性、法術力支付、結算都交給 Forge，模型只負責選擇。
+讓 LLM 實際在 Forge 裡替一方做出牌決策。模型選擇動作、支付來源和要保留的顏色，Forge 檢查合法性、執行支付與結算。
 
 - **Forge 內建 AI**：跑幾百局做勝率統計（現有的 `forge-sim`）。
 - **LLM 駕駛**：跑少量局數做品質比較。同一個對局分別由 LLM 和 Forge AI 駕駛，看差多少；也能看 LLM 留下的理由，找出 Forge AI 不會打的牌。
@@ -74,21 +216,10 @@ class LobbyPlayerAgent extends LobbyPlayerAi {
 
 ### 3.3 主要動作的合法清單
 
-Forge 自己的模擬 AI（`forge.ai.simulation.SpellAbilityPicker`）已經有一套列出候選動作的方法，直接照抄：
-
-```java
-CardCollection cards = ComputerUtilAbility.getAvailableCards(game, player);   // 手牌、戰場、可施放的墳墓場／放逐區等
-List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, player);
-List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(all, player); // 含替代費用版本
-// 逐一過濾：
-//   跳過法術力異能（sa.isManaAbility()）——付費交給 Forge
-//   sa.setActivatingPlayer(player)
-//   sa.checkRestrictions(host, player) && sa.isLegalAfterStack() && sa.canPlay()
-//   ComputerUtilCost.canPayCost(sa, player, false)      // 付得起
-//   ComputerUtilAbility.isFullyTargetable(sa)            // 有合法目標
-```
-
-跟 Forge AI 的差別：Forge AI 會再問「這張牌我想不想打」（`canPlayAI`），LLM 駕駛不做這層篩選，只要合法就列出來。
+1. `ComputerUtilAbility.getAvailableCards` 與 `getSpellAbilities` 取得候選。保留同名牌各自的 ID。之前施放失敗的牌在每個新窗口重新檢查。
+2. `costChoices` 用 Forge 的 `GameActionUtil` 展開額外費用、替代費用與選付費用的組合。原本的 `getOriginalAndAltCostAbilities` 會呼叫 AI 的 `chooseOptionalCosts`，因此不再使用。每種打法都有獨立的 action ID。以 Goblin Bushwhacker 為例，能付兩點紅時，普通施放和增幅同時列出，後者的文字會註明 Kicker1。
+3. 檢查時機、區域、可否施放、費用和目標。細節依賴 X 值的目標交給 `ActionDetails` 逐一檢查。費用採用 `ComputerUtilMana.canPayManaCost` 與 `CostPayment.canPayAdditionalCosts`。列舉時隔離亂數，避免改變後續洗牌或 AI 的選擇。
+4. 仍然只問非法術力動作。清單保留所有通過初步檢查的版本，選好模式和目標後還要再檢查最終費用。舊局的動作數量、順序與 ID 可能不同，分支重播要用相同版本錄製。
 
 每個動作能選的細節由 `ActionDetails.java` 列出來，都由駕駛選：
 
@@ -105,23 +236,61 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 列選項時不能影響對局：檢查付費時 Forge 會抽亂數，所以先換上另外的亂數；Forge AI 留在牌上的模式、目標、X，看完要放回去。這樣每題都交還給 Forge AI 的駕駛（`backend` 是 `forge`），打出來的對局跟沒列過選項時一樣。
 
-執行時呼叫 `ComputerUtil.handlePlayingSpellAbility(player, sa, null)`。這是 Forge AI 自己施放咒語用的函式，會處理移到堆疊、付費（自動選要橫置哪些地）、觸發。所以 LLM 只要決定「打什麼、指定什麼」，不用管法術力怎麼付。
+### 3.3.1 付款明細（pay）
 
-### 3.4 第一階段先交給 Forge AI 的決策
+法術力怎麼付是玩家的決定，所以由駕駛寫在回答的 `pay` 裡，Forge 只照著付，不用 Forge AI 的付款程式（prompt 第 15 版起）。每個 priority 請求的 `mana_sources` 列出自己戰場上現在能拿來付的卡牌 ID、名稱、付得出的顏色和橫置狀態（已橫置的也列；條件不符、召喚失調的不列，跟付款用同一個判斷 `ManaPayment.ability`）；`state.you.mana_pool_colors` 列出法術力池裡每一點的顏色。`pay` 的每一項是：
 
-這些都繼承 `PlayerControllerAi`，不用寫任何程式。第二階段再依需要接管：
+- `"牌的 id:顏色"`：啟動這張牌能產這個顏色的法術力異能，例如痛苦地寫 `G` 就是選了會受傷的那個異能。顏色是 W/U/B/R/G/C。
+- `"pool:顏色"`：用池裡的一點。
+- `"life"`：用 2 點生命付一個非瑞克西亞法術力。
+- 不是法術力來源的生物或神器：拿來召集、即興或水馭（`"45:G"` 是綠色生物付 {G}，`"46:C"` 付無色）。
 
-- 觸發式異能的目標（`chooseTargetsFor`）、可選觸發（`confirmTrigger`）
-- 占卜、刺探（`arrangeForScry`、`arrangeForSurveil`）
-- 因手牌上限而棄牌（`chooseCardsToDiscardToMaximumHandSize`）、效果要求的棄牌
-- 搜尋牌庫（`chooseCardsForZoneChange`、`chooseSingleCardForZoneChange`）
-- 觸發式異能的模式（`chooseModeForAbility`）、額外費用（`chooseOptionalCosts`）
-- 「你可以……」類的確認（`confirmAction`）
-- 戰鬥傷害分配、阻擋順序、法術力支付細節
+回答時先檢查格式、這張牌在不在、能不能產這個顏色、有沒有重複，不對就重問。真的付是在施放流程裡（`ManaPayment.pay`，從 `payManaCost` 和 `chooseCardsForConvokeOrImprovise` 接手）：先在費用副本上照明細試付，檢查累計生命、可用池中法術力、來源限制和剩餘費用。整份通過才會支付生命或啟動來源。產量隨盤面變動的來源（Howlsquad Heavy「每有一個哥布林就加 {R}」）照當下的盤面算；任意顏色組合的好幾點、特殊寫法與需要另選牌的來源啟動費用寫不進 `pay`，列成自己的動作（`needsOwnActivation`）：先起動，法術力留在法術力池再用 `pool` 付。費用在寫好 `pay` 之後才變少時，會略過用不到的來源，不當成多付：例如 Harmonize 在施放途中才問要橫置哪隻生物減費（`AgentCosts.takeOverHarmonize` 讓駕駛選，不給 Forge AI 選），`ManaPayment.trim` 比對回答當下的費用，變少了才拿掉多的，先省有代價的；選去減費的那隻不能再付法術力。其他的多付照樣退回。Forge 會把咒語退回手上、地也還原，駕駛下一題看到原因再選一次（Forge AI 記住的「這張牌施放失敗過」會清掉，不會因此不讓駕駛再打）。「除非支付」（包括對手的守護 ward）和攻擊、阻擋的額外費用選「支付」時，也要附上 `pay`，請求裡有 `pay_cost` 和 `mana_sources`。
 
-還有約 40 張牌（Forge 2.0.16 的牌庫裡）的模式或目標由對手或隨機決定，選單上標「Forge 決定細節」。駕駛只決定要不要打，細節由 Forge AI 用 `canPlaySa` 填，它覺得不值得打時還是會退回。
+效果要我付法術力時（觸發異能結算時的費用，例如 Bloodthirsty Adversary 的「付 {2}{R} 任意次」），Forge 要付的當下問一題 `trigger_choices`，附 `pay_cost` 和 `mana_sources`；可以付任意次的（牌的腳本寫 `Announce$ NumTimes`）另外附 `x` 能選的次數，駕駛寫 `x` 和全部次數加起來的 `pay`。Forge AI 原本會把次數改成付得起的最多次，現在次數和總費用都照駕駛寫的。「要不要付」如果是「你可以」，在這之前已經另外問過（`trigger`）。
 
-依現有 log 的頻率估計，第二階段最值得接的是觸發目標、占卜／刺探和棄牌，每局合計約 3～10 次。
+第 17 版的付款項目限制為 `數字:顏色`、`pool:顏色` 或 `life`。若後端不遵守 JSON schema，但其他欄位合法，橋接會送出 `payment_error`（連同其他欄位）讓 Forge 重問。
+
+**最後一次還是寫錯，由程式補**（2026-12-25）。小模型常常選對了動作、付款寫錯，以前重問後還是錯就整個動作作廢。現在第一次照樣退回、告訴它原因；最後一次還是錯時，`ManaPayment.repair` 補成剛好付清的明細：駕駛寫的來源能用的先用，不夠的從法術力池、只要橫置而且沒有副作用的來源補（顏色少的先用，生物最後）。付生命、犧牲寶藏、會受傷的地都不會替駕駛選，除非它自己寫了。補不出來時，出牌的題目交給 Forge AI 決定這個時點做什麼（以前是直接讓過），「除非支付」和觸發的費用就不支付。`outcome` 帶 `pay_fixed`（`reason`、`pay`），兩種紀錄都留；這種決策不算模型自己的決定（`skip_reason` 是 `pay_fixed`）。嚴格評測（`DECKANVIL_STRICT_PILOT`）和戰術推演不補，量到的才是模型自己的能力。
+
+**一次產好幾點的來源**（prompt 第 27 版）：`mana_sources` 多一個 `amounts`，寫一次不是剛好產一點的顏色現在各產幾點，例如 `{"R": 5}`；`pay` 只寫一次，沒用完的留在法術力池。同時產兩種顏色的（Simic Growth Chamber「加 {G}{U}」）是 `together`（`"GU"`，prompt 第 29 版）：寫哪一色都兩點一起產，也只寫一次。同一個顏色另有產得更多、但有使用限制的異能時附 `bonus`（Tablet of Discovery：`{T}: Add {R}{R}`，只能施放瞬間和法術）：先照一般的量試付，不夠才改用那個。
+
+**有使用限制的來源**：只能用在特定地方的顏色（例如 Secluded Courtyard 的彩色只能施放選定類別的生物）在 `mana_sources` 多一個 `limit`：`colors`（哪些顏色）、`text`（牌面的限制）、`chosen`（選了哪個類別）。
+
+觸發、守護和攻防額外付款要等實付成功才回報成功並提交筆記。付款被退回時保留舊筆記。這些付款重問後仍失敗就不支付，不再交給 Forge AI。一般施放則等 `played` 回報後提交。這是針對法術力明細的預檢，不是任意 Forge 腳本或替代效應的全盤快照復原。
+
+列出可用動作時算「付不付得起」仍用 Forge 的試算，那只是判斷合不合法，不是選擇。還沒接管的付款見本文開頭的表。
+
+#### 用本機 vLLM 驗證付款
+
+```powershell
+$env:DECKANVIL_FORGE_DIR = (Resolve-Path ./forge).Path
+$env:DECKANVIL_TEST_VLLM_MODEL = "gemma-4-12b"
+uv run pytest tests/rules/test_vllm_payment.py -s -q
+```
+
+這項測試只連線到 `http://127.0.0.1:8000/v1`。未設定模型名稱時會略過。它給模型一個合成盤面，要求施放 Bloodthirsty Adversary，讓模型自行填付款來源。測試接著接受觸發，刻意多填一座山，將 Forge 的重問交給模型修正，最後核對實際橫置數。測試不使用自動補費。此處採溫度 0、repetition_penalty 1.08、關閉思考並提示單行 JSON，供重現測試，未更動一般對局的取樣預設。
+
+### 3.4 付款和結算時的選擇
+
+- `search` 接收單張和多張區域移動的候選，最少可選零張時允許找不到。只送該玩家能選的牌，不附上整個牌庫的次序。
+- `discard` 處理手牌上限、效果、指定種類可改棄一張及一般棄牌費用。`sacrifice` 處理選擇犧牲永久物與一般犧牲費用。
+- `scry` 把本次看到的牌分成牌庫頂與底，兩組都由駕駛排序。整組驗證成功才交給 Forge 移動。
+- `trigger` 讓駕駛接受或拒絕 `confirmTrigger` 的非強制觸發，以及部分 `confirmAction` 的效果確認。是否接受與後續目標、模式是分開的決策。強制觸發不能因模型拒絕而取消。
+- `trigger_order` 只排列 Forge 交給這位玩家的同時觸發異能。按入堆疊順序列出所有編號，最後放入的先結算。模型接著依序選擇各異能的模式和目標。
+- `combat_damage` 按 Forge 的傷害來源逐一詢問。現行規則允許自由分配給阻擋者。踐踏到防守方之前須先分配致命傷害，計算時考慮已標記與已分配的傷害、死觸。舊規則另用 `order` 指定傷害順序。引擎負責實際造成傷害、預防和替代效應。
+- `trigger_choices` 在觸發進堆疊時提供合法模式及各自的目標組。通過檢查後直接使用這些目標，避免 Forge AI 重新選擇。
+- `surveil` 將看到的牌分成留頂與進墳墓場兩組。每張牌都要出現一次，留頂組第一張最先抽到。
+- `effect` 涵蓋一般效果的單選、多選和逐組選牌。`order` 指定整組牌的移區順序。`effect_options` 處理選牌堆、異能或混合類型等選項。面朝下的牌堆只顯示張數。
+- 所有回答由 Java 檢查，無效會重問。只有明確委派、重試仍失敗或斷線等情況才回到既有備援。範例見 [外部策略格式](policy-server.md)。
+
+Forge 的 `ComputerUtil` 施放時直接建立 `AiCostDecision`。`AgentCosts` 暫時使用費用複本，只替換選牌的步驟：棄牌、犧牲問 `discard`、`sacrifice`，放逐、移回手上、橫置別的牌、放指示物（枯萎）問 `effect`；觸發結算時的費用（`playSpellAbilityNoStack`）也走這裡。一般效果費用則用 `getCostDecisionMaker`。引擎仍執行實際棄牌、犧牲與退費。指定來源本身、隨機、整手、全部、特定同名或異名組合等費用走原本流程。每次付款中間的選擇可讀取上一步提議的筆記。最新筆記隨出牌一起提交，退費就撤回。
+
+### 3.5 仍交給 Forge AI 的決策
+
+複製異能的特殊處理和部分特殊支付細節仍使用 Forge 原流程。
+
+Forge 2.0.16 的牌庫裡約 30 張牌的目標由對手選（例如 Evangelize），選單上標「目標由對手選」。駕駛決定要不要打，Forge AI 不能否決；施放時問對手座位要選哪個（對手是 LLM 駕駛就問模型，是 Forge AI 就由它選）。還有約 10 張牌的目標隨機、模式隨機或由對手選模式，選單上標「Forge 決定細節」，細節由 Forge AI 用 `canPlaySa` 填，它覺得不值得打時還是會退回；自己要選的目標和對手要選的目標混在同一張牌上的，也還是這樣。
 
 ## 4. 什麼時候問 LLM（優先權停點）
 
@@ -131,7 +300,7 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 不管哪個等級：
 
-- **沒有合法動作就不問**：清單裡只剩「讓過」時，直接讓過。
+- **沒有合法動作就不問**：清單裡只剩「讓過」，或只剩單純換顏色的法術力異能（過濾地、Signet：費用只有法術力和橫置、沒有附帶效果）時，直接讓過。會犧牲自己或抽牌的（Chromatic Star）照樣問。
 - 調度、宣告攻擊、宣告阻擋不是優先權，每次都會問。
 - 同一個優先權時點最多問 15 次，超過交給 Forge AI（避免無限迴圈）。
 
@@ -160,11 +329,11 @@ List<SpellAbility> cands = ComputerUtilAbility.getOriginalAndAltCostAbilities(al
 
 每次決策時，由 Java 從 `Game` 物件組出盤面 JSON，只放這位玩家看得到的東西：
 
-- **自己**：手牌全部、牌庫張數、墳墓場、放逐區、法術力池、生命、毒性指示物。
+- **自己**：手牌全部、牌庫張數、墳墓場、放逐區、法術力池、生命、毒性指示物、速度（對手的速度也有）。
 - **對手**：手牌張數；牌庫張數；墳墓場、放逐區全部。面朝下的牌用 `CardView.canBeShownTo(myPlayerView)` 判斷，看不到的只寫「面朝下 2/2」。
 - **戰場**：雙方永久物，包含橫置、召喚失調（`isSick()`）、指示物、目前攻防、傷害、貼附對象、控制者與擁有者是否相同。
 - **堆疊**：每個物件的來源、控制者、敘述（`getStackDescription()`），以及已選的目標。
-- **戰鬥**：攻擊者與防禦對象、已宣告的阻擋。
+- **戰鬥**：攻擊者與防禦對象、已宣告的阻擋。`blocked` 另外寫：阻擋者死了攻擊者還是被阻擋，還沒宣告阻擋時是 `null`。
 - **回合資訊**：第幾回合、誰的回合、哪個步驟、這回合是否已經上過地。
 - **最近發生的事**：上次決策之後的 GameLog 紀錄（不含隱藏資訊），例如「對手施放了 X」「Y 被消滅」。
 
@@ -231,6 +400,7 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 - 預設模型 `claude-sonnet-5-5`、effort `medium`（2026-12-10 跟使用者確認），可以用 `--model`、`--effort` 換成 `claude-opus-5-5` 或 `claude-haiku-5-5`。
 - 思考：Sonnet 5.5 和 Opus 5.5 都用 `output_config.effort`（`low`／`medium`／`high`）控制深度與費用，程式一律明確設定。
 - 輸出格式：用結構化輸出（`output_config.format` 的 JSON schema），固定欄位 `action`、`targets`、`reason`、`notes`。schema 每次都一樣，不會讓快取失效；合不合法由 Java 驗證。
+  - Claude 不接受 `minLength`、`maxLength`、數值範圍、`maxItems` 等限制，送了整個請求會被退回（400）。`backends.claude_schema` 送出前把這些拿掉，結構不變；vLLM、Ollama 照原樣送，限制仍然有效。戰術推演的 `reason`、`notes` 長度上限因此只對本機模型生效。
 - 提示快取：
   - **固定前綴**（快取，5 分鐘 TTL）：系統提示（協定說明、出牌原則），加上這局雙方牌表裡所有卡牌的 Oracle 文字。自己的牌表是公開資訊；對手的牌只列「已經看過的牌」，放在不快取的部分。
   - **每次變動的部分**：盤面、合法動作、最近事件、筆記。
@@ -290,6 +460,20 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 每次退回都記在 log 的 `fallback` 欄位，對局摘要會統計次數。一局退回超過 5 次（可以設定），這局就標記為「LLM 駕駛不完整」，比較時預設排除。
 
 施放後才失敗的情況（例如付完費才發現目標不合法）由 Forge 處理：`MagicStack` 會退還法術力、把牌放回原處，跟 Forge AI 失敗時一樣。
+
+### 8.1 格式不對：不送進 Forge，擋下來重寫
+
+「格式」和「合不合規則」分開管。格式由 Python 檢查：不是 JSON、缺欄位、型別不對、寫到一半被截斷，都不送進 Forge，附上原因同一題再問一次（`Backend.check_format`），還是不對才交給 Forge AI。被截斷的那次要它寫短一點，Ollama 會思考的模型那一次先關掉思考。合不合規則由 Forge 檢查，用上面的重問次數，兩邊各算各的。逾時、連不上、拒答不是格式問題，不多問；只有 `pay` 寫法不對時照舊送進 Forge 退回，因為其他欄位還用得上。
+
+記在 `reasked`（第一次的原因）和 `first_response`（第一次的原文），每局統計多 `reasked`。
+
+### 8.2 只有一種答案的題目不問
+
+模式、X、目標合起來只有一種合法的填法，或候選全部都要選時，Java 端直接套用（`ActionDetails.onlyAnswer`、`selectCards`、`numberedOptions`），不花一次模型呼叫，也少一次答錯的機會。「最多一個目標」可以不選、「你可以」可以不要、排順序有先後，都還是問。
+
+### 8.3 打牌指示放得下多少
+
+放得下的 token 數 ＝ context − 說明和牌表 − 4,800（量過的最長一題）− 4,096（思考和答案；有設 `max_tokens` 就用它），至少 500。context：Ollama 用設定的 Context 長度，OpenAI 相容伺服器用它回報的 `max_model_len`、沒有就用設定的，Claude 用 20 萬。token 數是估的（中日文一個字 0.75、英數 3.2 個字元一個）。放不下時從後面整行略過，在結尾註明，結果的警告寫出原本和送出的字數，訓練檔的 `start.pilot` 記 `instructions_trimmed`。
 
 ## 9. 呼叫次數、費用與速度估計
 
@@ -506,3 +690,38 @@ Claude 不實測（會花錢），只算記憶體，提示上限看 API 用量�
 
 精簡的實際數字（2026-12-12，30 局 gemma-4-12b、medium，紅快攻對藍白控制）：每局平均 23.9 個決策、15.3 分鐘（P90 22.9 分），一回合 1.5～1.8 個決策，比上面不呼叫 LLM 量的少，倍數會跟著牌組變。**加強、完整還沒用真的 LLM 對局量過**，倍數是推估，之後要補：各跑一個小評測組，量每局決策數、每局分鐘數、每題 token 的 P90、等 LLM 的比例。
 
+## 離線持牌校準與配對評測
+
+在專案根目錄用 `uv run`、JDK 17 和本機 Ollama 執行。請把 Forge 和使用者目錄換成實際路徑。每次使用新的輸出目錄。
+
+```powershell
+uv run python -m deckanvil.pilot.calibration_pool --forge ./forge --user ./forge-user --out data/pool
+uv run python -m deckanvil.pilot.calibrate data/pool data/calibration.json
+uv run python -m deckanvil.pilot.study --forge ./forge --user ./forge-user --out data/paired --calibration data/calibration.json --model gemma4:e4b --games 1 --seed 20261218
+uv run python -m deckanvil.pilot.compare data/paired
+```
+
+可直接用 `benches/response-calibration.json` 略過前兩步。也可以把第二步輸入改成獨立的已結束 Forge 回放目錄。校準集、留出集和勝率評測必須分開，勿把評測輸出放進校準目錄或用同一批對局調參。工具不會自動判斷不同目錄是否來自同一場比賽。
+
+- `calibration_pool` 讓 Forge AI 互打五組單色範例，每組 24 局。校準器按批次種子和局號去重，以 SHA-256 對兩者的組合取模 5，餘 0 留出。相同組合即使牌組不同也只保留一局。
+- 每回合首次 MAIN1 估計非主動玩家的持牌率。僅使用手牌與牌庫張數、公開戰場和墓地及先前階段見過的公開牌。先預測，才讀賽後手牌名稱作二元標籤。離線視角少了實戰可能有的亮牌、牌面文字和放逐資訊。全知回放及牌表快照留在本機，請勿傳給模型。
+- 每張牌的係數為（命中數 + 20）除以（預測機率總和 + 20）。只擬合介於 0 和 1 的機率，無正例的牌保留原估計，整批無正例時拒絕擬合。未知持牌率乘上係數後最高 99.9%，確定值不變。報表列出校準前後的平均平方誤差及校準後每 10 個百分點區間的平均預測和命中率。一般遊戲仍使用原先驗。
+- `study` 可用 `--deck`、`--opponent` 換牌組。預設三組各跑兩個座位，每個座位跑 `--games` 局。固定 minimal 停點、溫度 0、模型種子及 16384 上下文。off 關閉推演，mcp 提供工具和公開線索，risk 再加入校準後機率與風險排序。模型自行決定是否使用。中斷後可用 `--arms risk` 等選項分組執行，既有座位目錄不會覆寫。
+- `compare` 賽後核對設定、牌組快照摘要與局號。勝率為勝局除以總局數，和局不算勝。delta_pp 為前組減後組的勝率百分點，gained 和 lost 計成對的勝負變化。Wilson 區間只作單組參考。tool_prompts 含重問，simulation_decisions 計有推演回傳紀錄的回答次數，lines_returned 計回傳路線，可能包含無效步驟。seconds 為決策總秒數，game_ms 為整局總毫秒數。
+
+### 本機 vLLM 的三組配對實測
+
+在專案根目錄執行，替換兩個 Forge 路徑並指定未使用的輸出目錄。模型服務固定在 `http://127.0.0.1:8000/v1`。三組各跑兩個座位，以下設定共 18 局。記憶體不足時降低 `--jobs`。
+
+```powershell
+uv run python -m deckanvil.pilot.study --vllm --model gemma-4-12b --games 3 --jobs 6 --seed 20261218 --forge ./forge --user ./forge-user --calibration benches/response-calibration.json --out data/gemma12
+uv run python -m deckanvil.pilot.compare data/gemma12 --audit --output data/gemma12-report.json
+```
+
+若保存了舊版六局的原始評測目錄，第二步可加 `--baseline data/paired`。這需要原始決策檔，只有上次的匯總 JSON 無法重算。舊組和新組的付款格式、模型、重問次數及取樣設定不同，不能把差異全部歸因於單一修正。
+
+- 使用本機 vLLM 時，固定溫度 0、重複懲罰 1.08、最多 2048 輸出 token，關閉思考。三組皆隱藏對手名稱和牌組。各局分開記憶。只有對手使用 Forge AI。
+- 評測子行程設 `DECKANVIL_STRICT_PILOT=1`。每題至多嘗試五次，優先權無合法回答時讓過，可選費用未完成則不付。必要決策無法完成會報錯，禁止以 AI 答案補齊。平常對局不套用此設定。分類為必須交給引擎代選細節的動作會被退回。
+- 付款失敗率用「付款被退回 + 執行才發現的付款失敗」除以「上述失敗 + 成功支付的有費用動作」。重問或同一動作重試會再計一次。未選支付、讓過、免費動作及其他純目標錯誤不計。使用本次回覆的 `engine_error` 分類，不能用上一筆的 `rejected`。只比較可辨認的法術力付款。
+- MCP 主動使用率按每局不同決策 ID 計算，有送出工具請求的決策數除以有工具提示的決策數。重問合併。未提供工具時比率為空值。另列真正的 RPC 次數、要求路線、收到路線與結算完成路線。舊紀錄缺少 RPC 計數時，只能由是否收到推演結果判斷有無使用。
+- `--audit` 在對局結束後才用完整回放檢查局號、種子、結果、逾時和已知的隱藏資訊洩漏模式。檢查結果只寫入計數，原始手牌與牌表不送入模型。這項偵測無法排除所有文字側漏。

@@ -16,7 +16,7 @@ from .viewer.runs import _safe, is_forge_pilot, load_decisions, load_replay, rea
 
 SKIP_KINDS = {"PHASE", "MANA"}
 SIDE = ["我方", "對手"]
-KIND_LABELS = {"priority": "動作", "mulligan": "調度", "tuck": "放牌庫底", "attack": "攻擊", "block": "阻擋"}
+KIND_LABELS = {"priority": "動作", "mulligan": "調度", "tuck": "放牌庫底", "attack": "攻擊", "block": "阻擋", "search": "檢索", "discard": "棄牌", "sacrifice": "犧牲", "scry": "占卜", "trigger": "可選效果", "surveil": "刺探", "trigger_choices": "觸發模式與目標", "effect": "效果選牌", "order": "排序", "effect_options": "效果選項", "trigger_order": "觸發排序", "combat_damage": "戰鬥傷害", "number": "選數字", "name": "說牌名"}
 DEFAULT_MAX_GAMES = 10  # 沒指定局數時最多附幾局細節（先挑輸的）
 _CARD_ID = re.compile(r" \(\d+\)")
 
@@ -224,6 +224,7 @@ def export_markdown(results: Path, run_id: str, games: list[str] | None = None,
         out += ["", "LLM 決策統計："]
         for seat, st in sorted(stats.items()):
             out.append(f"- {SIDE[int(seat)]}：{st.get('decisions', 0)} 次決策，被引擎拒絕重問 {st.get('retries', 0)} 次，"
+                       f"格式不對重問 {st.get('reasked', 0)} 次，"
                        f"交給 Forge AI {st.get('fallbacks', 0) + st.get('delegated', 0)} 次，"
                        f"平均每次 {st.get('seconds', 0) / max(1, st.get('decisions', 0)):.1f} 秒")
 

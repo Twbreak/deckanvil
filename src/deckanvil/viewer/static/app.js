@@ -2119,7 +2119,7 @@ async function loadDecks() {
   mine.value = exists(keepMine) ? keepMine : usable[0] || decks[0]?.path || "";
   opp.value = exists(keepOpp) ? keepOpp : usable.find((p) => p !== mine.value) || mine.value;
   await loadCardInfo(decks.map((d) => d.cover)).catch(() => {});
-  renderDeckList();
+  if (!renamingGroup) renderDeckList(); // 正在打分組名稱就先不重畫，不然打到一半的字會不見；改完名會重畫
   if (deckMode !== "library") renderDeckHead();
 }
 
@@ -3402,7 +3402,7 @@ $("#battle-cancel").addEventListener("click", async () => {
   }
 });
 
-const KIND_LABELS = { priority: "動作", mulligan: "調度", tuck: "放牌庫底", attack: "攻擊", block: "阻擋" };
+const KIND_LABELS = { priority: "動作", mulligan: "調度", tuck: "放牌庫底", attack: "攻擊", block: "阻擋", search: "檢索", discard: "棄牌", sacrifice: "犧牲", scry: "占卜", trigger: "可選效果", "surveil": "刺探", "trigger_choices": "觸發模式與目標", "effect": "效果選牌", "order": "排序", "effect_options": "效果選項", "trigger_order": "觸發排序", "combat_damage": "戰鬥傷害" };
 const STATUS_LABELS = { retry: "引擎拒絕，重問", fallback: "兩次都不合法，交給 Forge AI", delegated: "交給 Forge AI" };
 
 function renderDecisions(list, pilots = ["", ""]) {
@@ -4844,6 +4844,7 @@ function fillPilotForm() {
     $("#pf-effort-hint").textContent = p.backend === "claude" ? "想得越多越慢、越貴，通常也打得越好。"
       : p.backend === "openai" ? "會思考的模型（例如 gpt-oss）才有差別；不會思考的模型自動略過這個設定。" : "思考會慢一些，通常打得比較好。";
   }
+  $("#pf-tactics").checked = !!p.tactics;
   showStops(p.stops || "minimal");
   // 模型清單可能在使用者打字的時候才回來：正在打的那一格不動，不然打到一半的字會被換掉
   const fill = (sel, value) => {
@@ -4855,8 +4856,8 @@ function fillPilotForm() {
   fill("#pf-base-url", p.base_url || DEFAULT_BASE_URL);
   fill("#pf-ctx", p.num_ctx);
   $("#pf-ctx-hint").textContent = p.backend === "openai"
-    ? "填伺服器載入模型時設定的 context 長度（LM Studio 的 Context Length、llama-server 的 -c），至少 16384。只用來決定 AI 報告能送多少資料；這裡改了不會改到伺服器。"
-    : "一次決策約 4,000～7,000 token，16384 就夠；調大會多用顯示卡記憶體。";
+    ? "填伺服器載入模型時設定的 context 長度（LM Studio 的 Context Length、llama-server 的 -c），至少 16384。用來決定 AI 報告和打牌指示能送多少；這裡改了不會改到伺服器。"
+    : "一次決策約 4,000～7,000 token，16384 就夠；調大能放更長的打牌指示，但會多用顯示卡記憶體。";
   fill("#pf-timeout", p.timeout);
   fillParallel(p);
   updateModelHint();
@@ -4940,6 +4941,8 @@ function readPilotForm() {
     instructions: $("#pf-instructions").value,
     stops: stopLevels()[Number($("#pf-stops").value)]?.id || "minimal",
   });
+  if ($("#pf-tactics").checked) p.tactics = true;
+  else delete p.tactics;
   if (p._autoName) p.name = uniqueName(autoName(p), p);
   if (JSON.stringify(p) !== before) p._dirty = true;
   // 同時跑幾局：換了伺服器位址時選單還是舊伺服器的值，等 fillPilotForm 重填，不要算到新伺服器上

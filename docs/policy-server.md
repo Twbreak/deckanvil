@@ -6,7 +6,7 @@ DeckAnvil 對戰時，每個決策都送到你的 HTTP 伺服器，由它回答�
 
 ## 開始用
 
-範例 `examples/policy_server.py` 永遠選第一個合法動作，只用標準函式庫。先開伺服器：
+範例 `examples/policy_server.py` 永遠選第一個合法、付得起的動作，只用標準函式庫。怎麼從 `mana_sources` 算出 `pay` 可以參考它的 `pick_mana`（簡單的挑法，不會用召集和有使用限制的顏色）。先開伺服器：
 
 ```powershell
 uv run python examples/policy_server.py --port 9000
@@ -96,15 +96,31 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 - `known_cards` 只看每一題的盤面（戰場、墳墓場、放逐區、秀出來的手牌、堆疊），衍生物不算。兩題之間出現又回到手牌或牌庫的牌不會在裡面，要看 `recent`。
 - `request` 是只有那個座位看得到的資訊，但有對手的玩家名稱、牌組名稱（`hello.players`）。訓練時不想讓模型看到，就要在組 prompt 時拿掉。
 
-`request.kind` 有五種，跟該回答的欄位：
+依 `request.kind` 選擇回答欄位。選牌用候選的整數 `id`，每張只能選一次。
 
 | `kind` | 請求裡的選項 | 回答 |
 |---|---|---|
 | `mulligan` | `hand`、`on_play`、`cards_to_bottom_if_keep` | `{"keep": true}` |
 | `tuck` | `hand`、`count`（要放幾張到牌庫底） | `{"cards": [12, 15]}`，剛好 `count` 張 |
-| `priority` | `actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`），要選模式、X 的見下面 | `{"action": "a2", "targets": [[45], ["p1"]]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |
+| `search` | 檢索或移動牌，`source`、`prompt`、`candidates`、`min`、`max` | `{"cards":[23]}`，min 為零可以回空陣列 |
+| `discard` | 效果、費用或超過手牌上限。同上，有 `instead_one` 時可改選其中一張 | `{"cards":[12,17]}` |
+| `sacrifice` | 效果或費用，同上 | `{"cards":[42]}` |
+| `trigger_order` | `modes.options` 列出本次同時觸發的異能 | `{"modes":[1,0]}`，每個編號一次，先放 1 再放 0，0 先結算 |
+| `combat_damage` | `source` 分配 `total` 點。依 `recipients` 的順序填寫，`lethal` 是還需要的致命傷害，`requires_lethal` 表示前面所有對象須先分到致命傷害 | `{"damage":[4,1,1]}`，逐一填非負整數，沒分到填 0，合計等於 total |
+| `trigger_choices` | 頂層的 `modes`、`targets`、`x` 格式同出牌，無須回傳 action；題目有 `pay_cost` 時加 `pay` | `{"modes":[1],"targets":[["p0"]]}`，只回答選中模式需要的目標組；付觸發的費用：`{"x":1,"pay":["11:R","12:R","13:R"]}` |
+| `effect` | 從 `candidates` 選 min 到 max 張。optional 允許取消 | `{"cards":[8]}` |
+| `effect_options` | 從 `modes.options` 選編號：選牌堆、異能、顏色、類別、指示物種類、保護、投票、二選一（含猜硬幣、先手後手）、「除非支付」、要不要套用取代效應或靜止式異能、先套用哪個取代效應 | `{"modes":[0]}` |
+| `number` | 在 `min`～`max` 之間選一個整數（例如付幾點生命、費用減少多少） | `{"x":3}` |
+| `name` | 說出一個牌名，任何符合條件的牌都可以；`seen` 是這局看過、符合條件的牌，只是參考 | `{"action":"Lightning Bolt"}` |
+| `order` | 排列移區的牌 | `{"cards":[8,2,6]}`，全部各一次 |
+| `surveil` | 刺探看到的牌 | `{"cards":[6,2],"graveyard":[8]}`，全部各一次，6 在牌庫頂 |
+| `scry` | `candidates` 是這次看到的牌 | `{"cards":[6,2],"bottom":[8]}`，兩組合計每張剛好一次，從上往下排，下一張抽 6 |
+| `trigger` | 可選觸發或效果確認，`source` 和 `prompt` | `{"accept":false}` 拒絕，true 接受 |
+| `priority` | 要付法術力的一定要寫 `pay`（見「指定法術力來源」）。`actions`：每個有 `id`，要目標的有 `targets`（每組目標的 `min`、`max`、`candidates`），要選模式、X 的見下面 | `{"action": "a2", "targets": [[45], ["p1"]], "pay": ["11:U"]}`，每組目標一個陣列，填 `candidates` 的 `ref`；不動作是 `"pass"` |
 | `attack` | `attackers`（每個有 `can_attack`）、`defenders` | `{"attacks": [{"attacker": 12, "defender": "p1"}]}`，不攻擊是 `[]` |
 | `block` | `attackers`、`blockers`（每個有 `can_block`） | `{"blocks": [{"blocker": 20, "attacker": 12}]}`，不阻擋是 `[]` |
+
+付款期間可能收到棄牌或犧牲問題。策略會看到剛才出牌時提議的筆記，付款成功才正式採用最新筆記。舊策略遇到未支援的種類可回 `{"delegate":true}`。卡牌 id 不屬於候選、重複或數量不符時，Forge 會重問。
 
 **模式、X、分配點數**（2026-12-13 加的）。`priority` 的動作有這些欄位時，回答要跟著寫：
 
@@ -119,7 +135,7 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 
 候選的 `ref` 有三種：牌是整數 id，玩家是 `"p0"`、`"p1"`，堆疊上的咒語和異能是 `"s1"`、`"s2"`（`s1` 最先結算，順序跟 `state.stack` 一樣）。
 
-沒寫 `modes` 或 `x` 的舊伺服器還是能用，但要選模式或 X 的動作會被退回重問，還是沒寫就交給 Forge AI。
+沒寫 `modes` 或 `x` 的舊伺服器還是能用，但要選模式或 X 的動作會被退回重問，還是沒寫就交給 Forge AI。沒寫 `pay` 的（2026-12-18 起必填）打不出要付法術力的牌。
 
 ### `/decide` 的回應
 
@@ -133,7 +149,7 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | 欄位 | 說明 |
 |---|---|
 | `reason` | 給人看的理由，網頁回放會顯示 |
-| `notes` | 字串。DeckAnvil 保存，之後每一題放在 `memory.notes` 送回來，也可以拿來存伺服器自己的狀態。沒寫就保留原本的，空字串是清掉。最多 20,000 個字，超過算格式錯 |
+| `notes` | 字串。DeckAnvil 只在選擇通過且動作執行成功後保存。重試、交給 Forge AI 或施放失敗時保留舊筆記。之後每一題放在 `memory.notes` 送回來，也可以拿來存伺服器自己的狀態。沒寫就保留原本的，空字串是清掉。最多 20,000 個字，超過算格式錯 |
 | `meta` | 伺服器自己的資訊，隨意。`model` 會寫進 `decisions.jsonl` 的 `model`；`tokens`、`input_tokens`、`output_tokens` 會算進評測的 token 數 |
 | `delegate` | `true` 是這一題交給 Forge AI，不用寫其他回答欄位。評測算進「退回 Forge AI 的比例」 |
 
@@ -144,7 +160,9 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 | 情況 | 怎麼處理 |
 |---|---|
 | 逾時、連線錯誤、HTTP 4xx／5xx、不是 JSON、欄位型別不對 | 同一題再問一次，多附 `retry_reason`；還是不行就交給 Forge AI |
-| 格式對，但 Forge 判定不合法（例如目標不在候選裡） | 同一題再問一次，`request` 多了 `error`（原因）、`previous`（上次的回答），`attempt` 是 2；還是不行就交給 Forge AI |
+| 格式對，但 Forge 判定不合法（例如目標不在候選裡） | 同一題再問一次，`request` 多了 `error`（原因）、`previous`（上次的回答），`attempt` 是 2；請求最外層另有 `error_info`，是同一個原因分類後的錯誤物件（見下方）；還是不行就交給 Forge AI |
+
+`error_info` 的格式和 DeckAnvil 自己的模型看到的一樣（[agent-pilot.md](agent-pilot.md) 的「決策協議」）：`code` 是錯誤種類（`INSUFFICIENT_MANA`、`INVALID_TARGET`、`ACTION_UNAVAILABLE`…），`field` 是要改的回答欄位，`retryable` 是 `false` 時這個動作現在做不到，要換動作或讓過；`missing`（還欠的費用）、`missing_ids`、`duplicate_ids`、`unknown_ids`（選牌、排列、重複阻擋時漏掉、重複、不在候選裡的編號）只有查得出來時才有。策略伺服器的回答欄位沒有變：占卜仍是 `cards`、`bottom`，刺探是 `cards`、`graveyard`，排序是 `cards`，觸發排序是 `modes`，`field` 也用這些名稱。認不得的原因是 `INVALID_ANSWER`。這是選填欄位，伺服器不用也可以只看 `request.error` 的原文。
 
 兩種都記在 `decisions.jsonl` 和訓練檔：第一種再問之後成功，那一筆有 `reasked`（第一次失敗的原因）；失敗兩次是 `error`，`status` 是 `delegated`。第二種跟其他駕駛一樣，是 `status` 的 `retry`、`fallback`。
 
@@ -153,3 +171,20 @@ Forge 中途當掉時不會有 `/end_game`，重打會再送一次同樣（`run`
 - `decisions.jsonl` 每一行的 `backend` 是 `http`，`model` 是實際回答的模型（`meta.model`，沒有就是設定或 `/info` 的 `model`）。
 - 訓練檔的 `start.pilot`、`run.json` 的 `pilot_config`：`backend`、`model`、`url`、`timeout`、`stops`、`server_model`。沒有 `prompt_version`，因為沒用到 `prompt.py`；`rebuild_prompt`、`rebuild_system` 遇到這種紀錄會丟 `ValueError`。
 - 只改 DeckAnvil 的 prompt 版本，不影響打到一半的外部策略批次，可以接著跑。
+
+## 指定法術力來源
+
+priority 請求會附上 `mana_sources`，`state.you.mana_pool_colors` 是法術力池裡每一點的顏色。例如你控制海島與山脈，想用山脈付一點通用費用，留下海島給之後的藍色咒語：
+
+```json
+{"mana_sources":[{"id":11,"name":"Island","colors":"U","tapped":false},{"id":12,"name":"Mountain","colors":"R","tapped":false}]}
+```
+
+| 回答 | 怎麼付 |
+|---|---|
+| `{"action":"a2","pay":["12:R"]}` | 橫置山脈產 {R} 付掉。海島不動。 |
+| `{"action":"a3","pay":["11:U","pool:B"]}` | 海島產 {U}，再用池裡的一點 {B}。 |
+| `{"action":"a4","pay":["life"]}` | 用 2 點生命付一個非瑞克西亞法術力。 |
+| `{"action":"a5","pay":["12:R","45:G","46:C"]}` | 召集：山脈加上兩隻生物（綠色的付 {G}、另一隻付無色）。 |
+
+要付法術力時一定要寫 `pay`，引擎不會替你挑；不用付（上地、讓過、免費的咒語）給 `[]`。要剛好付清：少付或多列都會讓這次施放失敗、整個退回，下一題的 `error` 會說原因。重問後還是寫錯時，引擎會照你寫的來源補成付得清的（不替你付生命、不犧牲東西），紀錄裡有 `pay_fixed`；補不出來就交給 Forge AI。費用在你回答之後才變少的（Harmonize 橫置生物減費）不算多列，用不到的來源會略過。來源有 `limit` 代表那幾個顏色只能用在 `text` 說的地方；有 `amounts`（例如 `{"R": 5}`）代表那個顏色一次產好幾點，`pay` 只寫一次，沒用完的留在法術力池；有 `together`（例如 `"GU"`）代表寫哪一色都會同時產這幾點，也只寫一次；有 `bonus`（`color`、`amount`、`text`）代表用途符合 `text` 時最多可以產那麼多點，照樣只寫一次。`mana_sources` 只列現在付得出來的顏色；過濾地、Springleaf Drum 這種要先付別的費用的在 `actions` 裡，起動後用 `pool` 付。格式不對、來源不存在、已經橫置、產不出那個顏色、同一張寫兩次，會直接重問。`effect_options` 的「除非支付」（包括對手的守護）選支付時也一樣寫 `pay`，請求會附 `pay_cost`（要付的法術力）和 `mana_sources`。效果要你付法術力時（觸發異能結算時的費用）會問一題 `trigger_choices`，附 `pay_cost`，回答 `pay`；可以付任意次的另外附 `x`（能選的次數），例如 `{"x": 1, "pay": ["11:R", "12:R", "13:R"]}` 是付一次 {2}{R}，`{"x": 0, "pay": []}` 是不付。

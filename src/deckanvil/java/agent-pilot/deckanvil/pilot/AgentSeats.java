@@ -200,7 +200,7 @@ public final class AgentSeats implements AutoCloseable {
             try {
                 m.addProperty("cost", pc.getRules().getManaCost().toString());
                 m.addProperty("type", pc.getRules().getType().toString());
-                m.addProperty("text", pc.getRules().getOracleText().replace("\\n", "\n"));
+                m.addProperty("text", pc.getRules().getOracleText().replace("\\n", "\n").replace("\r", ""));
             } catch (RuntimeException ignored) {
             }
             a.add(m);

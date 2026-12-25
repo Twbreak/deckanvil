@@ -109,6 +109,16 @@ class ForgeAi:
 PLAIN = ForgeAi()
 
 
+def parse(text: str) -> ForgeAi:
+    """任務檔的寫法：「難度」或「難度:風格」，例如 Hardest、Hard:Reckless。
+
+    只寫風格的是難度和風格分開之前的寫法，那時選哪一個都用最強的試算，照舊。不檢查有沒有這個難度和風格（見 problem）。"""
+    level, _, style = text.partition(":")
+    if not style and level not in LEVELS and level in STYLE_LABELS:
+        return ForgeAi("Hardest", level)
+    return ForgeAi(level, style or DEFAULT_STYLE)
+
+
 def style_label(style: str) -> str:
     return STYLE_LABELS.get(style, style)
 

@@ -81,18 +81,19 @@ src/deckanvil/
   cli.py        命令列
   home.py       資料放哪個資料夾（專案資料夾或 ~/DeckAnvil）
   viewer/       視覺化網頁（server.py API、recorder.py 錄製器、textlog.py 文字 log 重建、static/ 前端）
-src/deckanvil/java/  執行時才編譯的 Java：forge-events（錄製器）、agent-pilot（LLM 駕駛）、human-play（自己打）
+src/deckanvil/java/  執行時才編譯的 Java：forge-events（錄製器）、agent-pilot（LLM 駕駛）、human-play（自己打）、scenario（組合技試打和規則情境測試）
 src/deckanvil/examples/  裝好時附的範例牌組（跟 decks/example-* 一樣）
 decks/          牌組（自己的和對手的都放這裡）
 tests/          uv run pytest（e2e/ 是瀏覽器測試）
 docs/features.md  功能清單（每個功能怎樣算正常、怎麼驗證）
 tools/human-play/    自己打的實測機器人（stress.py）
-tools/rules-scenarios/  規則情境測試的 Java
 docs/usage.md    使用說明
 docs/replay-schema.md  回放 JSON 格式
 docs/formats.md  所有輸出檔的格式與版本紀錄
 docs/rollout.md  批次指令的任務檔與續跑規則
 docs/branch.md   分支重跑的任務檔、結果格式和限制
+docs/combo-check.md  組合技試打的任務檔、結果格式和限制
+docs/cheatsheet.md   開局前的小抄：流程、結果格式和限制
 docs/eval.md     評測和配對比較：評測組格式、受測駕駛、指標和檢定的定義、基準駕駛
 docs/policy-server.md  外部策略伺服器（HTTP）的請求和回應格式
 examples/       外部策略伺服器的範例

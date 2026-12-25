@@ -1,0 +1,98 @@
+{
+  "seed": 20261218,
+  "model": "gemma4:e4b",
+  "arms": {
+    "off": {
+      "decisions": 38,
+      "cost": 0.0,
+      "seconds": 113.7,
+      "retries": 9,
+      "fallbacks": 6,
+      "delegated": 0,
+      "input_tokens": 111174,
+      "output_tokens": 10220,
+      "payment_fallbacks": 6,
+      "draws": 0,
+      "game_ms": 116870,
+      "tool_prompts": 0,
+      "risk_prompts": 0,
+      "simulation_decisions": 0,
+      "lines_returned": 0,
+      "tool_errors": 0,
+      "games": 2,
+      "wins": 0,
+      "win_rate": 0.0,
+      "wilson95": [
+        0.0,
+        0.6576280471103807
+      ]
+    },
+    "mcp": {
+      "decisions": 54,
+      "cost": 0.0,
+      "seconds": 135.2,
+      "retries": 11,
+      "fallbacks": 8,
+      "delegated": 0,
+      "input_tokens": 182082,
+      "output_tokens": 14992,
+      "payment_fallbacks": 7,
+      "draws": 0,
+      "game_ms": 138376,
+      "tool_prompts": 48,
+      "risk_prompts": 0,
+      "simulation_decisions": 0,
+      "lines_returned": 0,
+      "tool_errors": 0,
+      "games": 2,
+      "wins": 0,
+      "win_rate": 0.0,
+      "wilson95": [
+        0.0,
+        0.6576280471103807
+      ]
+    },
+    "risk": {
+      "decisions": 46,
+      "cost": 0.0,
+      "seconds": 110.4,
+      "retries": 13,
+      "fallbacks": 10,
+      "delegated": 0,
+      "input_tokens": 163674,
+      "output_tokens": 12407,
+      "payment_fallbacks": 10,
+      "draws": 0,
+      "game_ms": 113344,
+      "tool_prompts": 40,
+      "risk_prompts": 40,
+      "simulation_decisions": 0,
+      "lines_returned": 0,
+      "tool_errors": 0,
+      "games": 2,
+      "wins": 0,
+      "win_rate": 0.0,
+      "wilson95": [
+        0.0,
+        0.6576280471103807
+      ]
+    }
+  },
+  "paired": {
+    "mcp-off": {
+      "delta_pp": 0.0,
+      "gained": 0,
+      "lost": 0
+    },
+    "risk-off": {
+      "delta_pp": 0.0,
+      "gained": 0,
+      "lost": 0
+    },
+    "risk-mcp": {
+      "delta_pp": 0.0,
+      "gained": 0,
+      "lost": 0
+    }
+  }
+}

@@ -66,9 +66,9 @@ for row in branch.read_playouts(job.out):
 }
 ```
 
-候選的 `action`、`targets`、`modes`、`x` 跟模型的答案格式一樣（[policy-server.md](policy-server.md)），代號用那一題 `obs` 裡的。
+候選的 `action`、`targets`、`modes`、`x`、`pay` 跟模型的答案格式一樣（[policy-server.md](policy-server.md)），代號用那一題 `obs` 裡的。
 
-- `recorded` 是那一題最後真的打出去的答案（重問過的話是最後一次）。模型答不出來、最後由 Forge AI 代打的，`recorded` 就等於 `forge`，`branch.json` 那一題會記 `"recorded_by_forge": true`。
+- `recorded` 是那一題最後真的打出去的答案（重問過的話是最後一次；付款由程式補正過的，`pay` 用補過的明細）。模型答不出來、最後由 Forge AI 代打的，`recorded` 就等於 `forge`，`branch.json` 那一題會記 `"recorded_by_forge": true`。
 - 同一題可以有兩個內容一樣、名稱不同的候選，結果一定相同。可以拿來檢查。
 
 ## 每一次怎麼打
@@ -138,7 +138,7 @@ results/branch-try/
 | `not_found` | 那個座位沒有這個 `id` |
 | `unsupported_kind` | 不是出牌的決策（攻擊、阻擋等，第一版不支援） |
 | `stack_not_empty` | 堆疊上有東西（第一版不支援） |
-| `not_replayable` | 重打到這一題之前，就已經跟紀錄不一樣（例如那一局是舊版 DeckAnvil 錄的） |
+| `not_replayable` | 重打到這一題之前，就已經跟紀錄不一樣（例如那一局是舊版 DeckAnvil 錄的）。駕駛第 4 版 prompt 以前（沒有 `mana_sources`）錄的局都是這樣，要用當時的版本重打 |
 | `bad_deck` | 當時的牌表讀不到，或這個版本的 Forge 沒有那些牌 |
 
 `games` 是每一局照紀錄打完整局的檢查：`status` 是 `ok` 或 `diverged`，`at` 是從第幾筆決策開始不同（在那之前的題目仍然可以用），`same_result` 是勝負和回合數跟原局一不一樣。

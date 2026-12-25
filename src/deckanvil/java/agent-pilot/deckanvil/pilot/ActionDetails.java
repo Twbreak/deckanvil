@@ -9,6 +9,7 @@ import forge.game.GameObject;
 import forge.game.ability.AbilityUtils;
 import forge.game.ability.ApiType;
 import forge.game.ability.effects.CharmEffect;
+import forge.card.CardStateName;
 import forge.game.card.Card;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPayment;
@@ -142,6 +143,62 @@ final class ActionDetails {
         return chosenByOthers(sa);
     }
 
+    /**
+     * 只因「由某位玩家替我選目標」才交給 Forge 的動作：替每組目標定下選的人（選得出來的第一位），
+     * 施放時 Forge 會清掉目標、交給那位玩家的控制器選。隨機的目標或模式不算，回傳 false。
+     */
+    /** 交給 Forge 只是因為目標由別的玩家選（不是隨機、不是別人選模式），駕駛自己沒有細節要選。 */
+    static boolean othersPickTargets(SpellAbility sa) {
+        if (!leftToForge(sa) || (isModal(sa) && (sa.hasParam("Random") || sa.hasParam("Chooser")))) return false;
+        if (isModal(sa)) return false; // 模式還是駕駛要選的，目前沒辦法跟別人選的目標一起問
+        for (SpellAbility s : targetSlots(sa)) {
+            TargetRestrictions tr = s.getTargetRestrictions();
+            if (tr == null || tr.isRandomTarget()) return false;
+            if (!s.hasParam("TargetingPlayer")) return false; // 跟別人選的目標混在一起的自己的目標，也還沒辦法一起問
+        }
+        return true;
+    }
+
+    static boolean deferTargets(SpellAbility sa) {
+        if (!othersPickTargets(sa)) return false;
+        for (SpellAbility s : targetSlots(sa)) {
+            if (!s.hasParam("TargetingPlayer")) continue;
+            Player pick = null;
+            for (Player p : AbilityUtils.getDefinedPlayers(s.getHostCard(), s.getParam("TargetingPlayer"), s)) {
+                s.setTargetingPlayer(p);
+                if (s.getTargetRestrictions().hasCandidates(s)) {
+                    pick = p;
+                    break;
+                }
+            }
+            if (pick == null) return false;
+            s.setTargetingPlayer(pick);
+        }
+        return true;
+    }
+
+    /** 每一組要指定的目標都至少有一個合法對象。 */
+    static boolean hasTargets(SpellAbility sa) {
+        for (SpellAbility s : targetSlots(sa)) {
+            TargetRestrictions tr = s.getTargetRestrictions();
+            if (tr == null || tr.getMinTargets(s.getHostCard(), s) == 0) continue;
+            if (s.hasParam("TargetingPlayer")) {
+                // 由某位玩家替我選目標：選的人還沒定，看可能選的玩家裡有沒有人選得出來
+                Player before = s.getTargetingPlayer();
+                boolean any = false;
+                for (Player p : AbilityUtils.getDefinedPlayers(s.getHostCard(), s.getParam("TargetingPlayer"), s)) {
+                    s.setTargetingPlayer(p);
+                    any |= tr.hasCandidates(s);
+                }
+                s.setTargetingPlayer(before);
+                if (!any) return false;
+            } else if (!tr.hasCandidates(s)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean chosenByOthers(SpellAbility sa) {
         for (SpellAbility s : targetSlots(sa)) {
             TargetRestrictions tr = s.getTargetRestrictions();
@@ -152,7 +209,7 @@ final class ActionDetails {
         return false;
     }
 
-    private static List<SpellAbility> targetSlots(SpellAbility sa) {
+    static List<SpellAbility> targetSlots(SpellAbility sa) {
         List<SpellAbility> out = new ArrayList<>();
         for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
             if (s.usesTargeting()) {
@@ -169,10 +226,43 @@ final class ActionDetails {
     static <T> T withoutGameRandom(Supplier<T> work) {
         Random game = MyRandom.getRandom();
         MyRandom.setRandom(new Random(0));
+        trials++;
         try {
             return work.get();
         } finally {
+            trials--;
             MyRandom.setRandom(game);
+        }
+    }
+
+    private static int trials;
+
+    /** 正在試算（列動作、算費用、檢查答案），還沒真的施放：這時 Forge 要玩家做的選擇不拿去問駕駛。 */
+    static boolean trying() {
+        return trials > 0;
+    }
+
+    /**
+     * 當成正在施放 sa 來算。牌上「有沒有付增幅」看的是牌記得的施放（castSA），而 Forge 檢查能不能施放時會把它
+     * 設成正在查的版本、查完不還原：同一張牌列完付增幅的版本後，不付的也會被當成有付，目標數量就反了
+     * （Bloodchief's Thirst）。算完放回去。
+     * 歷險、雙面、分割的牌也先翻到要施放的那一面：費用和加減費看的是那一面（Hearth Elemental 自己的減費不能算到 Stoke Genius 上，
+     * Thalia 要算 Free the Fae 不是生物），Forge 施放時才翻。
+     */
+    static <T> T asCast(SpellAbility sa, Supplier<T> work) {
+        if (!sa.isSpell()) return work.get();
+        Card host = sa.getHostCard();
+        SpellAbility before = host.getCastSA();
+        CardStateName face = host.getCurrentStateName();
+        CardStateName cast = sa.getCardStateName();
+        boolean flip = cast != null && cast != face && !host.isInPlay() && !host.isFaceDown() && host.hasState(cast);
+        host.setCastSA(sa);
+        if (flip) host.setState(cast, false);
+        try {
+            return work.get();
+        } finally {
+            if (flip) host.setState(face, false);
+            host.setCastSA(before);
         }
     }
 
@@ -180,7 +270,7 @@ final class ActionDetails {
     static ActionDetails of(SpellAbility sa, Player me, StateBuilder sb, Function<GameEntity, JsonObject> entityRef) {
         Runnable restore = remember(sa);
         try {
-            return withoutGameRandom(() -> read(sa, me, sb, entityRef));
+            return asCast(sa, () -> withoutGameRandom(() -> read(sa, me, sb, entityRef)));
         } finally {
             restore.run();
         }
@@ -238,12 +328,15 @@ final class ActionDetails {
             max = Math.min(max, AbilityUtils.calculateAmount(sa.getHostCard(), sa.getParam("XMax"), sa));
         }
         Integer other = cost.getMaxForNonManaX(sa, me, false); // 例如鵬洛客的 -X：最多是忠誠度
-        if (other != null) {
+        int[] range = AgentCosts.xRange(sa, me); // Nethergoyf 的逃脫：X 張牌要湊得出四種類別。Forge 對這種費用只會算出 0
+        if (range != null) {
+            max = Math.min(max, range[1]);
+        } else if (other != null) {
             max = Math.min(max, other);
         }
         boolean mana = sa.costHasManaX();
         List<Integer> out = new ArrayList<>();
-        for (int x = mana ? cost.getCostMana().getXMin() : 0; x <= max; x++) {
+        for (int x = Math.max(mana ? cost.getCostMana().getXMin() : 0, range == null ? 0 : range[0]); x <= max; x++) {
             if (x > 0 && mana && !ComputerUtilMana.canPayManaCost(sa, me, x, false)) {
                 break;
             }
@@ -493,12 +586,46 @@ final class ActionDetails {
 
     // ------------------------------------------------------------------ 套用回答
 
+    /** 模式、X、目標合起來只剩一種合法的填法時，回傳那個答案；還有得選就是 null。「最多一個目標」可以不選，算有得選。 */
+    JsonObject onlyAnswer() {
+        if (xs != null && xs.size() != 1) return null;
+        JsonArray picked = new JsonArray();
+        List<Slot> all = new ArrayList<>(slots);
+        if (modes != null) {
+            if (sa.hasParam("CanRepeatModes") || sa.hasParam("Pawprint") || modeRange()[0] < openModes.size()) return null;
+            for (int i : modeSlots.keySet()) {
+                picked.add(i);
+                all.addAll(modeSlots.get(i));
+            }
+        }
+        JsonArray groups = new JsonArray();
+        for (Slot slot : all) {
+            boolean divide = slot.s.isDividedAsYouChoose();
+            if (slot.dependsOnX || slot.min != slot.max || slot.candidates.size() != slot.min || (divide && slot.min != 1)) return null;
+            JsonArray refs = new JsonArray();
+            for (String ref : slot.candidates.keySet()) {
+                for (int i = 0; i < (divide ? slot.divide : 1); i++) refs.add(ref);
+            }
+            groups.add(refs);
+        }
+        JsonObject out = new JsonObject();
+        out.add("modes", picked);
+        out.add("targets", groups);
+        if (xs != null) out.addProperty("x", xs.get(0));
+        return out;
+    }
+
     /** 套用 agent 的回答。成功回傳 null；失敗回傳原因，選過的東西都清掉。 */
     String apply(JsonObject ans) {
+        return apply(ans, true);
+    }
+
+    /** 觸發入堆疊只選模式和目標，不再收取來源牌的施放費用。 */
+    String apply(JsonObject ans, boolean checkPayment) {
         reset();
         String err = null;
         try {
-            err = withoutGameRandom(() -> choose(ans));
+            err = asCast(sa, () -> withoutGameRandom(() -> choose(ans, checkPayment)));
             return err;
         } catch (RuntimeException e) {
             err = "錯誤";
@@ -510,9 +637,13 @@ final class ActionDetails {
         }
     }
 
-    private String choose(JsonObject ans) {
+    private String choose(JsonObject ans, boolean checkPayment) {
         if (xs == null && modes == null && slots.isEmpty()) {
-            return null; // 沒有東西要選
+            // 列選項時還不知道模型會保留哪些來源。
+            if (ManaPlan.requested(ans)) {
+                return affordable(sa, me) ? null : "付不起：指定的來源或保留的顏色讓剩餘法術力不足";
+            }
+            return null;
         }
         if (xs != null) {
             JsonElement x = ans.get("x");
@@ -535,14 +666,15 @@ final class ActionDetails {
         if (!StaticAbilityMustTarget.meetsMustTargetRestriction(sa)) {
             return "場上有效果規定一定要指定某個目標（例如旗手），這組目標沒有選它";
         }
-        return affordable() ? null : "付不起：選這些模式、X 值和目標之後，費用超過你能付的（例如靠被指定的生物產生法術力時，Forge 可能不讓它付）";
+        return !checkPayment || affordable(sa, me) ? null : "付不起：選這些模式、X 值和目標之後，費用超過你能付的（例如靠被指定的生物產生法術力時，Forge 可能不讓它付）";
     }
 
     /** 只看付不付得起。ComputerUtilCost.canPayCost 還會加上 AI 自己的考量（例如不想付守護的費用），不能用。
      *  橫置生物或神器來付的費用，見 PlayerControllerAgent.chooseCardsForConvokeOrImprovise。 */
-    private boolean affordable() {
+    static boolean affordable(SpellAbility sa, Player me) {
         return ComputerUtilMana.canPayManaCost(sa.getPayCosts(), sa, me, 0, false)
-                && CostPayment.canPayAdditionalCosts(sa.getPayCosts(), sa, false, me);
+                && CostPayment.canPayAdditionalCosts(sa.getPayCosts(), sa, false, me)
+                && AgentCosts.enoughEvidence(sa, me);
     }
 
     private String chooseModes(JsonArray answer, JsonArray groups) {
@@ -578,7 +710,7 @@ final class ActionDetails {
             offset.add(total);
             total += modeSlots.get(picked.get(i)).size();
         }
-        if (total > 0 && groups.size() != total) {
+        if (groups.size() != total) {
             return "你選的模式總共有 " + total + " 組目標，targets 必須是 " + total + " 個陣列";
         }
         order.sort(Comparator.comparing(picked::get));

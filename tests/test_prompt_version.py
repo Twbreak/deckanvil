@@ -22,6 +22,7 @@ import pytest
 
 from deckanvil import schemas
 from deckanvil.pilot import prompt, records
+from deckanvil.pilot.errors import classify
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
 from featuremark import feature
 
@@ -33,6 +34,19 @@ def golden_path(version: str = prompt.VERSION) -> Path:
 
 
 # ------------------------------------------------------------------ 範例：要用到 prompt.py 的每一段文字
+
+
+# 每種錯誤代碼一則（Java 實際的訊息）
+ERROR_SAMPLES = [
+    ("pay 不夠付：還欠 {1}{R}", "priority"), ("已經付清了，pay 多列了 12:R", "priority"),
+    ("pay：戰場上沒有你的 99 號牌", "priority"), ("沒有這個動作 id：a9", "priority"),
+    ("這個動作的細節由 Forge 決定，但 Forge 判斷現在無法執行：沒有目標", "priority"),
+    ("第 2 組目標 p9 不在候選清單裡", "priority"), ("模式 3 不在可以選的清單裡", "priority"),
+    ("X 不能是 9", "priority"), ("卡牌 id 重複或不在清單裡：[7]", "scry"),
+    ("[30] Wall 已經在擋 [12] Bear，不能再擋 [13] Elf：一隻生物只能擋一個攻擊者", "block"),
+    ("必須分配全部 5 點傷害", "combat_damage"), ("推演步驟與當前決策不符", "priority"),
+    ("keep 要是 true 或 false", "mulligan"),
+]
 
 
 def _hellos() -> list[tuple[str, dict]]:
@@ -52,23 +66,30 @@ def _busy_state() -> dict:
     """什麼都有的盤面：毒性、法術力池、放逐區、公開的手牌、堆疊、戰鬥，以及牌的每一種狀態。"""
     return {
         "turn": 9, "active": "opponent", "phase": "COMBAT_DECLARE_BLOCKERS",
-        "you": {"ref": "p0", "life": 5, "poison": 3, "library": 30, "lands_played_this_turn": 0, "mana_pool": "{R}{R}",
+        "spells_cast_this_turn": 3, "day": False,
+        "you": {"ref": "p0", "life": 5, "poison": 3, "speed": 4, "counters": {"Energy": 2}, "marks": ["citys_blessing"], "land_plays": 2,
+                "emblems": [{"name": "Emblem — Chandra", "text": "Whenever you cast a spell,\nit deals 5 damage."}], "library": 30, "lands_played_this_turn": 0, "mana_pool": 2, "mana_pool_colors": "RR",
                 "hand": [], "graveyard": [{"id": 21, "name": "Shock"}], "exile": [{"id": 22, "name": "Opt"}]},
-        "opponent": {"ref": "p1", "life": 8, "poison": 2, "hand_count": 2, "library": 31,
+        "opponent": {"ref": "p1", "life": 8, "poison": 2, "speed": 1, "hand_count": 2, "library": 31,
                      "revealed_hand": [{"id": 61, "name": "Counterspell"}],
                      "graveyard": [{"id": 62, "name": "Memory Deluge"}], "exile": [{"id": 63, "name": "Plains"}]},
         "battlefield": {
             "you": [{"id": 11, "name": "Goblin", "power": 1, "toughness": 1, "token": True, "sick": True, "tapped": True},
                     {"id": 12, "name": "Monastery Swiftspear", "power": 3, "toughness": 4, "damage": 2,
                      "counters": {"P1P1": 2, "SHIELD": 1}},
-                    {"id": 13, "name": "Chandra", "loyalty": 4, "owner": "opponent"}],
+                    {"id": 13, "name": "Chandra", "loyalty": 4, "owner": "opponent"},
+                    {"id": 15, "name": "Superior Spider-Man", "power": 4, "toughness": 4, "gained": ["Flying", "Ward {2}"], "lost": ["Haste"],
+                     "text_as": "Superior Spider-Man [15]", "status": ["monstrous", "goaded"]},
+                    {"id": 16, "name": "Artist's Talent", "class_level": 2}, {"id": 17, "name": "Pithing Needle", "chosen": ["Shock"]}],
             "opponent": [{"id": 41, "face_down": True, "power": 2, "toughness": 2},
                          {"id": 42, "name": "Den Protector", "face_down": True, "owner": "you"},
                          {"id": 43, "name": "Pacifism", "attached_to": 12}],
         },
         "stack": [{"source": 31, "name": "Lightning Strike", "controller": "you", "text": "3 damage"},
                   {"source": 44, "name": None, "controller": "opponent", "text": "觸發"}],
-        "combat": [{"attacker": 41, "defender": "p0", "blockers": [11, 12]}, {"attacker": 42, "defender": "p0"}],
+        "combat": [{"attacker": 41, "defender": "p0", "blockers": [11, 12], "blocked": True}, {"attacker": 42, "defender": "p0"},
+                   {"attacker": 44, "defender": "p0", "blockers": [], "blocked": True},
+                   {"attacker": 45, "defender": "p0", "blockers": [], "blocked": None}],
     }
 
 
@@ -106,6 +127,8 @@ def _requests() -> list[tuple[str, dict, str]]:
         {"id": "a1", "kind": "land", "card": 33, "name": "Mountain", "from": "Hand", "text": "Mountain"},
         {"id": "a2", "kind": "spell", "card": 34, "name": "Fireblast", "cost": "{4}{R}{R}", "from": "Graveyard",
          "text": "X damage", "forge_decides_details": True},
+        {"id": "a4", "kind": "spell", "card": 35, "name": "Evangelize", "cost": "{4}{W}", "from": "Hand",
+         "text": "Gain control of target creature of an opponent's choice they control.", "targets_chosen_by_opponent": True},
         {"id": "a3", "kind": "ability", "card": 13, "name": "Chandra", "cost": "{0}", "from": "Battlefield",
          "text": "Deal damage",
          "targets": [{"slot": 0, "min": 1, "max": 1, "for": "CARDNAME 的第一個目標",
@@ -113,22 +136,70 @@ def _requests() -> list[tuple[str, dict, str]]:
                      {"slot": 1, "min": 0, "max": 2, "for": "", "candidates": [{"ref": 42, "text": "Den Protector"}]}]},
         {"id": "pass", "text": "讓過"},
     ]
-    retry = dict(SAMPLE_REQUEST, attempt=2, error="這個動作現在不能用", previous={"action": "a9", "targets": []})
+    retry = dict(SAMPLE_REQUEST, attempt=2, error="pay 不夠付：還欠 {1}", previous={"action": "a2", "targets": [], "pay": []})
     out = [
         ("主要階段", SAMPLE_REQUEST, ""),
+        ("觸發", {"kind": "trigger_choices", "state": opening, "source": "Example", "prompt": "Choose",
+                  "modes": _choice_actions()[0]["modes"]}, ""),
+        ("觸發的費用", {"kind": "trigger_choices", "state": opening, "source": "Bloodthirsty Adversary",
+                        "prompt": "When it enters, you may pay {2}{R} any number of times.\n（付 {2}{R} 任意次：x 寫付幾次）",
+                        "pay_cost": "{2}{R}", "x": [0, 1, 2],
+                        "mana_sources": [{"id": 11, "name": "Mountain", "colors": "R", "tapped": False}]}, ""),
+        ("觸發排序", {"kind": "trigger_order", "state": opening, "prompt": "Stack order",
+                      "modes": {"min": 2, "max": 2, "options": [{"mode": 0, "text": "[71] A (71)"}, {"mode": 1, "text": "B"}]}}, ""),
+        ("戰鬥傷害", {"kind": "combat_damage", "state": opening, "source": "Rhino", "total": 5,
+                      "recipients": [{"ref": 1, "text": "Cat", "lethal": 2},
+                                     {"ref": "p1", "text": "Opponent", "defender": True, "requires_lethal": True}]}, ""),
+        ("選數字", {"kind": "number", "state": opening, "source": "Example", "prompt": "Pay any amount of life",
+                    "min": 0, "max": 20}, ""),
+        ("說牌名", {"kind": "name", "state": opening, "source": "Pithing Needle", "prompt": "Choose a card name",
+                    "seen": ["Prodigal Sorcerer", "Shock"]}, ""),
+        ("效果選項", {"kind": "effect_options", "state": opening, "prompt": "Choose",
+                      "modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "Top"}]}}, ""),
+        ("除非支付", {"kind": "effect_options", "state": opening, "source": "Mana Leak",
+                      "prompt": "Counter target spell unless its controller pays {3}——要不要支付 {3}？",
+                      "modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "支付"}, {"mode": 1, "text": "不支付"}]},
+                      "pay_cost": "{3}", "mana_sources": [{"id": 11, "name": "Forest", "colors": "G", "tapped": False}]}, ""),
+        *[(kind, {"kind": kind, "state": opening, "min": 1, "max": 2, "candidates": hand, "optional": True}, "")
+          for kind in ("surveil", "effect", "order")],
+        *[(kind, {"kind": kind, "state": opening, "source": "Example", "prompt": "Choose", "min": 1,
+                  "max": 2, "candidates": hand, "instead_one": [31] if kind == "discard" else []}, "")
+          for kind in ("search", "discard", "sacrifice", "scry", "trigger")],
+        ("支付", dict(SAMPLE_REQUEST, mana_sources=[
+            {"id": 11, "name": "Mountain", "colors": "R", "tapped": False},
+            {"id": 12, "name": "Island", "colors": "U", "tapped": True},
+            {"id": 13, "name": "Secluded Courtyard", "colors": "CR", "tapped": False, "limit": {
+                "colors": "R", "chosen": "Goblin", "text": "Spend this mana only to cast a creature spell of the chosen type."}},
+            {"id": 14, "name": "Mishra's Workshop", "colors": "C", "tapped": False, "limit": {
+                "colors": "C", "text": "Spend this mana only to cast artifact spells."}},
+            {"id": 15, "name": "Howlsquad Heavy", "colors": "R", "tapped": False, "amounts": {"R": 5}},
+            {"id": 16, "name": "Simic Growth Chamber", "colors": "UG", "tapped": False, "together": "GU"},
+            {"id": 17, "name": "Tablet of Discovery", "colors": "R", "tapped": False, "bonus": {
+                "color": "R", "amount": 2, "text": "Spend this mana only to cast instant and sorcery spells."}}]), ""),
         ("重問", retry, "對手只剩 3 點"),
+        ("重問，占卜漏了一張", {"kind": "scry", "state": opening, "prompt": "占卜", "min": 0, "max": 2, "candidates": hand,
+                                "attempt": 2, "error": "每張牌都要分配恰好一次",
+                                "previous": {"cards": [31], "bottom": [], "type": "answer", "id": 9}}, ""),
+        ("重問，觸發排序重複", {"kind": "trigger_order", "state": opening, "prompt": "Stack order", "attempt": 2,
+                                "modes": {"min": 2, "max": 2, "options": [{"mode": 0, "text": "A"}, {"mode": 1, "text": "B"}]},
+                                "error": "選項重複或不存在", "previous": {"modes": [0, 0, 7]}}, ""),
         ("複雜的盤面", {"kind": "priority", "state": _busy_state(), "actions": actions, "recent": [],
                         "card_texts": {"Opt": {"cost": "{U}", "type": "Instant", "text": "Scry 1.\nDraw a card."},
                                        "Den Protector": {"type": "Creature", "pt": "2/1", "text": "Megamorph"},
                                        "Unknown Card": {},
                                        "Lightning Strike": {"text": "自己牌組裡的牌，不重複列"}}}, "留著燒傷"),
+        ("牌和玩家的其他狀態", {"kind": "priority", "actions": [{"id": "pass", "text": "讓過"}], "state": {
+            "day": True, "you": {"ref": "p0", "life": 20, "library": 50, "marks": ["monarch", "initiative"]},
+            "opponent": {"ref": "p1", "life": 20, "library": 50, "hand_count": 7, "emblems": [{"name": "The Ring", "text": "Legendary"}]},
+            "battlefield": {"you": [{"id": 11, "name": "Goblin", "power": 1, "toughness": 1, "status": [
+                "renowned", "saddled", "suspected", "solved", "prepared", "detained", "ring_bearer"]}]}}}, ""),
         ("要選模式、X、分配點數", {"kind": "priority", "state": _busy_state(), "actions": _choice_actions()}, ""),
         ("調度，先手", {"kind": "mulligan", "state": opening, "hand": hand, "on_play": True}, ""),
         ("調度，後手、重洗過", {"kind": "mulligan", "state": opening, "hand": hand, "cards_to_bottom_if_keep": 1}, ""),
         ("放到牌庫底", {"kind": "tuck", "state": opening, "hand": hand, "count": 1}, ""),
         ("攻擊", {"kind": "attack", "state": _busy_state(), "defenders": [{"ref": "p1", "text": "對手"},
                                                                                  {"ref": "45", "text": "Jace"}],
-                  "attackers": [dict(c, can_attack=["p1", "45"]) for c in creatures]}, ""),
+                  "attackers": [dict(c, can_attack=["p1", "45"], must_attack=c["id"] == 12) for c in creatures]}, ""),
         ("阻擋", {"kind": "block", "state": _busy_state(), "attackers": [dict(c, attacking="p0") for c in creatures],
                   "blockers": [{"id": 14, "name": "Wall", "pt": "0/4", "can_block": [11, 12]}]}, ""),
     ]
@@ -159,6 +230,9 @@ def _named_attack() -> dict:
 def render_samples() -> str:
     """prompt.py 會送給模型的東西：系統提示、牌組段落、每種請求、答案格式（JSON schema 會限制模型的輸出）。"""
     parts = [("系統提示", prompt.system_prompt()), ("系統提示，有附加指示", prompt.system_prompt("優先打臉"))]
+    parts.append(("打牌指示太長", prompt.fit_text("第一段\n第二段\n" + "很長的一段" * 60, 60)))
+    parts += [(f"格式不對：{why}", prompt.format_retry(why)) for why in (
+        "回答不是 JSON：好的，我選 a1", f"{prompt.TRUNCATED}（num_ctx 8192 不夠），回答不是 JSON：{{")]
     parts += [(f"牌組段落：{title}", prompt.deck_block(hello)) for title, hello in _hellos()]
     known = {c["name"] for c in SAMPLE_HELLO["deck"]}
     parts += [(f"請求：{title}", prompt.render_request(req, notes, known)) for title, req, notes in _requests()]
@@ -168,7 +242,27 @@ def render_samples() -> str:
     for title, req in (("有對手名稱的請求", _named_request()), ("有對手名稱的攻擊", _named_attack())):
         parts.append((title, prompt.render_request(req, f"{hidden} 可能有反制", known)))
         parts.append((f"{title}，隱藏對手資訊", prompt.render_request(req, f"{hidden} 可能有反制", known, hidden)))
+    parts.append(("推演", prompt.TACTICAL_RULES + prompt.budget_line(2, 1) + prompt.TACTICAL_PROBLEMS
+                  + prompt.TACTICAL_RESULT + prompt.TACTICAL_FINAL))
+    parts.append(("只推演", prompt.response_context(SAMPLE_REQUEST, [], risk=False)))
+    parts.append(("校準", prompt.response_context(SAMPLE_REQUEST, [], factors={"Shock": 2})))
+    parts.append(("對手假設", prompt.response_context(SAMPLE_REQUEST, ["Island", "Negate"])))
+    parts.append(("推演費用", prompt.preview_options({"actions": [{"id": "a2", "cost": "{1}{R}"}]})))
+    followup = prompt.followup_schema(prompt.TACTICAL_SCHEMA, [
+        {"status": "needs_choice", "kind": "scry"},
+        {"status": "illegal", "line": [{"kind": "priority", "action": "a2"}], "error": classify("pay 不夠付：還欠 {1}")}],
+        {1: {"kind": "scry", "candidates": [{"id": 31, "name": "Shock"}]}})
+    parts.append(("推演補選", prompt.FOLLOWUP_RULES + json.dumps(
+        followup["properties"]["simulate"]["anyOf"][0]["items"]["anyOf"], ensure_ascii=False, indent=2)))
+    parts.append(("推演格式", json.dumps(prompt.TACTICAL_SCHEMA, ensure_ascii=False, indent=2)))
     parts.append(("答案格式", json.dumps(prompt.ANSWER_SCHEMA, ensure_ascii=False, indent=2)))
+    parts.append(("每題的答案格式", json.dumps(prompt.ANSWER_SCHEMAS, ensure_ascii=False, indent=2)))
+    requests = {req["kind"]: req for _, req, _ in _requests()}
+    parts.append(("依題目收緊的答案格式", json.dumps({k: prompt.answer_schema(k, requests[k]) for k in prompt.ARRANGE},
+                                              ensure_ascii=False, indent=2)))
+    # 錯誤物件會出現在重問和推演結果裡：errors.RULES 改了，模型看到的就變了
+    parts.append(("錯誤物件", "\n".join(f"{text} → {json.dumps(classify(text, kind), ensure_ascii=False)}"
+                                         for text, kind in ERROR_SAMPLES)))
     return "".join(f"======== {title}\n{text}\n\n" for title, text in parts)
 
 

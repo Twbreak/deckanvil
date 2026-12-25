@@ -335,6 +335,9 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
         for k in range(len(plan)):
             bridges.append(PilotBridge(agents if k == 0 else agent_factory(), out_dir, on_decision=on_decision,
                                        on_outcome=on_outcome, on_game=on_pilot_game, decisions=shared_decisions))
+            if any(b.tactics for b in bridges[-1].backends.values()):
+                files = [str((env.deck_dir("Constructed") / f).resolve()) for f in (file_a, file_b)]
+                bridges[-1].preview = (env, classes, files, seed)
     bridge = bridges[0] if bridges else None
     ai_args = forgeai.java_args(env, cache_dir, forge_ai)
     cmds = [recorder_command(env, classes, (file_a, file_b), games_dir, n, seed, timeout,
@@ -486,6 +489,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
     if missing_cards:
         run.missing_cards = sorted(missing_cards)
         note = f"Forge 找不到 {'、'.join(run.missing_cards)}，這些局是少了這些牌打的，結果不能信"
+        run.warning = f"{run.warning}；{note}" if run.warning else note
+    for note in dict.fromkeys(n for b in bridges for n in b.notices):
         run.warning = f"{run.warning}；{note}" if run.warning else note
     write_meta(final=True)
     if run.games:

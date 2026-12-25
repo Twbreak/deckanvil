@@ -303,6 +303,21 @@ def test_typing_a_group_name_survives_a_late_deck_list(page: Page, site: Site):
     assert group_names_on_disk(site, ["Aggro"]) == ["Aggro"]
 
 
+@feature("decks.group.create")
+def test_slow_reload_does_not_drop_a_new_group(page: Page, site: Site):
+    open_tab(page, "decks")
+    held = reload_decks_late(page, "**/api/deck-groups")  # 重新讀，內容是還沒有分組的時候
+    page.click("#group-add")
+    box = page.locator(".dg-rename")
+    box.fill("控")
+    held.release()
+    expect(box).to_have_value("控")  # 打到一半的字還在
+    box.fill("控制")
+    box.press("Enter")
+    expect(page.locator(".dg-name").first).to_have_text("控制")
+    assert group_names_on_disk(site, ["控制"]) == ["控制"]
+
+
 @feature("decks.group.drag")
 def test_drag_deck_into_group_and_back(page: Page, site: Site):
     open_tab(page, "decks")

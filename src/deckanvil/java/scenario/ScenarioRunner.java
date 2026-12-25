@@ -27,6 +27,7 @@ import forge.game.zone.ZoneType;
 import forge.gui.FThreads;
 import forge.gui.GuiBase;
 import forge.gui.control.FControlGameEventHandler;
+import forge.item.PaperCard;
 import forge.localinstance.properties.ForgePreferences.FPref;
 import forge.model.FModel;
 import forge.player.PlayerControllerHuman;
@@ -48,11 +49,14 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.function.Supplier;
 
 /**
- * 規則情境測試（tests/rules，說明在 docs/rules-scenarios.md）的 Forge 端：照指定的盤面開一局，把我們的控制器問的每一題
- * 原樣轉給 Python，答案也只從 Python 來。這裡不做任何遊戲選擇，也不判斷對錯。
+ * 照指定的盤面開一局，把我們的控制器問的每一題原樣轉給 Python，答案也只從 Python 來。這裡不做任何遊戲選擇，
+ * 也不判斷對錯。兩個地方用：規則情境測試（tests/rules，說明在 docs/rules-scenarios.md）和組合技試打
+ * （deckanvil combo-check，src/deckanvil/combo.py，說明在 docs/combo-check.md）。
  * 用法：ScenarioRunner --link host:port。一個行程依序跑很多個情境。
  *
- * 收到：start{human,state[]}、answer{…}（回答駕駛座位的問題）、settle{n}、stop；其他的照 {@link WebGui#receive}。
+ * 收到：start{human,state[],stops?,deck?}、answer{…}（回答駕駛座位的問題）、settle{n}、stop；其他的照
+ * {@link WebGui#receive}。stops 是駕駛座位的停點（預設 all，寫法見 StopPoints）；有 deck（[{name,count}]）時開局先送
+ * hello{players,deck,missing}，格式跟正式對局的一樣，deck 是 0 號座位的牌表。
  * 送出：ready、駕駛座位的 decide／outcome（格式同 docs/agent-pilot.md）、played{problem}（駕駛選的動作執行完）、
  * forge_chose{seat,method,result}（Forge AI 替座位做了選擇）、WebGui 的訊息、settled{n,waiting,error,board}。
  */
@@ -66,9 +70,8 @@ public class ScenarioRunner {
     /** PlayerControllerAgent 會問駕駛的。沒有東西可以選時它才不問。 */
     private static final Set<String> ASKED = Set.of("chooseSpellAbilityToPlay", "playChosenSpellAbility",
             "mulliganKeepHand", "tuckCardsViaMulligan", "declareAttackers", "declareBlockers");
-    /** 付費照設計就是交給 Forge（docs/agent-pilot.md 3.3 節），情境用盤面檢查橫置了什麼。 */
-    private static final Set<String> PAYMENT = Set.of("payManaCost", "applyManaToCost", "chooseManaFromPool",
-            "chooseCardsForConvokeOrImprovise", "orderCosts", "getCostDecisionMaker");
+    /** getCostDecisionMaker 只是建立付費用的物件，不是選擇。怎麼付法術力（payManaCost、召集……）由駕駛的 pay 決定，照樣把關。 */
+    private static final Set<String> PAYMENT = Set.of("getCostDecisionMaker");
 
     private static Link link;
     private static Constructor<?> strictAgent;
@@ -116,7 +119,7 @@ public class ScenarioRunner {
     // ------------------------------------------------------------------ 嚴格模式：Forge AI 代選的都要回報
 
     /**
-     * 產生並編譯 StrictAgent：PlayerControllerAgent 加上「每個選擇方法被叫到就回報」。從 PlayerController 的方法清單產生，
+     * 產生並編譯 StrictAgent：PlayerControllerAgent 加上「選擇方法結束時駕駛沒有選（settled 沒變多）就回報」。從 PlayerController 的方法清單產生，
      * 不用手寫，Forge 升級多了新的選擇也不會漏掉。
      */
     private static Constructor<?> compileStrictAgent() throws Exception {
@@ -152,9 +155,9 @@ public class ScenarioRunner {
             String call = "super." + m.getName() + "(" + String.join(", ", names) + ");";
             src.append("    @Override public ").append(m.getReturnType().getCanonicalName()).append(' ').append(m.getName())
                     .append('(').append(String.join(", ", params)).append(")")
-                    .append(m.getExceptionTypes().length == 0 ? "" : " throws Exception").append(" {\n        ")
+                    .append(m.getExceptionTypes().length == 0 ? "" : " throws Exception").append(" {\n        int before = settled();\n        ")
                     .append(nothing ? call + " Object r = null;" : "var r = " + call)
-                    .append("\n        ScenarioRunner.forgeChose(this, \"").append(m.getName()).append("\", r")
+                    .append("\n        if (settled() == before) ScenarioRunner.forgeChose(this, \"").append(m.getName()).append("\", r")
                     .append(names.isEmpty() ? "" : ", new Object[] {" + String.join(", ", names) + "}").append(");\n")
                     .append(nothing ? "" : "        return r;\n").append("    }\n");
         }
@@ -223,6 +226,7 @@ public class ScenarioRunner {
     private static final class ScenarioBridge extends Bridge {
         private final SynchronousQueue<JsonObject> answers = new SynchronousQueue<>();
         private volatile boolean waiting = false;
+        private volatile boolean arranging = false; // 正在把指定的盤面擺上去
         private int asked = 0;
 
         void answer(JsonObject m) {
@@ -241,6 +245,7 @@ public class ScenarioRunner {
 
         @Override
         public JsonObject request(JsonObject req) {
+            if (arranging) return whileArranging(req);
             asked++;
             link.send(req);
             waiting = true;
@@ -253,6 +258,26 @@ public class ScenarioRunner {
             } catch (InterruptedException e) {
                 throw new Stopped();
             }
+        }
+
+        /** 擺盤面時牌進場問的（例如 Blood Crypt 要不要付 2 點生命）：不是這一局的決定，不問駕駛，不然盤面只擺到一半。
+         *  可以不要的一律不要（橫置與否、生命照盤面寫的），一定要選的（例如選顏色）交給 Forge AI。 */
+        private static JsonObject whileArranging(JsonObject req) {
+            JsonObject ans = new JsonObject();
+            if (req.has("modes") && req.get("modes").isJsonObject()) {
+                for (var e : req.getAsJsonObject("modes").getAsJsonArray("options")) {
+                    JsonObject option = e.getAsJsonObject();
+                    if (!Set.of("不支付", "否").contains(option.get("text").getAsString())) continue;
+                    JsonArray no = new JsonArray();
+                    no.add(option.get("mode").getAsInt());
+                    ans.add("modes", no);
+                    ans.add("pay", new JsonArray());
+                    return ans;
+                }
+            }
+            ans.addProperty("delegate", true);
+            ans.addProperty("reason", "擺盤面");
+            return ans;
         }
 
         void onlyPass(int seat) {
@@ -288,6 +313,7 @@ public class ScenarioRunner {
         final List<Player> seats = new ArrayList<>();
         Game game;
         WebGui gui;
+        String stops = "all";
         private Thread thread;
         private volatile Throwable error;
 
@@ -295,11 +321,15 @@ public class ScenarioRunner {
             List<String> state = new ArrayList<>();
             job.getAsJsonArray("state").forEach(e -> state.add(e.getAsString()));
             boolean human = job.get("human").getAsBoolean();
+            if (job.has("stops") && !job.get("stops").isJsonNull()) {
+                stops = job.get("stops").getAsString();
+            }
+            JsonArray deck = job.has("deck") && job.get("deck").isJsonArray() ? job.getAsJsonArray("deck") : null;
             forge.util.MyRandom.setRandom(new ReplayRecorder.GameRandom(1));
             // 執行緒名稱要用 Game 開頭，Forge 靠它認對局執行緒
             thread = new Thread(() -> {
                 try {
-                    play(state, human);
+                    play(state, human, deck);
                 } catch (Stopped e) {
                     // 正常結束
                 } catch (Throwable t) {
@@ -311,7 +341,48 @@ public class ScenarioRunner {
             thread.start();
         }
 
-        private void play(List<String> state, boolean human) {
+        /** 跟正式對局開局時送的一樣（AgentSeats.startGame），組 prompt 的後端靠它知道自己的牌表。 */
+        private JsonObject hello(JsonArray deck) {
+            JsonObject hello = msg("hello");
+            hello.addProperty("game", 0);
+            hello.addProperty("seat", 0);
+            JsonArray ps = new JsonArray();
+            for (int i = 0; i < seats.size(); i++) {
+                JsonObject pm = new JsonObject();
+                pm.addProperty("ref", "p" + i);
+                pm.addProperty("name", seats.get(i).getName());
+                pm.addProperty("deck", i == 0 ? "試打" : "空場");
+                pm.addProperty("pilot", i == 0 ? "agent" : "forge");
+                ps.add(pm);
+            }
+            hello.add("players", ps);
+            JsonArray cards = new JsonArray();
+            JsonArray missing = new JsonArray();
+            for (var e : deck) {
+                JsonObject want = e.getAsJsonObject();
+                String name = want.get("name").getAsString();
+                PaperCard pc = StaticData.instance().getCommonCards().getCard(name);
+                if (pc == null) {
+                    missing.add(name);
+                    continue;
+                }
+                JsonObject m = new JsonObject();
+                m.addProperty("name", pc.getName());
+                m.addProperty("count", want.get("count").getAsInt());
+                try {
+                    m.addProperty("cost", pc.getRules().getManaCost().toString());
+                    m.addProperty("type", pc.getRules().getType().toString());
+                    m.addProperty("text", pc.getRules().getOracleText().replace("\\n", "\n"));
+                } catch (RuntimeException ignored) {
+                }
+                cards.add(m);
+            }
+            hello.add("deck", cards);
+            hello.add("missing", missing);
+            return hello;
+        }
+
+        private void play(List<String> state, boolean human, JsonArray cards) {
             List<RegisteredPlayer> players = new ArrayList<>();
             for (int i = 0; i < 2; i++) {
                 Deck deck = new Deck("scenario"); // 開局抽起手用，擺盤面時全部換掉
@@ -326,6 +397,9 @@ public class ScenarioRunner {
             Match match = new Match(rules, players, "Scenario");
             game = match.createGame();
             seats.addAll(game.getRegisteredPlayers());
+            if (cards != null) {
+                link.send(hello(cards));
+            }
             if (human) { // 接線照 PlayGame
                 Player me = seats.get(0);
                 PlayerControllerHuman c = (PlayerControllerHuman) me.getController();
@@ -342,7 +416,17 @@ public class ScenarioRunner {
             match.startGame(game, () -> {
                 GameState s = new GameState();
                 s.parse(state);
-                s.applyToGame(game);
+                bridge.arranging = true;
+                try {
+                    s.applyToGame(game);
+                    for (int i = 0; i < seats.size(); i++) { // 速度（Start your engines!）Forge 的盤面檔寫不了
+                        for (String line : state) {
+                            if (line.startsWith("p" + i + "speed=")) seats.get(i).setSpeed(Integer.parseInt(line.substring(line.indexOf('=') + 1)));
+                        }
+                    }
+                } finally {
+                    bridge.arranging = false;
+                }
                 if (gui != null) gui.pushState();
             });
         }
@@ -408,6 +492,13 @@ public class ScenarioRunner {
                     : game.getPhaseHandler().getPhase().name()));
             b.addProperty("active", seats.indexOf(game.getPhaseHandler().getPlayerTurn()));
             b.addProperty("over", game.isGameOver());
+            Integer winner = null; // 贏的座位；還沒結束或平手是 null
+            if (game.isGameOver() && game.getOutcome() != null && !game.getOutcome().isDraw()) {
+                for (int i = 0; i < seats.size(); i++) {
+                    if (seats.get(i).getLobbyPlayer() == game.getOutcome().getWinningLobbyPlayer()) winner = i;
+                }
+            }
+            b.addProperty("winner", winner);
             JsonArray ps = new JsonArray();
             for (Player p : seats) {
                 JsonObject o = new JsonObject();
@@ -426,6 +517,17 @@ public class ScenarioRunner {
                 o.addProperty("name", si.getSourceCard().getName());
                 o.addProperty("seat", seats.indexOf(si.getActivatingPlayer()));
                 o.addProperty("text", si.getStackDescription());
+                // 觸發式異能的目標不經過控制器的選擇方法（Forge AI 在 orderAndPlaySimultaneousSa 裡面直接選），
+                // 攔不到，所以寫在盤面上：是不是觸發、選了幾個目標、有幾個可以選
+                SpellAbility sa = si.getSpellAbility();
+                o.addProperty("trigger", si.isTrigger());
+                o.addProperty("targets", si.getTargetChoices() == null ? 0 : si.getTargetChoices().size());
+                int candidates = 0;
+                try {
+                    candidates = sa.usesTargeting() ? sa.getTargetRestrictions().getNumCandidates(sa) : 0;
+                } catch (RuntimeException ignored) {
+                }
+                o.addProperty("candidates", candidates);
                 stack.add(o);
             }
             b.add("stack", stack);
@@ -436,6 +538,7 @@ public class ScenarioRunner {
             JsonObject m = new JsonObject();
             m.addProperty("id", c.getId());
             m.addProperty("name", c.getName());
+            m.addProperty("token", c.isToken());
             m.addProperty("tapped", c.isTapped());
             m.addProperty("damage", c.getDamage());
             if (c.isCreature()) {
@@ -466,7 +569,7 @@ public class ScenarioRunner {
             Player p = new Player(getName(), game, id);
             try {
                 p.setFirstController((PlayerController) strictAgent.newInstance(game, p, (LobbyPlayer) this, table.bridge,
-                        table.seats, StopPoints.parse("all")));
+                        table.seats, StopPoints.parse(table.stops)));
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }

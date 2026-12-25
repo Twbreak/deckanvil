@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rulestable import Forge, Table, jvm_command  # noqa: E402
 
-RUNNER = Path(__file__).resolve().parents[2] / "tools" / "rules-scenarios" / "src" / "ScenarioRunner.java"
+RUNNER = Path(__file__).resolve().parents[2] / "src" / "deckanvil" / "java" / "scenario" / "ScenarioRunner.java"
 
 
 def pytest_collection_modifyitems(items):
@@ -53,7 +53,7 @@ def forge(tmp_path_factory):
     env.write_profile()
     write_card_loading(env, True)
     classes = recorder._compile(env, tmp / "classes", "ScenarioRunner",
-                                [*sorted(recorder.PLAY_SOURCES.rglob("*.java")), RUNNER], None, "規則情境（tools/rules-scenarios）")
+                                [*sorted(recorder.PLAY_SOURCES.rglob("*.java")), RUNNER], None, "規則情境（java/scenario）")
     f = Forge(jvm_command(env, classes), home, tmp / "forge.log")
     yield f
     f.close()

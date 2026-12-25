@@ -96,7 +96,7 @@ public final class KnownCards {
         }
     }
 
-    private boolean isKnown(Card c) {
+    boolean isKnown(Card c) {
         return known.contains(c.getId()) || c.getView().canBeShownTo(viewer.getView());
     }
 
