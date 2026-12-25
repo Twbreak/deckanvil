@@ -232,11 +232,28 @@ final class ActionDetails {
         }
     }
 
+    /**
+     * 當成正在施放 sa 來算。牌上「有沒有付增幅」看的是牌記得的施放（castSA），而 Forge 檢查能不能施放時會把它
+     * 設成正在查的版本、查完不還原：同一張牌列完付增幅的版本後，不付的也會被當成有付，目標數量就反了
+     * （Bloodchief's Thirst）。算完放回去。
+     */
+    static <T> T asCast(SpellAbility sa, Supplier<T> work) {
+        if (!sa.isSpell()) return work.get();
+        Card host = sa.getHostCard();
+        SpellAbility before = host.getCastSA();
+        host.setCastSA(sa);
+        try {
+            return work.get();
+        } finally {
+            host.setCastSA(before);
+        }
+    }
+
     /** 算出這個動作能選的細節；現在沒有合法的選法時回傳 null。 */
     static ActionDetails of(SpellAbility sa, Player me, StateBuilder sb, Function<GameEntity, JsonObject> entityRef) {
         Runnable restore = remember(sa);
         try {
-            return withoutGameRandom(() -> read(sa, me, sb, entityRef));
+            return asCast(sa, () -> withoutGameRandom(() -> read(sa, me, sb, entityRef)));
         } finally {
             restore.run();
         }
@@ -588,7 +605,7 @@ final class ActionDetails {
         reset();
         String err = null;
         try {
-            err = withoutGameRandom(() -> choose(ans, checkPayment));
+            err = asCast(sa, () -> withoutGameRandom(() -> choose(ans, checkPayment)));
             return err;
         } catch (RuntimeException e) {
             err = "錯誤";

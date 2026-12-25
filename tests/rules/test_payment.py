@@ -304,3 +304,63 @@ def test_restricted_mana_is_marked(table):
     court = limit["Secluded Courtyard"]
     assert "C" not in court["colors"] and "R" in court["colors"] and court["chosen"] == "Goblin"
     assert court["text"].startswith("Spend this mana only to cast a creature spell")
+
+
+@scenario("CR 106.4", "CR 601.2g", "Priest of Titania 的規則敘述")
+@feature("pilot.mana")
+def test_source_whose_amount_depends_on_the_board(table):
+    """Priest of Titania 每有一個精靈就多產一點 {G}：題目寫出現在能產幾點，明細只寫一次就付清 {1}{G}，
+    剩的兩點留在池裡，再付第二隻。"""
+    t = table(me={"battlefield": ["Priest of Titania", "Llanowar Elves", "Elvish Mystic", "Forest"],
+                  "hand": ["Grizzly Bears", "Runeclaw Bear"]}, opp={"battlefield": ["Fyndhorn Elves"]})
+    sources = {s["name"]: s for s in t.question["mana_sources"]}
+    assert sources["Priest of Titania"]["amounts"] == {"G": 4}  # 雙方的精靈都算
+    assert "amounts" not in sources["Forest"] and "amounts" not in sources["Llanowar Elves"]
+    t.me.play("Grizzly Bears", mana=["Forest:G", "Priest of Titania:G", "Llanowar Elves:G"], refuses="多列")
+    assert t.me.tapped == []
+    t.me.play("Grizzly Bears", mana=["Priest of Titania:G"])
+    assert t.me.tapped == ["Priest of Titania"]
+    t.resolve()
+    assert "Grizzly Bears" in t.me.battlefield and t.question["state"]["you"]["mana_pool_colors"] == "GG"
+    t.me.play("Runeclaw Bear", mana=["pool:G", "pool:G"])
+    t.resolve()
+    assert "Runeclaw Bear" in t.me.battlefield and t.me.tapped == ["Priest of Titania"]
+
+
+@scenario("CR 601.2h", "Priest of Titania 的規則敘述")
+@feature("pilot.mana")
+def test_variable_amount_that_is_too_small_is_refused(table):
+    """只有 Priest of Titania 自己一個精靈時只產一點，付不了 {1}{G}；退回時什麼都沒橫置，補一座樹林就付得清。"""
+    t = table(me={"battlefield": ["Priest of Titania", "Forest"], "hand": ["Grizzly Bears"]}, opp={})
+    assert "amounts" not in next(s for s in t.question["mana_sources"] if s["name"] == "Priest of Titania")
+    t.me.play("Grizzly Bears", mana=["Priest of Titania:G"], refuses="不夠付")
+    assert t.me.tapped == []
+    t.me.play("Grizzly Bears", mana=["Priest of Titania:G", "Forest:G"])
+    assert t.me.tapped == ["Forest", "Priest of Titania"]
+
+
+@scenario("CR 106.4", "Sol Ring 的規則敘述")
+@feature("pilot.mana")
+def test_fixed_amount_is_listed(table):
+    """Sol Ring 固定產兩點，也寫在題目裡；明細寫一次就付清 {2}。"""
+    t = table(me={"battlefield": ["Sol Ring"], "hand": ["Mind Stone"]}, opp={})
+    assert next(s for s in t.question["mana_sources"] if s["name"] == "Sol Ring")["amounts"] == {"C": 2}
+    t.me.play("Mind Stone", mana=["Sol Ring:C"])
+    t.resolve()
+    assert "Mind Stone" in t.me.battlefield
+
+
+@scenario("CR 702.178a", "Howlsquad Heavy 的規則敘述")
+@feature("pilot.mana")
+def test_howlsquad_heavy_pays_at_max_speed(table):
+    """速度 4 時 Howlsquad Heavy 每有一個哥布林就產一點 {R}：三個哥布林付得出 {2}{R}；速度不到 4 就不是法術力來源。"""
+    side = {"battlefield": ["Howlsquad Heavy", "Raging Goblin", "Raging Goblin", "Mountain"], "hand": ["Gray Ogre", "Shock"]}
+    t = table(me=side | {"speed": 4}, opp={})
+    assert [(s["name"], s.get("amounts")) for s in t.question["mana_sources"]] == [("Howlsquad Heavy", {"R": 3}), ("Mountain", None)]
+    t.me.play("Gray Ogre", mana=["Howlsquad Heavy:R"])
+    assert t.me.tapped == ["Howlsquad Heavy"]
+    t.resolve()
+    assert "Gray Ogre" in t.me.battlefield
+
+    t = table(me=side | {"speed": 3}, opp={})
+    assert [s["name"] for s in t.question["mana_sources"]] == ["Mountain"]

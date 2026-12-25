@@ -419,6 +419,11 @@ public class ScenarioRunner {
                 bridge.arranging = true;
                 try {
                     s.applyToGame(game);
+                    for (int i = 0; i < seats.size(); i++) { // 速度（Start your engines!）Forge 的盤面檔寫不了
+                        for (String line : state) {
+                            if (line.startsWith("p" + i + "speed=")) seats.get(i).setSpeed(Integer.parseInt(line.substring(line.indexOf('=') + 1)));
+                        }
+                    }
                 } finally {
                     bridge.arranging = false;
                 }

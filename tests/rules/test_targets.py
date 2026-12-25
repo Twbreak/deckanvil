@@ -1,5 +1,6 @@
 """選的模式、目標、分配，施放和結算時照著執行。除了最後一個，都是駕駛座位。"""
 
+from featuremark import feature
 from rulestable import scenario
 
 COUNTER, BOUNCE, TAP_ALL, DRAW = range(4)  # Cryptic Command 的模式，照牌上印的順序
@@ -73,3 +74,25 @@ def test_web_player_divides_damage_with_at_least_one_each(table):
     t.me.ok("Priority: me")
     t.pass_until("input")
     assert t.opp.card("Craw Wurm")["damage"] == 1 and t.opp.life == 18
+
+
+THIRST = "Bloodchief's Thirst"
+
+
+@scenario("CR 702.33d", "CR 601.2c", "Bloodchief's Thirst 的規則敘述")
+@feature("pilot.choices")
+def test_target_count_follows_whether_the_spell_is_kicked(table):
+    """Bloodchief's Thirst 不付增幅只選「法術力值 2 以下」的那一組，付增幅只選另一組。兩種同時列出來時，
+    各自的數量不能互相影響，不付增幅的版本要打得出來。"""
+    board = {"me": {"hand": [THIRST], "battlefield": ["Swamp"] * 4}, "opp": {"battlefield": ["Grizzly Bears", "Craw Wurm"]}}
+    t = table(**board)
+    counts = {a["cost"]: [(s["min"], s["max"]) for s in a["targets"]] for a in t.me.actions(THIRST)}
+    assert counts == {"{B}": [(1, 1), (0, 0)], "{2}{B}{B}": [(0, 0), (1, 1)]}
+    t.me.play(THIRST, text=r" \{B\}$", targets=["Grizzly Bears", []], mana=["Swamp:B"])
+    t.resolve()
+    assert t.opp.graveyard == ["Grizzly Bears"] and t.me.tapped == ["Swamp"]
+
+    t = table(**board)
+    t.me.play(THIRST, text=r" \{2\}\{B\}\{B\}$", targets=[[], "Craw Wurm"], mana=["Swamp:B"] * 4)
+    t.resolve()
+    assert t.opp.graveyard == ["Craw Wurm"]

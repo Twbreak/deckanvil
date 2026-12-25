@@ -87,7 +87,7 @@ SYSTEM_PROMPT = """\
 - notes：留給下次決策的自己的筆記（最多 300 字），例如對手已經秀出的牌、你的計畫。沒有新東西就沿用上次的筆記。
 - action：priority 決策選的動作 id（例如 "a2" 或 "pass"）。
 - pay：選的動作（或 effect_options 選「支付」）要付法術力時，寫出怎麼付，引擎照你寫的付，不會替你挑。每一項是一個字串：
-  - "牌的 id:顏色"：橫置（或啟動）這個法術力來源，產生這個顏色，例如 "12:U"。顏色用 W/U/B/R/G/C（白/藍/黑/紅/綠/無色）。每個來源只能寫一次。
+  - "牌的 id:顏色"：橫置（或啟動）這個法術力來源，產生這個顏色，例如 "12:U"。顏色用 W/U/B/R/G/C（白/藍/黑/紅/綠/無色）。每個來源只能寫一次；旁邊寫「一次產 N 點」的，寫一次就是 N 點，沒用完的留在法術力池。
   - "pool:顏色"：用法術力池裡已有的一點這個顏色。
   - "life"：用 2 點生命付一個非瑞克西亞法術力。
   - 召集、即興、水馭：寫要橫置的生物或神器，例如 "45:G"（綠色生物付 {G}）、"46:C"（付無色）。
@@ -591,6 +591,8 @@ def _mana_sources(req: dict) -> list[str]:
     sources = []
     for m in req["mana_sources"]:
         items = " 或 ".join(f'"{m["id"]}:{c}"' for c in m["colors"] or "")
+        if amounts := m.get("amounts"):
+            items += "（" + "、".join(f"{c} 一次產 {n} 點" for c, n in amounts.items()) + "，只寫一次）"
         limit = m.get("limit")
         if limit:
             chosen = f"，選的類別是 {limit['chosen']}" if limit.get("chosen") else ""

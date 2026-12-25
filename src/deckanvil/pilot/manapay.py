@@ -54,19 +54,26 @@ def autopay(req: dict, action: dict, x: int | None = None, convoke: bool = False
         sources += tappers(req, action)
     pool = list(((req.get("state") or {}).get("you") or {}).get("mana_pool_colors") or "")
     pay: list[str] = []
+    extra: list[str] = []  # 一次產好幾點的來源多出來的，後面的費用先用它，不用再寫一項
 
     def take(colors: str) -> bool:
+        for c in colors:
+            if c in extra:
+                extra.remove(c)
+                return True
         for c in colors:
             if c in pool:
                 pool.remove(c)
                 pay.append(f"pool:{c}")
                 return True
-        fits = [s for s in sources if any(c in (s.get("colors") or "") for c in colors)]
+        fits = [s for s in sources if any(c in (s.get("colors") or "") and (s.get("amounts") or {}).get(c, 1) for c in colors)]
         if not fits:
             return False
         s = min(fits, key=lambda s: len(s.get("colors") or ""))
         sources.remove(s)
-        pay.append(f"{s['id']}:{next(c for c in colors if c in s['colors'])}")
+        color = next(c for c in colors if c in s["colors"] and (s.get("amounts") or {}).get(c, 1))
+        pay.append(f"{s['id']}:{color}")
+        extra.extend(color * ((s.get("amounts") or {}).get(color, 1) - 1))
         return True
 
     for s in sorted(need, key=lambda s: s == "1"):

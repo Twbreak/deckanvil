@@ -14,7 +14,7 @@ import pytest
 from deckanvil import cli, combo, schemas
 from deckanvil.combo import Combo, JobError, ScriptBackend, parse_job, run_trial
 from deckanvil.forge import ForgeEnv
-from deckanvil.pilot import records
+from deckanvil.pilot import manapay, records
 from deckanvil.pilot.backends import Backend, Decision
 from featuremark import feature
 
@@ -176,6 +176,18 @@ def test_cli(tmp_path, monkeypatch, capsys):
 
 def _priority(*actions):
     return {"kind": "priority", "seat": 0, "actions": [{"id": "pass", "text": "讓過"}, *actions]}
+
+
+@feature("cli.combo_check")
+def test_script_writes_a_source_that_makes_several_mana_once():
+    """一次產好幾點的來源（amounts）只寫一次，多的拿去付後面的費用；現在產 0 點的不用。"""
+    heavy = {"id": 5, "name": "Howlsquad Heavy", "colors": "R", "tapped": False, "amounts": {"R": 3}}
+    cradle = {"id": 6, "name": "Gaea's Cradle", "colors": "G", "tapped": False, "amounts": {"G": 0}}
+    forest = {"id": 7, "name": "Forest", "colors": "G", "tapped": False}
+    pay = lambda cost, *sources: manapay.autopay({"mana_sources": list(sources)}, {"cost": cost})  # noqa: E731
+    assert pay("{2}{R}", heavy) == ["5:R"]
+    assert pay("{2}{R}{G}", heavy, cradle, forest) == ["5:R", "7:G"]
+    assert pay("{3}{R}", heavy) is None
 
 
 @feature("cli.combo_check")
