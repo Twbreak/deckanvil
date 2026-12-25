@@ -80,6 +80,16 @@ jobs:
           # 用 LF 換行，sha256sum -c 才讀得懂（Out-File 會寫成 CRLF）
           [IO.File]::WriteAllText("$PWD/dist/DeckAnvil.exe.sha256", "$hash  DeckAnvil.exe`n")
           Get-Content dist/DeckAnvil.exe.sha256
+      - name: 手動執行時把 exe 留著，發佈前可以先下載來試
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: DeckAnvil-exe
+          path: |
+            dist/DeckAnvil.exe
+            dist/DeckAnvil.exe.sha256
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         # 私人 repo 要 GitHub Enterprise 才能產生證明；公開後自動啟用
         if: ${{ github.ref_type == 'tag' && !github.event.repository.private }}
