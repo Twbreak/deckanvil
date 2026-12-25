@@ -55,11 +55,27 @@ final class ManaPlan {
             o.addProperty("name", card.getName());
             o.addProperty("colors", String.join("", colors));
             o.addProperty("tapped", card.isTapped());
+            JsonObject amounts = amounts(card, colors);
+            if (amounts != null) o.add("amounts", amounts);
             JsonObject limit = limit(card, colors);
             if (limit != null) o.add("limit", limit);
             result.add(o);
         });
         return result;
+    }
+
+    /** 哪些顏色一次不是剛好產一點、現在產幾點（Howlsquad Heavy 每隻哥布林一點）。都是一點時回傳 null。 */
+    private static JsonObject amounts(Card card, List<String> colors) {
+        JsonObject o = new JsonObject();
+        for (String color : colors) {
+            for (SpellAbility mana : card.getManaAbilities()) {
+                if (!mana.canProduce(color) || (mana.getPayCosts() != null && mana.getPayCosts().hasManaCost())) continue;
+                Integer n = ManaPayment.amount(mana); // 跟付款時選同一個異能：第一個產得出這個顏色的
+                if (n != null && n != 1) o.addProperty(color, n);
+                break;
+            }
+        }
+        return o.size() == 0 ? null : o;
     }
 
     private static final Pattern ONLY = Pattern.compile("Spend this mana only[^.]*\\.");

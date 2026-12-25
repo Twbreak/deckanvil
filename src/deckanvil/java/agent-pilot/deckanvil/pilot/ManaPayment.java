@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import forge.ai.AiCostDecision;
+import forge.game.ability.AbilityUtils;
 import forge.card.MagicColor;
 import forge.game.card.Card;
 import java.util.Map;
@@ -115,6 +116,19 @@ final class ManaPayment {
         return null;
     }
 
+    /**
+     * 啟動一次產幾點。隨盤面變動的（「每有一個哥布林就加 {R}」）照現在的盤面算；要到結算才知道的
+     * （任意顏色組合的好幾點、特殊寫法、亂數）回傳 null。
+     */
+    static Integer amount(SpellAbility ma) {
+        AbilityManaPart part = ma.getManaPart();
+        if (part == null || part.isSpecialMana()) return null;
+        String count = ma.getParamOrDefault("Amount", "1");
+        if (!count.matches("[0-9]+") && (count + ma.getSVar(count)).contains("Random")) return null;
+        int n = AbilityUtils.calculateAmount(ma.getHostCard(), count, ma);
+        return part.isComboMana() && n != 1 ? null : Integer.valueOf(n);
+    }
+
     static byte colorByte(String color) {
         return color.equals("C") ? (byte) MagicColor.COLORLESS : MagicColor.fromName(color);
     }
@@ -184,11 +198,9 @@ final class ManaPayment {
                     }
                 }
                 mana = new Mana(color, item.card(), ma.getManaPart(), me);
-                String count = ma.getParamOrDefault("Amount", "1");
-                if (!count.matches("[0-9]+") || (ma.getManaPart().isComboMana() && !count.equals("1"))
-                        || ma.getManaPart().isSpecialMana())
-                    return "pay：" + item.text() + " 無法預先確定產量或組合";
-                amount = Integer.parseInt(count);
+                Integer count = amount(ma);
+                if (count == null) return "pay：" + item.text() + " 無法預先確定產量或組合";
+                amount = count;
                 if (amount < 1) return "pay：" + item.text() + " 不會產生法術力";
             }
             if (mana == null || !left.isNeeded(mana, pool)) return "pay 的 " + item.text() + " 付不到剩下的 " + left;

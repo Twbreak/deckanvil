@@ -164,7 +164,8 @@ def _requests() -> list[tuple[str, dict, str]]:
             {"id": 13, "name": "Secluded Courtyard", "colors": "CR", "tapped": False, "limit": {
                 "colors": "R", "chosen": "Goblin", "text": "Spend this mana only to cast a creature spell of the chosen type."}},
             {"id": 14, "name": "Mishra's Workshop", "colors": "C", "tapped": False, "limit": {
-                "colors": "C", "text": "Spend this mana only to cast artifact spells."}}]), ""),
+                "colors": "C", "text": "Spend this mana only to cast artifact spells."}},
+            {"id": 15, "name": "Howlsquad Heavy", "colors": "R", "tapped": False, "amounts": {"R": 5}}]), ""),
         ("重問", retry, "對手只剩 3 點"),
         ("重問，占卜漏了一張", {"kind": "scry", "state": opening, "prompt": "占卜", "min": 0, "max": 2, "candidates": hand,
                                 "attempt": 2, "error": "每張牌都要分配恰好一次",

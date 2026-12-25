@@ -1095,35 +1095,24 @@ public class PlayerControllerAgent extends PlayerControllerAi {
                 continue; // 付費時寫在 pay 裡就好
             }
             try {
-                sa.setActivatingPlayer(me);
-                if (!sa.checkRestrictions(sa.getHostCard(), me)) {
-                    continue;
-                }
-                if (sa.isLandAbility()) {
-                    if (sa.canPlay()) {
-                        out.add(sa);
-                    }
-                    continue;
-                }
-                if (!sa.isLegalAfterStack() || !sa.canPlay()) {
-                    continue;
-                }
-                if (!ActionDetails.affordable(sa, me)) {
-                    continue;
-                }
-                // 目標要看 X 的（例如「法術力值為 X 的目標」）這裡還不知道 X，留給 ActionDetails 一個一個看
-                // 由對手或隨機選目標的牌：Forge AI 的 isFullyTargetable 會當成自己要選而擋掉，只看有沒有合法目標
-                if (ActionDetails.leftToForge(sa)) {
-                    if (!ActionDetails.hasTargets(sa)) continue;
-                } else if (!ActionDetails.choosesX(sa) && !ComputerUtilAbility.isFullyTargetable(sa)) {
-                    continue;
-                }
-                out.add(sa);
+                if (ActionDetails.asCast(sa, () -> offered(sa, me))) out.add(sa);
             } catch (RuntimeException e) {
                 // 個別異能檢查出錯就略過，不影響其他動作
             }
         }
         return out;
+    }
+
+    /** 現在能不能列成選項。要在 asCast 裡呼叫，不然付增幅和不付增幅的版本會互相影響。 */
+    private static boolean offered(SpellAbility sa, Player me) {
+        sa.setActivatingPlayer(me);
+        if (!sa.checkRestrictions(sa.getHostCard(), me)) return false;
+        if (sa.isLandAbility()) return sa.canPlay();
+        if (!sa.isLegalAfterStack() || !sa.canPlay() || !ActionDetails.affordable(sa, me)) return false;
+        // 由對手或隨機選目標的牌：Forge AI 的 isFullyTargetable 會當成自己要選而擋掉，只看有沒有合法目標
+        if (ActionDetails.leftToForge(sa)) return ActionDetails.hasTargets(sa);
+        // 目標要看 X 的（例如「法術力值為 X 的目標」）這裡還不知道 X，留給 ActionDetails 一個一個看
+        return ActionDetails.choosesX(sa) || ComputerUtilAbility.isFullyTargetable(sa);
     }
 
     /**
@@ -1300,7 +1289,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             a.addProperty("text", label);
             if (sa.getPayCosts() != null && !sa.isLandAbility()) {
                 String printed = sa.getPayCosts().toSimpleString();
-                String actual = ActionDetails.withoutGameRandom(() -> actualCost(sa));
+                String actual = ActionDetails.asCast(sa, () -> ActionDetails.withoutGameRandom(() -> actualCost(sa)));
                 a.addProperty("cost", actual);
                 if (!actual.equals(printed)) a.addProperty("printed_cost", printed);
             }

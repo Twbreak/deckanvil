@@ -452,8 +452,9 @@ class Table:
         lines = ["turn=3", "activeplayer=p0", "activephase=MAIN1"]
         for i, side in enumerate((me, opp)):
             side = {"life": 20, "library": ["Plains"] * 10, **side}
-            if extra := set(side) - {"life", *ZONES}:
+            if extra := set(side) - {"life", "speed", *ZONES}:
                 raise ScenarioError(f"盤面不認得 {extra}")
+            lines += [f"p{i}speed={side['speed']}"] if "speed" in side else []
             lines += [f"p{i}life={side['life']}"] + [f"p{i}{z}={';'.join(re.sub(r"#\d+", "", c) for c in side.get(z, []))}" for z in ZONES]
         self.do({"type": "start", "human": human, "state": lines})
         self._check_setup((me, opp))

@@ -36,7 +36,7 @@ def test_trample_needs_lethal_first(table):
 2. 選最普通的牌，讓盤面只剩要測的那件事。
 3. 跑過之後，把對應的程式暫時弄壞，確認情境真的會失敗，再還原。過得了的情境不一定測得到東西：召集那個第一版拿掉修正照樣通過，因為 Forge AI 要到第二主階段才會扣下阻擋者。
 
-**盤面**：`life`、`battlefield`、`hand`、`graveyard`、`exile`、`library`，沒寫的是空的（牌庫預設 10 張 Plains）。牌名後面可以接 Forge 的標記：`|Tapped`、`|SummonSick`、`|Damage:2`、`|Counters:LOYALTY=3`、`|Id:1` 搭配 `|AttachedTo:1`（其他的看 Forge 原始碼 `GameState.java`）。同名的第二張寫 `牌名#2`。
+**盤面**：`life`、`speed`（速度 1～4，Start your engines!）、`battlefield`、`hand`、`graveyard`、`exile`、`library`，沒寫的是空的（牌庫預設 10 張 Plains）。牌名後面可以接 Forge 的標記：`|Tapped`、`|SummonSick`、`|Damage:2`、`|Counters:LOYALTY=3`、`|Id:1` 搭配 `|AttachedTo:1`（其他的看 Forge 原始碼 `GameState.java`）。同名的第二張寫 `牌名#2`。
 
 **座位**：平常兩邊都是駕駛座位（`PlayerControllerAgent`）；`table(..., human=True)` 時我方是網頁「自己打」（`WebGui`）。
 
