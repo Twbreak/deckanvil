@@ -379,7 +379,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         Cost cost = sa.getPayCosts();
         if (cost == null || !cost.hasManaCost()) return null;
         try {
-            return ComputerUtilMana.calculateManaCost(cost, sa, getPlayer(), true, 0, false);
+            return ActionDetails.withoutGameRandom(() -> ComputerUtilMana.calculateManaCost(cost, sa, getPlayer(), true, 0, false));
         } catch (RuntimeException e) {
             return null;
         }
@@ -732,6 +732,12 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     @Override
     public StaticAbility chooseSingleStaticAbility(List<StaticAbility> abilities) {
+        // 好幾個減費效果先套哪個（CR 601.2f）。列動作、檢查答案時 Forge 也會算費用，那只是試算，不問；
+        // 效果都一樣時（兩隻同名的牌）先後沒差，也不問
+        if (active() && !abilities.isEmpty()
+                && (ActionDetails.trying() || abilities.stream().map(StaticAbility::toString).distinct().count() == 1)) {
+            return forced(abilities.get(0));
+        }
         List<String> labels = new ArrayList<>();
         List<Card> shown = new ArrayList<>();
         for (StaticAbility st : abilities) {
