@@ -87,6 +87,7 @@ public final class WebGui extends AbstractGuiGame {
     private final Link link;
     private final Game game;
     private final Player me;
+    private final List<Player> seats;
     private final PlayerControllerHuman controller;
     private final StateBuilder sb;
     private final WhyNot whyNot;
@@ -103,10 +104,12 @@ public final class WebGui extends AbstractGuiGame {
     private boolean cancelOn = false;
     private JsonObject why = new JsonObject(); // 手牌不能用的原因，跟著提示一起算
 
+    /** seats：自己排第一個。兩位真人對打時兩邊的順序相反，所以網頁上自己永遠是 p0，不用分房主和客人。 */
     public WebGui(Link link, Game game, Player me, List<Player> seats) {
         this.link = link;
         this.game = game;
         this.me = me;
+        this.seats = seats;
         this.controller = (PlayerControllerHuman) me.getController();
         this.sb = new StateBuilder(game, me, seats);
         this.whyNot = new WhyNot(game, me, sb::visible);
@@ -339,9 +342,7 @@ public final class WebGui extends AbstractGuiGame {
             m.addProperty("card", c.getId());
             m.addProperty("zone", c.getZone() == null ? null : c.getZone().name());
         } else if (o instanceof PlayerView p) {
-            for (int i = 0; i < game.getRegisteredPlayers().size(); i++) {
-                if (game.getRegisteredPlayers().get(i).getView() == p) m.addProperty("player", "p" + i);
-            }
+            for (Player seat : seats) if (seat.getView() == p) m.addProperty("player", sb.ref(seat));
         } else if (o instanceof StackItemView s) {
             m.addProperty("stack", s.getId());
         }

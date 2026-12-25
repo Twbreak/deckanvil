@@ -5,7 +5,8 @@
 
 const Play = (() => {
   const tab = $("#tab-battle");
-  let job = null; // 正在打的工作 id
+  let job = null; // 正在打的工作 id；在朋友的房間裡打時是 "room"
+  let io = null; // 畫面從哪裡拿、動作送去哪裡：{view, act}；朋友的房間是 room.js 給的，另外有 guest、leave
   let v = null; // 畫面上的樣子：play.PlaySession.view，加上現在播到的盤面 state；busy＝還在播
   let net = null; // 伺服器給的最新一份
   let queue = []; // 還沒播的盤面
@@ -844,9 +845,18 @@ const Play = (() => {
       el("div", { class: "play-opts lines" }, a.options.map((o, n) => el("label", {}, inputs[n], plain(o.text), o.lethal !== undefined ? el("span", { class: "muted small", text: `致命傷害 ${o.lethal}` }) : null))), done);
   }
 
+  // 滑鼠移到牌上時詳細資料會變高、把 log 擠矮：原本停在最底下的要跟著留在最底下，不然之後的新紀錄就不會捲出來
+  // 只有往上捲才算離開最底下（捲到底和變矮可能發生在同一格，那時看起來也不在最底下）
+  let logAtEnd = true, logTop = 0;
+  $("#play-log").addEventListener("scroll", ({ target: t }) => {
+    if (t.scrollTop + t.clientHeight >= t.scrollHeight - 8) logAtEnd = true;
+    else if (t.scrollTop < logTop) logAtEnd = false;
+    logTop = t.scrollTop;
+  });
+  new ResizeObserver(([{ target }]) => logAtEnd && (target.scrollTop = target.scrollHeight)).observe($("#play-log"));
+
   function addLog(lines) {
     const ol = $("#play-log");
-    const stick = ol.scrollTop + ol.clientHeight >= ol.scrollHeight - 8; // 往上捲在看舊的時候不要拉回來
     const players = names.map((name, seat) => ({ name, seat }));
     for (const s of lines) {
       const used = s.text.match(/ (cast|played|activated|triggered) (.+?)(?: \(\d+\))?(?: targeting .*)?$/);
@@ -857,7 +867,7 @@ const Play = (() => {
       ol.append(el("li", { class: `log-${s.kind.toLowerCase()} ${seatClass(LogText.stepActor({ ...s, state: null }, null, players))}`, title: s.text },
         el("span", { class: "kind", text: LogText.KIND_ZH[s.kind] || s.kind }), el("span", { text: LogText.translateLog(s.kind, s.text, players) })));
     }
-    if (stick) ol.scrollTop = ol.scrollHeight;
+    if (logAtEnd) ol.scrollTop = ol.scrollHeight; // 往上捲在看舊的時候不要拉回來
   }
 
   function render() {
@@ -885,7 +895,7 @@ const Play = (() => {
     badText = ifBad;
     if (v?.state && m.type !== "answer") base = look(v.state);
     try {
-      await api(`/api/jobs/${job}/play`, { method: "POST", body: m });
+      await io.act(m);
     } catch (e) {
       say("送不出去：" + e.message);
     }
@@ -905,9 +915,26 @@ const Play = (() => {
     send({ type });
   }
 
-  async function start(j) {
+  const local = (id) => ({
+    view: (since, frame) => api(`/api/jobs/${id}/play?since=${since}&frame=${frame}`),
+    act: (m) => api(`/api/jobs/${id}/play`, { method: "POST", body: m }),
+  });
+
+  // 跟朋友打時的連線狀況，寫在按鈕旁邊；空的就不顯示
+  function peer(text, ok = false) {
+    $("#play-peer").textContent = text;
+    $("#play-peer").classList.toggle("muted", ok);
+    $("#play-peer").hidden = !text;
+  }
+
+  async function start(j, link = local(j.id)) {
     if (job) return;
     job = j.id;
+    io = link;
+    peer("");
+    const quit = $("#play-quit");
+    quit.textContent = io.guest ? "離開" : "中止";
+    quit.title = io.guest ? "投降並離開房間" : "直接結束，不留紀錄";
     v = net = drawn = null;
     queue = [];
     recent = [];
@@ -925,6 +952,7 @@ const Play = (() => {
     lastNote = "";
     tab.classList.add("playing");
     $("#play-log").replaceChildren();
+    logAtEnd = true;
     $("#play-ask").hidden = true;
     $("#play-detail").replaceChildren(el("p", { class: "muted small", text: "滑鼠移到牌上看詳細資料。" }));
     $("#play-concede").disabled = $("#play-quit").disabled = false;
@@ -934,9 +962,11 @@ const Play = (() => {
     while (job === id) {
       let next;
       try {
-        next = await api(`/api/jobs/${id}/play?since=${since}&frame=${frame}`);
+        next = await io.view(since, frame);
         tries = 0;
       } catch (e) {
+        if (job !== id) return;
+        if (e.fatal) return fail(e.message);
         if (++tries > 5) return fail("跟伺服器斷線了：" + e.message);
         say("連不上伺服器，重試中…");
         await new Promise((r) => setTimeout(r, 1000));
@@ -994,6 +1024,7 @@ const Play = (() => {
   async function finish(id) {
     const r = net.result;
     const text = r ? (r.winner === 0 ? "你贏了！" : r.winner === 1 ? "你輸了" : "平手") : "這一局結束了";
+    if (io.guest) return ending(text, r ? `共 ${r.turns} 回合。回放存在房主的電腦上。` : "房主中止了，或這一局沒有開成。");
     ending(text, "儲存回放中…");
     let done;
     try {
@@ -1015,13 +1046,15 @@ const Play = (() => {
       if (view === "replay" && runId === lastRun && run?.games?.length) openGame(run.id, run.games[0].id);
     };
     ending(text, [r ? `共 ${r.turns} 回合` : "", done.warning ? `⚠ ${done.warning}` : ""].filter(Boolean).join("　"),
-      el("button", { type: "button", id: "play-again", class: "primary", text: "再打一局", onclick: () => { leave(); $("#battle-start").click(); } }),
+      done.friend ? "" : el("button", { type: "button", id: "play-again", class: "primary", text: "再打一局", onclick: () => { leave(); $("#battle-start").click(); } }),
       el("button", { type: "button", id: "play-replay", text: "觀看回放", onclick: go("replay") }),
       done.analysis === "ready" ? el("button", { type: "button", id: "play-analysis", text: "看分析", onclick: go("analysis") }) : "");
   }
 
   function leave() {
-    job = null;
+    const link = io;
+    job = io = null;
+    peer("");
     v = net = drawn = null;
     queue = [];
     Fx.clear();
@@ -1031,6 +1064,7 @@ const Play = (() => {
     $("#battle-status").classList.add("idle");
     $("#battle-msg").textContent = "";
     $("#battle-start").disabled = false;
+    link?.leave?.();
   }
 
   for (const ev of ["wheel", "touchmove", "pointerdown"]) $("#play-board").addEventListener(ev, (e) => (scrolled ||= ev !== "pointerdown" || e.target === e.currentTarget), { passive: true });
@@ -1059,7 +1093,13 @@ const Play = (() => {
   $("#play-undo").addEventListener("click", () => button("undo"));
   $("#play-concede").addEventListener("click", () => confirm("要投降嗎？這一局算你輸，會存成回放。") && send({ type: "concede" }));
   $("#play-quit").addEventListener("click", async () => {
-    if (!job || !confirm("要中止這一局嗎？不會留下紀錄。")) return;
+    if (!job) return;
+    if (io.guest) {
+      if (!confirm("要離開房間嗎？這一局算你輸。")) return;
+      await io.act({ type: "concede" }).catch(() => {}); // 斷線時送不出去，還是要能離開
+      return leave();
+    }
+    if (!confirm("要中止這一局嗎？不會留下紀錄。")) return;
     const id = job;
     try {
       await api(`/api/jobs/${id}/cancel`, { method: "POST" });
@@ -1068,5 +1108,5 @@ const Play = (() => {
     }
   });
 
-  return { start, refresh: () => { if (job && v?.state && !v.closed) { shownAsk = null; render(); } }, active: () => job !== null };
+  return { start, refresh: () => { if (job && v?.state && !v.closed) { shownAsk = null; render(); } }, active: () => job !== null, peer, local };
 })();

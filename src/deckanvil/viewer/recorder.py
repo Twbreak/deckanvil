@@ -243,7 +243,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                  agent_factory: Callable[[], dict] | None = None,
                  on_saved: Callable[[list[RecordedGame]], None] | None = None,
                  forge_decks: tuple[tuple[str, str], tuple[str, str]] | None = None,
-                 human=None, forge_ai: dict[int, ForgeAi] | None = None) -> RecordRun:
+                 human=None, friend=None, forge_ai: dict[int, ForgeAi] | None = None) -> RecordRun:
     """跑 games 局並錄製回放，寫到 out_dir/games/，另外寫 summary.csv／summary.json／run.json。
 
     agents＝{座位: deckanvil.pilot 的 Backend}：那些座位改由 LLM 駕駛（決策寫到 out_dir/decisions.jsonl，
@@ -268,12 +268,15 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
 
     human：play.PlaySession。我方由真人在網頁上打，只打一局，不能跟 agents 一起用；其他（牌表副本、
     run.json、文字 log）都跟 AI 對打一樣。
+    friend：第二個 PlaySession。對手也是真人（朋友從房間代碼連進來），畫面和動作走這一個。
 
     forge_ai＝{座位: ForgeAi}：那些座位的 Forge AI 用這個難度和風格；沒列到的是原本的 Forge AI。會試算的難度有
     時間上限，所以同一個種子重跑不保證一樣，一局也久得多（timeout 要給長一點）。
     """
     if human is not None and (agents or agent_factory or games != 1):
         raise ValueError("人機對打一次打一局，對手是 Forge AI")
+    if friend is not None and (human is None or 1 in (forge_ai or {})):
+        raise ValueError("跟朋友打的時候，雙方都是真人")
     env.ensure_profile()
     env.deck_dir("Constructed").mkdir(parents=True, exist_ok=True)
     out_dir = out_dir or Path("results") / f"replay-{dt.datetime.now():%Y%m%d-%H%M%S}"
@@ -345,7 +348,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                              first=first_game + first, step=len(plan), only=ranges[k])
             for k, (first, n) in enumerate(plan)]
     if human is not None:
-        cmds = [play_command(env, classes, (file_a, file_b), games_dir, seed, human.java_args() + ai_args)]
+        link_args = human.java_args() + (friend.java_args("--friend") if friend is not None else [])
+        cmds = [play_command(env, classes, (file_a, file_b), games_dir, seed, link_args + ai_args)]
     tags = [f"[Forge {i + 1}] " if len(plan) > 1 else "" for i in range(len(plan))]
     cancelled = threading.Event()
     lock = threading.Lock()  # 保護 run.games、texts、log 和回呼：每個行程各有一條讀輸出的執行緒
@@ -419,6 +423,8 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
             b.start()
         if human is not None:
             human.start()
+            if friend is not None:
+                friend.start()
         if cancel is not None:
             def watch() -> None:
                 while any(p.poll() is None for p in procs):

@@ -4,7 +4,7 @@
 
 - **抽牌模擬**：幾秒內模擬幾萬局，看調度率、上地、顏色到位率、法術力曲線和組合技湊齊的機率。
 - **對打**：讓開源引擎 [Forge](https://github.com/Card-Forge/forge) 的 AI 用你的牌組自動對打，統計勝率，每一局都能逐步回放。
-- **自己打**：在網頁上用你的牌組跟 Forge AI 打一局。
+- **自己打**：在網頁上用你的牌組跟 Forge AI 打一局，或用房間代碼跟另一台電腦上的朋友打。
 - **店家賽**：模擬瑞士輪加決賽圈，看名次分布。
 
 都不需要 LLM。想讓 LLM 代打或寫分析報告，可以另外設定。
@@ -83,7 +83,7 @@ Copyright (C) 2026 Andrew Lin
 
 DeckAnvil 是自由軟體，以 [GNU GPL 第 3 版](LICENSE)（GPL-3.0-only）授權：可以使用、修改和散布，散布時要附上原始碼並用同樣的授權。程式不提供任何保證。
 
-授權只包含 DeckAnvil 自己的程式碼。卡名、規則敘述和卡圖屬於 Wizards of the Coast 等權利人，Forge 是另外下載的獨立專案。
+授權只包含 DeckAnvil 自己的程式碼。卡名、規則敘述和卡圖屬於 Wizards of the Coast 等權利人，Forge 是另外下載的獨立專案。跟朋友打的連線用 [Trystero](https://github.com/dmotz/trystero) 和 [noble-secp256k1](https://github.com/paulmillr/noble-secp256k1)（MIT 授權，授權全文在 `src/deckanvil/viewer/static/vendor/trystero/` 各資料夾的 `LICENSE`）。
 
 ## 其他
 

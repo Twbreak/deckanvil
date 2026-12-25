@@ -3499,7 +3499,8 @@ async function resumeBattle() {
   await battleSending.catch(() => {});
   if (battleJob || Play.active()) return;
   const mine = running.find((j) => j.human);
-  if (mine) return Play.start(mine);
+  if (mine) return mine.friend ? Room.resume(mine) : Play.start(mine);
+  if (await Room.rejoin()) return;
   if (!running.length) return;
   $("#battle-msg").classList.remove("muted");
   $("#battle-msg").textContent = "接回進行中的對打…";

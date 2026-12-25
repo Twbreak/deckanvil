@@ -885,6 +885,10 @@ def test_small_window_keeps_hand_and_buttons_in_view(page: Page, table: FakeTabl
         expect(page.locator(sel).first).to_be_in_viewport(ratio=1)
     at_end = "(e) => e.scrollTop + e.clientHeight >= e.scrollHeight - 8"
     assert log.evaluate(at_end)
+    before = log.evaluate("(e) => e.clientHeight")
+    page.locator("#play-mine .card").first.hover()  # 詳細資料變高、log 變矮，還是停在最底下
+    page.wait_for_timeout(300)
+    assert log.evaluate(at_end), before
     log.evaluate("(e) => (e.scrollTop = 0)")
     table.state(log=[("LAND", f"{ME} played Mountain (99)")])
     expect(log.locator("li")).to_have_count(61)

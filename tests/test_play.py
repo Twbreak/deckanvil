@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from deckanvil.forge import ForgeEnv
-from deckanvil.scryfall import CardDB
+from deckanvil.scryfall import CardDB, CardNotFound
 from deckanvil.viewer import recorder
 from deckanvil.viewer.play import PlayError, PlaySession
 from deckanvil.viewer.server import create_app
@@ -144,3 +144,55 @@ def test_page_has_a_sentence_for_every_reason():
         sentences = page.split(f"const {table} = {{", 1)[1].split("\n  };", 1)[0]
         known = set(re.findall(r"^    (\w+):", sentences, re.M)) | {"not_target"}  # 不知道原因：一句固定的話
         assert len(codes) >= 7 and codes <= known, codes - known
+
+
+FRIEND = {"mine": "decks/a.txt", "games": 1, "mine_pilot": "human", "opp_pilot": "friend"}
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({}, "附上朋友的牌組"),
+    ({"mine_pilot": "forge", "friend_deck": {"name": "x", "text": "Deck\n60 Mountain"}}, "自己坐我方"),
+    ({"opp_pilot": "forge", "opponent": "decks/b.txt", "friend_deck": {"name": "x", "text": "Deck\n60 Mountain"}}, "附上朋友的牌組"),
+    ({"friend_deck": {"name": "x", "text": "Deck\n3 Mountain"}}, "主牌只有 3 張"),
+])
+def test_friend_battle_rejects(client, change, problem):
+    r = client.post("/api/battles", json={**FRIEND, **change})
+    assert r.status_code == 400 and problem in r.json()["detail"]
+
+
+def test_friend_battle_says_which_card_is_unknown(client, monkeypatch):
+    def ensure(self, names):
+        raise CardNotFound("No Such Card")
+    monkeypatch.setattr(CardDB, "ensure", ensure)
+    r = client.post("/api/battles", json={**FRIEND, "friend_deck": {"name": "x", "text": "Deck\n60 No Such Card"}})
+    assert r.status_code == 400 and "No Such Card" in r.json()["detail"]
+
+
+def test_friend_deck_name_cannot_choose_the_file(client, monkeypatch):
+    """牌組名稱是對方給的：不能拿來決定檔案放在哪裡；打完檔案就刪掉。"""
+    seen, done = [], threading.Event()
+
+    def record(env, mine, opponent, **kw):
+        seen.append((opponent, opponent.read_text(encoding="utf-8"), kw["human"], kw["friend"]))
+        done.set()
+        raise RuntimeError("測試到這裡")
+    monkeypatch.setattr(CardDB, "ensure", lambda self, names: None)
+    monkeypatch.setattr(CardDB, "get", lambda self, name: {"name": name, "type_line": "Basic Land"})
+    monkeypatch.setattr(recorder, "record_games", record)
+    text = "Deck\n60 Mountain"
+    job = client.post("/api/battles", json={**FRIEND, "friend_deck": {"name": "../../\\\\host\\x", "text": text}}).json()
+    assert job["human"] and job["friend"] and done.wait(5)
+    [(path, got, human, friend)] = seen
+    assert re.fullmatch(r"朋友-[\w-]+\.txt", path.name) and got == text and human is not friend
+    end = time.time() + 5
+    while path.exists() and time.time() < end:
+        time.sleep(0.02)
+    assert not path.exists()
+    assert client.get(f"/api/jobs/{job['id']}/play?seat=1").json()["closed"]
+    assert client.get(f"/api/jobs/{job['id']}/play?seat=2").status_code == 404
+
+
+def test_page_may_only_connect_to_the_listed_relays(client):
+    relays = client.get("/api/rooms").json()["relays"]
+    csp = client.get("/").headers["content-security-policy"]
+    assert len(relays) >= 4 and f"connect-src 'self' {' '.join(relays)}" in csp
