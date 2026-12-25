@@ -1674,11 +1674,19 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
     import uvicorn
 
     url = f"http://{host}:{port}/"
-    with socket.socket() as s:
-        s.settimeout(1)
-        taken = s.connect_ex(("127.0.0.1" if host in ("0.0.0.0", "::", "") else host, port)) == 0
-    if taken:
-        if window and open_browser and appwindow.already_running(url):
+    def taken() -> bool:
+        with socket.socket() as s:
+            s.settimeout(1)
+            return s.connect_ex(("127.0.0.1" if host in ("0.0.0.0", "::", "") else host, port)) == 0
+
+    end, ending = time.monotonic() + 20, False
+    while taken():
+        other = appwindow.running(url) if window else None
+        ending = ending or bool(other and other.get("quitting"))
+        if ending and time.monotonic() < end:  # 剛按了結束就又打開：等它關完再開新的
+            time.sleep(0.3)
+            continue
+        if other and open_browser:
             print(f"DeckAnvil 已經開著：{url}")
             appwindow.open_window(url)
             return
@@ -1702,10 +1710,16 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
 
     threading.Thread(target=warm_runs, daemon=True).start()
     print(f"DeckAnvil viewer：{url}（Ctrl+C 結束）")
-    if open_browser:
-        threading.Timer(1.0, appwindow.open_window if window else webbrowser.open, [url]).start()
     # 按更新時網頁可能還有等待中的長請求，最多等 3 秒
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=3))
+    if open_browser:
+
+        def show() -> None:  # 真的開始服務了才開，連接埠不能用時不要跳出連不上的網頁
+            while not server.started:
+                time.sleep(0.1)
+            (appwindow.open_window if window else webbrowser.open)(url)
+
+        threading.Thread(target=show, daemon=True).start()
     updated = threading.Event()
 
     def restart() -> None:

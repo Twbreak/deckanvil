@@ -145,7 +145,8 @@ def clean_old(exe: Path, tries: int = 60) -> None:
             time.sleep(1)
 
 
-def relaunch(args: list[str], hidden: bool = False) -> None:
+def relaunch(args: list[str], hidden: bool = False, env: dict[str, str] | None = None) -> None:
     """開新版，用自己的終端機：這個行程的等一下會關掉。hidden：終端機不要出現（新版開的 Java 也共用那一個）。"""
     flag = "CREATE_NO_WINDOW" if hidden else "CREATE_NEW_CONSOLE"
-    subprocess.Popen(command([sys.executable, *args]), env=child_env(), creationflags=getattr(subprocess, flag, 0))
+    subprocess.Popen(command([sys.executable, *args]), env={**child_env(), **(env or {})},
+                     creationflags=getattr(subprocess, flag, 0))

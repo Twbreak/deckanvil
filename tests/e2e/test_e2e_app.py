@@ -245,5 +245,8 @@ def test_page_says_when_it_opens_and_closes(page: Page, site: Site):
     while first in pages or len(pages) != 1:  # 舊的走了、新的來了
         assert time.monotonic() < end, pages
         page.wait_for_timeout(20)
+    pages.clear()  # 更新後換了一個程式，不知道原本開了哪些：回到這個網頁時要再說一次
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    becomes(1)
     page.goto(site.url + "static/license.txt")
     becomes(0)

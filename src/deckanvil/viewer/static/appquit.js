@@ -7,7 +7,10 @@
 
   // 關網頁時一般的請求會被中斷，sendBeacon 送得出去
   const tell = (open) => navigator.sendBeacon("/api/app/page", new Blob([JSON.stringify({ id, open })], { type: "application/json" }));
+  const still = () => appQuitting || tell(true);
   tell(true);
+  setInterval(still, 20_000); // 更新後換了一個程式，要重新告訴它這個網頁還開著
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && still());
   window.addEventListener("pageshow", (e) => e.persisted && tell(true)); // 按上一頁回來的
   window.addEventListener("pagehide", () => tell(false));
 

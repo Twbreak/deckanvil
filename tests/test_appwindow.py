@@ -96,6 +96,25 @@ def test_second_start_opens_the_running_one(opened, monkeypatch, tmp_path: Path)
     assert len(opened["window"]) == 1
 
 
+@feature("app.window")
+def test_start_while_the_old_one_is_ending(opened, monkeypatch, tmp_path: Path):
+    """按了結束馬上又打開：等舊的關完再開新的，不要連到快要不見的那一個。"""
+    import uvicorn
+
+    httpd = serve_answer(b'{"app": "DeckAnvil", "quitting": true}')
+    port, ran = httpd.server_address[1], []
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self: ran.append(1))
+
+    def end():
+        time.sleep(1)
+        httpd.shutdown()
+        httpd.server_close()
+
+    threading.Thread(target=end, daemon=True).start()
+    server.serve(tmp_path, ForgeEnv(tmp_path / "forge", tmp_path / "forge-user"), port=port, window=True)
+    assert ran == [1] and not opened["window"] and not opened["tab"]
+
+
 class Clock:
     now = 1000.0
 

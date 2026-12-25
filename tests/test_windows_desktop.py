@@ -38,7 +38,8 @@ def windows() -> dict[int, tuple[str, str, bool]]:
             cls, title = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
             user32.GetClassNameW(wintypes.HWND(hwnd), cls, 256)
             user32.GetWindowTextW(wintypes.HWND(hwnd), title, 256)
-            out[hwnd] = (cls.value, title.value, bool(user32.IsIconic(wintypes.HWND(hwnd))))
+            if not title.value.endswith("wsl.exe"):  # GitHub 的 Windows 11 主機自己會跳出來
+                out[hwnd] = (cls.value, title.value, bool(user32.IsIconic(wintypes.HWND(hwnd))))
         return True
 
     user32.EnumWindows(each, 0)
@@ -73,16 +74,19 @@ def double_click(tmp_path: Path):
     """跟檔案總管雙擊一樣：沒有參數、自己一個新的終端機。"""
     exe = (ROOT / os.environ["DECKANVIL_EXE"]).resolve()
     env = {**os.environ, "DECKANVIL_HOME": str(tmp_path / "home")}
-    started = []
 
-    def start() -> subprocess.Popen:
-        started.append(subprocess.Popen([str(exe)], env=env, cwd=exe.parent, creationflags=subprocess.CREATE_NEW_CONSOLE))
-        return started[-1]
+    def start(*args: str) -> subprocess.Popen:
+        return subprocess.Popen([str(exe), *args], env=env, cwd=exe.parent, creationflags=subprocess.CREATE_NEW_CONSOLE)
 
     yield start
-    for p in started:
-        if p.poll() is None:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    subprocess.run(["taskkill", "/F", "/T", "/IM", exe.name], capture_output=True)
+
+
+def ended() -> bool:
+    """DeckAnvil 的行程都不在了（雙擊的那一個會把自己重開一次，所以看名稱）。"""
+    name = Path(os.environ["DECKANVIL_EXE"]).name
+    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}"], capture_output=True, text=True, errors="replace").stdout
+    return name.lower() not in out.lower()
 
 
 def test_double_click_hides_the_console_and_ends_with_the_window(double_click):
@@ -94,11 +98,10 @@ def test_double_click_hides_the_console_and_ends_with_the_window(double_click):
     def ours() -> dict:
         return {h: w for h, w in new().items() if w[0].startswith("Chrome_WidgetWin") and "DeckAnvil" in w[1]}
 
-    proc = double_click()
+    double_click()
     until(answers, 90, "伺服器啟動")
     until(ours, 60, "DeckAnvil 的獨立視窗")
-    time.sleep(2)
-    assert not new(CONSOLES), "終端機沒有藏起來"
+    until(lambda: not new(CONSOLES), 10, "終端機不見")
 
     # 執行 java、javac 時也不能跳出黑色視窗
     flashed: list = []
@@ -119,19 +122,28 @@ def test_double_click_hides_the_console_and_ends_with_the_window(double_click):
     assert not flashed
 
     # 再雙擊一次：不會多一個 DeckAnvil，只多一個視窗
-    again = double_click()
-    assert again.wait(60) == 0 and proc.poll() is None
-    until(lambda: len(ours()) == 2, 30, "第二個視窗")
-    assert not new(CONSOLES)
+    double_click()
+    until(lambda: len(ours()) == 2, 60, "第二個視窗")
+    until(lambda: not new(CONSOLES), 10, "第二個終端機不見")
 
     first, second = ours()
     close(first)
     until(lambda: len(ours()) == 1, 20, "關掉一個視窗")
-    time.sleep(40)  # 比 CLOSED_GRACE 久：還有一個視窗開著，不能結束
-    assert proc.poll() is None and answers()
+    time.sleep(85)  # 比 CLOSED_GRACE 久：還有一個視窗開著，不能結束
+    assert answers()
     close(second)
-    assert proc.wait(90) == 0  # 最後一個視窗關掉後自己結束
+    until(ended, 120, "最後一個視窗關掉後自己結束")
     assert not answers()
+
+
+def test_started_the_way_an_old_version_does_after_updating(double_click, tmp_path: Path):
+    """0.2.6 更新後用這樣的參數啟動新版：不能留下終端機，也要能結束。"""
+    before = set(windows())
+    double_click("--home", str(tmp_path / "home"), "viewer", "--host", "127.0.0.1", "--port", "8765", "--no-browser")
+    until(answers, 90, "伺服器啟動")
+    until(lambda: not [w for h, w in windows().items() if h not in before and w[0] in CONSOLES], 10, "終端機不見")
+    urllib.request.urlopen(urllib.request.Request(URL + "api/app/quit", data=b"{}", headers={"Content-Type": "application/json"}))
+    until(ended, 30, "按結束後真的關掉")
 
 
 def test_failure_is_shown_in_a_message_box(double_click):
@@ -139,9 +151,9 @@ def test_failure_is_shown_in_a_message_box(double_click):
 
     before = set(windows())
     with socket.create_server(("127.0.0.1", 8765)):  # 別的程式佔著連接埠
-        proc = double_click()
+        double_click()
         box = until(lambda: [h for h, w in windows().items() if h not in before and w[0] == "#32770" and w[1] == "DeckAnvil"],
                     90, "錯誤訊息視窗")
         assert not [w for h, w in windows().items() if h not in before and w[0] in CONSOLES]
         close(box[0])
-        assert proc.wait(30) == 1
+        until(ended, 30, "關掉訊息後結束")

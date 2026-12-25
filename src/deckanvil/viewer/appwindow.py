@@ -24,7 +24,7 @@ from .. import selfupdate
 from ..programs import WINDOWS, command, which
 
 NAME = "DeckAnvil"
-CLOSED_GRACE = 30  # 網頁都關了，等這麼久才結束：重新整理、馬上又打開都不算關掉
+CLOSED_GRACE = 75  # 網頁都關了，等這麼久才結束：要比背景網頁回報的間隔（最慢一分鐘一次）長
 START_GRACE = 300  # 剛啟動，網頁還沒打開過
 HUMAN_GRACE = 600  # 自己打到一半關掉視窗：留這麼久讓他回來接
 MAX_PAGES = 200
@@ -74,13 +74,14 @@ def open_window(url: str) -> None:
     webbrowser.open(url)
 
 
-def already_running(url: str) -> bool:
-    """這個網址上的是不是 DeckAnvil（不是別的程式佔著連接埠）。"""
+def running(url: str) -> dict | None:
+    """這個網址上的 DeckAnvil 的狀態（/api/app）；是別的程式佔著連接埠就回傳 None。"""
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{url}api/app", timeout=3) as r:
-            return json.load(r).get("app") == NAME
+            info = json.load(r)
+        return info if info.get("app") == NAME else None
     except (OSError, ValueError, AttributeError):
-        return False
+        return None
 
 
 # ---------------------------------------------------------------- 還有沒有人在用
@@ -89,8 +90,8 @@ def already_running(url: str) -> bool:
 class Presence:
     """哪些網頁開著。網頁打開和關掉時各說一聲。
 
-    不用定時回報：瀏覽器會讓最小化的視窗睡著，回報停了不代表關了。只有網頁說過「關掉了」才算，
-    漏掉的話頂多是多留在背景，不會在使用者還開著網頁時結束。"""
+    瀏覽器會讓最小化的視窗睡著，回報停了不代表關了。只有網頁說過「關掉了」才算，漏掉的話頂多是多留在背景，
+    不會在使用者還開著網頁時結束。網頁平常也會再說「開著」：更新後重新啟動的程式不知道原本開了哪些。"""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
@@ -151,7 +152,8 @@ def register(app: FastAPI, *, why: Callable[[], str | None], stop: Callable[[], 
 
     @app.get("/api/app")
     def app_info() -> dict:
-        return {"app": NAME, "version": selfupdate.current_version(), "can_quit": app.state.quit is not None, "busy": why()}
+        return {"app": NAME, "version": selfupdate.current_version(), "can_quit": app.state.quit is not None, "busy": why(),
+                "quitting": quitting}
 
     @app.post("/api/app/page")
     def app_page(body: PageState) -> dict:
