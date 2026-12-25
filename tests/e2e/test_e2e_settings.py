@@ -10,11 +10,13 @@ import io
 import json
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from conftest import CARDS, PNG, Site, open_tab
+import pytest
+from conftest import CARDS, PNG, Held, Site, open_tab
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -107,6 +109,44 @@ def test_edit_and_reset_glossary(page: Page, site: Site):
     expect(text).not_to_contain_text("Testword")
 
 
+@feature("settings.glossary")
+def test_glossary_reload_keeps_unsaved_edits(page: Page, site: Site):
+    """每次切到「卡片語言」都會重新載入詞彙表；回應在打字或儲存之後才到，也不能蓋掉「尚未儲存」和剛存的內容。"""
+    text, msg = page.locator("#gl-text"), page.locator("#gl-msg")
+    expect(text).not_to_have_value("")  # 打開網頁時的第一次載入
+    open_sub(page, "language")
+    expect(msg).to_contain_text("預設詞彙表")
+    held = []
+
+    def reload_late() -> None:
+        """切走再切回來，扣住重新載入的回應。"""
+        open_sub(page, "display")
+        page.route("**/api/glossary", lambda route: held.append((route, route.fetch())), times=1)
+        open_sub(page, "language")
+        while not held:
+            page.wait_for_timeout(20)
+
+    def let_go() -> None:
+        route, response = held.pop()
+        with page.expect_response("**/api/glossary"):
+            route.fulfill(response=response)
+        page.wait_for_timeout(100)  # 等網頁處理完回應
+
+    reload_late()
+    text.press("Control+End")
+    text.type("\nTestword = 測試詞")
+    let_go()
+    expect(msg).to_have_text("尚未儲存")
+    assert "Testword = 測試詞" in text.input_value()
+
+    reload_late()  # 這次的回應是儲存前的舊內容
+    page.click("#gl-save")
+    expect(msg).to_contain_text("已儲存到 data/glossary-zht.txt")
+    let_go()
+    expect(msg).to_contain_text("已儲存到 data/glossary-zht.txt")
+    assert "Testword = 測試詞" in text.input_value()
+
+
 @feature("settings.pilot")
 def test_add_save_and_delete_pilot(page: Page, site: Site):
     path = site.root / "data" / "pilot-settings.json"
@@ -172,6 +212,126 @@ def test_openai_compatible_pilot(page: Page, site: Site):
     assert saved["name"] == "local-model（OpenAI 相容）"
 
 
+@feature("settings.pilot", "settings.pilot.openai")
+@pytest.mark.parametrize("url", ["**/api/pilot/profiles", "**/api/pilot/models*"])
+def test_adding_a_pilot_waits_for_the_settings(page: Page, url: str):
+    """剛打開 LLM 駕駛、設定或模型清單還沒讀回來就新增：等讀回來再加，不能被蓋掉，也不能沒有模型。"""
+    held = Held(page, url)
+    open_sub(page, "pilot")
+    page.click("#pilot-new")
+    page.click('.pilot-type[data-backend="openai"]')
+    page.wait_for_timeout(200)
+    page.dispatch_event('.pilot-type[data-backend="openai"]', "click")  # 等不及又按一次也只加一個
+    held.release()
+    expect(page.locator("#pf-kind")).to_have_text("OpenAI 相容伺服器")
+    expect(page.locator("#pf-model")).to_have_value("local-model")
+    expect(page.locator("#pf-name")).to_have_value("local-model（OpenAI 相容）")
+    expect(page.locator("#pilot-list li")).to_have_count(3)  # 原本的兩個加上新的
+
+
+@feature("settings.pilot", "settings.pilot.openai")
+def test_late_model_list_keeps_what_i_am_typing(page: Page):
+    """切回 LLM 駕駛會重讀模型清單（連不到伺服器時要好幾秒）；回來時不能把打到一半的字換掉。"""
+    add_openai_pilot(page)
+    page.click(".pf-advanced summary")
+    for field, text in (("#pf-base-url", "http://192.168"), ("#pf-name", "Lab ")):
+        open_sub(page, "display")
+        held = Held(page, "**/api/pilot/models*")
+        open_sub(page, "pilot")
+        page.fill(field, "")
+        page.locator(field).press_sequentially(text)
+        held.release()
+        expect(page.locator(field)).to_have_value(text)
+        expect(page.locator(field)).to_be_focused()
+
+
+@feature("settings.pilot.openai")
+def test_older_model_list_does_not_replace_the_newer_one(page: Page):
+    """位址連改兩次，第一個位址的回應比較晚到：畫面要照後來的位址。"""
+    add_openai_pilot(page)
+    page.click(".pf-advanced summary")
+    box = page.locator("#pf-base-url")
+    held = Held(page, re.compile(r"/api/pilot/models\?.*11434%2Fv1"))
+    box.fill("http://127.0.0.1:11434/v1")  # 這個位址是 Ollama，會出現警告
+    box.press("Tab")
+    held.wait()
+    with page.expect_response(re.compile(r"/api/pilot/models\?.*8080")):
+        box.fill("http://127.0.0.1:8080/v1")
+        box.press("Tab")
+    held.release()
+    expect(page.locator("#pf-warn")).to_be_hidden()
+    expect(page.locator("#pf-model")).to_have_value("local-model")
+
+
+@feature("settings.pilot")
+def test_edits_made_while_saving_stay_unsaved(page: Page, site: Site):
+    """按了儲存又繼續改：存好的是按下去那時候的內容，之後改的要留在畫面上、標成還沒儲存。"""
+    path = site.root / "data" / "pilot-settings.json"
+    names = lambda: [p["name"] for p in json.loads(path.read_text(encoding="utf-8"))["profiles"]]  # noqa: E731
+    add_openai_pilot(page)
+    page.fill("#pf-name", "第一版")
+    save = page.locator("#pilot-form").get_by_role("button", name="儲存")
+    held = Held(page, "**/api/pilot/profiles", method="PUT")
+    save.click()
+    held.wait()
+    page.fill("#pf-name", "第二版")
+    page.select_option("#pf-parallel", "3")
+    held.release()
+    expect(page.locator("#pf-name")).to_have_value("第二版")
+    expect(page.locator("#pf-parallel")).to_have_value("3")
+    expect(page.locator("#pf-dirty")).to_be_visible()
+    expect(page.locator("#pilot-list")).to_contain_text("第二版")
+    assert "第一版" in names()
+    save.click()
+    expect(page.locator("#pf-dirty")).to_be_hidden()
+    assert "第二版" in names() and "第一版" not in names()
+    assert json.loads(path.read_text(encoding="utf-8"))["servers"]["http://127.0.0.1:1234/v1"]["parallel"] == 3
+
+
+@feature("settings.pilot")
+@pytest.mark.parametrize("answered", [False, True])
+def test_late_model_list_keeps_the_test_question(page: Page, answered: bool):
+    """「試問一題」還在等（或剛答完）的時候模型清單才回來：試問的結果要看得到。"""
+    add_openai_pilot(page)
+    open_sub(page, "display")
+    models = Held(page, "**/api/pilot/models*")
+    open_sub(page, "pilot")
+    answers = []
+    page.route("**/api/pilot/test", lambda route: answers.append(route))  # 不真的問模型
+    page.click("#pf-test")
+    expect(page.locator("#pf-test-result")).to_contain_text("試問中")
+    answer = {"matches_expected": True, "ok": True, "choice": "施放 Lightning Strike", "reason": "直接贏",
+              "seconds": 1.5, "expected": {"text": "施放 Lightning Strike"}}
+    result = page.locator("#pf-test-result")
+    if answered:
+        answers.pop().fulfill(json=answer)
+        expect(result).to_contain_text("✓ 答對了")
+        models.release()
+    else:
+        models.release()
+        answers.pop().fulfill(json=answer)
+        expect(result).to_contain_text("✓ 答對了")
+    expect(result).to_be_visible()
+
+
+@feature("settings.pilot")
+def test_late_model_list_after_deleting_every_pilot(page: Page):
+    """改了位址、模型清單還沒回來就把駕駛刪光：回來時沒有駕駛可以填，不能出現 JS 錯誤。"""
+    open_sub(page, "pilot")
+    expect(page.locator("#pilot-list li")).to_have_count(2)
+    page.locator("#pilot-list li").first.click()
+    page.click(".pf-advanced summary")
+    held = Held(page, "**/api/pilot/models*")
+    page.fill("#pf-host", "http://127.0.0.1:11435")
+    page.locator("#pf-host").press("Tab")
+    page.on("dialog", lambda d: d.accept())
+    for left in (1, 0):
+        page.click("#pf-delete")
+        expect(page.locator("#pilot-list li")).to_have_count(left)
+    held.release()
+    expect(page.locator("#pilot-form")).to_be_hidden()
+
+
 @feature("settings.pilot", "replay.step")
 def test_sliders_reach_both_ends(page: Page):
     """拉桿（停點、回放的步驟）沒有內距和邊框，拉到底時圓點貼齊兩端，不會留空。"""
@@ -217,24 +377,94 @@ def test_detect_hardware_sets_parallel(page: Page):
     assert page.evaluate("localStorage.getItem('deckanvil.parallel')") == n
 
 
+def fake_bench(monkeypatch, speeds: dict[int, float], gate: threading.Event | None = None) -> None:
+    """不開 Forge 的實測：每一級回報 speeds[n]（每秒步數）；gate 設了才打完第一級。"""
+    from deckanvil.viewer import forgebench, sysinfo
+    from deckanvil.viewer.recorder import RecordedGame
+
+    def record(env, mine, opponent, *, games, on_game, cancel, **kw):
+        for i in range(games):
+            on_game(RecordedGame(index=i, file=f"game-{i:03d}.json.gz", winner=0, turns=5, ms=900, steps=40))
+        if gate is not None:
+            while not gate.wait(0.05) and not cancel.is_set():
+                pass
+        else:
+            time.sleep(0.3)
+
+    real = forgebench.run_job
+    monkeypatch.setattr(forgebench, "install_decks", lambda env, cache_dir, work: (
+        [work / "a.txt", work / "b.txt"], [("紅", "a.dck"), ("綠", "b.dck")]))
+    monkeypatch.setattr(forgebench, "measure", lambda n, games: forgebench.Level(
+        n, len(games), 20.0, round(speeds[n] / 40, 2), speeds[n]))
+    monkeypatch.setattr(forgebench, "run_job", lambda job, env, **kw: real(job, env, record=record, **kw))
+    monkeypatch.setattr(sysinfo, "cpu_count", lambda: 12)
+    monkeypatch.setattr(sysinfo, "forge_memory_cap", lambda xmx: (6, "記憶體夠 6 個"))
+
+
+@feature("settings.sysinfo.bench")
+def test_benchmark_sets_parallel_to_the_measured_best(page: Page, monkeypatch):
+    """勾了實測：先照配置設好，再一級一級測，停在不再明顯變快的那一級，設成之前最快的數量並記住。"""
+    fake_bench(monkeypatch, {1: 100, 2: 170, 3: 210, 4: 250, 6: 260})
+    open_sub(page, "battle")
+    page.check("#opt-bulk")
+    expect(page.locator("#sys-bench-last")).to_be_hidden()  # 還沒測過
+    page.click("#sys-detect")
+    expect(page.locator("#sysc-bench")).not_to_be_checked()  # 要自己勾才會開 Forge
+    expect(page.locator("#sys-consent")).to_contain_text("約 3～5 分鐘")
+    expect(page.locator("#sys-consent")).to_contain_text("不能開對打和店家賽")
+    page.check("#sysc-bench")
+    page.click("#sysc-ok")
+    expect(page.locator("#sys-result")).to_contain_text("已設定成同時跑")  # 配置的建議值照樣先設好
+    expect(page.locator("#sys-bench-msg")).to_contain_text("實測中")
+    expect(page.locator("#sys-bench-msg")).to_contain_text("最多測到 6 個")
+    expect(page.locator("#sys-detect")).to_be_disabled()  # 測的時候不能再按一次
+    expect(page.locator("#sys-bench-msg")).to_have_text("已依實測設定成同時跑 4 個 Forge")
+    rows = page.locator("#sys-bench-levels tbody tr")
+    expect(rows).to_have_count(5)  # 1、2、3、4、6：6 個沒有明顯變快
+    expect(rows.nth(0)).to_contain_text("1.0 倍")
+    expect(rows.nth(3)).to_contain_text("6.25")  # 每秒打完幾局
+    expect(rows.nth(3)).to_contain_text("2.5 倍")
+    expect(page.locator("#sys-bench-reasons")).to_contain_text("同時 6 個是 1 個的 2.6 倍，4 個是 2.5 倍：多開 2 個至少要多 0.4 倍才划算")
+    expect(page.locator("#sys-bench-stop")).to_be_hidden()
+    expect(page.locator("#sys-detect")).to_be_enabled()
+    expect(page.locator("#opt-parallel")).to_have_value("4")
+    assert page.evaluate("localStorage.getItem('deckanvil.parallel')") == "4"
+    expect(page.locator("#sys-bench-last")).to_contain_text("同時 4 個 Forge 最划算")
+    page.reload()  # 上次實測的結果記在瀏覽器裡
+    open_sub(page, "battle")
+    expect(page.locator("#sys-bench-last")).to_contain_text("上次實測")
+    expect(page.locator("#sys-bench-last")).to_contain_text("同時 4 個 Forge 最划算")
+    expect(page.locator("#opt-parallel")).to_have_value("4")
+
+
+@feature("settings.sysinfo.bench")
+def test_benchmark_can_be_stopped_and_blocks_battles(page: Page, site: Site, monkeypatch, errors):
+    """實測中不能開對打；按「停止」就停，同時跑幾個維持配置算出來的數量。"""
+    gate = threading.Event()
+    fake_bench(monkeypatch, {1: 100, 2: 170, 3: 210, 4: 250, 6: 260}, gate)
+    open_sub(page, "battle")
+    page.check("#opt-bulk")
+    page.click("#sys-detect")
+    page.check("#sysc-bench")
+    page.click("#sysc-ok")
+    expect(page.locator("#sys-bench-msg")).to_contain_text("暖機")
+    before = page.locator("#opt-parallel").input_value()
+    req = urllib.request.Request(site.url + "api/battles", method="POST", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"mine": "decks/red.txt", "opponent": "decks/blue.txt", "games": 1}).encode())
+    with pytest.raises(urllib.error.HTTPError) as blocked:
+        urllib.request.urlopen(req)
+    assert blocked.value.code == 409 and "正在實測" in json.loads(blocked.value.read())["detail"]
+    page.click("#sys-bench-stop")
+    expect(page.locator("#sys-bench-msg")).to_have_text("實測已停止，沒有改設定")
+    expect(page.locator("#opt-parallel")).to_have_value(before)
+    expect(page.locator("#sys-bench-last")).to_be_hidden()
+    expect(page.locator("#sys-detect")).to_be_enabled()
+
+
 def add_openai_pilot(page: Page) -> None:
     open_sub(page, "pilot")
     page.click("#pilot-new")
     page.click('.pilot-type[data-backend="openai"]')
-    expect(page.locator("#pf-model")).to_have_value("local-model")
-
-
-@feature("settings.pilot")
-def test_pilot_type_waits_for_the_model_list(page: Page):
-    held: list = []
-    page.route("**/api/pilot/models?**", lambda route: held.append(route))
-    page.reload()
-    open_sub(page, "pilot")
-    page.click("#pilot-new")
-    openai = page.locator('.pilot-type[data-backend="openai"]')
-    expect(openai).to_be_disabled()  # 清單還沒讀回來就新增，模型會是空的
-    held.pop().continue_()
-    openai.click()
     expect(page.locator("#pf-model")).to_have_value("local-model")
 
 
@@ -281,7 +511,7 @@ def test_detect_capacity(page: Page, site: Site, monkeypatch, errors):
                         if profile["backend"] == "claude" else capacity.ServerInfo(
                             "vllm", kv_tokens=200_000, max_model_len=32768, running=2, waiting=0))
     monkeypatch.setattr(sysinfo, "forge_memory_cap",
-                        lambda xmx: (6, "可用記憶體 20.0 GB，保留 2 GB、每個 Forge 最多用 3 GB → 最多 6 個"))
+                        lambda xmx: (6, "可用記憶體 20.0 GB，保留 2 GB、每個 Forge 估 1 GB（實測約 0.5 GB） → 最多 6 個"))
 
     def fake_level(profile, n, system, user, **kw):
         import time
@@ -443,7 +673,8 @@ def test_prefetch_can_be_stopped(page: Page, site: Site, monkeypatch):
     expect(page.locator("#prefetch-msg")).to_contain_text("下載卡圖 0／18 張")
     expect(page.locator("#prefetch-bar")).to_be_visible()
     expect(page.locator("#prefetch-start")).to_be_disabled()
-    page.click("#prefetch-cancel")
+    with page.expect_response("**/api/card-images/prefetch/cancel"):  # 伺服器收到停止才放行下載，不然會先全部下載完
+        page.click("#prefetch-cancel")
     hold.set()
     expect(page.locator("#prefetch-msg")).to_contain_text("已停止，處理了 1／18 張")
     expect(page.locator("#prefetch-bar")).to_be_hidden()

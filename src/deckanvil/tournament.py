@@ -494,7 +494,7 @@ def _matches_of(t: Tournament):
 
 
 def event_rows(t: Tournament, entrants: list[dict]) -> list[dict]:
-    """一屆的最終名次表：名次、參賽者（牌組、人格）、瑞士戰績和同分條件、有沒有進決賽圈。"""
+    """一屆的最終名次表：名次、參賽者（牌組、風格）、瑞士戰績和同分條件、有沒有進決賽圈。"""
     st = {s.player: s for s in t.standings()}
     cut = set(t.cut)
     rows = []

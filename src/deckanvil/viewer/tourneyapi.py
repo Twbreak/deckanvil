@@ -1,4 +1,4 @@
-"""店家賽分頁的 API：開始／進度／停止、歷史清單、一次店家賽的詳細結果、刪除、Forge 的人格清單。"""
+"""店家賽分頁的 API：開始／進度／停止、歷史清單、一次店家賽的詳細結果、刪除。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ..forge import ForgeEnv, deck_size_problem
 from ..pilot import settings as pilot_settings
 from ..scryfall import CardDB
 from ..tournament import structure_problem
-from . import recorder, tourneyrun
+from . import forgeai, recorder, tourneyrun
 from .runs import has_dir, inside, valid_run_id
 
 MAX_EVENTS = 100
@@ -24,8 +24,9 @@ MAX_PARALLEL = 8  # 跟 sysinfo.MAX_PARALLEL 一樣
 
 class TourneyPlayer(BaseModel):
     deck: str
-    ai: str = tourneyrun.DEFAULT_AI  # Forge 的人格（res/ai/*.ai 的檔名）
-    pilot: str = "forge"  # LLM 駕駛的設定 id（設定 → LLM 駕駛）；forge 是用上面的 Forge 人格
+    ai: str = forgeai.DEFAULT_STYLE  # Forge AI 的風格
+    level: str = forgeai.FAST  # Forge AI 的難度；LLM 駕駛不看這個
+    pilot: str = "forge"  # LLM 駕駛的設定 id（設定 → LLM 駕駛）；forge 是用上面的 Forge AI
 
 
 class TourneyRequest(BaseModel):
@@ -34,7 +35,6 @@ class TourneyRequest(BaseModel):
     top_cut: int
     events: int = 10
     sideboard: bool = False
-    search: bool = False  # 先試算：用 Forge 人格的參賽者出手前先試打幾次（跟對打頁選程度一樣），比較強也比較慢
     seed: int | None = None
     parallel: int = 3
 
@@ -63,28 +63,25 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
             raise HTTPException(404, "找不到這次店家賽")
         return d
 
-    @app.get("/api/tournament-ai")
-    def ai_list() -> list[dict]:
-        """Forge 有哪些人格，給參賽者的人格選單用。"""
-        return [{"id": n, "label": tourneyrun.AI_LABELS.get(n, n)} for n in tourneyrun.ai_profiles(env)]
-
     @app.post("/api/tournaments")
     def start(body: TourneyRequest) -> dict:
         if app.state.forge_busy():
             raise HTTPException(409, "Forge 正在安裝或更新，等它完成再開始")
+        if app.state.bench_busy():
+            raise HTTPException(409, "正在實測同時跑幾個 Forge（設定 → 對打），等它測完再開始")
         if not body.players:
             raise HTTPException(400, "還沒有參賽者")
         if problem := structure_problem(len(body.players), body.swiss_rounds, body.top_cut):
             raise HTTPException(400, problem)
-        profiles = set(tourneyrun.ai_profiles(env))
         paths: dict[str, Path] = {}
         players = []
         for k, e in enumerate(body.players):
             who = "我" if k == 0 else f"玩家 {k + 1}"
             if not e.deck:
                 raise HTTPException(400, f"{who}：還沒選牌組")
-            if e.ai not in profiles:
-                raise HTTPException(400, f"{who}：Forge 沒有「{e.ai}」這個人格")
+            ai = forgeai.ForgeAi(e.level, e.ai)
+            if problem := forgeai.problem(env, ai):
+                raise HTTPException(400, f"{who}：{problem}")
             pilot = None
             if e.pilot != "forge":
                 try:
@@ -96,7 +93,7 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
                 if problem := deck_size_problem(parse_deck(p)):
                     raise HTTPException(400, f"{e.deck}：{problem}，請先到「牌組」頁修正")
                 paths[e.deck] = p
-            players.append((e.deck, paths[e.deck], e.ai, pilot))
+            players.append((e.deck, paths[e.deck], ai, pilot))
         if not 1 <= body.events <= MAX_EVENTS:
             raise HTTPException(400, f"屆數要在 1～{MAX_EVENTS} 之間")
         if not 1 <= body.parallel <= MAX_PARALLEL:
@@ -104,8 +101,7 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
         if body.seed is not None and not 1 <= body.seed < 2**31 - 1:
             raise HTTPException(400, "亂數種子要是正整數")
         cfg = tourneyrun.TourneyConfig.build(players, body.swiss_rounds, body.top_cut, body.events, body.sideboard,
-                                             body.seed if body.seed is not None else recorder.new_seed(), body.parallel,
-                                             search=body.search)
+                                             body.seed if body.seed is not None else recorder.new_seed(), body.parallel)
         job = tourneyrun.new_job(cfg, uuid.uuid4().hex[:8], stamp())
         cancel = threading.Event()
         with lock:

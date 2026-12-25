@@ -386,6 +386,8 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .bt-vs-mark { font-size: 20px; font-weight: 800; letter-spacing: 0.06em; color: var(--muted); }
 .bt-pilot { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .bt-pilot select { flex: 1; min-width: 0; color: var(--text); }
+.bt-ai { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+.bt-ai[hidden] { display: none; }
 .bt-options { display: flex; align-items: center; gap: 10px 24px; flex-wrap: wrap; padding: 12px 0 4px; border-top: 1px solid var(--border); }
 .bt-games { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .bt-opt-label { font-size: 13px; color: var(--muted); }
@@ -768,6 +770,10 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .sys-result { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; background: var(--surface); font-size: 13px; }
 .sys-result ul { margin: 4px 0; padding-left: 20px; }
 .sys-result.err { color: var(--err); }
+#sys-bench { margin-top: 8px; }
+.sys-bench-head { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+#sys-bench .cap-levels { max-width: 360px; }
+#sys-bench .cap-levels th:last-child, #sys-bench .cap-levels td:last-child { text-align: right; }
 .llm-slots-title { margin: 22px 0 4px; font-size: 15px; }
 #sub-battle > .hint { font-size: 12px; color: var(--muted); margin: 4px 0 8px; max-width: 736px; }
 .llm-slots { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-width: 736px; }

@@ -153,24 +153,37 @@ def test_same_seed_same_opening_with_llm_seat(tmp_path: Path):
 
 
 def test_forge_level_searches_only_on_its_own_seat(tmp_path: Path):
-    """選了程度的座位出手前先試算，打法跟原本的 Forge AI 不一樣；試算不會去問 LLM 座位。用 forge 後端，不呼叫 LLM。"""
+    """選了難度的座位出手前先試算，打法跟原本的 Forge AI 不一樣；試算不會去問 LLM 座位。用 forge 後端，不呼叫 LLM。"""
     import json
 
     from deckanvil.pilot.backends import ForgeBackend
+    from deckanvil.viewer.forgeai import ForgeAi
 
     texts = lambda run: [[s["text"] for s in _replay(run.out_dir, g)["steps"]] for g in range(2)]  # noqa: E731
     plain = _record(tmp_path, "plain", games=2)
-    level = _record(tmp_path, "level", games=2, levels={0: "Hardest"})
+    level = _record(tmp_path, "level", games=2, forge_ai={0: ForgeAi("Hardest")})
     assert len(level.games) == 2 and texts(plain) != texts(level)
-    llm = _record(tmp_path, "llm", games=2, agents={0: ForgeBackend()}, levels={1: "Hardest"})
+    llm = _record(tmp_path, "llm", games=2, agents={0: ForgeBackend()}, forge_ai={1: ForgeAi("Hardest")})
     asked = [json.loads(x) for x in (llm.out_dir / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(llm.games) == 2 and asked
     for a, b in zip(asked, asked[1:]):  # 試算用的複本裡沒有 log：問到那裡去的話，log_index 會往回跳
         assert a["game"] != b["game"] or a["log_index"] <= b["log_index"]
 
 
+def test_every_level_and_style_plays_on_real_forge(tmp_path: Path):
+    """每個會試算的難度都打得完；只選風格時打法不一樣，而且同一個種子可以重現。"""
+    from deckanvil.viewer.forgeai import ForgeAi
+
+    texts = lambda run: [re.sub(r"Match Duration .*", "", s["text"]) for s in _replay(run.out_dir, 0)["steps"]]  # noqa: E731
+    for level in ("Normal", "Hard"):
+        assert len(_record(tmp_path, level, games=1, forge_ai={0: ForgeAi(level, "Reckless"), 1: ForgeAi(level)}).games) == 1
+    plain, *reckless = [_record(tmp_path, name, games=1, forge_ai=ai) for name, ai in (
+        ("plain", None), ("a", {0: ForgeAi(style="Reckless")}), ("b", {0: ForgeAi(style="Reckless")}))]
+    assert texts(reckless[0]) == texts(reckless[1]) != texts(plain)
+
+
 def test_tournament_match_searches_only_when_asked(tmp_path: Path):
-    """店家賽打開「先試算」：同一場比賽打法不一樣，換備牌、三戰兩勝照常；LLM 座位照樣每一局都經過 bridge。"""
+    """店家賽選了難度：同一場比賽打法不一樣，換備牌、三戰兩勝照常；LLM 座位照樣每一局都經過 bridge。"""
     import json
     import queue
     import time
@@ -180,6 +193,7 @@ def test_tournament_match_searches_only_when_asked(tmp_path: Path):
     from deckanvil.pilot.backends import ForgeBackend
     from deckanvil.pilot.bridge import PilotBridge
     from deckanvil.scryfall import CardDB
+    from deckanvil.viewer.forgeai import PLAIN, ForgeAi, dir_args
     from deckanvil.viewer.tourneyrun import ForgePool, MatchJob, prepare
 
     forge_dir = Path(FORGE_DIR)
@@ -196,13 +210,14 @@ def test_tournament_match_searches_only_when_asked(tmp_path: Path):
         return bridge
 
     llm = {"id": "x", "name": "x", "backend": "forge", "model": None}
-    jobs = [MatchJob(0, name, name, dck, tmp_path / name, 5, 3, -1, True, ("Hardest", "Hardest"), pilots, search=search)
-            for name, pilots, search in (("plain", (None, None), False), ("search", (None, None), True),
-                                         ("llm", (llm, None), True))]
+    hardest = ForgeAi("Hardest")
+    jobs = [MatchJob(0, name, name, dck, tmp_path / name, 5, 3, -1, True, ai, pilots)
+            for name, pilots, ai in (("plain", (None, None), (PLAIN, PLAIN)), ("search", (None, None), (hardest, hardest)),
+                                     ("llm", (llm, None), (PLAIN, hardest)))]
     for job in jobs:
         (job.out_dir / "games").mkdir(parents=True)
     inbox, games = queue.Queue(), {j.folder: [] for j in jobs}
-    pool = ForgePool(env, ready.classes, 1, inbox, 120, open_bridge=open_bridge)
+    pool = ForgePool(env, ready.classes, 1, inbox, 120, open_bridge=open_bridge, ai_args=dir_args(env, cache))
     try:
         for k, job in enumerate(jobs):
             pool.submit(job, (k,))

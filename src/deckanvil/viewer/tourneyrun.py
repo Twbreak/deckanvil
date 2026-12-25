@@ -39,8 +39,9 @@ from ..forge import (ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_car
 from ..scryfall import CardDB
 from ..themes import group_themes
 from ..tournament import Pairing, Result, Tournament, event_rows, expected_matches, stage_label, summarize
-from . import recorder
-from .runs import FORGE_AI, NESTED_SEP, forge_pilot_label
+from . import forgeai, recorder
+from .forgeai import PLAIN, ForgeAi
+from .runs import NESTED_SEP
 
 PREFIX = "DECKANVIL "  # ReplayRecorder --serve 在 stdout 印的訊息
 KIND = "tournament"
@@ -52,23 +53,6 @@ PLAYOFF_GAMES = 5  # 決賽圈不能平手：逾時的局重打，最多五局�
 SAVE_SECONDS = 2.0  # tournament.json 最多每幾秒寫一次（每一屆打完一定寫）
 MAX_OUTPUT_LINES = 300
 
-# Forge 的人格（res/ai/*.ai）：顯示用的中文名稱，也是選單的順序；不在這裡的照檔名排在後面
-AI_LABELS = {"Default": "預設", "Cautious": "謹慎", "Reckless": "莽撞", "Experimental": "實驗", "Hard": "困難",
-             "Hardest": "最難"}
-DEFAULT_AI = "Default"
-
-
-def ai_profiles(env: ForgeEnv) -> list[str]:
-    """Forge 有哪些人格（res/ai 裡的 .ai 檔名）。找不到 Forge 時只有 Default。"""
-    try:
-        names = {p.stem for p in (env.forge_dir / "res" / "ai").glob("*.ai") if p.is_file()}
-    except OSError:
-        names = set()
-    if not names:
-        return [DEFAULT_AI]
-    known = [n for n in AI_LABELS if n in names]
-    return known + sorted(names - set(known))
-
 
 def pilot_summary(profile: dict | None) -> dict | None:
     """存進 tournament.json 的駕駛資訊（不含金鑰之類的設定）。"""
@@ -77,19 +61,17 @@ def pilot_summary(profile: dict | None) -> dict | None:
     return {"id": profile["id"], "name": profile["name"], "backend": profile["backend"], "model": profile.get("model")}
 
 
-def pilot_label(profile: dict | None, level: str | None = None) -> str:
-    """比賽 run.json 的駕駛名稱，跟對打頁一樣：「名稱（模型）」；Forge 人格是 Forge AI，
-    有先試算的寫出人格（level）：「Forge AI・最難」。"""
-    if profile:
-        return f"{profile['name']}（{profile.get('model')}）"
-    return forge_pilot_label(AI_LABELS.get(level, level)) if level else FORGE_AI
+def pilot_label(profile: dict | None, ai: ForgeAi) -> str:
+    """比賽 run.json 的駕駛名稱，跟對打頁一樣：「名稱（模型）」，或 Forge AI 加上難度和風格。"""
+    return f"{profile['name']}（{profile.get('model')}）" if profile else ai.label
 
 
 @dataclass
 class TourneyConfig:
     decks: list[tuple[str, Path]]  # 用到的牌組 (路徑 decks/x.txt, 實際檔案)，不重複，依第一次出現的順序
-    # 每個參賽者 (decks 的索引, 人格, LLM 駕駛設定或 None)；第一個是「我」。LLM 駕駛的人格是它交給 Forge AI 的決策用的
-    lineup: list[tuple[int, str, dict | None]]
+    # 每個參賽者 (decks 的索引, 難度和風格, LLM 駕駛設定或 None)；第一個是「我」。
+    # LLM 駕駛沒有難度，風格是它交給 Forge AI 的決策用的
+    lineup: list[tuple[int, ForgeAi, dict | None]]
     swiss_rounds: int
     top_cut: int
     events: int
@@ -97,11 +79,10 @@ class TourneyConfig:
     seed: int
     parallel: int = 3
     timeout: int = GAME_TIMEOUT
-    search: bool = False  # 用 Forge 人格的參賽者出手前先試算（ReplayRecorder.searchFirst）；LLM 駕駛不受影響
 
     @classmethod
     def build(cls, players: list[tuple], *args, **kw) -> TourneyConfig:
-        """players：每個參賽者 (牌組路徑, 實際檔案, 人格[, LLM 駕駛設定])，第一個是「我」。"""
+        """players：每個參賽者 (牌組路徑, 實際檔案, ForgeAi[, LLM 駕駛設定])，第一個是「我」。"""
         decks: list[tuple[str, Path]] = []
         index: dict[str, int] = {}
         lineup = []
@@ -109,7 +90,8 @@ class TourneyConfig:
             if rel not in index:
                 index[rel] = len(decks)
                 decks.append((rel, path))
-            lineup.append((index[rel], ai, rest[0] if rest else None))
+            pilot = rest[0] if rest else None
+            lineup.append((index[rel], ForgeAi(style=ai.style) if pilot else ai, pilot))
         return cls(decks, lineup, *args, **kw)
 
     @property
@@ -127,6 +109,11 @@ class TourneyConfig:
         for d, *_ in self.lineup:
             out[d] += 1
         return out
+
+    @property
+    def search(self) -> bool:
+        """有沒有參賽者會先試算（難度不是快速）。"""
+        return any(ai.search for _, ai, _ in self.lineup)
 
     @property
     def llm(self) -> bool:
@@ -167,11 +154,10 @@ class MatchJob:
     max_games: int
     first: int  # 第一局誰先手；-1 是擲硬幣
     sideboard: bool
-    ai: tuple[str, str] = (DEFAULT_AI, DEFAULT_AI)  # 雙方的人格
-    pilots: tuple[dict | None, dict | None] = (None, None)  # 雙方的 LLM 駕駛設定；None 是 Forge 人格
+    ai: tuple[ForgeAi, ForgeAi] = (PLAIN, PLAIN)  # 雙方的難度和風格
+    pilots: tuple[dict | None, dict | None] = (None, None)  # 雙方的 LLM 駕駛設定；None 是 Forge AI
     where: str = ""  # 「第 1 屆第 2 輪」，LLM 決策的進度訊息用（排進佇列時在主執行緒算好）
     who: tuple[str, str] = ("", "")  # 雙方的參賽者名稱
-    search: bool = False  # 先試算（TourneyConfig.search）
     attempts: int = 0
     # 主執行緒處理完這場（新解鎖的比賽都送進佇列）才 set；Forge 等它才拿下一場，免得先拿到後面的屆
     handled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
@@ -188,9 +174,9 @@ class MatchJob:
         return tuple(sorted({server_key(p) for p in self.pilots if p}))
 
     @property
-    def levels(self) -> dict[int, str]:
-        """先試算的座位 → 人格，跟 record_games 的 levels 一樣；LLM 座位不算。"""
-        return {s: self.ai[s] for s, p in enumerate(self.pilots) if not p} if self.search else {}
+    def search(self) -> dict[str, str]:
+        """會先試算的座位 → on／max（ReplayRecorder.searchFirst）。"""
+        return {str(s): ai.search for s, ai in enumerate(self.ai) if ai.search}
 
     @property
     def timeout(self) -> int | None:
@@ -201,8 +187,8 @@ class MatchJob:
         """送給 Java 的一行。bridge：這場的 PilotBridge，LLM 座位的決策透過它問 Python 端。"""
         out = {"id": self.folder, "decks": [str(d) for d in self.decks], "out": str((self.out_dir / "games").resolve()),
                "seed": self.seed, "maxGames": self.max_games, "winsNeeded": 2, "sideboard": self.sideboard,
-               "first": self.first, "timeout": self.timeout or timeout, "ai": list(self.ai),
-               "search": sorted(self.levels)}
+               "first": self.first, "timeout": self.timeout or timeout,
+               "ai": [ai.profile for ai in self.ai], "search": self.search}
         if bridge is not None:
             out["bridge"] = bridge.address
             out["agents"] = [{"seat": s, **({"stops": ",".join(b.stops)} if b.stops else {})}
@@ -318,11 +304,14 @@ class ForgePool:
     ("fatal", 第幾個, 原因)。Forge 打到一半結束時，那場重打一次；還是不行就回報錯誤（算平手）。
 
     matches：等著開打的比賽（MatchQueue，有 LLM 的比賽要拿到名額才會被拿出來）。open_bridge(job)：有 LLM 的比賽
-    每次開打（含重打）開一個新的 PilotBridge，打完關掉、還名額。"""
+    每次開打（含重打）開一個新的 PilotBridge，打完關掉、還名額。
+    ai_args：有人會先試算時，合併好難度和風格的設定檔在哪裡（forgeai.dir_args）。"""
 
     def __init__(self, env: ForgeEnv, classes: Path, workers: int, inbox: queue.Queue, timeout: int, *,
-                 matches: MatchQueue | None = None, open_bridge: Callable | None = None) -> None:
+                 matches: MatchQueue | None = None, open_bridge: Callable | None = None,
+                 ai_args: list[str] | None = None) -> None:
         self.env = env
+        self.ai_args = ai_args or []
         self.classes = classes
         self.inbox = inbox
         self.timeout = timeout
@@ -338,7 +327,7 @@ class ForgePool:
     def command(self) -> list[str]:
         cp = os.pathsep.join([str(self.env.jar.resolve()), str(self.classes.resolve())])
         return [self.env.java, f"-Xmx{self.env.xmx}", *_ENCODING_ARGS, *self.env.jvm_args(),
-                *recorder.REPEATABLE_JVM_ARGS, "-cp", cp, recorder.MAIN_CLASS, "--serve"]
+                *recorder.REPEATABLE_JVM_ARGS, "-cp", cp, recorder.MAIN_CLASS, "--serve", *self.ai_args]
 
     def submit(self, job: MatchJob, priority: tuple) -> None:
         self.matches.put(job, priority)
@@ -502,12 +491,17 @@ class TourneyRunner:
             self.decks.append({"name": name, "file": rel, "snapshot": snap, "count": counts[i]})
             self.dck.append(dck)
         for k, (d, ai, pilot) in enumerate(cfg.lineup):  # 第一個是「我」，其他人照順序叫玩家 2、玩家 3…
-            self.entrants.append({"name": "我" if k == 0 else f"玩家 {k + 1}", "deck": d, "me": k == 0, "ai": ai,
-                                  **({"pilot": pilot_summary(pilot)} if pilot else {})})
+            self.entrants.append({"name": "我" if k == 0 else f"玩家 {k + 1}", "deck": d, "me": k == 0,
+                                  **self._ai_info(ai, pilot)})
         self.themes = deck_themes([self.out_dir / x["snapshot"] for x in self.decks], counts)
         self.events = [Tournament(k + 1, cfg.players, cfg.swiss_rounds, cfg.top_cut, event_seed(cfg.seed, k))
                        for k in range(cfg.events)]
         return prepared
+
+    @staticmethod
+    def _ai_info(ai: ForgeAi, pilot: dict | None) -> dict:
+        """tournament.json 裡參賽者的風格、難度或 LLM 駕駛。"""
+        return {"ai": ai.style, **({"pilot": pilot_summary(pilot)} if pilot else {"level": ai.level})}
 
     # ---------------------------------------------------------------- 存檔
 
@@ -521,8 +515,7 @@ class TourneyRunner:
                        "events": cfg.events, "sideboard": cfg.sideboard, "search": cfg.search, "seed": cfg.seed,
                        "parallel": cfg.parallel,
                        "me": cfg.me, "entries": [{"deck": rel, "count": n} for (rel, _), n in zip(cfg.decks, cfg.counts())],
-                       "lineup": [{"deck": cfg.decks[d][0], "ai": ai, **({"pilot": pilot_summary(p)} if p else {})}
-                                  for d, ai, p in cfg.lineup]},
+                       "lineup": [{"deck": cfg.decks[d][0], **self._ai_info(ai, p)} for d, ai, p in cfg.lineup]},
             "decks": self.decks, "entrants": self.entrants, "themes": self.themes,
             "events": [dict(t.to_json(), rows=event_rows(t, self.entrants) if t.swiss or t.playoff else [])
                        for t in self.events],
@@ -561,8 +554,8 @@ class TourneyRunner:
             "deck": names[0], "opponent": names[1],
             "deck_files": [d["file"] for d in decks], "deck_snapshots": [f"decks/{s}-{Path(d['file']).name}"
                                                                          for s, d in enumerate(decks)],
-            "seed": job.seed, "pilots": {str(s): pilot_label(pp, job.levels.get(s)) for s, pp in enumerate(job.pilots)},
-            "forge_levels": {str(s): ai for s, ai in job.levels.items()} or None,
+            "seed": job.seed, "pilots": {str(s): pilot_label(pp, job.ai[s]) for s, pp in enumerate(job.pilots)},
+            **forgeai.run_meta({s: ai for s, ai in enumerate(job.ai) if ai != PLAIN and not job.pilots[s]}),
             "pilot_config": job.pilot_config if llm else None,
             "decisions": "decisions.jsonl" if llm and (job.out_dir / "decisions.jsonl").exists() else None,
             "pilot_stats": job.pilot_stats if llm else None,
@@ -570,7 +563,7 @@ class TourneyRunner:
             "finished": True, "cancelled": False, "error": error,
             "tournament": {"id": self.out_dir.name, "event": job.event + 1, "match": p.id, "stage": p.stage,
                            "round": p.round, "players": [self.entrants[a]["name"], self.entrants[b]["name"]],
-                           "ai": list(job.ai), "seeds": p.seeds, "sideboard": job.sideboard,
+                           "ai": [ai.style for ai in job.ai], "seeds": p.seeds, "sideboard": job.sideboard,
                            "llm": [pilot_summary(pp) for pp in job.pilots]},
             "games": games,
         }, ensure_ascii=False, indent=2))
@@ -591,11 +584,10 @@ class TourneyRunner:
                                              self.dck[self.entrants[p.players[1]]["deck"]]),
                            out, t.match_seed(p.id), PLAYOFF_GAMES if playoff else SWISS_GAMES,
                            0 if playoff else -1, self.cfg.sideboard,
-                           (self.entrants[p.players[0]]["ai"], self.entrants[p.players[1]]["ai"]),
+                           (self.cfg.lineup[p.players[0]][1], self.cfg.lineup[p.players[1]][1]),
                            (self.cfg.lineup[p.players[0]][2], self.cfg.lineup[p.players[1]][2]),
                            f"第 {k + 1} 屆{stage_label(t, p)}",
-                           (self.entrants[p.players[0]]["name"], self.entrants[p.players[1]]["name"]),
-                           search=self.cfg.search)
+                           (self.entrants[p.players[0]]["name"], self.entrants[p.players[1]]["name"]))
             stage_round = t.swiss_rounds + p.round if playoff else p.round
             pool.submit(job, (k, stage_round, order))
         return len(pairings)
@@ -635,8 +627,10 @@ class TourneyRunner:
         matches = MatchQueue(self.slots)
         checked = 0.0
         with (self.out_dir / "tournament.log").open("w", encoding="utf-8") as log:
+            ai_args = forgeai.dir_args(self.env, self.cache_dir) if cfg.search else []
             pool = (self.pool_factory or ForgePool)(self.env, prepared.classes, job.processes, inbox, cfg.timeout,
-                                                    matches=matches, open_bridge=self._open_bridge)
+                                                    matches=matches, open_bridge=self._open_bridge,
+                                                    ai_args=ai_args)
             try:
                 outstanding = sum(self._submit(pool, t, t.advance()) for t in self.events)
                 while outstanding and not self.cancel.is_set():

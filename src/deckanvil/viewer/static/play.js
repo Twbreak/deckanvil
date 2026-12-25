@@ -1012,7 +1012,7 @@ const Play = (() => {
       leave();
       await showBattleRun(view);
       const run = runs.find((x) => x.id === lastRun);
-      if (view === "replay" && run?.games?.length) openGame(run.id, run.games[0].id);
+      if (view === "replay" && runId === lastRun && run?.games?.length) openGame(run.id, run.games[0].id);
     };
     ending(text, [r ? `共 ${r.turns} 回合` : "", done.warning ? `⚠ ${done.warning}` : ""].filter(Boolean).join("　"),
       el("button", { type: "button", id: "play-again", class: "primary", text: "再打一局", onclick: () => { leave(); $("#battle-start").click(); } }),

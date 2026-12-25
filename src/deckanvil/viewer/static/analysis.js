@@ -453,7 +453,7 @@ function deckCover(run, d) {
   return null;
 }
 
-// 對打頁的結果有 LLM 駕駛，或 Forge AI 選了程度時，寫出這副牌是誰打的（鏡像對局時特別需要）
+// 對打頁的結果有 LLM 駕駛，或 Forge AI 選了難度、風格時，寫出這副牌是誰打的（鏡像對局時特別需要）
 function pilotOf(run, d) {
   const pilots = run?.kind === "replay" ? run.pilots || [] : [];
   if (!pilots.some((x) => x && x !== "Forge AI") || d.seats?.length !== 1) return null;
@@ -529,7 +529,7 @@ function overview(data, deck) {
     ))));
   const warn = [];
   if (deck.ai_weak_cards?.length)
-    warn.push(el("li", {}, el("strong", { text: "Forge 標記為 AI 不會用的牌：" }), ...joinNodes(deck.ai_weak_cards.map(cardRef)), "。這些牌的數據和整體勝率都會偏低。"));
+    warn.push(el("li", {}, el("strong", { text: "Forge AI 不會用的牌（Forge 標記的，或效果沒有 AI 邏輯）：" }), ...joinNodes(deck.ai_weak_cards.map(cardRef)), "。這些牌的數據和整體勝率都會偏低。"));
   if (deck.never_used?.length)
     warn.push(el("li", {}, el("strong", { text: "整批對局從沒施放／打出過：" }), ...joinNodes(deck.never_used.map(cardRef)), "。"));
   if ((data.owner_mode || []).includes("evidence"))

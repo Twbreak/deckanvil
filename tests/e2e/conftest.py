@@ -166,12 +166,12 @@ ZHT = {
 }
 
 
-def add_forge_levels(root: Path, *names: str) -> None:
-    """假的 Forge 裝了哪些人格（對打頁的程度、店家賽的人格都看 res/ai）。"""
+def add_forge_styles(root: Path, *names: str) -> None:
+    """假的 Forge 裝了哪些設定檔（對打頁和店家賽的風格選單看 res/ai）。"""
     ai = root / "no-forge" / "res" / "ai"
     ai.mkdir(parents=True, exist_ok=True)
     for n in names:
-        (ai / f"{n}.ai").write_text("", encoding="utf-8")
+        (ai / f"{n}.ai").write_text("PLAY_AGGRO=false\nFLAT_MC_TURN_BUDGET_MS=2000\n", encoding="utf-8")
 
 
 def build_project(root: Path) -> Path:
@@ -343,6 +343,42 @@ def wait_js(page: Page, expression: str, timeout: float = 30) -> None:
     while not page.evaluate(expression):
         assert time.monotonic() < end, f"等不到：{expression}"
         page.wait_for_timeout(20)
+
+
+class Held:
+    """扣住一個 API 回應，每次都能重現「回應比較晚到」：放行之前網頁都等不到。只扣第一個符合的請求，之後的照常。
+
+    fetched=True：伺服器馬上處理，扣住的是處理完的回應，所以內容是扣住那時候的；False：連請求都還沒送到伺服器。"""
+
+    def __init__(self, page: Page, url: str, method: str = "GET", fetched: bool = True):
+        self.page, self.url, self.method, self.fetched = page, url, method, fetched
+        self.route = self.response = None
+        self.ready = False
+        page.route(url, self._hold)
+
+    def _hold(self, route) -> None:
+        if self.route is not None or route.request.method != self.method:
+            return route.fallback()
+        self.route = route
+        if self.fetched:
+            self.response = route.fetch()
+        self.ready = True
+
+    def wait(self) -> None:
+        """等網頁送出這個請求。"""
+        end = time.monotonic() + 10
+        while not self.ready:
+            assert time.monotonic() < end, "網頁沒有送出要扣住的請求"
+            self.page.wait_for_timeout(20)
+
+    def release(self) -> None:
+        """放行，等網頁收到、處理完；之後不再攔這個網址（攔著的話，測試在 time.sleep 等檔案時請求會送不出去）。"""
+        self.wait()
+        asked = self.route.request
+        with self.page.expect_response(lambda r: r.url == asked.url and r.request.method == asked.method):
+            self.route.fulfill(response=self.response) if self.response else self.route.continue_()
+        self.page.unroute(self.url, self._hold)
+        self.page.wait_for_timeout(200)
 
 
 def open_tab(page: Page, name: str) -> None:

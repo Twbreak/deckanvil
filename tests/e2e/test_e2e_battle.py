@@ -15,7 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from conftest import REPLAY_RUN, Site, add_forge_levels, open_tab, wait_js
+from deckanvil.viewer.forgeai import ForgeAi
+
+from conftest import LOG_RUN, REPLAY_RUN, Held, Site, add_forge_styles, open_tab, wait_js
 from deckanvil import forgeupdate
 from deckanvil.forgeupdate import Extracted, Release
 from deckanvil.home import saved_forge_dir
@@ -73,6 +75,7 @@ def forge(site: Site, monkeypatch) -> FakeForge:
 def open_battle(page: Page) -> None:
     open_tab(page, "battle")
     expect(page.locator("#bt-mine-deck .bt-name")).to_be_visible()
+    expect(page.locator("#battle-opp-pilot")).to_have_value(re.compile("."))  # 駕駛、難度、風格的選單也讀回來了
 
 
 def chosen(page: Page) -> tuple[str, str]:
@@ -90,6 +93,43 @@ def test_default_decks_and_remembered_choice(page: Page):
     page.reload()
     open_battle(page)
     assert chosen(page) == (opp, mine)
+
+
+@feature("battle.picker", "tournament.pool")
+@pytest.mark.parametrize("tab, button", [("battle", "#bt-mine-deck"), ("tournament", "#tn-add")])
+def test_picker_waits_for_the_deck_list(page: Page, site: Site, tab: str, button: str):
+    """剛切到這一頁、牌組清單還沒讀回來就按：等清單回來再開選牌視窗，不能當成沒有牌組而跳到牌組頁。"""
+    held = []
+    page.route("**/api/decks", lambda route: held.append(route), times=1)
+    open_tab(page, tab)
+    page.click(button)
+    while not held:
+        page.wait_for_timeout(20)
+    page.wait_for_timeout(100)
+    expect(page.locator(f"#tab-{tab}")).to_have_class(re.compile(r"\bactive\b"))
+    dialog = page.locator("#deck-picker")
+    expect(dialog).to_be_hidden()
+    page.click(button)  # 等不及又按一次也只開一個
+    held.pop().continue_()
+    expect(dialog).to_be_visible()
+    expect(dialog.locator(".dk", has_text="red.txt")).to_be_visible()
+
+
+@feature("battle.picker", "tournament.pool")
+def test_picker_does_not_pop_up_after_leaving_the_page(page: Page, site: Site):
+    """按了之後、清單回來之前就切到別頁：不要在別頁跳出選牌視窗。"""
+    held = []
+    page.route("**/api/decks", lambda route: held.append(route), times=1)
+    open_tab(page, "tournament")
+    page.click("#tn-add")
+    open_tab(page, "settings")
+    while not held:
+        page.wait_for_timeout(20)
+    with page.expect_response("**/api/decks"):
+        held.pop().continue_()
+    page.wait_for_timeout(200)
+    expect(page.locator("#deck-picker")).to_be_hidden()
+    expect(page.locator("#tab-settings")).to_have_class(re.compile(r"\bactive\b"))
 
 
 @feature("battle.picker")
@@ -195,65 +235,167 @@ def test_pilot_choice_limits_games(page: Page, site: Site):
     expect(page.locator('#tab-settings .subtabs button[data-sub="pilot"]')).to_have_attribute("aria-selected", "true")
 
 
-@feature("battle.forge_level", "battle.swap")
-def test_every_forge_level_can_be_chosen(page: Page, site: Site, forge: FakeForge):
-    add_forge_levels(site.root, "Reckless", "Default", "Hardest", "Cautious", "Hard", "Experimental", "Zany")
+def ai_values(page: Page) -> dict[str, tuple[str, str, str]]:
+    """雙方的（駕駛, 難度, 風格）。"""
+    return {side: tuple(page.input_value(f"#battle-{side}-{what}") for what in ("pilot", "level", "style"))
+            for side in ("mine", "opp")}
+
+
+@feature("battle.forge_level", "battle.forge_style", "battle.swap")
+def test_level_and_style_can_be_combined(page: Page, site: Site, forge: FakeForge):
+    add_forge_styles(site.root, "Reckless", "Default", "Hardest", "Cautious", "Hard", "Experimental", "Zany")
     open_battle(page)
     for side in ("mine", "opp"):
-        options = page.locator(f"#battle-{side}-pilot optgroup").first.locator("option")
-        expect(options).to_have_text([f"Forge AI・{x}" for x in ("預設", "謹慎", "莽撞", "實驗", "困難", "最難", "Zany")])
-        expect(page.locator(f"#battle-{side}-pilot")).to_have_value("forge")  # 沒選的話跟以前一樣
+        expect(page.locator(f"#battle-{side}-level option")).to_have_text(["快速", "普通", "困難", "最難"])
+        expect(page.locator(f"#battle-{side}-style option")).to_have_text(["預設", "謹慎", "莽撞", "實驗", "Zany"])
+        assert ai_values(page)[side] == ("forge", "Fast", "Default")  # 沒選的話跟以前一樣
     note, estimate = page.locator("#battle-pilot-note"), page.locator("#bt-estimate")
     expect(note).to_be_hidden()
     page.click('.bt-chips button[data-games="10"]')
-    page.select_option("#battle-opp-pilot", label="Forge AI・最難")
+    page.get_by_label("對手難度").select_option(label="最難")
     expect(note).to_contain_text("先把幾種打法各試打幾次")
+    expect(note).to_contain_text("每局多花約 5～20 秒")
     expect(note).to_contain_text("同一個種子重跑不一定一樣")
     expect(estimate).to_have_text("10 局，預估 1～5 分鐘")
-    page.select_option("#battle-mine-pilot", label="Forge AI・謹慎")
+    page.get_by_label("我方難度").select_option(label="最難")
+    expect(note).to_contain_text("每局多花約 10～40 秒")
     expect(estimate).to_have_text("10 局，預估 2～8 分鐘")  # 雙方都試算，多一倍
+    page.get_by_label("我方難度").select_option(label="快速")
+    page.get_by_label("我方風格").select_option(label="莽撞")  # 只選風格：不試算，時間跟以前一樣
+    expect(estimate).to_have_text("10 局，預估 1～5 分鐘")
 
     page.click("#bt-swap")
-    expect(page.locator("#battle-mine-pilot")).to_have_value("forge:Hardest")
-    expect(page.locator("#battle-opp-pilot")).to_have_value("forge:Cautious")
-    page.select_option("#battle-opp-pilot", "forge")
+    assert ai_values(page) == {"mine": ("forge", "Hardest", "Default"), "opp": ("forge", "Fast", "Reckless")}
+    page.select_option("#battle-mine-style", "Cautious")
     page.click("#battle-start")
     expect(page.locator("#battle-msg")).to_contain_text("完成：")
     expect(page.locator("#battle-msg")).to_contain_text("同一個種子重跑不一定一樣")
     kw = forge.extra[-1]
-    assert kw["levels"] == {0: "Hardest"} and kw["pilots"] == {0: "Forge AI・最難", 1: "Forge AI"}
+    assert kw["forge_ai"] == {0: ForgeAi("Hardest", "Cautious"), 1: ForgeAi("Fast", "Reckless")}
+    assert kw["pilots"] == {0: "Forge AI・最難・謹慎", 1: "Forge AI・快速・莽撞"}
     assert kw["agents"] is None and kw["timeout"] > 120  # 不是 LLM；試算的長局不能被當成逾時
     page.reload()  # 會記住
     open_battle(page)
-    expect(page.locator("#battle-mine-pilot")).to_have_value("forge:Hardest")
+    assert ai_values(page) == {"mine": ("forge", "Hardest", "Cautious"), "opp": ("forge", "Fast", "Reckless")}
 
-    page.select_option("#battle-mine-pilot", "forge")
+    page.select_option("#battle-mine-level", "Fast")
     page.click("#battle-start")
-    expect(page.locator("#battle-msg")).to_contain_text("填同一個種子可重跑出相同結果")
-    assert forge.extra[-1]["levels"] is None and forge.extra[-1]["timeout"] == 120
+    expect(page.locator("#battle-msg")).to_contain_text("填同一個種子可重跑出相同結果")  # 只有風格時照樣可以重現
+    assert forge.extra[-1]["timeout"] == 120
+    for side in ("mine", "opp"):
+        page.select_option(f"#battle-{side}-style", "Default")
+    page.click("#battle-start")
+    wait_js(page, "() => document.querySelector('#battle-start').disabled === false")
+    assert forge.extra[-1]["forge_ai"] is None  # 快速、預設就是原本的 Forge AI
 
 
-@feature("battle.forge_level")
-def test_llm_can_face_a_forge_level(page: Page, site: Site, forge: FakeForge, fake_pilots, errors):
-    add_forge_levels(site.root, "Default", "Hardest")
+@feature("battle.forge_level", "battle.forge_style")
+def test_choices_from_the_old_single_menu_are_converted(page: Page, site: Site):
+    """以前難度和風格是同一個選單（「forge:設定檔」），選過的換成對應的組合。"""
+    add_forge_styles(site.root, "Default", "Reckless", "Hard", "Hardest")
+    for old, expected in (("Hardest", ("forge", "Hardest", "Default")), ("Hard", ("forge", "Hard", "Default")),
+                          ("Reckless", ("forge", "Hardest", "Reckless"))):  # 以前一律用最強的試算量
+        page.evaluate("""v => { for (const k of ['Level', 'Style']) localStorage.removeItem('deckanvil.opp' + k);
+            localStorage.setItem('deckanvil.oppPilot', v); }""", f"forge:{old}")
+        page.reload()
+        open_battle(page)
+        assert ai_values(page) == {"mine": ("forge", "Fast", "Default"), "opp": expected}
+
+
+REMEMBERED = {"mine": "decks/blue.txt", "minePilot": "forge", "mineLevel": "Hard", "mineStyle": "Reckless",
+              "opp": "decks/red.txt", "oppPilot": "forge", "oppLevel": "Hardest", "oppStyle": "Cautious"}
+
+
+def remembered(page: Page) -> dict[str, str]:
+    return page.evaluate("keys => Object.fromEntries(keys.map(k => [k, localStorage.getItem('deckanvil.' + k)]))", list(REMEMBERED))
+
+
+def open_battle_late(page: Page, site: Site, late: str) -> Held:
+    """上次選的都不是預設值；打開對打頁，扣住選單（forge-ai）或牌組清單（decks）的回應。"""
+    add_forge_styles(site.root, "Default", "Reckless", "Cautious")
+    page.evaluate("kv => { for (const k in kv) localStorage.setItem('deckanvil.' + k, kv[k]); }", REMEMBERED)
+    held = Held(page, f"**/api/{late}")
+    open_tab(page, "battle")
+    held.wait()
+    return held
+
+
+@feature("battle.start", "battle.decks", "battle.forge_level", "battle.forge_style")
+@pytest.mark.parametrize("late", ["forge-ai", "decks"])
+def test_start_waits_for_the_remembered_choices(page: Page, site: Site, forge: FakeForge, late: str):
+    """選單或牌組還沒讀回來就按「開始對打」：等讀回來，用上次選的開打，不能照預設開打、還把記住的蓋掉。"""
+    held = open_battle_late(page, site, late)
+    page.click("#battle-start")
+    page.wait_for_timeout(200)
+    assert not forge.calls
+    held.release()
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    assert [(c["mine"], c["opponent"]) for c in forge.calls] == [("blue.txt", "red.txt")]
+    assert forge.extra[-1]["forge_ai"] == {0: ForgeAi("Hard", "Reckless"), 1: ForgeAi("Hardest", "Cautious")}
+    assert remembered(page) == REMEMBERED
+
+
+@feature("battle.swap")
+@pytest.mark.parametrize("late", ["forge-ai", "decks"])
+def test_swap_waits_for_the_remembered_choices(page: Page, site: Site, late: str):
+    """選單或牌組還沒讀回來就按「交換」：等讀回來再對調，不能把記住的蓋成預設值。"""
+    held = open_battle_late(page, site, late)
+    page.click("#bt-swap")
+    held.release()
+    expect(page.locator("#battle-mine")).to_have_value("decks/red.txt")
+    assert ai_values(page) == {"mine": ("forge", "Hardest", "Cautious"), "opp": ("forge", "Hard", "Reckless")}
+    swapped = {k.replace("mine", "?").replace("opp", "mine").replace("?", "opp"): v for k, v in REMEMBERED.items()}
+    assert remembered(page) == swapped
+
+
+@feature("battle.start")
+def test_a_battle_being_started_is_followed_once(page: Page, forge: FakeForge):
+    """「開始對打」已經送到、回應還沒回來時切走再切回：接回進行中的對打時不要跟開始的那次各跟一遍。"""
+    forge.gate = threading.Event()
     open_battle(page)
+    page.evaluate("() => { window.follows = 0; const f = followBattle; followBattle = (j) => { follows++; return f(j); }; }")
+    held = Held(page, "**/api/battles", method="POST")
+    page.click("#battle-start")
+    held.wait()
+    open_tab(page, "replay")
+    with page.expect_response("**/api/jobs"):
+        open_tab(page, "battle")
+    page.wait_for_timeout(200)
+    held.release()
+    expect(page.locator("#battle-msg")).to_contain_text("0 / ")
+    forge.gate.set()
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    assert page.evaluate("follows") == 1
+
+
+@feature("battle.forge_level", "battle.forge_style")
+def test_llm_can_face_a_forge_level(page: Page, site: Site, forge: FakeForge, fake_pilots, errors):
+    add_forge_styles(site.root, "Default", "Reckless")
+    open_battle(page)
+    page.select_option("#battle-mine-level", "Hard")
     page.select_option("#battle-mine-pilot", "claude-sonnet")
-    page.select_option("#battle-opp-pilot", "forge:Hardest")
+    expect(page.locator("#battle-mine-ai")).to_be_hidden()  # LLM 沒有難度和風格
+    page.select_option("#battle-opp-level", "Hardest")
+    page.select_option("#battle-opp-style", "Reckless")
     expect(page.locator("#battle-pilot-note")).to_contain_text("一局大約 10～20 分鐘")  # 只有一方是 LLM
     expect(page.locator("#battle-pilot-note")).to_contain_text("先把幾種打法各試打幾次")
     page.click("#battle-start")
     expect(page.locator("#battle-msg")).to_contain_text("完成：")
     kw = forge.extra[-1]
-    assert kw["levels"] == {1: "Hardest"} and set(kw["agents"]) == {0} and kw["timeout"] == 7200
+    assert kw["forge_ai"] == {1: ForgeAi("Hardest", "Reckless")} and set(kw["agents"]) == {0} and kw["timeout"] == 7200
+    page.select_option("#battle-mine-pilot", "forge")
+    expect(page.locator("#battle-mine-ai")).to_be_visible()
+    expect(page.locator("#battle-mine-level")).to_have_value("Hard")  # 換回 Forge AI：原本選的還在
 
-    # 選了之後 Forge 換成沒有這個程度的版本：伺服器拒絕並說明，重新整理後回到原本的 Forge AI
-    (site.root / "no-forge" / "res" / "ai" / "Hardest.ai").unlink()
+    # 選了之後 Forge 換成沒有這個風格的版本：伺服器拒絕並說明，重新整理後回到預設
+    (site.root / "no-forge" / "res" / "ai" / "Reckless.ai").unlink()
     errors.allow("HTTP 400 POST")
     page.click("#battle-start")
-    expect(page.locator("#battle-msg")).to_contain_text("Forge 沒有「Hardest」這個程度")
+    expect(page.locator("#battle-msg")).to_contain_text("Forge 沒有「Reckless」這個風格，請重新選")
     page.reload()
     open_battle(page)
-    expect(page.locator("#battle-opp-pilot")).to_have_value("forge")
+    expect(page.locator("#battle-opp-style")).to_have_value("Default")
+    expect(page.locator("#battle-opp-level")).to_have_value("Hardest")
 
 
 @feature("battle.forge_level")
@@ -305,6 +447,30 @@ def test_start_follow_and_open_results(page: Page, forge: FakeForge, errors):
     page.click("#battle-start")
     expect(msg).to_contain_text("失敗：")
     expect(msg).to_contain_text("一次最多 50 局")
+
+
+@feature("battle.start")
+@pytest.mark.parametrize("late", ["清單", "每一局"])
+def test_opening_results_does_not_pull_me_out_of_another_run(page: Page, forge: FakeForge, late: str):
+    """按「觀看回放」後結果清單（或那批的每一局）還在讀，就先點了別的結果：留在點的那個，不能被拉到剛打完的那批。"""
+    open_battle(page)
+    page.click('.bt-chips button[data-games="1"]')
+    page.click("#battle-start")
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    held = Held(page, "**/api/runs" if late == "清單" else "**/api/runs/*")
+    page.click("#battle-view")
+    held.wait()
+    if late == "每一局":  # 已經進到剛打完的結果了：先回列表，回列表時重讀的清單也還沒到
+        again = Held(page, "**/api/runs")
+        page.click("#back-to-runs")
+        again.wait()
+    page.locator(f'#rg-list .rc[data-run="{LOG_RUN}"]').click()
+    expect(page.locator("#board .pbar").first).to_be_visible()
+    held.release()
+    if late == "每一局":
+        again.release()
+    expect(page.locator("#run-head .rh-id")).to_have_text(LOG_RUN)
+    expect(page.locator("#game-list li.game.active")).to_have_count(1)  # 盤面也還是這批的局
 
 
 @feature("battle.start")

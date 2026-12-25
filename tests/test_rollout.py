@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections import Counter
 from pathlib import Path
@@ -366,10 +367,10 @@ def test_job_resolves_policies_and_web_profiles(proj):
 
 @feature("cli.rollout")
 def test_forge_level_goes_to_that_seat_only(proj):
-    """forge:Hardest 只讓那個座位先試算，換邊時跟著換；LLM 對手也可以；沒有這個程度就先說，不開 Forge。"""
+    """forge:Hardest 只讓那個座位先試算，換邊時跟著換；LLM 對手也可以；沒有這個難度或風格就先說，不開 Forge。"""
     root, env = proj
     (env.forge_dir / "res" / "ai").mkdir(parents=True)
-    for name in ("Default", "Hardest"):
+    for name in ("Default", "Hardest", "Reckless"):
         (env.forge_dir / "res" / "ai" / f"{name}.ai").write_text("", encoding="utf-8")
     pair = {"decks": ["decks/red.txt", "decks/blue.txt"]}
     level = lambda cmd: [cmd[i + 1] for i, x in enumerate(cmd) if x == "--ai"]  # noqa: E731
@@ -377,14 +378,30 @@ def test_forge_level_goes_to_that_seat_only(proj):
     out = go(root, env, write_job(root, games=1, parallel=1, policies=policies,
                                   pairings=[{**pair, "pilots": ["policy:p", "forge:Hardest"]}, {**pair, "pilots": ["forge", "forge"]}]))
     assert out["status"] == "done"
-    assert sorted(map(level, FakeRecorder.started)) == [[], [], ["0=Hardest"], ["1=Hardest"]]
+    assert sorted(map(level, FakeRecorder.started)) == [[], [], ["0=Default@Hardest"], ["1=Default@Hardest"]]
+    assert sorted([cmd[i + 1] for i, x in enumerate(cmd) if x == "--search"] for cmd in FakeRecorder.started) == [[], [], ["0=max"], ["1=max"]]
     meta = json.loads((root / "results" / "rollout-job" / "matches" / "m01-swap" / "run.json").read_text(encoding="utf-8"))
     assert meta["forge_levels"] == {"0": "Hardest"} and meta["pilots"] == {"0": "Forge AI・最難", "1": "p（什麼都不做）"}
 
     FakeRecorder.reset()
-    with pytest.raises(JobError, match="Forge 沒有「Harder」這個程度（可用 forge:Default、forge:Hardest）"):
-        go(root, env, write_job(root, "typo", games=1, pairings=[{**pair, "pilots": ["forge", "forge:Harder"]}]))
+    for typo, why in (("Harder", "沒有「Harder」這個難度（難度可用 forge:Fast、forge:Normal、forge:Hard、forge:Hardest，"),
+                      ("Hard:Calm", "Forge 沒有「Calm」這個風格")):
+        with pytest.raises(JobError, match=re.escape(why)):
+            go(root, env, write_job(root, "typo", games=1, pairings=[{**pair, "pilots": ["forge", f"forge:{typo}"]}]))
     assert not FakeRecorder.started and not (root / "results" / "rollout-typo").exists()
+
+
+@feature("cli.rollout")
+@pytest.mark.parametrize("pilot, level, style, label", [
+    ("forge:Hardest", "Hardest", "Default", "Forge AI・最難"),
+    ("forge:Hard:Reckless", "Hard", "Reckless", "Forge AI・困難・莽撞"),
+    ("forge:Reckless", "Hardest", "Reckless", "Forge AI・最難・莽撞"),  # 難度和風格分開之前的寫法，那時都用最強的試算
+])
+def test_forge_level_and_style_in_a_job(proj, pilot, level, style, label):
+    root, _ = proj
+    g = load_job(write_job(root, games=1, pairings=[{"decks": ["decks/red.txt", "decks/blue.txt"], "pilots": ["forge", pilot]}]), root).groups[0]
+    assert (g.forge_ai[1].level, g.forge_ai[1].style) == (level, style) and list(g.forge_ai) == [1]
+    assert g.pilot_name(1) == label and g.pilot_name(0) == "Forge AI"
 
 
 @feature("cli.rollout")

@@ -34,7 +34,7 @@ import java.util.zip.GZIPOutputStream;
 
 /**
  * 真人（座位 0）在網頁上對 Forge AI 打一局，同時照樣錄回放。
- * 用法：PlayGame --link host:port --out 資料夾 --seed N [--ai 1=人格] 我的牌組.dck 對手.dck
+ * 用法：PlayGame --link host:port --out 資料夾 --seed N [--ai-dir 資料夾] [--ai 1=設定檔] [--search 1=on|max] 我的牌組.dck 對手.dck
  * 畫面透過 --link 接到 Python 端（deckanvil.viewer.play），訊息格式見 WebGui。
  * 打完寫 game-000.json.gz，並在 stdout 印跟 ReplayRecorder 一樣的 REPLAY 進度行。
  */
@@ -63,13 +63,18 @@ public class PlayGame {
         String out = null;
         long seed = 1;
         List<Deck> decks = new ArrayList<>();
-        java.util.Map<Integer, String> levels = new java.util.TreeMap<>(); // 對手的程度，跟錄製器的 --ai 一樣
+        // 對手的難度和風格，跟錄製器的參數一樣
+        java.util.Map<Integer, String> profiles = new java.util.TreeMap<>();
+        java.util.Map<Integer, String> search = new java.util.TreeMap<>();
+        String aiDir = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--link" -> addr = args[++i];
                 case "--out" -> out = args[++i];
                 case "--seed" -> seed = Long.parseLong(args[++i]);
-                case "--ai" -> ReplayRecorder.parseLevel(args[++i], levels);
+                case "--ai" -> ReplayRecorder.parseSeat("--ai", args[++i], profiles);
+                case "--search" -> ReplayRecorder.parseSeat("--search", args[++i], search);
+                case "--ai-dir" -> aiDir = args[++i];
                 default -> decks.add(DeckSerializer.fromFile(new File(args[i])));
             }
         }
@@ -85,6 +90,7 @@ public class PlayGame {
             prefs.setPref(FPref.UI_SHOW_ACTIONABLE_HIGHLIGHTS, true); // 告訴網頁哪些牌現在能用
             return null;
         });
+        ReplayRecorder.loadProfiles(aiDir);
         Link link = new Link(addr);
         forge.util.MyRandom.setRandom(new ReplayRecorder.GameRandom(ReplayRecorder.gameSeed(seed, 0)));
 
@@ -93,7 +99,7 @@ public class PlayGame {
             // 座位名稱跟 AI 對打一樣（Ai(1)-牌組名）：回放、文字 log 和分析都認這個格式，網頁上顯示成「我方」
             LobbyPlayer lp = i == 0 ? new Human("Ai(1)-" + decks.get(0).getName())
                     : GamePlayerUtil.createAiPlayer("Ai(2)-" + decks.get(1).getName(), 1);
-            if (levels.containsKey(i)) ((forge.ai.LobbyPlayerAi) lp).setAiProfile(levels.get(i));
+            if (profiles.containsKey(i)) ((forge.ai.LobbyPlayerAi) lp).setAiProfile(profiles.get(i));
             RegisteredPlayer rp = new RegisteredPlayer(decks.get(i));
             rp.setPlayer(lp);
             players.add(rp);
@@ -104,7 +110,7 @@ public class PlayGame {
         rules.setWarnAboutAICards(false); // 不關的話，開局會把對手牌組裡「AI 不擅長」的牌列給玩家看
         Match match = new Match(rules, players, "Play");
         Game game = match.createGame();
-        ReplayRecorder.searchFirst(game, levels.keySet());
+        ReplayRecorder.searchFirst(game, search);
         ReplayRecorder.Recorder rec = new ReplayRecorder.Recorder(game, decks);
         game.getGameLog().addObserver(rec);
 

@@ -8,7 +8,7 @@ import re
 import shutil
 import zipfile
 
-from conftest import LOG_RUN, MULTI_RUN, REPLAY_RUN, Site
+from conftest import LOG_RUN, MULTI_RUN, REPLAY_RUN, Held, Site, open_tab
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -227,6 +227,23 @@ def test_delete_moves_runs_to_trash(page: Page, site: Site):
     expect(run_card(page, LOG_RUN)).to_have_count(0)
     assert site.trashed == [LOG_RUN]
     assert not (site.root / "results" / LOG_RUN).exists()
+
+
+@feature("runs.delete")
+def test_deleted_runs_do_not_come_back_with_a_late_list(page: Page):
+    """刪除之前就送出的清單請求，比刪除之後那次還晚回來：舊的清單不能把刪掉的結果又列出來。"""
+    expect(cards(page)).to_have_count(4)
+    held = Held(page, "**/api/runs")
+    open_tab(page, "replay")  # 重讀清單，回應扣著（裡面還有要刪的那批）
+    held.wait()
+    start_selecting(page, "delete")
+    run_card(page, LOG_RUN).click()
+    page.click("#rg-sel-go")
+    page.click("#rgc-ok")
+    expect(page.locator("#rg-notice")).to_contain_text("已把 1 批移到資源回收筒")
+    held.release()
+    expect(run_card(page, LOG_RUN)).to_have_count(0)
+    expect(cards(page)).to_have_count(3)
 
 
 def add_rollout(root, name: str = "rollout-demo") -> None:

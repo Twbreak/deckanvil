@@ -3,8 +3,10 @@
 const $ = (sel) => document.querySelector(sel);
 const LABELS = ["我方", "對手"];
 const HUMAN_LABEL = "我自己"; // 我方駕駛是真人（server.pilot_label）
-// 駕駛名稱是不是 Forge AI，不管哪個程度（跟 runs.is_forge_pilot 一樣；LLM 的名稱一定以「（模型）」結尾）
+// 駕駛名稱是不是 Forge AI，不管哪個難度和風格（跟 runs.is_forge_pilot 一樣；LLM 的名稱一定以「（模型）」結尾）
 const isForgePilot = (label) => /^Forge AI(・[^（）]+)?$/.test(label);
+// 這個 Forge AI 會先試算（難度不是快速），同一個種子重跑不一定一樣
+const forgePilotSearches = (label) => isForgePilot(label) && label !== "Forge AI" && !label.startsWith("Forge AI・快速");
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -62,7 +64,7 @@ function showTab(name, sub) {
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
   if (name === "battle" || name === "decks") loadDecks();
-  if (name === "battle") loadPilotOptions().finally(resumeBattle);
+  if (name === "battle") (battleOptions = loadPilotOptions()).finally(resumeBattle);
   if (name === "settings") showSettings(sub || store("deckanvil.settingsTab") || "display");
   if (name === "replay") {
     leaveNestedRun();
@@ -78,7 +80,7 @@ function showSettings(sub) {
   store("deckanvil.settingsTab", sub);
   document.querySelectorAll("#tab-settings .subtabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.sub === sub));
   document.querySelectorAll(".settings-pane").forEach((p) => p.classList.toggle("active", p.id === `sub-${sub}`));
-  if (sub === "pilot") (pilotLoaded ? loadCatalog().then(renderPilot) : loadPilotSettings());
+  if (sub === "pilot") (pilotLoaded && !pilotLoading ? loadCatalog().then(renderPilot) : loadPilotSettings());
   if (sub === "language") {
     loadGlossary();
     Translate.availability().then(() => renderTrStatus());
@@ -217,13 +219,16 @@ const glText = $("#gl-text");
 let glSaved = "";
 
 async function loadGlossary() {
+  const before = glSaved;
   try {
     const g = await api("/api/glossary");
+    if (glSaved !== before) return; // 等回應時已經儲存、還原或載入過：這份可能是舊的
     $("#gl-path").textContent = g.path;
     if (glText.value === glSaved) glText.value = g.text; // 編輯中還沒存的內容不蓋掉
     glSaved = g.text;
     Translate.setGlossary(g.text);
-    $("#gl-msg").textContent = !g.default
+    if (glText.value !== glSaved) $("#gl-msg").textContent = "尚未儲存"; // 提示也不蓋掉
+    else $("#gl-msg").textContent = !g.default
       ? "讀不到內建的預設詞彙表：viewer 可能是更新前就開著的舊程式，請關掉再重新啟動。"
       : g.custom ? "目前用的是你改過的詞彙表" : "目前用的是內建的預設詞彙表";
   } catch (e) {
@@ -531,8 +536,13 @@ let current = null; // {run, game, number}
 const replayTab = $("#tab-replay");
 const browsing = () => replayTab.classList.contains("browsing");
 
+let runsAsked = 0; // 讀過幾次結果清單
+let runsShown = 0; // 畫面上的是第幾次讀的
+
 // 讀結果清單。selectId：直接進入那個結果（對打頁跳過來時用）；view：進去看回放還是分析，局由呼叫的人開
 async function loadRuns(selectId, view) {
+  const asked = ++runsAsked;
+  const seq = selectId ? ++viewSeq : 0;
   let data;
   try {
     data = await api("/api/runs");
@@ -540,17 +550,22 @@ async function loadRuns(selectId, view) {
     $("#rg-list").replaceChildren(el("p", { class: "empty", text: "讀不到結果：" + e.message }));
     return;
   }
-  // 依建立時間排序（資料夾名稱 replay-／forge- 開頭不同，照名稱排會把兩種分開）
-  const old = new Map(runs.map((r) => [r.id, r]));
-  runs = data.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
-  if (old.get(runId)?.nested) runs.push(old.get(runId)); // 正在看店家賽的比賽：不在清單裡，留著
-  for (const r of runs) {
-    // 清單只有摘要；已經讀過每一局、局數也沒變（不是錄製中）的結果直接沿用，不用重讀
-    const prev = old.get(r.id);
-    if (prev?.games && prev.games.length === r.game_count) r.games = prev.games;
+  // 之後才送出的那次已經先回來了：這份是舊的（剛刪掉的結果可能還在裡面），用畫面上那份
+  if (asked > runsShown) {
+    runsShown = asked;
+    // 依建立時間排序（資料夾名稱 replay-／forge- 開頭不同，照名稱排會把兩種分開）
+    const old = new Map(runs.map((r) => [r.id, r]));
+    runs = data.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
+    if (old.get(runId)?.nested) runs.push(old.get(runId)); // 正在看店家賽的比賽：不在清單裡，留著
+    for (const r of runs) {
+      // 清單只有摘要；已經讀過每一局、局數也沒變（不是錄製中）的結果直接沿用，不用重讀
+      const prev = old.get(r.id);
+      if (prev?.games && prev.games.length === r.game_count) r.games = prev.games;
+    }
   }
   await loadCardInfo(runs.flatMap((r) => r.pairings.flatMap((p) => p.decks.map((d) => d.cover)))).catch(() => {});
-  if (selectId && runs.some((r) => r.id === selectId)) return enterRun(selectId, null, false, view);
+  // 等清單的時候使用者已經自己進了別的結果：留在那裡
+  if (selectId && seq === viewSeq && runs.some((r) => r.id === selectId)) return enterRun(selectId, null, false, view);
   if (runId && !runs.some((r) => r.id === runId)) {
     runId = null; // 結果資料夾被刪掉了
     replayTab.classList.add("browsing");
@@ -1213,6 +1228,7 @@ function gameInPairing(run, p, gameId) {
 const RUN_VIEWS = ["replay", "analysis"];
 let runView = RUN_VIEWS.includes(store("deckanvil.runView")) ? store("deckanvil.runView") : "replay";
 const inAnalysis = () => runView === "analysis";
+let viewSeq = 0; // 進結果、切畫面各加一：等回應的時候變了，表示使用者已經自己選了別的，晚到的回應不能再改畫面
 
 // 沒有在看這組對戰的局就開第一局（回放畫面才開；分析畫面等切回回放時再開）
 function openPairingGame(run) {
@@ -1221,6 +1237,7 @@ function openPairingGame(run) {
 }
 
 function setRunView(view, { openFirst = true } = {}) {
+  viewSeq++;
   runView = RUN_VIEWS.includes(view) ? view : "replay";
   const r = runs.find((x) => x.id === runId);
   if (!r?.nested && !r?.batch) store("deckanvil.runView", runView); // 店家賽的比賽、批次的組只看回放，不改記住的畫面
@@ -1243,6 +1260,7 @@ document.querySelectorAll("#run-view [data-view]").forEach((b) => b.addEventList
 async function enterRun(id, idx = null, openFirst = false, view = runView) {
   const run = runs.find((r) => r.id === id);
   if (!run) return;
+  const seq = ++viewSeq;
   if (run.nested || run.batch) view = "replay"; // 店家賽的比賽、批次的組沒有分析畫面
   const same = runId === id;
   if (!same) clearReplay();
@@ -1260,7 +1278,7 @@ async function enterRun(id, idx = null, openFirst = false, view = runView) {
   }
   if (runId !== id || browsing()) return; // 讀的時候已經換到別的結果或回到列表
   renderRun();
-  setRunView(view, { openFirst });
+  if (seq === viewSeq) setRunView(view, { openFirst }); // 讀的時候已經切過「回放｜分析」：照使用者選的
   const p = run.pairings[pairingIdx];
   if (p && !inAnalysis()) scrollToPairing(p);
 }
@@ -2056,18 +2074,36 @@ const collapsedGroups = new Set((() => {
   }
 })());
 
+let deckListing = Promise.resolve(); // 最近一次讀牌組清單；選牌視窗、新增分組等它，不用等後面的卡牌資料
+let decksAsked = 0; // 讀過幾次牌組清單
+let decksShown = 0; // 畫面上的是第幾次讀的
+let groupsRead = false; // 分組讀回來過了沒
+
+async function fetchDecks() {
+  const asked = ++decksAsked;
+  // 分組還在存就先等（等的時候又改了就再等）：不然讀回來的是舊的，畫面會跳回去
+  let saving;
+  do {
+    saving = groupSaving;
+    await saving;
+  } while (saving !== groupSaving);
+  const edits = groupEdits;
+  const [list, groups] = await Promise.all([
+    api("/api/decks"),
+    api("/api/deck-groups").then((r) => r.groups).catch(() => null), // 分組讀不到不擋住牌組
+  ]);
+  if (asked < decksShown) return; // 之後才送出的那次已經先回來了：這份是舊的，剛存的牌組可能不在裡面
+  decksShown = asked;
+  decks = list;
+  if (!groups || edits !== groupEdits) return; // 等回應時改過分組：讀回來的是改之前的，留著畫面上的
+  deckGroups = groupsConfirmed = groups;
+  groupsRead = true;
+}
+
 async function loadDecks() {
-  await groupSaving; // 分組還在存就先等：不然讀回來的是舊的，畫面會跳回去
+  deckListing = fetchDecks();
   try {
-    const before = deckGroups;
-    const [readDecks, readGroups] = await Promise.all([
-      api("/api/decks"),
-      api("/api/deck-groups").then((r) => r.groups).catch(() => before), // 分組讀不到不擋住牌組
-    ]);
-    decks = readDecks;
-    // 讀的途中改過分組：讀回來的是改之前的，留著畫面上的（存檔由 saveGroups 負責），不然剛建的分組會消失
-    if (deckGroups === before) deckGroups = groupsConfirmed = readGroups;
-    $("#group-add").disabled = false; // 第一次讀完才能新增：之前存檔只會送出新的分組，原有的會被洗掉
+    await deckListing;
   } catch (e) {
     $("#deck-groups").replaceChildren(el("p", { class: "err small", text: "讀不到牌組：" + e.message }));
     return;
@@ -2171,7 +2207,9 @@ function renderDeckList() {
   $("#deck-count").textContent = decks.length ? `共 ${decks.length} 副` + (q ? `，符合 ${found} 副` : "") : "";
   $("#lib-hint").hidden = !decks.length;
   const root = $("#deck-groups");
-  if (!decks.length && !deckGroups.length) {
+  if (renamingGroup && document.activeElement?.matches("#deck-groups .dg-rename")) {
+    // 正在打分組名稱：先不重畫，不然輸入框會被換掉，打到一半的字就不見了。打完（finish）一定會再畫一次
+  } else if (!decks.length && !deckGroups.length) {
     root.replaceChildren(
       el(
         "div",
@@ -2286,8 +2324,10 @@ function groupSection({ group, decks: list, total }, q, index, groupCount) {
 // 伺服器可能先處理後面那個，檔案最後留下的就是舊的。
 let groupsConfirmed = []; // 伺服器上確定存好的分組
 let groupSaving = Promise.resolve();
+let groupEdits = 0; // 改過幾次分組
 
 function saveGroups(next) {
+  groupEdits++;
   deckGroups = next;
   renderDeckList();
   if (deckMode !== "library") renderDeckHead();
@@ -2321,7 +2361,8 @@ function setDeckGroup(path, groupId) {
   return saveGroups(deckGroups.map((g) => ({ ...g, decks: [...g.decks.filter((p) => p !== path), ...(g.id === groupId ? [path] : [])] })));
 }
 
-function addGroup() {
+async function addGroup() {
+  if (!groupsRead) await deckListing.catch(() => {}); // 分組還沒讀回來就按了：先等，不然存的時候會把原本的分組蓋掉
   const names = new Set(deckGroups.map((g) => g.name));
   let name = "新分組";
   for (let i = 2; names.has(name); i++) name = `新分組 ${i}`;
@@ -2363,7 +2404,10 @@ $("#deck-new").addEventListener("click", () => newDeck());
 
 // ---------- 單副牌頁面：看組成、抽牌模擬；按「編輯」才能改牌表
 
+let deckTurn = 0; // 打開牌組、換畫面各加一：等回應的時候變了，表示使用者已經去看別的，晚到的回應不能再換畫面
+
 function showDeckMode(mode) {
+  deckTurn++;
   deckMode = mode;
   const lib = mode === "library";
   $("#deck-library").hidden = !lib;
@@ -2400,13 +2444,15 @@ function deckMessage(text, cls = "ok") {
 const encodeDeckPath = (path) => path.split("/").map(encodeURIComponent).join("/"); // 檔名有 # 或 % 時，沒編碼的網址會被截斷或解錯
 
 async function openDeck(path) {
+  const turn = ++deckTurn;
   let d;
   try {
     d = await api(`/api/decks/${encodeDeckPath(path)}`);
   } catch (e) {
-    libMessage(`讀不到 ${path}：${e.message}`, "err");
+    if (turn === deckTurn) libMessage(`讀不到 ${path}：${e.message}`, "err");
     return;
   }
+  if (turn !== deckTurn) return; // 等的時候又點了另一副，或去新增牌組
   deckPath = path;
   deckAsFrom = null;
   deckSaved = d.text;
@@ -2489,10 +2535,13 @@ async function checkDeck() {
         resultList("Scryfall 找不到：", r.unknown, "err"),
         r.tokens.length ? resultList("已略過衍生物（對局中會自己產生，不用放進牌表）：", r.tokens, "muted") : null,
         r.forge_checked ? resultList("Forge 沒有這些牌（對打會失真）：", r.forge_missing, "err") : el("p", { class: "muted", text: "找不到 Forge，略過 Forge 卡牌檢查" }),
-        resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak, "warn"),
+        resultList("Forge 標記 AI 不會用（勝率會偏低）：", r.ai_weak.filter((n) => !r.ai_never_casts[n]), "warn"),
+        // Forge 沒有這個效果的 AI 邏輯：不試算的 AI 整張都不會施放，等於牌組少了這幾張
+        resultList("Forge 的 AI 不會施放（效果沒有 AI 邏輯，對打時等於少了這些牌）：", Object.entries(r.ai_never_casts).map(([n, apis]) => `${n}（${apis.join("、")}）`), "warn"),
       ].filter(Boolean),
     );
     await loadCardInfo(r.cards.map((c) => c.name)).catch(() => {});
+    if ($("#deck-text").value !== text) return;
     deckView = r;
     renderDeckView();
   } catch (e) {
@@ -2505,12 +2554,16 @@ $("#deck-text").addEventListener("input", () => {
 });
 
 // 存好之後回到這副牌的頁面；groupId 有給就放進那個分組
-async function afterSave(path, text, message, groupId) {
-  deckPath = path;
-  deckAsFrom = null;
-  deckSaved = text;
+// turn：按下儲存時的 deckTurn；等的時候已經回牌組庫或打開別副，就不要把人拉回來
+async function afterSave(path, text, message, groupId, turn) {
+  if (turn === deckTurn) {
+    deckPath = path;
+    deckAsFrom = null;
+    deckSaved = text;
+  }
   await loadDecks();
   if (groupId) await setDeckGroup(path, groupId);
+  if (turn !== deckTurn) return libMessage(message);
   if (typeof gfReset === "function") gfReset();
   deckSub = "cards"; // 存完看改過的組成
   showDeckMode("view");
@@ -2522,10 +2575,11 @@ async function saveDeck(overwrite = false) {
   const out = $("#deck-result");
   const text = $("#deck-text").value;
   const editing = deckMode === "edit";
+  const turn = deckTurn;
   const body = editing ? { text, path: deckPath } : { text, filename: $("#deck-filename").value || null, overwrite };
   try {
     const r = await api("/api/decks", { method: "POST", body });
-    await afterSave(r.path, text, editing ? "已儲存修改" : `已${deckAsFrom ? "另存" : "儲存"}到 ${r.path}`, editing ? null : newDeckGroup);
+    await afterSave(r.path, text, editing ? "已儲存修改" : `已${deckAsFrom ? "另存" : "儲存"}到 ${r.path}`, editing ? null : newDeckGroup, turn);
   } catch (e) {
     if (!editing && /已經存在/.test(e.message) && confirm(`${e.message}，要覆蓋嗎？`)) return saveDeck(true);
     out.replaceChildren(el("p", { class: "err", text: e.message }));
@@ -2762,6 +2816,12 @@ function renderDeckView() {
 let lastRun = null;
 let battleOutput = [];
 let battleJob = null;
+let battleOptions = Promise.resolve(); // 最近一次讀駕駛、難度、風格的選單
+let battleSending = Promise.resolve(); // 最近一次送出的「開始對打」
+
+// 牌組和選單還沒讀回來就按了「開始對打」「交換」：先等，不然用的是預設值，還把記住的蓋掉
+const battleReady = () => !!$("#battle-mine").value && !!$("#battle-mine-pilot").value;
+const waitBattleReady = () => Promise.all([battleOptions, deckListing.catch(() => {})]);
 let pilotProfiles = [];
 let pilotServers = {}; // 伺服器 key → 同時跑幾局、用了幾個名額（/api/pilot/profiles 的 servers）
 const MAX_LLM_GAMES = 10; // 每個同時名額最多 10 局（跟 server.MAX_LLM_GAMES 一樣）
@@ -2798,14 +2858,36 @@ function stopNote(profs) {
   return "";
 }
 const battleLlmProfiles = (ids) => ids.map((id) => pilotProfiles.find((p) => p.id === id)).filter(Boolean);
-// Forge AI 的程度：值是「forge:人格」（server.FORGE_LEVEL），出手前先試算；「forge」是原本的 Forge AI，不試算
-let forgeLevels = [];
-const FORGE_LEVEL = "forge:";
-const LEVEL_SECONDS = [5, 20]; // 每有一方會試算，一局多花幾秒
-const isForgeValue = (v) => v === "forge" || v.startsWith(FORGE_LEVEL);
+// Forge AI 的難度和風格（/api/forge-ai，見 forgeai.py），對打頁和店家賽共用。「快速」不試算，其他難度出手前先試算，
+// seconds 是每有一方用這個難度，一局多花幾秒
+const AI_FAST = "Fast";
+const AI_STYLE = "Default";
+let aiLevels = [{ id: AI_FAST, label: "快速", seconds: [0, 0] }];
+let aiStyles = [{ id: AI_STYLE, label: "預設" }];
+let aiRead = false; // 難度和風格讀回來過了沒
+async function loadForgeAi() {
+  try {
+    const r = await api("/api/forge-ai");
+    aiLevels = r.levels;
+    aiStyles = r.styles;
+    aiRead = true;
+  } catch {
+    // 讀不到就只有快速、預設
+  }
+}
+const aiSeconds = (level) => aiLevels.find((x) => x.id === level)?.seconds || [0, 0];
+// 以前難度和風格是同一個選單，值是 Forge 的設定檔名稱：換成對應的組合（以前試算一律用最強的量）
+const splitOldAi = (file, searched) => ({
+  level: !searched ? AI_FAST : file === "Hard" ? "Hard" : "Hardest",
+  style: file === "Hard" || file === "Hardest" ? AI_STYLE : file,
+});
 const battlePilots = () => [$("#battle-mine-pilot").value, $("#battle-opp-pilot").value];
-const battleLevels = () => battlePilots().filter((v) => v.startsWith(FORGE_LEVEL));
-const battleLlmIds = () => battlePilots().filter((v) => v && !isForgeValue(v) && v !== "human");
+// 會試算的每一方，一局多花幾秒：[[少, 多], …]
+const battleSearch = () => ["mine", "opp"]
+  .filter((side) => $(`#battle-${side}-pilot`).value === "forge")
+  .map((side) => aiSeconds($(`#battle-${side}-level`).value))
+  .filter(([, hi]) => hi);
+const battleLlmIds = () => battlePilots().filter((v) => v && v !== "forge" && v !== "human");
 const battleHuman = () => $("#battle-mine-pilot").value === "human"; // 我方自己打
 
 // ---------- 雙方牌組：代表牌卡片，點一下開選牌視窗（這頁只是選牌組，不顯示卡圖預覽）
@@ -2841,8 +2923,14 @@ function renderBattleDecks() {
   }
 }
 
-function openDeckPicker(side) {
-  if (!decks.length) return showTab("decks");
+async function openDeckPicker(side) {
+  if (!decks.length) {
+    // 剛打開這一頁、清單還沒讀回來就按了：先等，不要當成沒有牌組
+    await deckListing.catch(() => {});
+    const tab = side === "tourney" ? "#tab-tournament" : "#tab-battle";
+    if (!$(tab).classList.contains("active") || $("#deck-picker").open) return; // 等的時候已經切走，或按了兩次
+    if (!decks.length) return showTab("decks");
+  }
   pickerSide = side;
   pickerPicked = new Set();
   $("#dp-title").textContent = side === "tourney" ? "加入牌組池" : `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
@@ -2959,15 +3047,19 @@ $("#deck-picker").addEventListener("click", (e) => {
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dlg.close();
 });
 
-$("#bt-swap").addEventListener("click", () => {
+$("#bt-swap").addEventListener("click", async () => {
+  if (!battleReady()) await waitBattleReady();
   const [a, b] = [$("#battle-mine"), $("#battle-opp")];
   [a.value, b.value] = [b.value, a.value];
-  const [pa, pb] = [$("#battle-mine-pilot"), $("#battle-opp-pilot")];
-  if (!battleHuman()) [pa.value, pb.value] = [pb.value, pa.value]; // 自己打的時候一定坐我方，只換牌組
+  if (!battleHuman()) { // 自己打的時候一定坐我方，只換牌組
+    for (const what of ["pilot", "level", "style"]) {
+      const [pa, pb] = [$(`#battle-mine-${what}`), $(`#battle-opp-${what}`)];
+      [pa.value, pb.value] = [pb.value, pa.value];
+    }
+  }
   store("deckanvil.mine", a.value);
   store("deckanvil.opp", b.value);
-  store("deckanvil.minePilot", pa.value);
-  store("deckanvil.oppPilot", pb.value);
+  saveBattlePilots();
   renderBattleDecks();
   updatePilotNote();
 });
@@ -2992,9 +3084,77 @@ function renderBulkSettings() {
     sel.replaceChildren(...Array.from({ length: MAX_PARALLEL }, (_, i) => el("option", { value: String(i + 1), text: `${i + 1} 個` })));
   }
   sel.value = String(parallelSetting());
-  sel.disabled = $("#sys-detect").disabled = !on;
+  sel.disabled = !on;
+  $("#sys-detect").disabled = !on || benchRunning;
   $("#bulk-opts").classList.toggle("off", !on);
+  renderBenchLast();
 }
+
+// 上次實測的結果只記在這個瀏覽器（localStorage）
+function renderBenchLast() {
+  let last = null;
+  try {
+    last = JSON.parse(store("deckanvil.parallel.bench") || "null");
+  } catch {
+    last = null;
+  }
+  const p = $("#sys-bench-last");
+  p.hidden = !(last && last.recommended && last.time);
+  if (!p.hidden) p.textContent = `上次實測（${last.time.slice(0, 16).replace("T", " ")}）：同時 ${last.recommended} 個 Forge 最划算。`;
+}
+
+let benchJobId = null;
+let benchRunning = false;
+function benchRender(job) {
+  const running = job.status === "running";
+  $("#sys-bench").hidden = false;
+  $("#sys-bench").classList.toggle("err", job.status === "error");
+  $("#sys-bench-stop").hidden = !running;
+  const base = job.levels[0];
+  $("#sys-bench-levels").hidden = !job.levels.length;
+  $("#sys-bench-levels tbody").replaceChildren(...job.levels.map((lv) => el("tr", {},
+    el("td", { text: String(lv.n) }), el("td", { text: lv.games_s.toFixed(2) }),
+    el("td", { text: `${(lv.steps_s / base.steps_s).toFixed(1)} 倍` }))));
+  const reasons = $("#sys-bench-reasons");
+  reasons.hidden = job.status !== "done";
+  reasons.replaceChildren(...(job.reasons || []).map((t) => el("li", { text: t })));
+  const msg = $("#sys-bench-msg");
+  if (running) msg.textContent = `實測中：${job.message}（最多測到 ${job.cap} 個）`;
+  else if (job.status === "done") msg.replaceChildren(el("b", { text: `已依實測設定成同時跑 ${job.recommended} 個 Forge` }));
+  else if (job.status === "stopped") msg.textContent = "實測" + job.message;
+  else msg.textContent = "實測失敗：" + job.message;
+}
+
+async function runBench() {
+  benchRunning = true;
+  renderBulkSettings();
+  try {
+    let job = await api("/api/system/benchmark", { method: "POST" });
+    benchJobId = job.id;
+    while (job.status === "running") {
+      benchRender(job);
+      await new Promise((r) => setTimeout(r, 700));
+      job = await api(`/api/system/benchmark/${job.id}`);
+    }
+    if (job.status === "done") {
+      store("deckanvil.parallel", String(job.recommended));
+      store("deckanvil.parallel.bench", JSON.stringify({ time: job.time, recommended: job.recommended }));
+      syncGames();
+    }
+    benchRender(job);
+  } catch (e) {
+    benchRender({ status: "error", message: e.message, levels: [], reasons: [] });
+  } finally {
+    benchJobId = null;
+    benchRunning = false;
+    renderBulkSettings();
+  }
+}
+$("#sys-bench-stop").addEventListener("click", async (e) => {
+  if (!benchJobId) return;
+  e.currentTarget.hidden = true;
+  await api(`/api/system/benchmark/${benchJobId}/cancel`, { method: "POST" }).catch(() => {});
+});
 
 $("#opt-bulk").addEventListener("change", (e) => {
   store("deckanvil.bulk", e.currentTarget.checked ? "1" : "0");
@@ -3007,12 +3167,15 @@ $("#opt-parallel").addEventListener("change", (e) => {
 });
 // 讀電腦配置前先問：按「同意並讀取」才呼叫 API
 $("#sys-detect").addEventListener("click", () => {
+  $("#sysc-bench").checked = false;
   $("#sys-consent").showModal();
   $("#sysc-cancel").focus();
 });
 $("#sysc-cancel").addEventListener("click", () => $("#sys-consent").close());
 $("#sysc-ok").addEventListener("click", async () => {
   $("#sys-consent").close();
+  const bench = $("#sysc-bench").checked;
+  $("#sys-bench").hidden = true;
   const box = $("#sys-result");
   box.hidden = false;
   box.classList.remove("err");
@@ -3025,10 +3188,11 @@ $("#sysc-ok").addEventListener("click", async () => {
     const gb = (b) => (b === null || b === undefined ? "讀不到" : `${(b / 2 ** 30).toFixed(1)} GB`);
     box.replaceChildren(
       el("b", { text: `已設定成同時跑 ${r.recommended} 個 Forge` }),
-      el("div", { class: "muted", text: `CPU ${r.cpus} 個邏輯處理器・記憶體 ${gb(r.memory_total)}（目前可用 ${gb(r.memory_available)}）・每個 Forge 最多用 ${gb(r.forge_xmx)}` }),
+      el("div", { class: "muted", text: `CPU ${r.physical_cores ? `${r.physical_cores} 個實體核心、` : ""}${r.cpus} 個邏輯處理器・記憶體 ${gb(r.memory_total)}（目前可用 ${gb(r.memory_available)}）・每個 Forge 的上限 ${gb(r.forge_xmx)}` }),
       el("ul", {}, ...r.reasons.map((t) => el("li", { text: t }))),
       el("div", { class: "muted", text: "可用記憶體會隨開著的程式變動：要邊跑邊做別的事，可以自己再調低。" }),
     );
+    if (bench) runBench();
   } catch (e) {
     box.classList.add("err");
     box.textContent = "讀取失敗：" + e.message;
@@ -3082,10 +3246,10 @@ function syncGames() {
     const seats = llm.length;
     text = `${k} 局，預估 ${minutesText(rounds * 10 * flo * seats, rounds * 20 * fhi * seats)}` + (par > 1 ? `（同時跑 ${par} 局）` : "");
   }
-  else if (k > 20 || battleLevels().length) {
+  else if (k > 20 || battleSearch().length) {
     // 每局 1～3 秒（會試算的那方另外加），加上每個 Forge 載入卡牌資料的時間
     const procs = forgeProcesses(k);
-    const [slo, shi] = LEVEL_SECONDS.map((s) => s * battleLevels().length);
+    const [slo, shi] = battleSearch().reduce(([a, b], [lo, hi]) => [a + lo, b + hi], [0, 0]);
     const lo = Math.max(1, Math.round((k * (1 + slo) / procs + 15) / 60));
     const hi = Math.max(lo, Math.ceil((k * (3 + shi) / procs + 20) / 60));
     text = `${k} 局，預估 ${lo === hi ? lo : `${lo}～${hi}`} 分鐘` + (procs > 1 ? `（同時跑 ${procs} 個 Forge）` : "");
@@ -3108,25 +3272,46 @@ for (const b of document.querySelectorAll(".bt-chips button")) {
   });
 }
 
+function saveBattlePilots() {
+  for (const side of ["mine", "opp"]) {
+    store(`deckanvil.${side}Pilot`, $(`#battle-${side}-pilot`).value || "forge");
+    store(`deckanvil.${side}Level`, $(`#battle-${side}-level`).value || AI_FAST);
+    store(`deckanvil.${side}Style`, $(`#battle-${side}-style`).value || AI_STYLE);
+  }
+}
+
+// 重畫選單，保留選的；選的已經沒有了（例如換了 Forge 版本）就回到預設
+function fillAiSelect(sel, items, keep, fallback) {
+  sel.replaceChildren(...items.map((x) => el("option", { value: x.id, text: x.label })));
+  sel.value = items.some((x) => x.id === keep) ? keep : fallback;
+}
+
 async function loadPilotOptions() {
   try {
-    const data = await api("/api/pilot/profiles");
+    const [data] = await Promise.all([api("/api/pilot/profiles"), loadForgeAi()]);
     pilotProfiles = data.profiles;
     pilotServers = data.servers || {};
-    forgeLevels = data.forge_levels || [];
   } catch {
     pilotProfiles = [];
     pilotServers = {};
-    forgeLevels = [];
   }
-  for (const [id, key] of [["#battle-mine-pilot", "deckanvil.minePilot"], ["#battle-opp-pilot", "deckanvil.oppPilot"]]) {
-    const sel = $(id);
-    const keep = sel.value || store(key) || "forge";
+  for (const side of ["mine", "opp"]) {
+    const key = `deckanvil.${side}`;
+    const old = store(`${key}Pilot`);
+    if (old?.startsWith("forge:")) {
+      const ai = splitOldAi(old.slice("forge:".length), true);
+      store(`${key}Pilot`, "forge");
+      store(`${key}Level`, ai.level);
+      store(`${key}Style`, ai.style);
+    }
+    const [level, style] = [$(`#battle-${side}-level`), $(`#battle-${side}-style`)];
+    fillAiSelect(level, aiLevels, level.value || store(`${key}Level`), AI_FAST);
+    fillAiSelect(style, aiStyles, style.value || store(`${key}Style`), AI_STYLE);
+    const sel = $(`#battle-${side}-pilot`);
+    const keep = sel.value || store(`${key}Pilot`) || "forge";
     sel.replaceChildren(
-      el("option", { value: "forge", text: "Forge AI（快速）" }),
-      ...(id === "#battle-mine-pilot" ? [el("option", { value: "human", text: HUMAN_LABEL })] : []),
-      ...(forgeLevels.length ? [el("optgroup", { label: "Forge AI 的程度（先試算再出手，較慢）" },
-        ...forgeLevels.map((x) => el("option", { value: x.id, text: x.label })))] : []),
+      el("option", { value: "forge", text: "Forge AI" }),
+      ...(side === "mine" ? [el("option", { value: "human", text: HUMAN_LABEL })] : []),
       ...(pilotProfiles.length ? [el("optgroup", { label: "LLM" },
         ...pilotProfiles.map((p) => el("option", { value: p.id, text: `LLM：${p.name}（${p.model}）` })))] : []),
     );
@@ -3138,8 +3323,11 @@ async function loadPilotOptions() {
 function updatePilotNote() {
   const human = battleHuman();
   const opp = $("#battle-opp-pilot");
-  for (const o of opp.options) o.disabled = human && !isForgeValue(o.value);
-  if (human && !isForgeValue(opp.value)) opp.value = "forge";
+  for (const o of opp.options) o.disabled = human && o.value !== "forge";
+  if (human) opp.value = "forge";
+  // 難度和風格只有 Forge AI 用得到；只藏起來，換回 Forge AI 時還是原本選的
+  for (const side of ["mine", "opp"]) $(`#battle-${side}-ai`).hidden = $(`#battle-${side}-pilot`).value !== "forge";
+  const search = battleSearch();
   const llm = battleLlmIds();
   const note = $("#battle-pilot-note");
   const games = $("#battle-games");
@@ -3150,7 +3338,7 @@ function updatePilotNote() {
     syncGames();
     note.hidden = false;
     note.textContent = "按「開始對打」就進牌桌，由你在網頁上打我方的牌，對手是 " +
-      (opp.value === "forge" ? "Forge AI。" : `${forgeLevels.find((x) => x.id === opp.value)?.label}，它試算的時候要等幾秒。`) +
+      (search.length ? `Forge AI（難度：${$("#battle-opp-level").selectedOptions[0].text}），它試算的時候要等幾秒。` : "Forge AI。") +
       "打完一樣會存成回放。";
     return;
   }
@@ -3163,9 +3351,10 @@ function updatePilotNote() {
   if (Number(games.value) > Number(games.max)) games.value = games.max;
   if (llm.length && Number(games.value) > 3 && !games.dataset.touched) games.value = 1;
   syncGames();
-  const levelNote = battleLevels().length
-    ? "選了程度的 Forge AI 會先把幾種打法各試打幾次再決定，每一方每局多花約 " + LEVEL_SECONDS.join("～") +
-      " 秒；試算有時間限制，所以同一個種子重跑不一定一樣。「快速」不試算。"
+  const [slo, shi] = search.reduce(([a, b], [lo, hi]) => [a + lo, b + hi], [0, 0]);
+  const levelNote = search.length
+    ? `難度不是「快速」的 Forge AI 會先把幾種打法各試打幾次再決定，每局多花約 ${slo}～${shi} 秒；` +
+      "試算有時間限制，所以同一個種子重跑不一定一樣。"
     : "";
   if (!llm.length && levelNote) {
     note.hidden = false;
@@ -3196,7 +3385,8 @@ function updatePilotNote() {
     (stopNote(profs) ? stopNote(profs) + "。" : "") + levelNote;
 }
 
-["#battle-mine-pilot", "#battle-opp-pilot"].forEach((id) => $(id).addEventListener("change", updatePilotNote));
+for (const side of ["mine", "opp"])
+  for (const what of ["pilot", "level"]) $(`#battle-${side}-${what}`).addEventListener("change", updatePilotNote);
 $("#battle-games").addEventListener("input", (e) => {
   e.currentTarget.dataset.touched = "1";
   syncGames();
@@ -3257,6 +3447,8 @@ $("#battle-copy").addEventListener("click", (e) =>
 );
 
 $("#battle-start").addEventListener("click", async () => {
+  $("#battle-start").disabled = true;
+  if (!battleReady()) await waitBattleReady();
   const mine = $("#battle-mine").value;
   const opponent = $("#battle-opp").value;
   store("deckanvil.mine", mine);
@@ -3271,18 +3463,20 @@ $("#battle-start").addEventListener("click", async () => {
   battleOutput = [];
   renderBattleOutput();
   $("#battle-bar").style.width = "0%";
-  $("#battle-start").disabled = true;
   let job;
   try {
-    const mine_pilot = $("#battle-mine-pilot").value || "forge";
-    const opp_pilot = $("#battle-opp-pilot").value || "forge";
-    store("deckanvil.minePilot", mine_pilot);
-    store("deckanvil.oppPilot", opp_pilot);
-    job = await api("/api/battles", {
+    const side = (s) => ({
+      [`${s}_pilot`]: $(`#battle-${s}-pilot`).value || "forge",
+      [`${s}_level`]: $(`#battle-${s}-level`).value || AI_FAST,
+      [`${s}_style`]: $(`#battle-${s}-style`).value || AI_STYLE,
+    });
+    saveBattlePilots();
+    battleSending = api("/api/battles", {
       method: "POST",
-      body: { mine, opponent, games, seed: seedText ? Number(seedText) : null, mine_pilot, opp_pilot,
+      body: { mine, opponent, games, seed: seedText ? Number(seedText) : null, ...side("mine"), ...side("opp"),
               bulk: bulkOn(), parallel: parallelSetting() },
     });
+    job = await battleSending;
   } catch (e) {
     $("#battle-msg").textContent = "失敗：" + e.message;
     $("#battle-start").disabled = false;
@@ -3301,9 +3495,12 @@ async function resumeBattle() {
   } catch {
     return; // 更新前啟動的伺服器沒有這個 API
   }
+  // 讀的時候剛好按了「開始對打」：清單裡可能就是那一場，等它送完、自己接手，不要跟兩次
+  await battleSending.catch(() => {});
+  if (battleJob || Play.active()) return;
   const mine = running.find((j) => j.human);
   if (mine) return Play.start(mine);
-  if (!running.length || battleJob) return;
+  if (!running.length) return;
   $("#battle-msg").classList.remove("muted");
   $("#battle-msg").textContent = "接回進行中的對打…";
   $("#battle-view").hidden = true;
@@ -3342,7 +3539,7 @@ async function followBattle(job) {
     $("#battle-msg").textContent =
       job.status !== "done" ? `失敗：${job.message}`
       : !job.run_id ? job.message
-      : `${stopped ? job.message : "完成"}：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；${job.pilots.some((p) => isForgePilot(p) && p !== "Forge AI") ? "有 Forge AI 會試算，同一個種子重跑不一定一樣" : "填同一個種子可重跑出相同結果"}）${job.warning ? `　⚠ ${job.warning}` : ""}`;
+      : `${stopped ? job.message : "完成"}：我方 ${w} 勝、對手 ${l} 勝${d ? `、平手 ${d}` : ""}（${job.run_id}，亂數種子 ${job.seed}；${job.pilots.some(forgePilotSearches) ? "有 Forge AI 會試算，同一個種子重跑不一定一樣" : "填同一個種子可重跑出相同結果"}）${job.warning ? `　⚠ ${job.warning}` : ""}`;
     battleOutput = job.output;
     renderBattleOutput();
     if (job.status === "done" && job.run_id) {
@@ -3373,7 +3570,7 @@ $("#battle-analysis").addEventListener("click", () => showBattleRun("analysis"))
 $("#battle-view").addEventListener("click", async () => {
   await showBattleRun("replay");
   const run = runs.find((r) => r.id === lastRun);
-  if (run?.games?.length) openGame(run.id, run.games[0].id);
+  if (runId === lastRun && run?.games?.length) openGame(run.id, run.games[0].id);
 });
 
 // ------------------------------------------------------------------ 店家賽
@@ -3384,22 +3581,25 @@ const TN_MIN = 5;
 const TN_MAX = 64;
 const TN_MAX_EVENTS = 100;
 const TN_DEFAULT_PLAYERS = 8;
-// Forge 的人格（跟 tourneyrun.AI_LABELS 一樣）；選單用的清單從伺服器讀（/api/tournament-ai，看 Forge 裝了哪些）
-const TN_AI_LABELS = { Default: "預設", Cautious: "謹慎", Reckless: "莽撞", Experimental: "實驗", Hard: "困難", Hardest: "最難" };
-const TN_DEFAULT_AI = "Default";
-const tnAiLabel = (id) => TN_AI_LABELS[id] || id;
-let tnAis = [{ id: TN_DEFAULT_AI, label: tnAiLabel(TN_DEFAULT_AI) }];
-// LLM 駕駛（設定 → LLM 駕駛）：任何參賽者都可以選，跟 Forge 人格放在同一個選單（值是 llm:<駕駛 id>）
+// 結果裡的難度和風格名稱（跟 forgeai.py 一樣）：選單用的清單從伺服器讀，這裡給結果頁用。
+// 以前的店家賽把困難、最難也當成風格存，所以留著
+const TN_STYLE_LABELS = { Default: "預設", Cautious: "謹慎", Reckless: "莽撞", Experimental: "實驗", Hard: "困難", Hardest: "最難" };
+const TN_LEVEL_LABELS = { Fast: "快速", Normal: "普通", Hard: "困難", Hardest: "最難" };
+const tnAiLabel = (id) => TN_STYLE_LABELS[id] || id;
+// LLM 駕駛（設定 → LLM 駕駛）：任何參賽者都可以選，跟 Forge AI 的風格放在同一個選單（值是 llm:<駕駛 id>）
 let tnPilots = [];
 let tnPilotServers = {};
 const TN_LLM = "llm:";
 const tnPilotOf = (p) => (p.pilot ? tnPilots.find((x) => x.id === p.pilot) || null : null);
-// 結果頁的人格欄：LLM 參賽者寫駕駛名稱
-const tnWho = (e) => (e.pilot ? `LLM：${e.pilot.name}` : tnAiLabel(e.ai));
+// 結果頁的風格欄：有人會試算時每個人都寫出難度，LLM 參賽者寫駕駛名稱
+const tnHasLevel = (d) => d.entrants.some((e) => e.level && e.level !== AI_FAST);
+const tnWho = (d, e) => (e.pilot ? `LLM：${e.pilot.name}`
+  : (tnHasLevel(d) ? `${TN_LEVEL_LABELS[e.level] || e.level}・` : "") + tnAiLabel(e.ai));
 
 const tnClampCount = (n) => Math.max(1, Math.min(TN_MAX, Math.floor(Number(n)) || 1));
 
-// 設定：牌組池（可能出現的牌組）和參賽者（每人一副牌、一種人格，第一個是「我」），記在這個瀏覽器
+// 設定：牌組池（可能出現的牌組）和參賽者（每人一副牌、一種難度和風格，第一個是「我」），記在這個瀏覽器
+const tnNewPlayer = (deck, level = AI_FAST) => ({ deck, ai: AI_STYLE, level, pilot: null });
 function loadTnSetup() {
   const read = (key) => {
     try {
@@ -3419,8 +3619,8 @@ function loadTnSetup() {
     const people = entries.flatMap((e) => Array.from({ length: tnClampCount(e.count) }, () => e.deck));
     const k = people.indexOf(me);
     if (k > 0) people.unshift(...people.splice(k, 1));
-    lineup = people.slice(0, TN_MAX).map((deck) => ({ deck, ai: TN_DEFAULT_AI, pilot: null }));
-    if (!lineup.length) lineup = Array.from({ length: TN_DEFAULT_PLAYERS }, () => ({ deck: null, ai: TN_DEFAULT_AI, pilot: null }));
+    lineup = people.slice(0, TN_MAX).map((deck) => tnNewPlayer(deck));
+    if (!lineup.length) lineup = Array.from({ length: TN_DEFAULT_PLAYERS }, () => tnNewPlayer(null));
     if (old) {
       store("deckanvil.tourney.pool", JSON.stringify(pool));
       store("deckanvil.tourney.lineup", JSON.stringify(lineup));
@@ -3435,12 +3635,19 @@ function loadTnSetup() {
   lineup = lineup
     .filter((p) => p && typeof p === "object")
     .slice(0, TN_MAX)
-    .map((p) => ({
-      deck: typeof p.deck === "string" && pool.includes(p.deck) ? p.deck : null,
-      ai: typeof p.ai === "string" && p.ai ? p.ai : TN_DEFAULT_AI,
-      pilot: typeof p.pilot === "string" && p.pilot ? p.pilot : null,
-    }));
-  if (!lineup.length) lineup = [{ deck: null, ai: TN_DEFAULT_AI, pilot: null }];
+    .map((p) => {
+      let ai = typeof p.ai === "string" && p.ai ? p.ai : AI_STYLE;
+      let level = p.level;
+      // 以前每個人只有風格（含困難、最難），試算是整場一個「先試算」開關
+      if (typeof level !== "string" || !level) ({ level, style: ai } = splitOldAi(ai, store("deckanvil.tourney.search") === "1"));
+      return {
+        deck: typeof p.deck === "string" && pool.includes(p.deck) ? p.deck : null,
+        ai,
+        level,
+        pilot: typeof p.pilot === "string" && p.pilot ? p.pilot : null,
+      };
+    });
+  if (!lineup.length) lineup = [tnNewPlayer(null)];
   return [pool, lineup];
 }
 let [tnPool, tnLineup] = loadTnSetup();
@@ -3480,26 +3687,22 @@ function saveTnSetup() {
 
 async function showTournament() {
   await loadDecks();
-  try {
-    const list = await api("/api/tournament-ai");
-    if (list.length) tnAis = list;
-  } catch {
-    // 讀不到就只有預設人格
-  }
+  await loadForgeAi();
   try {
     const r = await api("/api/pilot/profiles");
     tnPilots = r.profiles || [];
     tnPilotServers = r.servers || {};
   } catch {
-    tnPilots = []; // 讀不到就只能選 Forge 人格（選了駕駛的人會顯示「找不到的駕駛」）
+    tnPilots = []; // 讀不到就只能選 Forge AI（選了駕駛的人會顯示「找不到的駕駛」）
   }
   renderTnSetup();
   if (tnDetailId) openTournament(tnDetailId, { keep: true });
-  else showTnHome();
+  else if (!tnOpening) showTnHome(); // 已經點了歷史裡的一次、還在讀：不要回到列表
   resumeTourney();
 }
 
 function showTnHome() {
+  tnOpening = null;
   tnDetailId = null;
   clearTimeout(tnRefresh);
   $("#tn-home").hidden = false;
@@ -3507,7 +3710,7 @@ function showTnHome() {
   loadTnHistory();
 }
 
-// ---------- 設定：牌組池、參賽者（牌組、人格）、輪數、屆數、換備牌
+// ---------- 設定：牌組池、參賽者（牌組、風格、難度）、輪數、屆數、換備牌
 
 const tnUsable = (path) => {
   const d = decks.find((x) => x.path === path);
@@ -3517,7 +3720,6 @@ const tnPick = (list) => list[Math.floor(Math.random() * list.length)];
 
 function renderTnSetup() {
   const byPath = new Map(decks.map((d) => [d.path, d]));
-  if (!tnAis.some((a) => a.id === TN_DEFAULT_AI)) tnAis.unshift({ id: TN_DEFAULT_AI, label: tnAiLabel(TN_DEFAULT_AI) });
   const used = new Map(tnPool.map((x) => [x, tnLineup.filter((p) => p.deck === x).length]));
   const rows = tnPool.map((path, i) => {
     const d = byPath.get(path);
@@ -3552,19 +3754,32 @@ function renderTnLineup() {
       saveTnSetup();
       renderTnSetup();
     });
-    // 人格／駕駛：Forge 人格的值是人格名稱，LLM 駕駛的值是 llm:<駕駛 id>；選 LLM 時人格留著（換回 Forge 時用）
-    const known = tnAis.some((a) => a.id === p.ai);
+    // 風格／駕駛：Forge AI 的值是風格，LLM 駕駛的值是 llm:<駕駛 id>；選 LLM 時風格和難度留著（換回 Forge AI 時用）
+    const known = aiStyles.some((a) => a.id === p.ai);
     const lost = p.pilot && !tnPilotOf(p);
-    const ai = el("select", { "aria-label": `${who}的人格／駕駛`, class: lost ? "missing" : null },
-      el("optgroup", { label: "Forge 人格" },
+    const ai = el("select", { "aria-label": `${who}的風格／駕駛`, class: lost ? "missing" : null },
+      el("optgroup", { label: "Forge AI 的風格" },
         ...(known ? [] : [el("option", { value: p.ai, text: `${tnAiLabel(p.ai)}（Forge 沒有）` })]),
-        ...tnAis.map((a) => el("option", { value: a.id, text: a.label }))),
+        ...aiStyles.map((a) => el("option", { value: a.id, text: a.label }))),
       tnPilots.length || lost
         ? el("optgroup", { label: "LLM 駕駛" },
           ...(lost ? [el("option", { value: TN_LLM + p.pilot, text: "找不到的駕駛" })] : []),
           ...tnPilots.map((x) => el("option", { value: TN_LLM + x.id, text: `${x.name}（${x.model}）` })))
         : null);
     ai.value = p.pilot ? TN_LLM + p.pilot : p.ai;
+    const level = el("select", { "aria-label": `${who}的難度` });
+    fillAiSelect(level, aiLevels, p.level, AI_FAST);
+    const showLevel = () => {
+      level.disabled = !!p.pilot;
+      level.title = p.pilot ? "LLM 駕駛沒有難度" : "";
+    };
+    showLevel();
+    level.addEventListener("change", () => {
+      p.level = level.value;
+      saveTnSetup();
+      renderTnLevelAll();
+      renderTnStructure();
+    });
     ai.addEventListener("change", () => {
       if (ai.value.startsWith(TN_LLM)) p.pilot = ai.value.slice(TN_LLM.length);
       else {
@@ -3572,6 +3787,8 @@ function renderTnLineup() {
         p.ai = ai.value;
       }
       ai.classList.toggle("missing", !!p.pilot && !tnPilotOf(p));
+      showLevel();
+      renderTnLevelAll();
       saveTnSetup();
       renderTnStructure();
     });
@@ -3579,13 +3796,27 @@ function renderTnLineup() {
       el("td", { class: "num", text: String(k + 1) }),
       el("td", { text: who }),
       el("td", {}, deck),
-      el("td", {}, ai));
+      el("td", {}, ai),
+      el("td", {}, level));
   });
   $("#tn-lineup").replaceChildren(...rows);
   const count = $("#tn-count");
   if (document.activeElement !== count) count.value = tnLineup.length;
   $("#tn-random-decks").disabled = !tnPool.some(tnUsable);
+  renderTnLevelAll();
   renderTnStructure();
+}
+
+// 所有人（LLM 駕駛不算）都一樣的難度；不一樣是 null
+function tnCommonLevel() {
+  const levels = new Set(tnLineup.filter((p) => !p.pilot).map((p) => p.level));
+  return levels.size === 1 ? [...levels][0] : null;
+}
+
+// 「全部難度」：一次設定每個人；各自不同時顯示「各自選」
+function renderTnLevelAll() {
+  const common = tnCommonLevel();
+  fillAiSelect($("#tn-level-all"), [...(common ? [] : [{ id: "", label: "各自選" }]), ...aiLevels], common || "", AI_FAST);
 }
 
 function addTourneyDecks(paths) {
@@ -3607,10 +3838,11 @@ function removeTourneyDeck(i) {
   renderTnSetup();
 }
 
-// 人數：多出來的人從牌組池隨機給一副、人格用預設；變少時從最後面刪（第一個「我」不會被刪）
+// 人數：多出來的人從牌組池隨機給一副、風格用預設、難度跟大家一樣（各自不同時用快速）；變少時從最後面刪（第一個「我」不會被刪）
 function setTnCount(n) {
   const usable = tnPool.filter(tnUsable);
-  while (tnLineup.length < n) tnLineup.push({ deck: usable.length ? tnPick(usable) : null, ai: TN_DEFAULT_AI, pilot: null });
+  const level = tnCommonLevel() || AI_FAST;
+  while (tnLineup.length < n) tnLineup.push(tnNewPlayer(usable.length ? tnPick(usable) : null, level));
   tnLineup.length = Math.max(1, n);
   saveTnSetup();
   renderTnSetup();
@@ -3630,8 +3862,16 @@ $("#tn-random-decks").addEventListener("click", () => {
   saveTnSetup();
   renderTnSetup();
 });
-$("#tn-random-ai").addEventListener("click", () => {
-  for (const p of tnLineup) if (!p.pilot) p.ai = tnPick(tnAis).id; // 每個人（包括我）各抽一種，可以重複；選了 LLM 的不動
+$("#tn-random-ai").addEventListener("click", async () => {
+  if (!aiRead) await loadForgeAi(); // 風格還沒讀回來就按了：先等，不然只有「預設」可以抽
+  for (const p of tnLineup) if (!p.pilot) p.ai = tnPick(aiStyles).id; // 每個人（包括我）各抽一種，可以重複；選了 LLM 的不動
+  saveTnSetup();
+  renderTnLineup();
+});
+$("#tn-level-all").addEventListener("change", () => {
+  const level = $("#tn-level-all").value;
+  if (!level) return;
+  for (const p of tnLineup) p.level = level; // 選了 LLM 的也記著，換回 Forge AI 時就是這個難度
   saveTnSetup();
   renderTnLineup();
 });
@@ -3684,12 +3924,13 @@ function renderTnStructure() {
   $("#tn-start").disabled = !!tnJob || !ok;
 }
 
-// 打開「先試算」時的預估：每場 2～3 局，雙方都試算（每局的秒數見 LEVEL_SECONDS）。有 LLM 參賽時看 LLM 的就好，那個慢得多
+// 有人會先試算時的預估：每場 2～3 局，雙方各多花的秒數用所有人的平均。有 LLM 參賽時看 LLM 的就好，那個慢得多
 function tnSearchEstimate(matches) {
-  if (!$("#tn-search").checked) return "";
+  const [slo, shi] = [0, 1].map((i) => tnLineup.reduce((sum, p) => sum + aiSeconds(p.level)[i], 0) / tnLineup.length);
+  if (!shi) return "";
   const procs = Math.min(parallelSetting(), matches);
-  const [lo, hi] = [2 * (1 + 2 * LEVEL_SECONDS[0]), 3 * (3 + 2 * LEVEL_SECONDS[1])].map((s) => Math.max(1, (matches * s) / procs / 60));
-  return `；先試算：預估 ${minutesText(lo, hi)}，同一個種子重跑不一定一樣`;
+  const [lo, hi] = [2 * (1 + 2 * slo), 3 * (3 + 2 * shi)].map((s) => Math.max(1, (matches * s) / procs / 60));
+  return `；有人會先試算：預估 ${minutesText(lo, hi)}，同一個種子重跑不一定一樣`;
 }
 
 // 有 LLM 參賽者時的預估：每個 LLM 參賽者每輪最多一場，有 LLM 的比賽要等名額（設定 → LLM 駕駛的「同時跑幾局」）。
@@ -3747,11 +3988,6 @@ $("#tn-events").addEventListener("input", () => {
 });
 $("#tn-sideboard").checked = store("deckanvil.tourney.sideboard") === "1";
 $("#tn-sideboard").addEventListener("change", () => store("deckanvil.tourney.sideboard", $("#tn-sideboard").checked ? "1" : "0"));
-$("#tn-search").checked = store("deckanvil.tourney.search") === "1";
-$("#tn-search").addEventListener("change", () => {
-  store("deckanvil.tourney.search", $("#tn-search").checked ? "1" : "0");
-  renderTnStructure();
-});
 $("#tn-adv-toggle").addEventListener("click", (e) => {
   const open = e.currentTarget.getAttribute("aria-expanded") !== "true";
   e.currentTarget.setAttribute("aria-expanded", String(open));
@@ -3764,12 +4000,11 @@ $("#tn-start").addEventListener("click", async () => {
   const [rounds, cut] = tnStructure();
   const seed = $("#tn-seed").value.trim();
   const body = {
-    players: tnLineup.map((p) => ({ deck: p.deck, ai: p.ai, pilot: p.pilot || "forge" })),
+    players: tnLineup.map((p) => ({ deck: p.deck, ai: p.ai, level: p.pilot ? AI_FAST : p.level, pilot: p.pilot || "forge" })),
     swiss_rounds: rounds,
     top_cut: cut,
     events: Number($("#tn-events").value),
     sideboard: $("#tn-sideboard").checked,
-    search: $("#tn-search").checked,
     seed: seed ? Number(seed) : null,
     parallel: parallelSetting(),
   };
@@ -3902,16 +4137,22 @@ async function loadTnHistory() {
 
 // ---------- 一次店家賽的結果
 
+let tnOpening = null; // 正在讀的那一次；又點了別次或回到列表就換掉，晚到的回應不能再換畫面
+
 async function openTournament(id, { keep = false } = {}) {
   clearTimeout(tnRefresh);
+  const me = (tnOpening = {});
   let data;
   try {
     data = await api(`/api/tournaments/${encodeURIComponent(id)}`);
   } catch (e) {
+    if (tnOpening !== me) return;
+    tnOpening = null;
     if (keep) return showTnHome(); // 被刪掉了
     $("#tn-list").prepend(el("p", { class: "err small", text: "讀不到這次店家賽：" + e.message }));
     return;
   }
+  if (tnOpening !== me) return;
   if (!keep || tnDetailId !== id) {
     tnEvent = 0;
     tnRound = null;
@@ -3919,7 +4160,8 @@ async function openTournament(id, { keep = false } = {}) {
   tnDetailId = id;
   tnDetail = data;
   await loadCardInfo(data.decks.map((d) => d.cover)).catch(() => {});
-  if (tnDetailId !== id) return;
+  if (tnOpening !== me) return;
+  tnOpening = null;
   $("#tn-home").hidden = true;
   $("#tn-detail").hidden = false;
   renderTnDetail();
@@ -3945,7 +4187,7 @@ function tnTable(heads, rows, nums, rowClass = () => null) {
   );
 }
 
-// 有人格的店家賽（以人為單位以後打的）：參賽者叫「玩家 N」，牌組和人格另外標
+// 有風格的店家賽（以人為單位以後打的）：參賽者叫「玩家 N」，牌組和風格另外標
 const tnHasAi = (d) => d.entrants.some((e) => e.ai);
 
 function tnDeckCell(d, i) {
@@ -4282,12 +4524,12 @@ function tnEventSection(d) {
     ev.rows.length ? el("h4", { text: ev.finished ? "最終名次" : "目前名次（還沒打完）" }) : null,
     ev.rows.length
       ? tnTable(
-          ["名次", "選手", "牌組", ...(hasAi ? ["人格"] : []), "積分", "戰績", "OMW%", "GW%", "OGW%"],
+          ["名次", "選手", "牌組", ...(hasAi ? [tnHasLevel(d) ? "難度・風格" : "風格"] : []), "積分", "戰績", "OMW%", "GW%", "OGW%"],
           ev.rows.map((r) => [
             String(r.place),
             el("span", {}, r.name, r.cut && ev.swiss_rounds ? el("span", { class: "rc-tag", text: "決賽圈" }) : null),
             d.decks[r.deck].name,
-            ...(hasAi ? [tnWho(d.entrants[r.player] || {})] : []),
+            ...(hasAi ? [tnWho(d, d.entrants[r.player] || {})] : []),
             String(r.points),
             `${r.wins}-${r.losses}-${r.draws}`,
             tnPct1(r.omw),
@@ -4318,7 +4560,7 @@ function tnPairingRow(d, p, label) {
       p.seeds?.[seat] ? el("span", { class: "muted small", text: `(${p.seeds[seat]}) ` }) : null,
       e.name,
       tnHasAi(d)
-        ? el("span", { class: "muted small", text: `（${d.decks[e.deck].name}・${tnWho(e)}）` })
+        ? el("span", { class: "muted small", text: `（${d.decks[e.deck].name}・${tnWho(d, e)}）` })
         : e.me
           ? el("span", { class: "muted", text: `（${d.decks[e.deck].name}）` })
           : null,
@@ -4350,19 +4592,24 @@ async function deleteTournament() {
 }
 
 // 打開店家賽裡一場比賽的回放：到結果頁，用回放畫面看（這場不在結果列表裡，另外讀進來）
+let tnMatch = null; // 正在讀的那一場
 async function openTourneyMatch(id, label) {
+  const me = (tnMatch = {});
+  // 讀的時候又點了別場，或已經切到別頁：不要把畫面切走
+  const left = () => tnMatch !== me || !$("#tab-tournament").classList.contains("active");
   let run = runs.find((r) => r.id === id);
   if (!run) {
     try {
       run = { ...(await api(`/api/runs/${encodeURIComponent(id)}`)), nested: true };
     } catch (e) {
-      alert("讀不到這場比賽：" + e.message);
+      if (!left()) alert("讀不到這場比賽：" + e.message);
       return;
     }
-    runs.push(run);
   }
-  run.label = label;
   await loadCardInfo(run.pairings.flatMap((p) => p.decks.map((x) => x.cover))).catch(() => {});
+  if (left()) return;
+  run.label = label;
+  if (!runs.includes(run)) runs.push(run);
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === "replay"));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-replay"));
   await enterRun(id, null, true, "replay");
@@ -4417,7 +4664,14 @@ function pilotError(text) {
   if (text) box.replaceChildren(...text);
 }
 
-async function loadPilotSettings() {
+let pilotTested = null; // 試問結果是哪一份設定的（stripPilot 的 JSON）；換了駕駛或改了內容就清掉
+let pilotLoading = null; // 正在讀設定；讀完是 null。讀回來會換掉整份清單，新增駕駛要先等它
+
+function loadPilotSettings() {
+  return (pilotLoading ??= readPilotSettings().finally(() => (pilotLoading = null)));
+}
+
+async function readPilotSettings() {
   pilotError(null);
   try {
     const data = await api("/api/pilot/profiles");
@@ -4442,20 +4696,25 @@ async function loadPilotSettings() {
   // 名稱跟預設名稱一樣的，換模型時名稱跟著換
   for (const p of pilotEdit) p._autoName = p.name === autoName(p);
   renderPilot();
-  document.querySelectorAll(".pilot-type").forEach((b) => (b.disabled = false)); // 有模型清單才能新增，不然模型會是空的
 }
 
+let catalogSeq = 0; // 位址連改兩次時，比較晚回來的舊清單不能蓋掉新的
+
 async function loadCatalog() {
+  const seq = ++catalogSeq;
   const cur = currentPilot();
   const pick = (backend, key, fallback) => (cur?.backend === backend ? cur[key] : pilotEdit.find((p) => p.backend === backend)?.[key]) || fallback;
   const host = pick("ollama", "ollama_host", DEFAULT_HOST);
   const baseUrl = pick("openai", "base_url", DEFAULT_BASE_URL);
+  let catalog;
   try {
-    pilotCatalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}&base_url=${encodeURIComponent(baseUrl)}`);
+    catalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}&base_url=${encodeURIComponent(baseUrl)}`);
   } catch (e) {
-    pilotCatalog = { ollama: { ok: false, error: e.message, models: [] }, openai: { ok: false, error: e.message, models: [], base_url: baseUrl },
+    catalog = { ollama: { ok: false, error: e.message, models: [] }, openai: { ok: false, error: e.message, models: [], base_url: baseUrl },
       claude: { models: [], credentials: { ok: false, hint: e.message } }, efforts: [] };
   }
+  if (seq !== catalogSeq) return;
+  pilotCatalog = catalog;
   pilotCatalog.openai ||= { ok: false, error: "這個 viewer 是更新前啟動的，重新啟動 viewer 後才能用 OpenAI 相容伺服器", models: [], base_url: baseUrl };
   const o = pilotCatalog.ollama;
   const oa = pilotCatalog.openai;
@@ -4551,7 +4810,9 @@ function effortOptions(p) {
 function fillPilotForm() {
   const p = currentPilot();
   const form = $("#pilot-form");
-  $("#pf-test-result").hidden = true;
+  // 試問的就是現在這一組、內容也沒改：結果留著，不然晚到的模型清單重畫時會把它藏起來
+  if (pilotTested !== JSON.stringify(stripPilot(p))) pilotTested = null;
+  $("#pf-test-result").hidden = !pilotTested;
   $("#pf-kind").textContent = BACKEND_LABELS[p.backend];
   for (const b of Object.keys(BACKEND_LABELS)) form.classList.toggle(`is-${b}`, p.backend === b);
 
@@ -4585,15 +4846,19 @@ function fillPilotForm() {
   }
   $("#pf-tactics").checked = !!p.tactics;
   showStops(p.stops || "minimal");
-  $("#pf-name").value = p.name;
-  $("#pf-instructions").value = p.instructions || "";
-  $("#pf-host").value = p.ollama_host;
-  $("#pf-base-url").value = p.base_url || DEFAULT_BASE_URL;
-  $("#pf-ctx").value = p.num_ctx;
+  // 模型清單可能在使用者打字的時候才回來：正在打的那一格不動，不然打到一半的字會被換掉
+  const fill = (sel, value) => {
+    if (document.activeElement !== $(sel)) $(sel).value = value;
+  };
+  fill("#pf-name", p.name);
+  fill("#pf-instructions", p.instructions || "");
+  fill("#pf-host", p.ollama_host);
+  fill("#pf-base-url", p.base_url || DEFAULT_BASE_URL);
+  fill("#pf-ctx", p.num_ctx);
   $("#pf-ctx-hint").textContent = p.backend === "openai"
     ? "填伺服器載入模型時設定的 context 長度（LM Studio 的 Context Length、llama-server 的 -c），至少 16384。用來決定 AI 報告和打牌指示能送多少；這裡改了不會改到伺服器。"
     : "一次決策約 4,000～7,000 token，16384 就夠；調大能放更長的打牌指示，但會多用顯示卡記憶體。";
-  $("#pf-timeout").value = p.timeout;
+  fill("#pf-timeout", p.timeout);
   fillParallel(p);
   updateModelHint();
   updateDirty();
@@ -4710,12 +4975,16 @@ for (const id of ["#pf-host", "#pf-base-url"]) {
   $(id).addEventListener("change", async () => {
     readPilotForm();
     updateDirty();
+    const p = currentPilot();
+    if (p) $(id).value = id === "#pf-host" ? p.ollama_host : p.base_url; // 清空時填回預設的位址
     await loadCatalog();
-    fillPilotForm();
+    if (currentPilot()) fillPilotForm(); // 等的時候可能把駕駛刪光了
   });
 }
 
-function addPilot(backend) {
+async function addPilot(backend) {
+  await pilotLoading; // 設定和模型清單還沒讀回來就按了：先等，不然新增的會被蓋掉，模型也是空的
+  if ($("#pilot-picker").hidden) return; // 等的時候按了取消，或連按了兩下
   const first = { ollama: pilotCatalog?.ollama.models[0]?.id, openai: pilotCatalog?.openai?.models[0]?.id, claude: "claude-sonnet-5-5" };
   const p = {
     id: Math.random().toString(36).slice(2, 10),
@@ -4772,12 +5041,20 @@ $("#pilot-form").addEventListener("submit", async (e) => {
   }
   const next = pilotSaved.some((x) => x.id === p.id) ? pilotSaved.map((x) => (x.id === p.id ? p : x)) : [...pilotSaved, p];
   const key = serverKeyOf(p);
+  const sent = JSON.stringify(stripPilot(p));
+  const parallel = serverParallel(key);
   try {
-    const saved = await putPilots(next, { [key]: { parallel: serverParallel(key) } });
-    delete pilotServerEdit[key];
-    Object.assign(p, saved.find((x) => x.id === p.id), { _new: false, _dirty: false });
-    fillParallel(p);
-    $("#pf-msg").textContent = "已儲存，可以到「對打」頁選這個駕駛了。";
+    const saved = await putPilots(next, { [key]: { parallel } });
+    // 存的時候又改了：存好的是按下去那時候的內容，之後改的留著，還是「沒儲存」
+    const sel = $("#pf-parallel");
+    const picked = sel.dataset.key === key ? Number(sel.value) : (pilotServerEdit[key] ?? parallel);
+    if (picked === parallel) delete pilotServerEdit[key];
+    else pilotServerEdit[key] = picked;
+    p._new = false;
+    p._dirty = picked !== parallel || JSON.stringify(stripPilot(p)) !== sent;
+    if (!p._dirty) Object.assign(p, saved.find((x) => x.id === p.id));
+    if (currentPilot()) fillParallel(currentPilot());
+    $("#pf-msg").textContent = p._dirty ? "已儲存；存的時候又改的內容還沒儲存。" : "已儲存，可以到「對打」頁選這個駕駛了。";
     updateDirty();
   } catch (err) {
     $("#pf-msg").textContent = "沒有儲存：" + err.message;
@@ -4931,6 +5208,7 @@ $("#pf-test").addEventListener("click", async (e) => {
   if (!p) return;
   const btn = e.currentTarget;
   const box = $("#pf-test-result");
+  pilotTested = JSON.stringify(stripPilot(p));
   btn.disabled = true;
   box.hidden = false;
   box.replaceChildren(el("span", { class: "muted", text: p.backend === "claude" ? "試問中…" : "試問中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" }));

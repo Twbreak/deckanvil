@@ -146,13 +146,132 @@ class ForgeEnv:
         return path
 
 
-def _parse_card_script(text: str) -> tuple[str | None, list[str]]:
+NO_AI = "NoAI:"  # 卡牌索引裡的標記：這張牌只能當咒語施放，而效果鏈裡有 Forge AI 沒有邏輯的效果（後面接效果名稱）
+_API_CLASS = "forge/game/ability/ApiType"
+_SPELL_API = re.compile(r"\bSP\$\s*(\w+)")
+_SUB_ABILITY = re.compile(r"\bSubAbility\$\s*(\w+)")
+_ANY_API = re.compile(r"\b(?:SP|AB|DB)\$\s*(\w+)")
+_no_ai: dict[tuple[str, str], frozenset[str]] = {}
+_no_ai_lock = threading.Lock()
+
+
+def _class_constants(data: bytes) -> tuple[dict[int, tuple[str, str, str]], dict[int, str]]:
+    """Java 類別檔的常數池：{編號: (類別, 欄位名, 型別)}（欄位參照）和 {編號: 類別名}。"""
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        raise ValueError("不是 Java 類別檔")
+    count = int.from_bytes(data[8:10], "big")
+    utf8: dict[int, str] = {}
+    cls: dict[int, int] = {}
+    nat: dict[int, tuple[int, int]] = {}
+    refs: dict[int, tuple[int, int]] = {}
+    pos, i = 10, 1
+    while i < count:
+        tag = data[pos]
+        if tag == 1:
+            size = int.from_bytes(data[pos + 1:pos + 3], "big")
+            utf8[i] = data[pos + 3:pos + 3 + size].decode("utf-8", "replace")
+            pos += 3 + size
+        elif tag in (5, 6):  # long、double 佔兩格
+            pos += 9
+            i += 1
+        elif tag in (3, 4, 9, 10, 11, 12, 17, 18):
+            a, b = int.from_bytes(data[pos + 1:pos + 3], "big"), int.from_bytes(data[pos + 3:pos + 5], "big")
+            if tag == 9:
+                refs[i] = (a, b)
+            elif tag == 12:
+                nat[i] = (a, b)
+            pos += 5
+        elif tag in (7, 8, 16, 19, 20):
+            if tag == 7:
+                cls[i] = int.from_bytes(data[pos + 1:pos + 3], "big")
+            pos += 3
+        elif tag == 15:
+            pos += 4
+        else:
+            raise ValueError(f"看不懂的常數池項目 {tag}")
+        i += 1
+    classes = {i: utf8[n] for i, n in cls.items()}
+    fields = {i: (classes[c], utf8[nat[n][0]], utf8[nat[n][1]]) for i, (c, n) in refs.items()}
+    return fields, classes
+
+
+def _no_ai_from_classes(api_type: bytes, converter: bytes) -> frozenset[str]:
+    """從 ApiType（所有效果）和 SpellApiToAi（效果 → AI 邏輯的對照表）兩個類別檔，找出沒有 AI 邏輯的效果：
+    對照表裡沒列的（Forge 會印 No AI assigned for API 然後當成不能用），和明寫對到 CannotPlayAi 的。"""
+    every = {name for owner, name, kind in _class_constants(api_type)[0].values()
+             if owner == _API_CLASS and kind == f"L{_API_CLASS};"}
+    fields, classes = _class_constants(converter)
+    api_refs = {i: name for i, (owner, name, _) in fields.items() if owner == _API_CLASS}
+    mapped = set(api_refs.values())
+    if not every or len(mapped & every) < len(every) / 2:
+        return frozenset()  # 對照表不是預期的樣子（Forge 改寫了），寧可不標也不要亂標
+    cannot = {i for i, name in classes.items() if name == "forge/ai/ability/CannotPlayAi"}
+    explicit = set()
+    for at in range(len(converter) - 5):  # 位元組碼：getstatic ApiType.X 緊接著 ldc(_w) CannotPlayAi.class
+        if converter[at] != 0xB2:
+            continue
+        api = api_refs.get(int.from_bytes(converter[at + 1:at + 3], "big"))
+        if api and ((converter[at + 3] == 0x13 and int.from_bytes(converter[at + 4:at + 6], "big") in cannot)
+                    or (converter[at + 3] == 0x12 and converter[at + 4] in cannot)):
+            explicit.add(api)
+    return frozenset((every - mapped) | explicit)
+
+
+def no_ai_apis(env: ForgeEnv) -> frozenset[str]:
+    """這版 Forge 裡 AI 沒有邏輯的效果（例如 Empower）。AI 遇到效果鏈裡有這種效果的咒語一律不施放。
+    從 jar 讀，依 Forge 安裝記在記憶體；讀不出來就當作沒有。"""
+    key = (os.path.normcase(str(env.forge_dir.resolve())), forge_fingerprint(env))
+    with _no_ai_lock:
+        if key not in _no_ai:
+            try:
+                with zipfile.ZipFile(env.jar) as z:
+                    _no_ai[key] = _no_ai_from_classes(z.read(_API_CLASS + ".class"), z.read("forge/ai/SpellApiToAi.class"))
+            except (OSError, KeyError, ValueError, IndexError, zipfile.BadZipFile):
+                _no_ai[key] = frozenset()
+        return _no_ai[key]
+
+
+def _uncastable_by_ai(text: str, no_ai: frozenset[str]) -> list[str]:
+    """這張牌的每一種施放方式都卡在 AI 沒有邏輯的效果時，回傳那些效果；AI 還有別的辦法打出來就回傳空的。
+
+    只看咒語本身（A:SP$）順著 SubAbility$ 接下去的效果：Forge 的 AI 要整串都願意才會施放。
+    永久物不算（施放永久物不看它的異能），模式咒語的各個選項也不算（AI 可以選別的模式）。"""
+    lines = text.splitlines()
+    types = [x[6:] for x in lines if x.startswith("Types:")]
+    if not types or not all(re.search(r"\b(Instant|Sorcery)\b", t) for t in types):
+        return []
+    svars = {}
+    for x in lines:
+        if x.startswith("SVar:"):
+            key, _, value = x[5:].partition(":")
+            svars.setdefault(key, value)
+    spells = [x for x in lines if x.startswith("A:") and _SPELL_API.search(x)]
+    blocked: set[str] = set()
+    for spell in spells:
+        found, line, seen = set(), spell, set()
+        while line:
+            api = _ANY_API.search(line)
+            if api and api.group(1) in no_ai:
+                found.add(api.group(1))
+            sub = _SUB_ABILITY.search(line)
+            key = sub.group(1) if sub else None
+            line = svars.get(key) if key and key not in seen else None
+            seen.add(key)
+        if not found:
+            return []
+        blocked |= found
+    return sorted(blocked)
+
+
+def _parse_card_script(text: str, no_ai: frozenset[str] = frozenset()) -> tuple[str | None, list[str]]:
     name, flags = None, set()
     for line in text.splitlines():
         if line.startswith("Name:") and name is None:
             name = line[5:].strip()
         elif line.startswith("AI:RemoveDeck:"):
             flags.add(line[len("AI:RemoveDeck:"):].strip())
+    if no_ai:
+        flags.update(NO_AI + api for api in _uncastable_by_ai(text, no_ai))
     return name, sorted(flags)
 
 
@@ -196,6 +315,11 @@ def deck_tokens(env: ForgeEnv, names: Iterable[str]) -> dict[str, str]:
     return out
 
 
+def no_ai_effects(flags: list[str]) -> list[str]:
+    """卡牌索引的標記裡，AI 沒有邏輯、害這張牌不會被施放的效果名稱。"""
+    return [f[len(NO_AI):] for f in flags if f.startswith(NO_AI)]
+
+
 def _stat_parts(path: Path) -> list[object]:
     st = path.stat()
     return [path.name, st.st_size, int(st.st_mtime)]
@@ -215,7 +339,8 @@ def forge_fingerprint(env: ForgeEnv) -> str:
 
 def index_cache_path(env: ForgeEnv, cache_dir: Path = Path("data/cache")) -> Path:
     """這份 Forge 的卡牌索引快取檔（設定頁「快取」用 forge_cards_*.json 找所有版本）。"""
-    return cache_dir / f"forge_cards_{env.jar.stem}-{forge_fingerprint(env)}.json"
+    # 結尾的數字是索引內容的版本：2 起多了 NoAI 標記，舊檔不能沿用
+    return cache_dir / f"forge_cards_{env.jar.stem}-{forge_fingerprint(env)}-2.json"
 
 
 def custom_cards_dir(env: ForgeEnv) -> Path:
@@ -227,9 +352,10 @@ def custom_card_index(env: ForgeEnv) -> dict[str, list[str]]:
     """custom/cards/ 裡的卡片腳本（通常只有幾張，每次都重讀，改了馬上生效）。"""
     index: dict[str, list[str]] = {}
     folder = custom_cards_dir(env)
+    no_ai = no_ai_apis(env) if folder.is_dir() else frozenset()
     for p in sorted(folder.rglob("*.txt")) if folder.is_dir() else []:
         try:
-            name, flags = _parse_card_script(p.read_text(encoding="utf-8", errors="replace"))
+            name, flags = _parse_card_script(p.read_text(encoding="utf-8", errors="replace"), no_ai)
         except OSError:
             continue
         if name:
@@ -260,8 +386,9 @@ def builtin_card_index(env: ForgeEnv, cache_dir: Path = Path("data/cache")) -> d
                     scripts += [z.read(i).decode("utf-8", "replace") for i in z.infolist()
                                 if i.filename.endswith(".txt")]
             scripts += [p.read_text(encoding="utf-8", errors="replace") for p in folder.rglob("*.txt")]
+            no_ai = no_ai_apis(env)
             for text in scripts:
-                name, flags = _parse_card_script(text)
+                name, flags = _parse_card_script(text, no_ai)
                 if name:
                     index[norm(name)] = flags
             if not index:
@@ -272,7 +399,8 @@ def builtin_card_index(env: ForgeEnv, cache_dir: Path = Path("data/cache")) -> d
 
 
 def forge_card_index(env: ForgeEnv, cache_dir: Path = Path("data/cache")) -> dict[str, list[str]]:
-    """Forge 卡牌資料庫：卡名（小寫）-> AI:RemoveDeck 標記（All＝AI 不會用、Random＝不適合隨機牌組）。
+    """Forge 卡牌資料庫：卡名（小寫）-> AI:RemoveDeck 標記（All＝AI 不會用、Random＝不適合隨機牌組），
+    加上 NoAI:<效果>（AI 沒有這個效果的邏輯，這張咒語不會被施放，見 no_ai_apis）。
 
     Forge 內建的卡片腳本（res/cardsfolder）依 Forge 版本快取，第一次約需數秒；
     再加上 forge-user/custom/cards/ 裡自己寫的腳本（同名時以 Forge 內建的為準）。
@@ -410,15 +538,23 @@ def unsupported_cards(text: str) -> list[str]:
 
 
 def check_deck(names: list[str], index: dict[str, list[str]]) -> tuple[list[str], list[str]]:
-    """回傳（Forge 沒有的牌, Forge AI 不會用的牌）。分割牌在 Forge 腳本裡以第一半命名。"""
+    """回傳（Forge 沒有的牌, Forge AI 不會用的牌）。分割牌在 Forge 腳本裡以第一半命名。
+
+    AI 不會用＝Forge 自己標記的（AI:RemoveDeck:All），或咒語的效果沒有 AI 邏輯、AI 不會施放的（NoAI）。"""
     missing, ai_weak = [], []
     for name in dict.fromkeys(names):
         key = norm(name.split(" // ")[0])
         if key not in index:
             missing.append(name)
-        elif "All" in index[key]:
+        elif "All" in index[key] or no_ai_effects(index[key]):
             ai_weak.append(name)
     return missing, ai_weak
+
+
+def ai_never_casts(names: list[str], index: dict[str, list[str]]) -> dict[str, list[str]]:
+    """牌組裡 AI 一定不會施放的咒語：卡名 -> 害它不會被施放的效果（AI 沒有那個效果的邏輯）。是 check_deck 第二項的子集。"""
+    found = {name: no_ai_effects(index.get(norm(name.split(" // ")[0]), [])) for name in dict.fromkeys(names)}
+    return {name: apis for name, apis in found.items() if apis}
 
 
 MIN_DECK_SIZE = 40  # 構築 60 張、限制賽 40 張；低於 40 張一定是牌表沒貼好
@@ -540,7 +676,8 @@ def _install_deck(path: Path, env: ForgeEnv, fmt: str, db: CardDB, used: set[str
     if missing:
         raise ValueError(f"{path.name}：這個版本的 Forge 沒有這些牌，對打結果會失真：" + "、".join(missing))
     if ai_weak:
-        print(f"注意：{path.name} 有 Forge 標記為 AI 不會用的牌（AI:RemoveDeck:All），勝率會偏低：" + "、".join(ai_weak))
+        print(f"注意：{path.name} 有 Forge AI 不會用的牌（Forge 標記的，或效果沒有 AI 邏輯、AI 不會施放），勝率會偏低："
+              + "、".join(ai_weak))
     filename = dck_filename(path.stem, used)
     text = to_dck_text(deck, rename=lambda name: forge_name(db.get(name)))
     (env.deck_dir(fmt) / filename).write_text(text, encoding="utf-8")
