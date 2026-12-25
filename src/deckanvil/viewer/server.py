@@ -44,7 +44,7 @@ from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
 from ..pilot.slots import LlmSlots
 from .tokens import TokenDB, token_info
-from . import appupdate, caches, forgeai, forgebench, forgesetup, prefetch, recorder, sysinfo, tourneyapi
+from . import appupdate, appwindow, caches, forgeai, forgebench, forgesetup, prefetch, recorder, sysinfo, tourneyapi
 from .play import ACTIONS as PLAY_ACTIONS
 from .play import PlayError, PlaySession
 from .runimport import ImportProblem, import_zip
@@ -424,6 +424,13 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     app.state.restart = lambda: None  # serve() 換成真的重新啟動（更新 DeckAnvil 之後）
     app.state.forge_busy = lambda: False  # 正在安裝、更新 Forge：不能開對局
     app.state.llm_slots = slots  # 測試用：模擬店家賽佔著名額
+
+    @app.middleware("http")
+    async def in_use(request, call_next):
+        """有人在用。後加的先執行：放在下面兩個檢查之前加，別的網站送來的就到不了這裡，不能讓程式一直不結束。"""
+        app.state.presence.touch()
+        return await call_next(request)
+
     if allowed_hosts:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
@@ -1601,7 +1608,47 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     setup = forgesetup.register(app, root=root, env=env, db=db, busy=busy)  # 在網頁上安裝、更新 Forge
     app.state.forge_busy = setup.running
-    appupdate.register(app, root=root, busy=lambda: "正在安裝或更新 Forge" if setup.running() else busy())
+    updating = appupdate.register(app, root=root, busy=lambda: "正在安裝或更新 Forge" if setup.running() else busy())
+
+    def human_game() -> Job | None:
+        with lock:
+            return next((j for j in jobs.values() if j.human and j.status == "running"), None)
+
+    def quit_warning() -> str | None:
+        """現在結束會中斷什麼。"""
+        if updating():
+            return "DeckAnvil 正在更新，更新完會自己重新啟動。現在結束的話這次更新就不算。"
+        if setup.running():
+            return "正在安裝或更新 Forge，結束的話要重新來過。"
+        if job := human_game():
+            return ("你正在跟朋友打，結束的話兩邊都會中斷，不會留下紀錄。" if job.friend
+                    else "這一局還沒打完，結束的話不會留下紀錄。")
+        if app.state.bench_busy():
+            return "正在實測同時跑幾個 Forge，結束會中斷它。"
+        return f"{why}，結束會中斷它。" if (why := busy()) else None
+
+    def working() -> bool:
+        """有沒有要做完才能自動結束的事。自己打的那一局不算：人走了它不會自己打完。"""
+        with lock:
+            games = any(j.status == "running" and not j.human for j in jobs.values())
+        return bool(games or tourney_running() or updating() or setup.running() or app.state.bench_busy()
+                    or any(j.get("status") == "running" for j in list(report_jobs.values()))
+                    or (prefetch_jobs and prefetch_jobs[-1].status == "running"))
+
+    def stop_work() -> None:
+        """停掉所有 Forge，等它們關了才回來：這個程式結束時，Forge 不會自己跟著關。"""
+        with lock:
+            events = [cancels[j.id] for j in jobs.values() if j.status == "running"]
+        for ev in [*events, *list(bench_cancels.values())]:
+            ev.set()
+        app.state.stop_tournaments()
+        end = time.monotonic() + 10
+        while (battling() or app.state.bench_busy()) and time.monotonic() < end:
+            time.sleep(0.1)
+
+    app.state.working = working
+    app.state.playing = lambda: human_game() is not None
+    app.state.presence = appwindow.register(app, why=quit_warning, stop=stop_work)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
@@ -1618,17 +1665,33 @@ def _stamp() -> str:
     return f"{dt.datetime.now():%Y%m%d-%H%M%S}"
 
 
-def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True,
+          window: bool = False) -> None:
+    """window：像一般程式一樣用（appwindow.py）：開獨立視窗、已經開著就打開那一個、網頁都關了自動結束。"""
     import socket
     import webbrowser
 
     import uvicorn
 
-    with socket.socket() as s:
-        s.settimeout(1)
-        if s.connect_ex(("127.0.0.1" if host in ("0.0.0.0", "::", "") else host, port)) == 0:
-            raise ValueError(f"連接埠 {port} 已經有程式在用，可能是 DeckAnvil 已經開著：先看看 http://127.0.0.1:{port}/。"
-                             f"不是的話，用 deckanvil viewer --port {port + 1} 換一個")
+    url = f"http://{host}:{port}/"
+    def taken() -> bool:
+        with socket.socket() as s:
+            s.settimeout(1)
+            return s.connect_ex(("127.0.0.1" if host in ("0.0.0.0", "::", "") else host, port)) == 0
+
+    end, ending = time.monotonic() + 20, False
+    while taken():
+        other = appwindow.running(url) if window else None
+        ending = ending or bool(other and other.get("quitting"))
+        if ending and time.monotonic() < end:  # 剛按了結束就又打開：等它關完再開新的
+            time.sleep(0.3)
+            continue
+        if other and open_browser:
+            print(f"DeckAnvil 已經開著：{url}")
+            appwindow.open_window(url)
+            return
+        raise ValueError(f"連接埠 {port} 已經有程式在用，可能是 DeckAnvil 已經開著：先看看 http://127.0.0.1:{port}/。"
+                         f"不是的話，用 deckanvil viewer --port {port + 1} 換一個")
 
     if host in ("0.0.0.0", "::", ""):
         # 給其他電腦連線時列不出所有可能的名稱，不檢查 Host
@@ -1646,12 +1709,17 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
             pass
 
     threading.Thread(target=warm_runs, daemon=True).start()
-    url = f"http://{host}:{port}/"
     print(f"DeckAnvil viewer：{url}（Ctrl+C 結束）")
-    if open_browser:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     # 按更新時網頁可能還有等待中的長請求，最多等 3 秒
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=3))
+    if open_browser:
+
+        def show() -> None:  # 真的開始服務了才開，連接埠不能用時不要跳出連不上的網頁
+            while not server.started:
+                time.sleep(0.1)
+            (appwindow.open_window if window else webbrowser.open)(url)
+
+        threading.Thread(target=show, daemon=True).start()
     updated = threading.Event()
 
     def restart() -> None:
@@ -1659,6 +1727,15 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
         server.should_exit = True
 
     app.state.restart = restart
+    if host in LOCAL_HOSTS or host == "::1":  # 開放給其他電腦時不給：別人也按得到
+
+        def leave() -> None:
+            server.should_exit = True
+
+        app.state.quit = leave
+        if window:
+            threading.Thread(target=appwindow.quit_when_unused, daemon=True,
+                             args=(app.state.presence, app.state.working, app.state.playing, app.state.quit_app)).start()
     if selfupdate.install_kind() == "exe":
         threading.Thread(target=selfupdate.clean_old, args=(Path(sys.executable),), daemon=True).start()
     server.run()
@@ -1666,4 +1743,5 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
         print("更新完成，重新啟動 DeckAnvil…")
         selfupdate.relaunch(["--home", str(root.resolve()), "viewer", "--host", host, "--port", str(port), "--no-browser",
                              "--forge-dir", str(env.forge_dir.absolute()), "--user-dir", str(env.user_dir.absolute()),
-                             "--java", env.java, "--xmx", env.xmx, *([] if env.lazy_cards else ["--no-lazy-cards"])])
+                             "--java", env.java, "--xmx", env.xmx, *([] if env.lazy_cards else ["--no-lazy-cards"]),
+                             *(["--app"] if window else [])], hidden=window)

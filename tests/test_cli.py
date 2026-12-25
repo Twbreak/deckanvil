@@ -95,9 +95,12 @@ def test_analyze_writes_reports(project: Path, capsys):
 def test_viewer_passes_options(project: Path, monkeypatch):
     seen = {}
     monkeypatch.setattr("deckanvil.viewer.server.serve",
-                        lambda root, env, host, port, open_browser: seen.update(host=host, port=port, browser=open_browser))
+                        lambda root, env, host, port, open_browser, window: seen.update(
+                            host=host, port=port, browser=open_browser, window=window))
     assert cli.main(["viewer", "--port", "9999", "--no-browser"]) == 0
-    assert seen == {"host": "127.0.0.1", "port": 9999, "browser": False}
+    assert seen == {"host": "127.0.0.1", "port": 9999, "browser": False, "window": False}
+    assert cli.main(["viewer", "--app"]) == 0
+    assert seen == {"host": "127.0.0.1", "port": 8765, "browser": True, "window": True}
 
 
 @feature("cli.forge_check")

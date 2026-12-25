@@ -94,7 +94,8 @@ class AppUpdate:
         self.restart()
 
 
-def register(app: FastAPI, *, root: Path, busy: Callable[[], str | None]) -> None:
+def register(app: FastAPI, *, root: Path, busy: Callable[[], str | None]) -> Callable[[], bool]:
+    """回傳「是不是正在更新」的函式。"""
     updater = AppUpdate(root, busy, lambda: app.state.restart())
 
     @app.get("/api/app/update")
@@ -110,3 +111,5 @@ def register(app: FastAPI, *, root: Path, busy: Callable[[], str | None]) -> Non
     def app_update_start(body: UpdateRequest) -> dict:
         updater.start(body.version)
         return updater.view()
+
+    return lambda: updater.status in ("running", "restarting")

@@ -16,7 +16,9 @@
     <button role="tab" data-tab="decks" aria-selected="false">牌組</button>
     <button role="tab" data-tab="settings" aria-selected="false">設定</button>
   </nav>
+  <button id="app-quit" type="button" class="app-quit" title="關掉 DeckAnvil 和正在跑的 Forge" hidden>結束</button>
 </header>
+<dialog id="app-ended" class="rg-confirm"><b>DeckAnvil 已經結束</b><p>可以關掉這個視窗了。要再用的時候，重新打開 DeckAnvil。</p></dialog>
 <div id="card-preview" hidden></div>
 
 <main>
@@ -795,5 +797,6 @@ Sideboard
 <script src="/static/room.js"></script>
 <script src="/static/analysis.js"></script>
 <script src="/static/goldfish.js"></script>
+<script src="/static/appquit.js"></script>
 </body>
 </html>

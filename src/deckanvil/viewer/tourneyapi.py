@@ -54,6 +54,14 @@ def register(app: FastAPI, *, root: Path, env: ForgeEnv, db: CardDB, covers, dec
         with lock:
             return any(j.status == "running" for j in jobs.values())
 
+    def stop_all() -> None:
+        with lock:
+            for j in jobs.values():
+                if j.status == "running":
+                    cancels[j.id].set()
+
+    app.state.stop_tournaments = stop_all
+
     def tournament_dir(tid: str) -> Path:
         if not valid_run_id(tid):  # 先看字串再碰檔案系統：\\\\主機\\分享 光是 resolve，Windows 就會連過去
             raise HTTPException(404, "找不到這次店家賽")

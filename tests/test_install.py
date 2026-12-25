@@ -85,7 +85,13 @@ def test_viewer_starts_in_an_empty_folder(program: Path, tmp_path: Path):
             # 看報告檔，不看輸出：打包好的執行檔不理會 PYTHONIOENCODING，英文 Windows 上導向檔案的中文會變成「?」
             [report] = (home / "data" / "forge-check").glob("*.md")
             assert check.returncode == 1 and "找不到 forge-gui-desktop" in report.read_text("utf-8")
+            # 從網頁結束：整個程式要真的關掉（雙擊開的沒有終端機可以關）
+            quit_ = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/quit", data=b"{}",
+                                           headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(quit_, timeout=5).read()
+            assert proc.wait(20) == 0
         finally:
-            proc.terminate()
-            proc.wait(15)
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(15)
     assert list(here.iterdir()) == []

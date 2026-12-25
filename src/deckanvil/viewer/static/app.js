@@ -2638,8 +2638,9 @@ document.querySelectorAll("#dd-tabs button").forEach((b) =>
   }),
 );
 // 有沒存的牌表就關分頁或重新整理：瀏覽器會先問
+let appQuitting = false; // 按了「結束」而且問過了（appquit.js）：關視窗時不要再問一次
 window.addEventListener("beforeunload", (e) => {
-  if (deckDirty()) {
+  if (deckDirty() && !appQuitting) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -5081,7 +5082,7 @@ $("#pf-delete").addEventListener("click", async () => {
 });
 
 window.addEventListener("beforeunload", (e) => {
-  if (pilotEdit.some((p) => p._dirty)) e.preventDefault();
+  if (pilotEdit.some((p) => p._dirty) && !appQuitting) e.preventDefault();
 });
 
 // ---------- 偵測可以同時跑幾局（pilot.capacity）。關掉對話框時偵測還在跑，再打開接著看

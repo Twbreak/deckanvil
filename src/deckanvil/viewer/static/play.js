@@ -1108,5 +1108,5 @@ const Play = (() => {
     }
   });
 
-  return { start, refresh: () => { if (job && v?.state && !v.closed) { shownAsk = null; render(); } }, active: () => job !== null, peer, local };
+  return { start, refresh: () => { if (job && v?.state && !v.closed) { shownAsk = null; render(); } }, active: () => job !== null, playing: () => job !== null && !v?.closed, peer, local };
 })();

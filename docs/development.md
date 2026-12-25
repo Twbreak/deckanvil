@@ -25,13 +25,13 @@ DECKANVIL_INSTALL_TEST=1 uv run pytest tests/test_install.py
 
 1. 掃描相依套件的已知漏洞，有就停止。
 2. 在 Windows、macOS、Linux 跑完整測試和安裝測試。
-3. 在 Windows 打包 `DeckAnvil.exe`，確認它能啟動。
+3. 在 Windows 打包 `DeckAnvil.exe`，確認它能啟動，並在主機的桌面上雙擊它（`tests/test_windows_desktop.py`）。
 4. 產生 SHA256 和建置來源證明，建立 GitHub Release。
 
 任何一步失敗都不會發佈。步驟：
 
 1. `uv version 新版號` 改版本，提交並推上去。
-2. 想先試，在 GitHub 的 Actions 手動執行 Release：只測試和打包，不發佈。
+2. 想先試，在 GitHub 的 Actions 手動執行 Release：只測試和打包，不發佈。打包好的 exe 在那次執行的頁面最下面（Artifacts 的 `DeckAnvil-exe`），留 7 天；照功能清單的 `app.exe.real` 在 Windows 上試一遍。
 3. 推標籤，標籤要跟版本一樣（例如版本 `0.2.0`、標籤 `v0.2.0`），不一樣會停止。
 
 在自己的電腦打包（只能打包成目前這種系統的執行檔）：
