@@ -24,10 +24,10 @@ uv run deckanvil cheatsheet decks/my-deck.txt --pilot profile:abc12345
 
 ## 流程
 
-1. **問模型**：把主牌的資料（Forge 的名稱、張數、費用、類別、規則敘述，跟正式對局開局時給的一樣）給模型。串聯要它先找「在等某件事」的牌，再列出哪些牌會讓那件事發生，兩邊都要照抄牌面原文。三種後端都用 JSON schema 限制輸出格式，牌名只能從牌表選。回答讀不出來（不是 JSON、被截斷）就附上錯在哪再問一次（被截斷的那次要它寫短一點），兩次都不行才放棄。
+1. **問模型**：把主牌的資料（Forge 的名稱、張數、費用、類別、規則敘述，跟正式對局開局時給的一樣）給模型。串聯要它先找「在等某件事」的牌，再列出哪些牌會讓那件事發生，兩邊都要照抄牌面原文。三種後端都用 JSON schema 限制輸出格式，牌名只能從牌表選。回答讀不出來（不是 JSON、被截斷）就附上錯在哪再問一次（被截斷的那次要它寫短一點），兩次都不行才放棄。思考和回答的長度上限是 context 扣掉這一題的 prompt（字數估的，另留 512 token），剩不到 2,048 就說明放不下、不送出去；OpenAI 相容伺服器有回報 context 長度（vLLM 的 `max_model_len`）就用它的，不然用設定裡的 `num_ctx`。
 2. **靜態檢查**（不開 Forge）：牌在不在牌表裡、引用是不是那張牌牌面上的字。只抄半句的補成整句，抄錯一兩個字的換成牌面原文，差太多的不收。
-3. **Forge 驗證**：每一條串聯看 B 會不會因為 A 有反應（下一節）。方向寫反的照 Forge 看到的改過來。
-4. **重讀一次**：引用不對的、Forge 沒看到反應的，連同原因請模型重新讀牌面，可以改、換掉或拿掉，再檢查一次。
+3. **Forge 驗證**：每一條串聯看 B 會不會因為 A 有反應（下一節）。方向寫反的照 Forge 看到的改過來。Forge 中途沒回應或行程結束時，那一條留著當還沒驗證，重開 Forge 接著驗下一條；重開不了，剩下的都算還沒驗證。小抄照樣寫出來。
+4. **重讀一次**：引用不對的、Forge 沒看到反應的，連同原因請模型重新讀牌面，可以改、換掉或拿掉，再檢查一次。Forge 出錯而沒驗證到的不在內。
    - 引用還是不對的丟掉。
    - **Forge 還是沒看到反應，但模型讀完仍然認為成立的留著**，另外列在「可能也有帶動，但引擎裡沒試出來」。沒試出來不等於錯。
 5. **小抄**：確認過的在前面。
@@ -63,7 +63,7 @@ uv run deckanvil cheatsheet decks/my-deck.txt --pilot profile:abc12345
 | `pilot`、`environment` | 駕駛設定、執行環境 |
 | `plan` | 主軸 |
 | `roles` | 角色：`role`、`does`、`cards` |
-| `links` | 串聯：`from`、`to`、`effect`（模型寫的）、`from_quote`、`to_quote`（牌面原文）、`verified`、`by`（`model`，或 `forge`：模型沒說、Forge 自己看到的）、`flipped`（方向是照 Forge 改的）、`seen`（Forge 看到什麼，給人看的）、`evidence`（`kind`、`text`、是不是整張牌的打法 `cast`、兩張牌放哪、有沒有雜牌、墳墓場有沒有先放牌、`played` 實際操作）、`round`（第幾輪） |
+| `links` | 串聯：`from`、`to`、`effect`（模型寫的）、`from_quote`、`to_quote`（牌面原文）、`verified`、`by`（`model`，或 `forge`：模型沒說、Forge 自己看到的）、`flipped`（方向是照 Forge 改的）、`seen`（Forge 看到什麼，給人看的）、`evidence`（`kind`、`text`、是不是整張牌的打法 `cast`、兩張牌放哪、有沒有雜牌、墳墓場有沒有先放牌、`played` 實際操作）、`round`（第幾輪）；Forge 出錯而沒驗證到的多 `error`（原因） |
 | `avoid` | 不要做的事：`card`、`text`、`quote` |
 | `rejected` | 拿掉的：`kind`（`role`、`link`、`avoid`）、`detail`、`proposal`（模型的原文）；串聯多 `round`、`stage`（`static` 或 `forge`） |
 | `max_links` | 最多幾條串聯 |
@@ -73,6 +73,8 @@ uv run deckanvil cheatsheet decks/my-deck.txt --pilot profile:abc12345
 | `forge_runs`、`seconds` | Forge 裡試了幾次、總共幾秒 |
 
 `asks.json` 是每次問模型的問題和回答原文，邊跑邊存，小抄寫不出來時也在。`forge.log` 是 Forge 的輸出。
+
+跑過好幾次時，用 `uv run python tools/cheatsheet_summary.py <放各次結果的資料夾>` 彙總每次確認、還沒驗證、拿掉的條數和原因。
 
 ## 限制
 

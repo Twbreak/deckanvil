@@ -71,11 +71,11 @@ DeckAnvil 寫進 `results/` 的 JSON 都有 `schema` 欄位，值是「格式名
 | `deckanvil-branch-job/1` | 2026-12-14 | 第一版 |
 | `deckanvil-branch/1` | 2026-12-14 | 第一版 |
 | `deckanvil-playout/1` | 2026-12-14 | 第一版 |
-| `deckanvil-cheatsheet/2` | 2026-12-25 | 小抄改成「牌和牌怎麼互相帶動」：`combos` 換成 `plan`、`roles`、`links`、`avoid`，`max_combos` 換成 `max_links`，多 `forge_runs`；沒有 `trials/`。舊檔讀不進來，要重跑 |
+| `deckanvil-cheatsheet/2` | 2026-12-25 | 小抄改成「牌和牌怎麼互相帶動」：`combos` 換成 `plan`、`roles`、`links`、`avoid`，`max_combos` 換成 `max_links`，多 `forge_runs`；沒有 `trials/`。舊檔讀不進來，要重跑。同一天：Forge 出錯而沒驗證到的 `links` 多 `error`（新增欄位，不升版） |
 | `deckanvil-cheatsheet/1` | 2026-12-23 | 第一版。2026-12-25：多 `length`、`room`、`full_text`（新增欄位，不升版） |
 | `deckanvil-combo-job/1` | 2026-12-23 | 第一版。2026-12-25：步驟多 `optional`、`choose`，盤面可以放衍生物（`T:腳本名稱`） |
-| `deckanvil-combo/1` | 2026-12-23 | 第一版。2026-12-25：盤面上的牌多 `token`（是不是衍生物） |
-| `deckanvil-decide/1` | 2026-12-12 | 第一版。2026-12-13：`actions` 多 `x`、`modes`，`targets` 多 `divide`、`depends_on_x`，候選多 `x` 和堆疊的代號 `s1`、`s2`…，回答多 `modes`、`x`（見 [policy-server.md](policy-server.md)） |
+| `deckanvil-combo/1` | 2026-12-23 | 第一版。2026-12-25：盤面上的牌多 `token`（是不是衍生物）；`reason` 多 `error`（Forge 中途出錯），每打完一個就寫檔，中途停下來時 `combos` 比 `total` 少 |
+| `deckanvil-decide/1` | 2026-12-12 | 第一版。2026-12-13：`actions` 多 `x`、`modes`，`targets` 多 `divide`、`depends_on_x`，候選多 `x` 和堆疊的代號 `s1`、`s2`…，回答多 `modes`、`x`（見 [policy-server.md](policy-server.md)）。2026-12-18：**`pay` 變成必填**（沒有升版）：要付法術力的動作和題目都要寫，引擎不再自動付，沒寫的舊伺服器打不出要付費的牌；請求多 `mana_sources`、`mana_pool_colors`、`pay_cost`；多了 `number`、`name` 等種類的題目，不會答的可以回 `delegate` |
 | `deckanvil-prompt/1` | 2026-12-12 | 第一版。文字跟 2026-12-11 開始存訓練檔時一樣，所以沒有 `prompt_version` 的舊紀錄也是這一版 |
 | `deckanvil-prompt/2` | 2026-12-12 | 系統提示拿掉寫死的「對手由 Forge 內建 AI 操作」，對手的身分只寫在牌組段落（以前 LLM 對 LLM 時兩邊互相矛盾）。多了選填的 `hide_opponent`，打開時對手的牌組名稱、身分、玩家名稱都不出現。沒打開時，牌組段落和每題的 prompt 跟第 1 版一樣，只有系統提示少了那一句 |
 | `deckanvil-prompt/3` | 2026-12-13 | 模式、X 值、分配點數、堆疊上的目標改由模型選：選項列出能選的模式（各有自己的目標組）、X、點數，答案格式多 `modes`、`x`，系統提示多了怎麼填的說明。「Forge 決定細節」只剩少數由對手或隨機決定的牌 |

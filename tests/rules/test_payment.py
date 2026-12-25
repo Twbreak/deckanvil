@@ -502,3 +502,101 @@ def test_color_written_in_pay_reaches_the_sub_ability(table):
     t.me.play("Shock", targets=["opp"], mana=["Gemstone Caverns:R"])
     t = table(me={"battlefield": ["Gemstone Caverns", "Mountain"], "hand": ["Shock"]}, opp={})
     assert sources(t)["Gemstone Caverns"] == "C"
+
+
+@scenario("CR 601.2h")
+@feature("pilot.pay_repair")
+@pytest.mark.parametrize("second", ["pay", "target"])
+def test_unrepairable_payment_goes_to_forge_ai(table, second):
+    """付款錯兩次又補不出來（只剩要犧牲的 Lotus Petal），或第一次付款錯、第二次目標錯：交給 Forge AI 決定這一手，不是讓過。
+    Forge AI 手上有地就會下地，讓過的話地會留在手上。"""
+    t = table(me={"battlefield": ["Lotus Petal"], "hand": ["Shock", "Mountain"]}, opp={}, forge_may=("chooseSpellAbilityToPlay",))
+    wrong = {"action": t.me.actions("Shock")[0]["id"], "targets": [["p1"]], "pay": []}
+    t.answer(wrong)
+    assert t.outcome["status"] == "retry" and "不夠付" in t.outcome["error"]
+    t.answer(wrong if second == "pay" else wrong | {"targets": [["p9"]]})
+    assert t.outcome["status"] == "fallback"
+    assert "Mountain" in t.me.battlefield
+
+
+@scenario("CR 605.1a", "Chromatic Star 的規則敘述", "Chromatic Sphere 的規則敘述", "Terrarion 的規則敘述")
+@feature("pilot.cost_choices")
+@pytest.mark.parametrize("card", ["Chromatic Star", "Chromatic Sphere", "Terrarion"])
+def test_mana_ability_that_draws_is_still_offered(table, card):
+    """只剩「付法術力、犧牲自己換顏色」的異能時照樣問：犧牲掉會抽牌，不只是換顏色。"""
+    t = table(me={"battlefield": [card, "Mountain", "Mountain"]}, opp={})
+    if card == "Terrarion":  # 橫置進場，擺盤面時已經重置
+        assert t.me.card(card)["tapped"] is False
+    (a,) = t.me.actions()
+    assert a["name"] == card
+    t.answer({"action": a["id"], "pay": t.me._mana(["Mountain:R"] * (2 if card == "Terrarion" else 1))})
+    while t.question["kind"] == "effect_options":
+        t.me.pick("藍")
+    assert card in t.me.graveyard
+
+
+@scenario("CR 605.1a", "Dimir Signet 的規則敘述", "Flooded Grove 的規則敘述")
+@feature("pilot.cost_choices")
+def test_plain_filtering_alone_is_not_offered(table):
+    """只剩單純換顏色的（過濾地、Signet）：沒有東西可以付，不問。"""
+    t = table(me={"battlefield": ["Dimir Signet", "Flooded Grove", "Island"]}, opp={})
+    assert t.me.actions() == []
+
+
+def _harmonize(t, mana, power, creature=None):
+    """從墳墓場施放 Winternight Stories，付款照原價寫；之後才問要橫置力量多少的生物。"""
+    (a,) = t.me.actions("Winternight Stories")
+    assert a["cost"] == "{4}{U}"
+    t.answer({"action": a["id"], "pay": t.me._mana(mana)})
+    assert t.outcome["status"] == "ok", t.outcome
+    for _ in range(4):
+        if t.waiting != "pilot" or t.question["kind"] == "priority":
+            break
+        if t.question["kind"] == "number":  # 先問力量，再問要不要橫置（付 0 或 1 次）
+            t.me.number(power if "power" in t.question["prompt"] else int(power > 0))
+        else:
+            t.me.choose(creature)
+
+
+@scenario("CR 702.180a", "CR 601.2f", "CR 601.2h", "Winternight Stories 的規則敘述")
+@feature("pilot.mana")
+def test_harmonize_reduction_after_paying_was_written(table):
+    """Harmonize 寫好付款之後才選要橫置的生物：費用變少，用不到的地不橫置，會付生命的來源先省下來。"""
+    t = table(me={"battlefield": ["Hill Giant", "Mana Confluence", "Island", "Island", "Island", "Island"],
+                  "graveyard": ["Winternight Stories"]}, opp={})
+    _harmonize(t, ["Mana Confluence:U"] + ["Island:U"] * 4, 3, "Hill Giant")
+    assert t.board.stack == ["Winternight Stories"]
+    assert t.me.tapped == ["Hill Giant", "Island", "Island"] and t.me.life == 20
+    assert not [x for x in t.question.get("recent", []) if "沒有成功執行" in x]
+
+
+@scenario("CR 702.180a", "CR 601.2h", "Winternight Stories 的規則敘述")
+@feature("pilot.mana")
+def test_harmonize_tapping_a_creature_written_in_pay(table):
+    """要橫置減費的生物自己也寫在 pay 裡（Llanowar Elves）：它只能用一次，其他來源付得清就照樣施放。"""
+    t = table(me={"battlefield": ["Llanowar Elves", "Island", "Island", "Island", "Island"],
+                  "graveyard": ["Winternight Stories"]}, opp={})
+    _harmonize(t, ["Llanowar Elves:G"] + ["Island:U"] * 4, 1, "Llanowar Elves")
+    assert t.board.stack == ["Winternight Stories"]
+    assert t.me.tapped == ["Island"] * 4 + ["Llanowar Elves"]
+
+
+@scenario("CR 702.180a", "CR 601.2h", "Winternight Stories 的規則敘述")
+@feature("pilot.cost_choices")
+def test_harmonize_creature_is_the_pilots_choice(table):
+    """好幾隻力量一樣的生物，橫置哪一隻減費由駕駛選。"""
+    t = table(me={"battlefield": ["Hill Giant", "Centaur Courser"] + ["Island"] * 5,
+                  "graveyard": ["Winternight Stories"]}, opp={})
+    _harmonize(t, ["Island:U"] * 5, 3, "Centaur Courser")
+    assert t.board.stack == ["Winternight Stories"] and t.me.tapped == ["Centaur Courser", "Island", "Island"]
+
+
+@scenario("CR 702.180a", "CR 601.2h", "Winternight Stories 的規則敘述")
+@feature("pilot.mana")
+def test_harmonize_without_reduction_is_strict(table):
+    """沒有減費時照原價付；一開始就多列的照樣退回，什麼都不橫置。"""
+    t = table(me={"battlefield": ["Hill Giant"] + ["Island"] * 6, "graveyard": ["Winternight Stories"]}, opp={})
+    t.me.play("Winternight Stories", mana=["Island:U"] * 6, refuses="多列")
+    assert not t.me.tapped
+    _harmonize(t, ["Island:U"] * 5, 0)
+    assert t.board.stack == ["Winternight Stories"] and t.me.tapped == ["Island"] * 5

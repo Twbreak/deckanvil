@@ -17,10 +17,11 @@ from pathlib import Path
 
 import pytest
 
+import fake_rollout
 from deckanvil import cli, schemas
 from deckanvil.compare import settings_diff
 from deckanvil.evaluate import load_pilot
-from deckanvil.pilot import prompt, records
+from deckanvil.pilot import manapay, prompt, records
 from deckanvil.pilot.backends import ForgeBackend
 from deckanvil.pilot.bridge import PilotBridge, run_id
 from deckanvil.pilot.http_policy import MAX_NOTES, HttpPolicyBackend
@@ -36,6 +37,7 @@ from test_prompt_version import _choice_actions
 from test_rollout import go, proj, write_job  # noqa: F401 — proj：假專案（牌組 red／blue／green、假 Forge）
 
 ROOT = Path(__file__).resolve().parents[1]
+LANDS = [{"id": i, "name": "Mountain", "colors": "R", "tapped": False} for i in (11, 12, 13)]  # Java 端附在 priority 上的
 PASS = {"action": "pass", "reason": "先等等"}
 
 
@@ -321,8 +323,9 @@ def job_with(policies: dict, pilots: list[str], **kw) -> dict:
 
 
 @feature("pilot.http_policy", "cli.rollout")
-def test_example_server_plays_a_whole_batch(proj, example):  # noqa: F811
+def test_example_server_plays_a_whole_batch(proj, example, monkeypatch):  # noqa: F811
     """完成條件：永遠選第一個合法動作的策略伺服器跑完整局，紀錄裡每個決策都標明來自外部策略。"""
+    monkeypatch.setattr(fake_rollout, "SAMPLE_REQUEST", {**SAMPLE_REQUEST, "mana_sources": LANDS})
     root, env = proj
     _, url = example
     job = write_job(root, **job_with({"first": {"type": "http", "url": url}}, ["policy:first", "forge"]))
@@ -335,7 +338,7 @@ def test_example_server_plays_a_whole_batch(proj, example):  # noqa: F811
         rows = lines(gdir / "decisions.jsonl")
         assert len(rows) == 4 and {(r["backend"], r["model"], r["seat"], r["status"]) for r in rows} == \
             {("http", "first-legal", seat, "ok")}
-        assert all(r["answer"] == {"action": "a1", "targets": [["p0"]]} for r in rows)  # 第一個動作、第一個目標
+        assert all(r["answer"] == {"action": "a1", "targets": [["p0"]], "pay": ["11:R", "12:R"]} for r in rows)  # 第一個動作、第一個目標
         run = json.loads((gdir / "run.json").read_text(encoding="utf-8"))
         assert run["pilots"][str(seat)] == "first（外部策略）"
         assert run["pilot_config"][str(seat)]["server_model"] == {"model": "first-legal"}
@@ -441,7 +444,11 @@ def test_modes_and_x_reach_forge_as_answered(tmp_path: Path, policy):
 def test_example_picks_modes_x_and_divides(example):
     """範例伺服器的第一個合法動作要選模式、X、分配點數時，回答要合規則。"""
     mod, _ = example
-    got = {a["id"]: mod.choose({"request": {"kind": "priority", "actions": [a]}}) for a in _choice_actions() if a["id"] != "pass"}
+    lands = [{"id": i, "colors": c, "tapped": False} for i, c in enumerate("WWWWWUUUUBRRRRR", 1)]
+    reqs = {a["id"]: {"kind": "priority", "actions": [a], "mana_sources": lands} for a in _choice_actions() if a["id"] != "pass"}
+    got = {k: mod.choose({"request": r}) for k, r in reqs.items()}
+    pay = {k: a.pop("pay") for k, a in got.items()}
+    assert {k: len(p) for k, p in pay.items()} == {"a1": 4, "a2": 3, "a3": 5, "a4": 5, "a5": 3}  # a2 的模式要加付 {1}，a4、a5 有 X
     assert got == {
         "a1": {"action": "a1", "modes": [0, 3], "targets": [["s1"]]},
         "a2": {"action": "a2", "modes": [2], "targets": [["p1"]]},
@@ -464,6 +471,63 @@ def test_example_answers_every_kind(example):
     assert mod.choose({"request": {"kind": "tuck", "hand": hand, "count": 1}}) == {"cards": [1]}
     assert answer == {"action": "pass"}  # 被 Forge 拒絕過就讓過，不會一直送一樣的
     assert mod.SCHEMA == schemas.DECIDE
+
+
+@feature("pilot.http_policy")
+def test_example_writes_how_to_pay(example):
+    """要付法術力的動作一定要寫 pay（引擎不會替它挑）：只用付得出來的來源，付不起的動作跳過，不用付的是空的。"""
+    mod, _ = example
+
+    def choose(*actions, sources=LANDS, pool="", **kw):
+        acts = [{"id": f"a{i}", "kind": "spell", "card": 30 + i, "name": "x", "from": "Hand", "text": "", **a}
+                for i, a in enumerate(actions, 1)]
+        req = {"kind": "priority", "actions": [*acts, {"id": "pass", "text": "讓過"}], "mana_sources": sources,
+               "state": {"you": {"mana_pool_colors": pool}}, **kw}
+        answer = mod.choose({"request": req})
+        assert prompt.answer_problem("priority", answer) is None
+        return answer["action"], answer.get("pay")
+
+    assert choose({"cost": "{1}{R}"}) == ("a1", ["11:R", "12:R"])
+    assert choose({"kind": "land"}) == ("a1", [])
+    assert choose({"cost": "{U}"}, {"cost": "{R}"}) == ("a2", ["11:R"])  # 第一個付不起，換下一個
+    assert choose({"cost": "{3}{R}"}) == ("pass", None)
+    assert choose({"cost": "{1}{R}"}, sources=[{**LANDS[0], "tapped": True}, LANDS[1]], pool="G") == ("a1", ["12:R", "pool:G"])
+    dual = {"id": 5, "name": "Volcanic Island", "colors": "UR", "tapped": False}
+    assert choose({"cost": "{U}{R}"}, sources=[dual, LANDS[0]]) == ("a1", ["5:U", "11:R"])
+    assert choose({"cost": "{1}{R}"}, sources=[LANDS[0], dual]) == ("a1", ["11:R", "5:U"])  # 雙色地留著最後用
+    assert choose({"cost": "{1}, {T}", "card": 11, "kind": "ability"}) == ("a1", ["12:R"])  # 要橫置自己的不能拿自己付
+    ring, karoo = {"id": 6, "colors": "C", "amounts": {"C": 2}, "tapped": False}, {"id": 7, "colors": "GU", "together": "GU", "tapped": False}
+    assert choose({"cost": "{2}"}, sources=[ring]) == ("a1", ["6:C"])  # 一次產兩點的只寫一次
+    assert choose({"cost": "{G}{U}"}, sources=[karoo]) == ("a1", ["7:G"])
+    court = {"id": 8, "colors": "CR", "tapped": False, "limit": {"colors": "R", "text": "Spend this mana only to cast a creature spell"}}
+    assert choose({"cost": "{R}"}, sources=[court]) == ("pass", None)
+    assert choose({"cost": "{1}{U/P}"}) == ("a1", ["life", "11:R"])
+
+    # 跟腳本駕駛用的付款程式比對：一般的費用挑的來源一樣多
+    for cost in ("{R}", "{1}{R}", "{2}{R}"):
+        assert choose({"cost": cost})[1] == manapay.autopay({"mana_sources": LANDS}, {"cost": cost})
+
+
+@feature("pilot.http_policy")
+def test_example_pays_for_effects_and_answers_numbers_and_names(example):
+    mod, _ = example
+
+    def choose(kind, hello=None, **req):
+        answer = mod.choose({"request": {"kind": kind, **req}, "hello": hello or {}})
+        assert answer.get("delegate") or prompt.answer_problem(kind, answer) is None, answer
+        return answer
+
+    unless = {"modes": {"min": 1, "max": 1, "options": [{"mode": 0, "text": "支付"}, {"mode": 1, "text": "不支付"}]}, "mana_sources": LANDS}
+    assert choose("effect_options", pay_cost="{3}", **unless) == {"modes": [0], "pay": ["11:R", "12:R", "13:R"]}
+    assert choose("effect_options", pay_cost="{4}", **unless) == {"modes": [1], "pay": []}
+    assert choose("effect_options", pay_cost="{3}", error="付錯了", **unless) == {"modes": [1], "pay": []}
+    assert choose("trigger_choices", pay_cost="{R}", x=[0, 1, 2], mana_sources=LANDS) == {"targets": [], "x": 2, "pay": ["11:R", "12:R"]}
+    assert choose("trigger_choices", pay_cost="{U}", x=[0, 1], mana_sources=LANDS) == {"x": 0, "pay": []}
+
+    assert choose("number", min=2, max=5) == {"x": 2}
+    assert choose("name", seen=["Shock", "Opt"]) == {"action": "Shock"}
+    assert choose("name", dict(SAMPLE_HELLO), seen=[]) == {"action": "Monastery Swiftspear"}
+    assert choose("name", seen=["Shock"], error="不符合條件") == {"delegate": True}
 
 
 def test_clear_notes_only_after_success(tmp_path, policy):

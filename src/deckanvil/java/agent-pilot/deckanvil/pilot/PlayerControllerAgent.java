@@ -376,7 +376,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         try {
             ManaCostBeingPaid need = plan == null ? null : manaNeeded(sa, plan);
             if (payFailure != null) return payFailure; // 召集或即興的牌超過上限
-            return need == null ? null : plan.precheck(need, sa, getPlayer());
+            if (need == null) return null;
+            plan.agree(need);
+            return plan.precheck(need, sa, getPlayer());
         } finally {
             payFailure = failedBefore;
         }
@@ -1165,6 +1167,12 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         return sa.getPayCosts() != null && !ManaPayment.writable(sa);
     }
 
+    /** 只是把法術力換個顏色：費用只有法術力和橫置，也沒有附帶效果。要犧牲自己的（Chromatic Star 會抽牌）不算。 */
+    private static boolean onlyFilters(SpellAbility sa) {
+        return sa.isManaAbility() && sa.getSubAbility() == null && sa.getPayCosts() != null && sa.getPayCosts().hasManaCost()
+                && sa.getPayCosts().getCostParts().stream().allMatch(c -> c instanceof CostPartMana || c instanceof CostTap);
+    }
+
     private static String describe(SpellAbility sa) {
         return clean(sa.toString());
     }
@@ -1264,7 +1272,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         }
         if (bridge instanceof ReplayBridge r && r.opponent(getPlayer()) && !r.responsePending()) return List.of();
         // 只剩把法術力換個顏色（過濾地、Signet）：能靠它付的動作上面都算進去了，一個也沒有就不用問
-        if (!previewing() && legal.stream().allMatch(sa -> sa.isManaAbility() && sa.getPayCosts().hasManaCost())) {
+        if (!previewing() && legal.stream().allMatch(PlayerControllerAgent::onlyFilters)) {
             return List.of();
         }
         if (!previewing() && !isStopPoint()) {
@@ -1355,13 +1363,9 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         final boolean[] passed = {false};
         details = null;
         explicitPay = null;
-        boolean[] invalidPayment = {false};
         boolean ok = ask("priority", p, ans -> {
             String malformed = ans.has("payment_error") ? ans.get("payment_error").getAsString() : null;
-            if (malformed != null && (!lastTry || !ans.has("action"))) {
-                invalidPayment[0] = true;
-                return malformed;
-            }
+            if (malformed != null && (!lastTry || !ans.has("action"))) return malformed;
             payment = null;
             explicitPay = null;
             plan.clear();
@@ -1383,10 +1387,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             }
             ManaPayment[] parsed = {null};
             String payProblem = malformed != null ? malformed : ManaPayment.parse(ans, getPlayer(), parsed);
-            if (payProblem != null && !lastTry) {
-                invalidPayment[0] = true;
-                return payProblem;
-            }
+            if (payProblem != null && !lastTry) return payProblem;
             ActionDetails d = choices.get(sa);
             String err = plan.during(() -> {
                 if (d != null) return d.apply(ans);
@@ -1404,7 +1405,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             String shortfall = payProblem != null ? payProblem : precheckPay(sa, parsed[0]);
             if (shortfall != null && (parsed[0] = repairCast(shortfall, ans, sa)) == null) {
                 payment = null;
-                invalidPayment[0] = true;
+                if (d != null) d.reset(); // 可能要交給 Forge AI 重新決定，選好的模式、X、目標不能留在上面
                 return shortfall;
             }
             chosen[0] = sa;
@@ -1415,7 +1416,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
         if (!ok) {
             payment = null;
             explicitPay = null;
-            return STUDY || invalidPayment[0] ? List.of() : null;
+            return STUDY ? List.of() : null; // 付款補不出來也一樣：交給 Forge AI，不是讓過
         }
         if (passed[0] || chosen[0] == null) {
             return List.of();
@@ -1893,6 +1894,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
             paying = true;
             try {
                 ManaCostBeingPaid cost = ComputerUtilMana.calculateManaCost(new Cost(toPay, effect), sa, getPlayer(), false, 0, effect);
+                if (raised != null) explicitPay.trim(cost, sa, getPlayer(), effect, raised.taken());
                 payFailure = explicitPay.pay(cost, sa, getPlayer(), effect);
                 return forced(payFailure == null); // 照駕駛的明細付，不是 Forge AI 選的
             } finally {

@@ -73,6 +73,7 @@ final class AgentCosts {
      */
     void takeOverRaised(SpellAbility now) {
         if (now.getPayCosts() == null) return;
+        takeOverHarmonize(now);
         Set<Card> cards = new java.util.LinkedHashSet<>();
         cards.add(now.getHostCard());
         for (ZoneType z : List.of(ZoneType.Battlefield, ZoneType.Stack, ZoneType.Command)) {
@@ -116,6 +117,21 @@ final class AgentCosts {
                 now.setPayCosts(cost);
             }
         }
+    }
+
+    /** Harmonize 減費要橫置的生物是施放途中才加進費用的，play 也換不到。讓 Forge AI 選的話，它會跳過它打算拿來付法術力的。 */
+    private void takeOverHarmonize(SpellAbility now) {
+        if (now == sa || !now.isHarmonize() || now.getPayCosts().getCostParts().stream().noneMatch(c -> c instanceof CostTapType && selectable(c))) return;
+        Cost before = now.getPayCosts();
+        Cost cost = before.copy();
+        cost.getCostParts().replaceAll(c -> c instanceof CostTapType ? replace(c) : c);
+        undo.add(0, () -> now.setPayCosts(before));
+        now.setPayCosts(cost);
+    }
+
+    /** 駕駛這次已經選去付其他費用的牌。 */
+    Set<Card> taken() {
+        return used;
     }
 
     private static List<CostPart> choices(SpellAbility now) {

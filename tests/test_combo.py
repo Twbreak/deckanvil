@@ -109,6 +109,76 @@ def test_reasons_a_trial_does_not_pass(runner):
 
 
 @feature("cli.combo_check")
+def test_script_answers_the_same_step_when_asked_again(runner):
+    """答案被退回重問時照同一個步驟再答一次：不能當成那一步已經做完，不然引擎沒有機會補付款，後面的步驟也會錯位。"""
+    me = {"hand": ["Fussy Bolt", "Lightning Bolt"], "battlefield": ["Mountain", "Mountain"]}
+    r = trial(runner, me, [{"play": "Fussy Bolt", "targets": ["opp"]}, *HIT], [{"type": "opp_life_lost", "at_least": 6}])
+    assert (r["status"], r["reason"]) == ("pass", None), r["detail"]
+    mine = [s for s in r["steps"] if not s["auto"]]
+    assert [s["status"] for s in mine] == ["retry", "ok", "ok"] and [s["choice"].split()[0] for s in mine] == ["Fussy", "Fussy", "Lightning"]
+    assert mine[1]["pay_fixed"]["reason"].startswith("pay 不夠付")
+
+
+@feature("cli.combo_check")
+def test_asking_again_does_not_skip_or_repeat_choices():
+    """宣告攻擊、出牌之後的選擇（choose）重問時也一樣：同一項再答一次，排隊中的選擇不會多一份。"""
+    torch = _priority({"id": "a1", "kind": "spell", "name": "Torch", "text": "2 damage", "cost": ""})
+    bears = [{"id": 7, "name": "Bear"}, {"id": 8, "name": "Cub"}]
+    pick = {"kind": "sacrifice", "seat": 0, "candidates": bears}
+    attack = {"kind": "attack", "seat": 0, "state": {"battlefield": {"you": bears, "opponent": []}}}
+    b = combo.ScriptBackend([{"play": "Torch", "choose": ["Cub", "Bear"]}, {"attack": ["Bear"]}, {"attack": ["Cub"]}])
+    again = {"error": "不行", "attempt": 2}
+    assert b.decide(torch).answer == b.decide({**torch, **again}).answer == {"action": "a1", "targets": [], "pay": []}
+    assert b.decide(pick).answer == b.decide({**pick, **again}).answer == {"cards": [8]}
+    assert b.decide(pick).answer == {"cards": [7]} and b.decide(pick).answer["delegate"]  # 寫了兩個就只有兩個
+    first = {"attacks": [{"attacker": 7, "defender": "p1"}]}
+    assert b.decide(attack).answer == b.decide({**attack, **again}).answer == first
+    assert b.decide(attack).answer == {"attacks": [{"attacker": 8, "defender": "p1"}]} and b.remaining() == []
+
+
+def _batch(tmp_path, monkeypatch, *names, fail_after: int | None = None):
+    """一個組合技打一張 names 裡的牌，跑完整批。回傳（結果, 開了幾次 Forge, 每次開 Forge 時 combo.json 的內容）。
+    fail_after：開了幾次之後 Forge 就再也開不起來。"""
+    opened, out = [], tmp_path / "out"
+
+    def open_runner(env, cards, where, **kw):
+        path = where / "combo.json"
+        opened.append(json.loads(path.read_text(encoding="utf-8")) if path.exists() else None)
+        if fail_after is not None and len(opened) > fail_after:
+            raise combo.TrialError("Forge 沒有連回來")
+        return combo.Runner(FAKE, tmp_path, where / "forge.log")
+
+    monkeypatch.setattr(combo, "open_runner", open_runner)
+    monkeypatch.setattr(combo, "_environment", lambda env: None)
+    raw = job(*({"name": f"{i}-{n}", "me": {"hand": [n], "battlefield": ["Mountain"]}, "claims": LOST3,
+                 "steps": [{"play": n, "targets": ["opp"]}]} for i, n in enumerate(names)))
+    state = combo.check_combos(parse_job(raw, tmp_path, out=out), ForgeEnv(tmp_path / "forge", tmp_path / "user"),
+                               lambda c: ScriptBackend(c.steps), log=lambda s: None)
+    assert state == json.loads((out / "combo.json").read_text(encoding="utf-8"))
+    return state, len(opened), opened
+
+
+@feature("cli.combo_check")
+@pytest.mark.parametrize("bad, why", [("Crash Bolt", "行程結束"), ("Hang Bolt", "沒有回應")])
+def test_forge_trouble_fails_that_trial_and_the_rest_go_on(tmp_path, monkeypatch, bad, why):
+    monkeypatch.setattr(combo, "WAIT", 2)
+    state, opened, seen = _batch(tmp_path, monkeypatch, "Lightning Bolt", bad, "Lightning Bolt")
+    assert [(c["status"], c["reason"]) for c in state["combos"]] == [("pass", None), ("fail", "error"), ("pass", None)]
+    assert why in state["combos"][1]["detail"] and (state["passed"], state["total"], opened) == (2, 3, 2)
+    # 每打完一個就寫檔：重開 Forge 的時候，前兩個的結果已經在檔案裡了
+    assert [c["status"] for c in seen[1]["combos"]] == ["pass", "fail"] and seen[1]["total"] == 3
+
+
+@feature("cli.combo_check")
+def test_forge_that_cannot_be_reopened_is_not_tried_forever(tmp_path, monkeypatch):
+    state, opened, _ = _batch(tmp_path, monkeypatch, "Lightning Bolt", "Crash Bolt", "Lightning Bolt", "Lightning Bolt", fail_after=1)
+    assert [c["reason"] for c in state["combos"]] == [None, "error", "error", "error"] and opened == 2  # 重開失敗一次就不再試
+    assert all("重開失敗" in c["detail"] for c in state["combos"][2:])
+    with pytest.raises(combo.TrialError, match="沒有連回來"):  # 一開始就開不起來：直接說明
+        _batch(tmp_path / "b", monkeypatch, "Lightning Bolt", fail_after=0)
+
+
+@feature("cli.combo_check")
 def test_win_and_driver_sees_the_goal_and_its_own_stops(runner):
     b = Fixed({"action": "a1", "targets": [["p1"]]}, stops=["own:MAIN1"])
     r = trial(runner, {"hand": ["Free Bolt"]}, None, [{"type": "win"}], b, opp={"life": 6}, goal="示範：Free Bolt 打兩次")

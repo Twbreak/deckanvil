@@ -72,6 +72,11 @@ COMBOS = [
      "me": {"hand": ["Skewer the Critics"], "battlefield": ["Goblin Electromancer", "Mountain", "Mountain", "Mountain"]},
      "claims": [{"type": "opp_life_lost", "at_least": 3}],
      "steps": [{"play": "Skewer the Critics", "targets": ["opp"]}]},
+    # 腳本拿只能付生物咒語的顏色去付，被退回重問：照同一步再答，由引擎補成付得清的（2026-12-25 修正）
+    {"name": "payment-repaired",
+     "me": {"hand": ["Lightning Strike"], "battlefield": ["Mountain", "Secluded Courtyard"]},
+     "claims": [{"type": "opp_life_lost", "at_least": 3}],
+     "steps": [{"play": "Lightning Strike", "targets": ["opp"]}]},
     # 不成立
     {"name": "optional-trigger-declined",
      "me": {"hand": ["Boggart Mischief"], "battlefield": ["Swamp"] * 3 + ["Grizzly Bears"]},
@@ -96,21 +101,14 @@ COMBOS = [
      "claims": [{"type": "opp_life_lost", "at_least": 3}], "steps": []},
 ]
 EXPECTED = {"bolt": None, "growth-attack": None, "lethal": None, "sacrifice-for-mana": None, "treasure-on-board": None,
-            "shock-lands-on-board": None, "reduced-cost": None,
+            "shock-lands-on-board": None, "reduced-cost": None, "payment-repaired": None,
             "bargain": None, "optional-blight-cost": None, "optional-trigger": None, "optional-trigger-paid-twice": None,
             "optional-trigger-declined": "claims", "bargain-not-paid": "claims", "bolt-claims-too-much": "claims",
             "not-enough-mana": "script", "trigger-target-not-chosen": "delegated", "trigger-target-chosen": None, "no-such-card": "setup"}
 
 
-def _link(src: Path, dst: Path) -> None:
-    try:
-        dst.symlink_to(src, target_is_directory=src.is_dir())
-    except OSError:
-        (shutil.copytree if src.is_dir() else shutil.copy2)(src, dst)
-
-
 @pytest.fixture(scope="module")
-def state(tmp_path_factory):
+def forge_env(tmp_path_factory):
     real = os.environ.get("DECKANVIL_FORGE_DIR")
     if not real:
         pytest.skip("沒有設定 DECKANVIL_FORGE_DIR（真的 Forge 才跑）")
@@ -124,6 +122,19 @@ def state(tmp_path_factory):
             _link(f, home / f.name)
     env = ForgeEnv(home, tmp / "forge-user")
     env.write_profile()
+    return env, tmp
+
+
+def _link(src: Path, dst: Path) -> None:
+    try:
+        dst.symlink_to(src, target_is_directory=src.is_dir())
+    except OSError:
+        (shutil.copytree if src.is_dir() else shutil.copy2)(src, dst)
+
+
+@pytest.fixture(scope="module")
+def state(forge_env):
+    env, tmp = forge_env
     job = combo.parse_job({"schema": schemas.COMBO_JOB, "combos": COMBOS}, tmp, out="out")
     return combo.check_combos(job, env, lambda c: combo.ScriptBackend(c.steps), cache_dir=tmp / "cache",
                               log=lambda s: None), tmp / "out"
@@ -135,7 +146,7 @@ def test_known_combos_are_judged_correctly(state):
     got = {c["name"]: c["reason"] for c in data["combos"]}
     assert got == EXPECTED, json.dumps([{k: c[k] for k in ("name", "status", "reason", "detail")}
                                         for c in data["combos"]], ensure_ascii=False, indent=1)
-    assert data["passed"] == 12 and data["total"] == 18
+    assert data["passed"] == 13 and data["total"] == 19
 
 
 def test_pilot_makes_the_choices_itself(state):
@@ -154,3 +165,28 @@ def test_result_uses_what_forge_observed(state):
     # 每次試打的紀錄跟訓練檔同一個格式，讀得回來
     run = records.read_game(out / "trials" / by["bolt"]["record"])
     assert [d["answer"]["action"] for d in run["decisions"]][0].startswith("a")
+
+
+def test_payment_the_script_got_wrong_is_repaired(state):
+    by = {c["name"]: c for c in state[0]["combos"]}
+    mine = [s for s in by["payment-repaired"]["steps"] if not s["auto"]]
+    assert [s["status"] for s in mine[:2]] == ["retry", "ok"] and mine[1]["pay_fixed"]["pay"], mine
+
+
+@feature("cli.combo_check")
+def test_forge_is_reopened_after_it_dies(forge_env, monkeypatch):
+    """打到一半 Forge 行程死掉：那一個記成失敗，重開之後下一個照樣打得完。"""
+    env, tmp = forge_env
+    opened, real = [], combo.open_runner
+    monkeypatch.setattr(combo, "open_runner", lambda *a, **kw: opened.append(real(*a, **kw)) or opened[-1])
+
+    class Killer(combo.ScriptBackend):
+        def decide(self, req):
+            opened[-1].proc.kill()
+            return super().decide(req)
+
+    bolt = COMBOS[0]
+    job = combo.parse_job({"schema": schemas.COMBO_JOB, "combos": [{**bolt, "name": n} for n in ("before", "dies", "after")]}, tmp, out="again")
+    data = combo.check_combos(job, env, lambda c: (Killer if c.name == "dies" else combo.ScriptBackend)(c.steps),
+                              cache_dir=tmp / "cache", log=lambda s: None)
+    assert [c["reason"] for c in data["combos"]] == [None, "error", None] and len(opened) == 2
