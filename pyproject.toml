@@ -1,6 +1,6 @@
 [project]
 name = "deckanvil"
-version = "0.2.6"
+version = "0.2.7"
 description = "MTG 牌組驗證：抽牌模擬 + Forge AI 批次對打"
 readme = "README.md"
 license = "GPL-3.0-only"
