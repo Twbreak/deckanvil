@@ -39,7 +39,7 @@ from pathlib import Path
 from .. import schemas
 from ..fileio import read_gzip, write_atomic
 from . import prompt
-from .prompt import deck_block, opponent_name, render_request, system_prompt
+from .prompt import deck_block, format_retry, opponent_name, render_request, system_prompt
 
 SCHEMA = schemas.PILOT
 SUFFIX = ".pilot.jsonl.gz"
@@ -147,7 +147,9 @@ def rebuild_prompt(decision: dict, start: dict | None = None) -> str:
     _check_version(start)
     hidden = opponent_name(start["hello"]) if _hides_opponent(start) else None
     base = render_request(decision["obs"], (decision.get("memory") or {}).get("notes") or "", known_cards(start), hidden)
-    return base + (decision.get("response") or {}).get("tactical_prompt", "")
+    # 答案不符合格式、又問了一次的，最後送出的那則多一段原因
+    again = format_retry(decision["reasked"]) if decision.get("reasked") else ""
+    return base + (decision.get("response") or {}).get("tactical_prompt", "") + again
 
 
 def _game_results(run_dir: Path) -> dict[int, dict]:
@@ -160,13 +162,14 @@ def _game_results(run_dir: Path) -> dict[int, dict]:
 
 
 # 訓練用的決策欄位：都是那個座位當時看得到、或是它自己產生的東西
-VIEW_FIELDS = ("id", "attempt", "obs", "memory", "prompt", "response", "answer", "error", "reasked", "status",
-               "engine_error")
+VIEW_FIELDS = ("id", "attempt", "obs", "memory", "prompt", "response", "answer", "error", "reasked", "first_response",
+               "status", "engine_error", "pay_fixed")
 
 
 # skip_reason 的結果
 NOT_PLAYED = "not_played"        # 模型的答案沒有照著打：被退回（retry、fallback），或交給 Forge AI（delegated）
 FORGE_DETAILS = "forge_details"  # 選項裡有細節由 Forge 決定的動作
+PAY_FIXED = "pay_fixed"          # 付款重問後還是寫錯，由程式補成付得清的
 
 
 def skip_reason(decision: dict) -> str | None:
@@ -177,6 +180,8 @@ def skip_reason(decision: dict) -> str | None:
     留下的就都是「手上有這張牌卻沒打」，模型會學成不打這些牌。"""
     if decision.get("status") != "ok":
         return NOT_PLAYED
+    if decision.get("pay_fixed"):
+        return PAY_FIXED
     if any(a.get("forge_decides_details") for a in decision["obs"].get("actions") or []):
         return FORGE_DETAILS
     return None

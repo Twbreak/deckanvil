@@ -67,7 +67,7 @@ def run_pilot(env: ForgeEnv, deck: Path, opponent: Path, backend: Backend | dict
         parts = []
         for s, st in r.seats.items():
             parts.append(f"{'座位 ' + str(s) + ' ' if multi else ''}LLM 決策 {st['decisions']} 次，"
-                         f"重問 {st['retries']}，退回 Forge AI {st['fallbacks'] + st['delegated']}，費用 ${st['cost']:.3f}")
+                         f"重問 {st['retries']}，格式不對重問 {st.get('reasked', 0)}，退回 Forge AI {st['fallbacks'] + st['delegated']}，費用 ${st['cost']:.3f}")
         print(f"第 {r.game + 1} 局結束：{who}，{r.turns} 回合，{duration(r.ms)}，" + "；".join(parts)
               + (f"，錯誤：{r.error}" if r.error else ""), flush=True)
 

@@ -88,14 +88,13 @@ def test_coin_flip_call_is_asked(table):
 @scenario("CR 701.43a", "Glorybringer 的規則敘述")
 @feature("pilot.player_choices")
 def test_exert_is_asked(table):
-    """Glorybringer 攻擊時可以竭力：選竭力，對 Grizzly Bears 造成 4 點傷害。"""
+    """Glorybringer 攻擊時可以竭力：選竭力，對 Grizzly Bears 造成 4 點傷害（只有這個目標，不問）。"""
     t = table(me={"battlefield": ["Glorybringer"]}, opp={"battlefield": ["Grizzly Bears"]})
     t.pass_until("attack")
     t.me.attack("Glorybringer")
     t.me.choose("Glorybringer", kind="effect")  # 要竭力哪些
     assert "CARDNAME" not in t.question["prompt"]
     t.me.pick("支付")  # 攻擊的額外費用：竭力
-    t.me.trigger("Glorybringer", targets=["Grizzly Bears"])
     t.resolve()
     assert t.opp.graveyard == ["Grizzly Bears"]
 
@@ -108,7 +107,6 @@ def test_cast_from_cascade_targets_are_asked(table):
                   "library": ["Lightning Bolt", "Mountain", "Mountain"]}, opp={"battlefield": ["Grizzly Bears"]})
     t.me.play("Bloodbraid Elf")
     t.resolve()
-    t.me.choose("Lightning Bolt", kind="effect")
     t.me.accept(True)
     t.me.trigger("Lightning Bolt", targets=["Grizzly Bears"])
     t.resolve()
@@ -142,3 +140,69 @@ def test_opponent_picks_target_for_my_spell(table):
     t.opp.trigger("Evangelize", targets=["Memnite"])
     t.resolve()
     assert "Memnite" in t.me.battlefield and t.opp.battlefield == ["Grizzly Bears"]
+
+
+@scenario("Adaptive Automaton 的規則敘述")
+@feature("pilot.player_choices")
+def test_only_relevant_creature_types_are_listed(table):
+    """生物類別有三百多種：只列自己這邊和對手公開的牌有的，對手的手牌不能洩漏。"""
+    t = table(me={"battlefield": ["Plains"] * 3 + ["Llanowar Elves"], "hand": ["Adaptive Automaton"]},
+              opp={"battlefield": ["Goblin Piker"], "hand": ["Craw Wurm"]})
+    t.me.play("Adaptive Automaton")
+    t.resolve()
+    types = [o.split("（")[0] for o in t.me.options()]
+    assert {"Elf", "Druid", "Goblin", "Warrior"} <= set(types) and len(types) < 10 and "Wurm" not in types
+    assert types.index("Elf") < types.index("Goblin") and "只列" in t.question["prompt"]
+    t.me.pick("Goblin")
+    assert t.opp.card("Goblin Piker")["power"] == 2  # 加成只給自己的
+
+
+@scenario("CR 702.73a", "Adaptive Automaton 的規則敘述")
+@feature("pilot.player_choices")
+def test_changelings_do_not_bring_back_the_full_list(table):
+    """化形（Universal Automaton）有全部的生物類別：不因為它在場上就把三百多種都列出來。"""
+    t = table(me={"battlefield": ["Plains"] * 3 + ["Llanowar Elves", "Universal Automaton"], "hand": ["Adaptive Automaton"]},
+              opp={"battlefield": ["Universal Automaton", "Goblin Piker"]})
+    t.me.play("Adaptive Automaton")
+    t.resolve()
+    types = [o.split("（")[0] for o in t.me.options()]
+    assert {"Elf", "Goblin"} <= set(types) and len(types) < 15
+    t.me.pick("Elf")
+    assert t.me.card("Universal Automaton")["power"] == 2
+
+
+@scenario("CR 603.3d")
+@feature("pilot.only_answer")
+def test_mandatory_choice_with_one_answer_is_not_asked(table):
+    """Diabolic Edict 讓我犧牲一個生物：只有一個就不問；有兩個才問。"""
+    for mine in (["Grizzly Bears"], ["Grizzly Bears", "Hill Giant"]):
+        t = table(me={"battlefield": mine}, opp={"battlefield": ["Swamp"] * 2, "hand": ["Diabolic Edict"]})
+        t.me.pass_()
+        t.opp.play("Diabolic Edict", targets=["me"])
+        t.resolve()
+        if len(mine) == 2:
+            t.me.choose("Grizzly Bears", kind="sacrifice")
+        assert t.me.graveyard == ["Grizzly Bears"]
+
+
+@scenario("CR 603.3d", "Flametongue Kavu 的規則敘述")
+@feature("pilot.only_answer")
+def test_spurious_modes_are_ignored(table):
+    """觸發沒有模式，回答多填 modes [0]：忽略，不退回；目標照駕駛選的。"""
+    t = table(me={"battlefield": ["Mountain"] * 4, "hand": ["Flametongue Kavu"]}, opp={"battlefield": ["Grizzly Bears"]})
+    t.me.play("Flametongue Kavu")
+    t.resolve()
+    assert t.question["kind"] == "trigger_choices" and "modes" not in t.question
+    t.answer({"modes": [0], "targets": [[t.opp.card("Grizzly Bears")["id"]]]})
+    assert t.outcome["status"] == "ok"
+    t.resolve()
+    assert t.opp.graveyard == ["Grizzly Bears"]
+
+
+@scenario("Champion of the Weird 的規則敘述")
+@feature("pilot.cost_choices")
+def test_behold_cost_is_asked(table):
+    """展示並放逐一張哥布林：場上和手上的都列出來，由駕駛選；選手上的，場上的就留著。"""
+    t = table(me={"battlefield": ["Swamp"] * 4 + ["Goblin Piker"], "hand": ["Champion of the Weird", "Raging Goblin"]}, opp={})
+    t.me.play("Champion of the Weird", pay=["Raging Goblin"])
+    assert "Goblin Piker" in t.me.battlefield and t.me.hand == [] and "Champion of the Weird" in t.board.stack

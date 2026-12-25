@@ -24,6 +24,7 @@ from .fileio import write_atomic
 from .forge import ForgeEnv, deck_tokens
 from .pilot import records
 from .pilot.backends import Backend
+from .pilot.prompt import estimate_tokens, fit_text
 from .rollout import JobError
 from .viewer import recorder
 
@@ -74,19 +75,38 @@ FORGE_CHOICES = {"arrangeForScry": "占卜", "arrangeForSurveil": "刺探", "con
                  "chooseTargetsFor": "異能的目標", "orderSimultaneousSa": "觸發的順序",
                  "orderAndPlaySimultaneousSa": "觸發的順序", "chooseSingleEntityForEffect": "效果要選的牌",
                  "chooseCardsForEffect": "效果要選的牌", "chooseNumber": "數字", "chooseBinary": "二選一",
-                 "payManaOptional": "要不要付額外的費用", "assignCombatDamage": "戰鬥傷害的分配"}
+                 "payManaOptional": "要不要付額外的費用", "payCost": "付費用選的牌", "assignCombatDamage": "戰鬥傷害的分配"}
 
 GOAL = "這是一次試打，不是正式對局。請在這個回合示範這個組合：%(how)s（用到 %(cards)s）。做完就讓過。"
 
 
+# 回答讀不出來、再問一次時接在同一題後面
+RETRY = '請重新回答：只輸出一個 JSON 物件 {"combos": […]}，前後不要加說明。'
+RETRY_SHORTER = '上一次還沒寫完就到了長度上限。這次想短一點、只寫最有把握的一兩條，把 JSON 完整寫出來。'
+
 _NAMES = {"type": "array", "items": {"type": "string"}}
-# 提案的格式（Ollama 用它限制輸出，一定是合法的 JSON）。內容對不對由 check_proposal 檢查
+# 提案的格式（用它限制輸出，一定是合法的 JSON）。內容對不對由 check_proposal 檢查
 PROPOSAL_SCHEMA = {"type": "object", "required": ["combos"], "properties": {"combos": {"type": "array", "items": {
     "type": "object", "required": ["name", "hand", "battlefield", "how", "claims"], "properties": {
         "name": {"type": "string"}, "hand": _NAMES, "battlefield": _NAMES, "graveyard": _NAMES, "how": {"type": "string"},
         "claims": {"type": "array", "items": {"type": "object", "required": ["type"], "properties": {
             "type": {"type": "string", "enum": list(CLAIM_TYPES)}, "at_least": {"type": "integer"},
             "name": {"type": "string"}, "counter": {"type": "string"}}}}}}}}}
+
+
+def strict_schema(schema: Any) -> Any:
+    """改寫成嚴格模式收的樣子（OpenAI 相容伺服器、Claude）：每個欄位都必填、不准多填，原本可以不寫的改成可以填 null。"""
+    if not isinstance(schema, dict):
+        return schema
+    if schema.get("type") == "array":
+        return {**schema, "items": strict_schema(schema["items"])}
+    if schema.get("type") != "object":
+        return schema
+    need, props = schema.get("required", []), {}
+    for name, s in schema["properties"].items():
+        s = strict_schema(s)
+        props[name] = s if name in need or s["type"] == "array" else {**s, "type": [s["type"], "null"]}  # 清單沒有就寫 []
+    return {**schema, "properties": props, "required": list(props), "additionalProperties": False}
 
 
 class SheetError(RuntimeError):
@@ -103,9 +123,10 @@ def profile_ask(profile: dict) -> Ask:
     quiet = lambda text, status: None  # noqa: E731
     # 思考也算在輸出上限裡：留給思考和答案的空間要夠，不然答案寫到一半被截斷
     room = max(report.num_ctx(profile) - 4096, report.OUTPUT_TOKENS * 2)
+    strict = strict_schema(PROPOSAL_SCHEMA)
     runners = {"ollama": lambda s, u: report._run_ollama(profile, s, u, quiet, max_tokens=room, schema=PROPOSAL_SCHEMA),
-               "openai": lambda s, u: report._run_openai(profile, s, u, quiet, max_tokens=room),
-               "claude": lambda s, u: report._run_claude(profile, s, u, quiet)}
+               "openai": lambda s, u: report._run_openai(profile, s, u, quiet, max_tokens=room, schema=strict),
+               "claude": lambda s, u: report._run_claude(profile, s, u, quiet, schema=strict)}
     if profile.get("backend") not in runners:
         raise JobError("寫小抄的駕駛要是本機模型（Ollama）、OpenAI 相容伺服器或 Claude API")
 
@@ -224,15 +245,31 @@ def _result(c: dict) -> str:
             "counters": f"{name} 上有 {n} 個 {c.get('counter', '')} 指示物"}[c["type"]]
 
 
-def render(entries: list[dict]) -> str:
-    """給駕駛看的小抄文字。沒有通過的組合技時是空字串。"""
+def fit(entries: list[dict], tokens: int | None) -> tuple[str, str]:
+    """照模型放得下的長度選寫法：回傳（文字, "full"／"short"／"cut"）。
+
+    放得下就用完整的打法；放不下改用模型寫的一句話打法；還是放不下就從後面整條拿掉，註明少了幾條。"""
+    text = render(entries)
+    if tokens is None or estimate_tokens(text) <= tokens:
+        return text, "full"
+    for n in range(len(entries), 0, -1):
+        text = render(entries[:n], short=True)
+        if n < len(entries):
+            text += f"\n（還有 {len(entries) - n} 條，這個模型的 context 放不下，略過）"
+        if estimate_tokens(text) <= tokens:
+            return text, "short" if n == len(entries) else "cut"
+    return fit_text(render(entries[:1], short=True), tokens), "cut"
+
+
+def render(entries: list[dict], *, short: bool = False) -> str:
+    """給駕駛看的小抄文字。沒有通過的組合技時是空字串。short：打法只寫模型的一句話，不列每一步。"""
     if not entries:
         return ""
     lines = ["開局前你自己驗證過的組合（每一條都在遊戲引擎裡實際打成過，對手空場時的結果）："]
     for i, e in enumerate(entries, 1):
         need = "；".join(f"{label} {_count(e['start'][z])}" for z, label in
                         (("hand", "手上"), ("battlefield", "場上"), ("graveyard", "墳墓場")) if e["start"].get(z))
-        lines += [f"{i}. {e['name']}", f"   需要：{need}", f"   打法：{' → '.join(e['played'])}",
+        lines += [f"{i}. {e['name']}", f"   需要：{need}", f"   打法：{e['how'] if short and e.get('how') else ' → '.join(e['played'])}",
                   f"   結果：{'、'.join(_result(c) for c in e['claims'])}"]
         if e.get("forge_chose"):
             kinds = "、".join(dict.fromkeys(FORGE_CHOICES.get(c["method"], c["method"]) for c in e["forge_chose"]))
@@ -273,17 +310,19 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
     entries: list[dict] = []
     rejected: list[dict] = []
     pilot: dict | None = None
+    room: int | None = None  # 這個模型的打牌指示放得下多少 token（試打開局時算的）
     trials = 0
 
     def save_asks() -> None:
         write_atomic(out / "asks.json", json.dumps(asks, ensure_ascii=False, indent=1))
 
     def question(system: str, user: str) -> list[dict]:
-        """問模型一次；回答讀不出來（不是 JSON、被截斷、空的）就再問一次。每次的原文都存在 asks.json。"""
+        """問模型一次；回答讀不出來（不是 JSON、被截斷、空的）就附上原因再問一次。每次的原文都存在 asks.json。"""
+        text = user
         for attempt in (1, 2):
             t1 = time.monotonic()
-            got = ask(system, user)
-            asks.append({"user": user, "response": got.get("text", ""), "usage": got.get("usage") or {},
+            got = ask(system, text)
+            asks.append({"user": text, "response": got.get("text", ""), "usage": got.get("usage") or {},
                          "cost": got.get("cost") or 0.0, "truncated": bool(got.get("truncated")),
                          "seconds": round(time.monotonic() - t1, 1)})
             save_asks()
@@ -295,12 +334,14 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
                 why = f"{e}{'（輸出被截斷）' if got.get('truncated') else ''}"
                 if attempt == 2:
                     raise SheetError(f"{why}。原文在 {out / 'asks.json'}") from None
-                log(f"回答讀不出來，再問一次：{why[:120]}")
+                log(f"回答讀不出來，附上原因再問一次：{why[:120]}")
+                how = RETRY_SHORTER if got.get("truncated") else RETRY
+                text = f"{user}\n\n上一次的回答讀不出來：{why}\n{how}"
         raise AssertionError
 
     def attempt(proposals: list[dict], round_: int) -> list[dict]:
         """檢查並試打一批提案；回傳沒過的（提案原文加原因）。"""
-        nonlocal pilot, trials
+        nonlocal pilot, room, trials
         failed = []
         for raw in proposals:
             name = str(raw.get("name") or "（沒有名稱）")[:40]
@@ -322,6 +363,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
                                                           + (f"｜{s['error']}" if s["error"] else "")))
             finally:
                 backend.close()
+            room = backend.room
             trials += 1
             if r["status"] == "pass":
                 log(f"{c.name}：通過")
@@ -361,10 +403,13 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
                 log(f"重寫沒有成功：{e}")
     finally:
         runner.close()
-    text = render(entries)
+    text, length = fit(entries, room)
+    if length != "full":
+        log(f"完整的小抄放不進這個模型的 context（約能放 {room:,} token），改用" + ("精簡的寫法" if length == "short" else "精簡的寫法，只留前面幾條"))
     state = {"schema": schemas.CHEATSHEET, "deck": {"name": parsed.name, "file": deck.name, "cards": forge_cards},
              "pilot": pilot, "environment": combo._environment(env), "max_combos": max_combos,
-             "combos": entries, "rejected": rejected, "text": text, "system": system, "asks": asks,
+             "combos": entries, "rejected": rejected, "text": text, "length": length, "room": room,
+             "full_text": render(entries), "system": system, "asks": asks,
              "seconds": round(time.monotonic() - t0, 1)}
     write_atomic(out / "cheatsheet.json", json.dumps(state, ensure_ascii=False, indent=1))
     write_atomic(out / "cheatsheet.txt", text + ("\n" if text else ""))

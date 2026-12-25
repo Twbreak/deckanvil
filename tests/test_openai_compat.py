@@ -225,6 +225,38 @@ def test_report_streams_from_openai_server(server):
     assert out["usage"] == {"input_tokens": 9000, "output_tokens": 800}
     assert any("思考中" in p for p in progress) and progress[-1] == "撰寫中…"
     assert s.requests[-1]["stream"] is True and "reasoning_effort" not in s.requests[-1]
+    assert "response_format" not in s.requests[-1]  # 報告是一般文字
+    schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    report._run_openai(profile, "系統", "資料", lambda *a: None, schema=schema)
+    assert s.requests[-1]["response_format"]["json_schema"] == {"name": "answer", "strict": True, "schema": schema}
+
+
+def test_report_runner_passes_schema_to_claude(monkeypatch):
+    import anthropic
+    from types import SimpleNamespace as NS
+
+    sent = []
+
+    class Stream:
+        text_stream = ["{}"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get_final_message(self):
+            return NS(usage=NS(input_tokens=1, output_tokens=1), stop_reason="end_turn")
+    client = NS(messages=NS(stream=lambda **kw: sent.append(kw) or Stream()))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: client)
+    profile = {"model": "m", "effort": "low"}
+    schema = {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1}}, "required": ["n"], "additionalProperties": False}
+    report._run_claude(profile, "s", "u", lambda *a: None)
+    report._run_claude(profile, "s", "u", lambda *a: None, schema=schema)
+    assert sent[0]["output_config"] == {"effort": "low"} and sent[1]["output_config"]["effort"] == "low"
+    fmt = sent[1]["output_config"]["format"]
+    assert fmt["type"] == "json_schema" and fmt["schema"]["properties"] == {"n": {"type": "integer"}}  # 不支援的限制拿掉
 
 
 def test_report_refuses_ollama_address(server):

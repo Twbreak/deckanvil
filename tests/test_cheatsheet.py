@@ -120,6 +120,8 @@ def test_empty_sheet_and_unusable_answer(proj):
     # 回答讀不出來就再問一次；兩次都不行才放棄，原文留在 asks.json
     state, asked, log = sheet(proj, '{"combos": [{"name": "被截斷', [GOOD])
     assert [e["name"] for e in state["combos"]] == ["打臉"] and len(asked) == 2 and any("再問一次" in x for x in log)
+    first, second = (user for _, user in asked)  # 第二次是同一題，加上錯在哪
+    assert second.startswith(first) and "被截斷" in second[len(first):] and cheatsheet.RETRY in second
     with pytest.raises(SheetError, match="asks.json"):
         sheet(proj, "我覺得這副牌沒有組合", "還是沒有")
     saved = json.loads((proj / "out" / "asks.json").read_text(encoding="utf-8"))
@@ -214,3 +216,74 @@ def test_deck_tokens_come_from_the_card_scripts(tmp_path):
     env = ForgeEnv(tmp_path / "forge", tmp_path / "user")
     assert deck_tokens(env, ["Boggart's Feast // Boggart's End", "Mountain"]) == {
         "Goblin Token": "goblin", "Treasure Token": "treasure"}
+
+
+def _entry(name: str, steps: int) -> dict:
+    return {"name": name, "start": {"hand": ["Lightning Bolt"]}, "how": "Bolt 打對手",
+            "played": [f"Lightning Bolt（付 [{i}] Mountain R）→ 對手" for i in range(steps)],
+            "claims": [{"type": "opp_life_lost", "observed": 3}]}
+
+
+@feature("cli.cheatsheet")
+def test_sheet_length_follows_the_model():
+    """放得下寫每一步；放不下改用一句話的打法；再放不下從後面整條拿掉並註明。"""
+    entries = [_entry(f"組合{i}", 30) for i in range(5)]
+    full, short = render(entries), render(entries, short=True)
+    assert cheatsheet.fit(entries, None) == (full, "full") and cheatsheet.fit(entries, 100_000) == (full, "full")
+    assert cheatsheet.fit(entries, 1000) == (short, "short") and "打法：Bolt 打對手" in short
+    text, length = cheatsheet.fit(entries, 150)
+    assert length == "cut" and "組合0" in text and "組合4" not in text and "context 放不下" in text
+    assert cheatsheet.fit([], 100) == ("", "full")
+
+
+@feature("cli.cheatsheet")
+def test_sheet_for_a_small_model_is_shorter_and_keeps_the_full_text(proj, monkeypatch):
+    monkeypatch.setattr(FirstAction, "room", 40, raising=False)
+    state, _, log = sheet(proj, [GOOD])
+    assert state["length"] == "cut" and state["room"] == 40 and len(state["text"]) < len(state["full_text"])
+    assert state["full_text"] == render(state["combos"]) and any("放不進" in x for x in log)
+
+
+@feature("cli.cheatsheet")
+def test_truncated_or_empty_answer_tells_the_model_why(proj):
+    """被截斷的那次要它寫短一點；重寫沒過的提案時讀不出來，也一樣附原因。"""
+    replies = [{"text": '{"combos": [', "truncated": True}, {"text": json.dumps({"combos": [TOO_MUCH]})},
+               {"text": ""}, {"text": json.dumps({"combos": [GOOD]})}]
+    asked = []
+
+    def ask(system, user):
+        asked.append(user)
+        return replies.pop(0)
+    state = make_sheet(proj / "deck.txt", ForgeEnv(proj / "forge", proj / "user"), ask, FirstAction, proj / "out",
+                       log=lambda x: None)
+    assert [e["name"] for e in state["combos"]] == ["打臉"] and len(asked) == 4
+    assert asked[1].endswith(cheatsheet.RETRY_SHORTER) and "輸出被截斷" in asked[1]
+    assert "上一次的回答" not in asked[2]  # 下一題不帶前一題的錯誤
+    assert asked[3].startswith(asked[2]) and "沒有寫出任何內容" in asked[3]
+    saved = json.loads((proj / "out" / "asks.json").read_text(encoding="utf-8"))
+    assert [a["user"] for a in saved] == asked  # 紀錄存的是真正送出去的
+
+
+def _objects(schema):
+    if isinstance(schema, dict):
+        if schema.get("type") == "object":
+            yield schema
+        for v in schema.values():
+            yield from _objects(v)
+
+
+@feature("cli.cheatsheet")
+def test_every_backend_is_held_to_the_proposal_format(monkeypatch):
+    """三種後端都用 schema 限制格式；嚴格模式要求欄位都必填、不准多填，用不到的填 null 也讀得懂。"""
+    from deckanvil import report
+
+    sent = {}
+    for name in ("ollama", "openai", "claude"):
+        monkeypatch.setattr(report, f"_run_{name}", lambda *a, _n=name, **kw: sent.update({_n: kw["schema"]}) or {"text": "{}"})
+        cheatsheet.profile_ask({"backend": name, "model": "m"})("s", "u")
+    assert sent["ollama"] == cheatsheet.PROPOSAL_SCHEMA and sent["openai"] == sent["claude"]
+    objects = list(_objects(sent["openai"]))
+    assert len(objects) == 3 and all(o["additionalProperties"] is False and o["required"] == list(o["properties"]) for o in objects)
+    claim = {"type": "opp_life_lost", "at_least": 3, "name": None, "counter": None}
+    made, why = cheatsheet.check_proposal({**GOOD, "graveyard": [], "claims": [claim]}, {"Lightning Bolt": 4, "Mountain": 20})
+    assert why is None and "name" not in made.claims[0]

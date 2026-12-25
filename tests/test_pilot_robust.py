@@ -212,4 +212,4 @@ def test_mana_plan_answer():
     assert not answer_problem("effect_options", {"modes": [0], "pay": ["11:R"]})
     for item in ("[53]:R", "Mountain 53:R"):
         bad, _, problem = parse_answer('{"action":"a1","pay":["' + item + '"]}', "priority")
-        assert not problem and set(bad) == {"payment_error"}
+        assert not problem and bad["payment_error"] and bad["action"] == "a1"  # 選了什麼留著，補付款時用得到

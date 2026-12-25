@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL;
 
@@ -53,9 +55,41 @@ final class ManaPlan {
             o.addProperty("name", card.getName());
             o.addProperty("colors", String.join("", colors));
             o.addProperty("tapped", card.isTapped());
+            JsonObject limit = limit(card, colors);
+            if (limit != null) o.add("limit", limit);
             result.add(o);
         });
         return result;
+    }
+
+    private static final Pattern ONLY = Pattern.compile("Spend this mana only[^.]*\\.");
+
+    /** 有些顏色只能用在特定的地方（例如 Secluded Courtyard 的彩色只能施放指定類別的生物）：哪些顏色、牌面怎麼寫、選了哪個類別。 */
+    private static JsonObject limit(Card card, List<String> colors) {
+        String limited = "", text = "";
+        for (String color : colors) {
+            boolean free = false;
+            String why = "";
+            for (SpellAbility mana : card.getManaAbilities()) {
+                if (!mana.canProduce(color) || mana.getManaPart() == null) continue;
+                if (mana.getManaPart().getManaRestrictions().isBlank()) {
+                    free = true;
+                } else {
+                    Matcher m = ONLY.matcher(String.valueOf(mana.getDescription()));
+                    why = m.find() ? m.group() : "Spend this mana only as the card says.";
+                }
+            }
+            if (!free && !why.isEmpty()) {
+                limited += color;
+                text = why;
+            }
+        }
+        if (limited.isEmpty()) return null;
+        JsonObject o = new JsonObject();
+        o.addProperty("colors", limited);
+        o.addProperty("text", text);
+        if (card.hasChosenType() && text.contains("chosen type")) o.addProperty("chosen", card.getChosenType());
+        return o;
     }
 
     // 一個來源只保留一次。若雙色地已被分配，嘗試把原來的顏色轉給另一個來源。

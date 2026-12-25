@@ -434,7 +434,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if d:
         sec, cost = d["seconds"], d["cost"]
         print(f"決策：{d['points']} 個決策點（每局 {d['per_game']}），合法率 {_share(d['legal_rate'])}，"
-              f"重問率 {_share(d['retry_rate'])}，退回 Forge AI {_share(d['fallback_rate'])}"
+              f"重問率 {_share(d['retry_rate'])}，格式不對重問 {d.get('reasked', 0)} 題，退回 Forge AI {_share(d['fallback_rate'])}"
               f"（重問後還是不合法 {d['fallbacks']['illegal']}、模型或連線放棄 {d['fallbacks']['gave_up']}）")
         print(f"速度（{_parallel(data['parallel'])}，含等伺服器排隊的時間）："
               f"每個決策平均 {sec['mean']} 秒、中位數 {sec['median']} 秒、P90 {sec['p90']} 秒；"
