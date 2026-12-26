@@ -1555,7 +1555,10 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
         def make_agents() -> dict:
             """每個 Forge 行程一組新的駕駛（筆記是每局各自的）；Ollama 等名額都還了才卸載。"""
-            return {s: pilot_settings.make_backend(profiles[s], unload=False) for s in llm_seats}
+            made = {s: pilot_settings.make_backend(profiles[s], unload=False) for s in llm_seats}
+            for b in made.values():
+                b.sheets_dir = results
+            return made
 
         def work() -> None:
             agents = {}

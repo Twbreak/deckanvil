@@ -78,7 +78,11 @@ def switches(x: dict, name: str) -> dict:
     for k in SWITCHES:
         if x.get(k) is not None and not isinstance(x[k], bool):
             raise SettingsError(f"「{name}」的 {k} 要是 true 或 false")
-    return {k: True for k in SWITCHES if x.get(k)}
+    # cheatsheet（賽前筆記）預設開，所以不寫、true、false 三種都有意思：不寫是有筆記就用，true 是找不到時要提醒
+    sheet = x.get("cheatsheet")
+    if sheet is not None and not isinstance(sheet, bool):
+        raise SettingsError(f"「{name}」的 cheatsheet 要是 true 或 false")
+    return {**{k: True for k in SWITCHES if x.get(k)}, **({} if sheet is None else {"cheatsheet": sheet})}
 
 
 def stop_points(level: str) -> list[str]:
@@ -341,6 +345,7 @@ def make_backend(profile: dict, keep_prompts: bool = False, unload: bool = True)
     backend.prompts_in_decisions = keep_prompts
     backend.tactics = bool(profile.get("tactics"))
     backend.hide_opponent = bool(profile.get("hide_opponent"))
+    backend.cheatsheet = profile.get("cheatsheet")
     backend.stops = stop_points(profile.get("stops") or DEFAULT_STOPS)
     if not unload and isinstance(backend, OllamaBackend):
         backend.unload = False

@@ -414,6 +414,7 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
             raise JobError(f"Forge 沒有牌表裡的這些牌：{'、'.join(missing)}")
         forge_cards = hello["deck"]
         backend = make_backend()
+        backend.cheatsheet = False  # 算的是放得下多少，不要把舊的筆記算進去
         try:
             backend.start_game(hello)
             pilot = {k: v for k, v in backend.config().items() if k != "instructions"}
@@ -461,6 +462,25 @@ def make_sheet(deck: Path, env: ForgeEnv, ask: Ask, make_backend: Callable[[], B
     write_atomic(out / "cheatsheet.json", json.dumps(state, ensure_ascii=False, indent=1))
     write_atomic(out / "cheatsheet.txt", text + ("\n" if text else ""))
     return state
+
+
+def _card_names(cards: list[dict]) -> set[str]:
+    return {c["name"] for c in cards if not str(c.get("type", "")).startswith("Basic")}
+
+
+def find_sheet(results: Path, deck: list[dict], model: str | None = None) -> tuple[Path, dict] | None:
+    """這副牌的小抄：results/cheatsheet-*/cheatsheet.json 裡，牌名（不看張數和基本地）完全一樣的。
+    同一個模型寫的優先，再來是最新的。讀不出來、舊格式的略過。回傳（檔案, 內容）。"""
+    want, found = _card_names(deck), []
+    for path in results.glob("cheatsheet-*/cheatsheet.json"):
+        try:
+            data = read_sheet(path)
+            if want and _card_names(data["deck"]["cards"]) == want:
+                same = (data.get("pilot") or {}).get("model") == model
+                found.append((same, path.stat().st_mtime, str(path), path, data))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return max(found, key=lambda x: x[:3])[3:] if found else None
 
 
 def read_sheet(path: Path) -> dict[str, Any]:

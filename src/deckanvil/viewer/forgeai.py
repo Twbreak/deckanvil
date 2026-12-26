@@ -145,6 +145,12 @@ def options(env: ForgeEnv) -> dict:
             "styles": [{"id": s, "label": style_label(s)} for s in styles(env)]}
 
 
+# 試算有時間上限，電腦忙的時候同一局重打會算得比較淺、選得不一樣。重打分歧時改用時間放寬 RELAX 倍的設定檔再試一次
+RELAX = 10
+RELAXED = "+"  # 放寬的設定檔名稱：原本的名稱加這個字
+TIME_KEYS = ("FLAT_MC_DECISION_BUDGET_MS", "FLAT_MC_TURN_BUDGET_MS")
+
+
 def problem(env: ForgeEnv, ai: ForgeAi) -> str | None:
     """這個組合不能用的原因；可以用是 None。"""
     if ai.level not in LEVELS:
@@ -179,7 +185,7 @@ def profile_dir(env: ForgeEnv, cache_dir: Path) -> Path:
     內容只跟 Forge 的檔案和 LEVELS 有關，資料夾名稱是它們的雜湊，所以做好就能一直用。"""
     texts = {name: p.read_text(encoding="utf-8", errors="replace") for name, p in _files(env).items()}
     levels = {k: v for k, v in LEVELS.items() if v.search}
-    key = json.dumps([texts, {k: v.props for k, v in levels.items()}, sorted(AMOUNT_KEYS)], sort_keys=True)
+    key = json.dumps([texts, {k: v.props for k, v in levels.items()}, sorted(AMOUNT_KEYS), RELAX], sort_keys=True)
     out = cache_dir / "forge-ai" / hashlib.sha1(key.encode()).hexdigest()[:12]
     if out.is_dir():
         return out
@@ -193,8 +199,10 @@ def profile_dir(env: ForgeEnv, cache_dir: Path) -> Path:
         for style in styles(env):
             for level_id, level in levels.items():
                 merged = merge(props.get(style, {}), level, props.get(DEFAULT_STYLE, {}), known)
-                (tmp / f"{ForgeAi(level_id, style).profile}.ai").write_text(
-                    "".join(f"{k}={v}\n" for k, v in merged.items()), encoding="utf-8")
+                relaxed = {**merged, **{k: str(int(merged[k]) * RELAX) for k in TIME_KEYS if k in merged}}
+                for suffix, props_out in (("", merged), (RELAXED, relaxed)):
+                    (tmp / f"{ForgeAi(level_id, style).profile}{suffix}.ai").write_text(
+                        "".join(f"{k}={v}\n" for k, v in props_out.items()), encoding="utf-8")
         os.replace(tmp, out)
         for old in out.parent.iterdir():  # 換了 Forge 版本，以前合併的用不到了
             if old != out and not old.name.startswith("tmp-"):
@@ -215,6 +223,19 @@ def java_args(env: ForgeEnv, cache_dir: Path, seats: dict[int, ForgeAi] | None) 
         if ai.search:
             out += ["--search", f"{seat}={ai.search}"]
     return out
+
+
+def replay_job(env: ForgeEnv, cache_dir: Path, seats: dict[int, ForgeAi] | None) -> dict | None:
+    """重打一局時給 BranchRunner 的 ai 欄位，內容跟 java_args 一樣。都是原本的 Forge AI 時是 None。
+
+    retry_profiles 是分歧後再試一次要換上的設定檔（見 RELAX），BranchRunner 不讀這一欄。"""
+    seats = dict(sorted((seats or {}).items()))
+    if not seats:
+        return None
+    search = {str(s): ai.search for s, ai in seats.items() if ai.search}
+    return {**({"dir": str(profile_dir(env, cache_dir).resolve())} if search else {}),
+            "profiles": {str(s): ai.profile for s, ai in seats.items()}, "search": search,
+            "retry_profiles": {str(s): ai.profile + (RELAXED if ai.search else "") for s, ai in seats.items()}}
 
 
 def dir_args(env: ForgeEnv, cache_dir: Path) -> list[str]:

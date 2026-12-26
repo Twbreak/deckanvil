@@ -4,6 +4,7 @@ import pytest
 
 from deckanvil import home, scryfall
 from deckanvil.pilot import apikeys, platforms
+from deckanvil.pilot.backends import Backend
 from fakeplatform import FakeVault
 
 
@@ -40,3 +41,9 @@ def vault(monkeypatch) -> FakeVault:
     monkeypatch.setattr(platforms, "_found", {})
     monkeypatch.setattr(platforms, "_sleep", lambda seconds, stop: False)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def no_real_sheets(tmp_path_factory, monkeypatch):
+    """駕駛預設會到 results/ 找賽前筆記：測試不讀使用者真正的 results/。"""
+    monkeypatch.setattr(Backend, "sheets_dir", tmp_path_factory.mktemp("sheets"))

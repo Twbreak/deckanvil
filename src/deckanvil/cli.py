@@ -475,7 +475,7 @@ def _who(side: dict) -> str:
 
 
 _SETTING_NAMES = {"backend": "後端", "model": "模型", "effort": "思考強度（effort）", "stops": "停點",
-                  "instructions": "額外指示", "hide_opponent": "隱藏對手資訊", "timeout": "逾時秒數", "prompt_version": "prompt 版本",
+                  "instructions": "額外指示", "cheatsheet": "賽前筆記", "hide_opponent": "隱藏對手資訊", "timeout": "逾時秒數", "prompt_version": "prompt 版本",
                   "base_url": "伺服器位址", "url": "策略伺服器位址", "ollama_host": "Ollama 位址", "num_ctx": "context 長度（num_ctx）",
                   "server_models": "伺服器的模型資訊", "server_model.model": "策略伺服器的模型", "server_model.root": "伺服器載入的模型（root）",
                   "server_model.max_model_len": "伺服器的 context 長度（max_model_len）",
@@ -489,6 +489,8 @@ def _setting(field: str, v: object) -> str:
 
     if field == "hide_opponent":
         return "有開" if v else "沒開"
+    if field == "cheatsheet":  # 預設開：沒寫是有筆記就用
+        return "沒開" if v is False else "有開"
     if v is None:
         return "沒設定（用伺服器的預設）" if field in SAMPLING else "沒有記錄"
     if v == "":
@@ -711,6 +713,7 @@ def cmd_pilot(args: argparse.Namespace) -> int:
         print(f"錯誤：{e}", file=sys.stderr)
         return 1
     backend.tactics = args.tactics and args.pilot != "forge"
+    backend.cheatsheet = None if args.cheatsheet else False
     backend.stops = stop_points(args.stops)
     run_pilot(env, args.deck, args.opponent, backend, games=args.games, seed=args.seed,
               seat=args.seat, timeout=args.timeout, out_dir=args.out, javac=args.javac)
@@ -834,7 +837,9 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--timeout", type=int, default=7200, help="每局上限秒數（預設 7200）")
     pl.add_argument("--xmx", default="3g", help="Java 記憶體上限（預設 3g）")
     pl.add_argument("--javac", help="javac 執行檔（需要 JDK 17 以上；預設先找 java 旁邊的，再找 PATH）")
-    pl.add_argument("--tactics", action="store_true", help="允許 LLM 用 MCP 比較出牌路線，每個優先權決策最多推演兩輪")
+    pl.add_argument("--tactics", action="store_true", help="沙盤推演：允許 LLM 用 MCP 比較出牌路線，每個優先權決策最多推演兩輪")
+    pl.add_argument("--no-cheatsheet", dest="cheatsheet", action="store_false",
+                    help="不給 LLM 賽前筆記（預設：results/ 裡有這副牌的筆記就用，用 deckanvil cheatsheet 產生）")
     pl.add_argument("--keep-prompts", action="store_true",
                     help="把每次送給模型的完整 prompt 寫進 decisions.jsonl 和訓練檔（訓練檔另外存系統提示；"
                          "請求原文和筆記不管有沒有加都會存）")

@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -42,6 +43,8 @@ import java.util.TreeSet;
  *   {"id": "…", "decks": ["a.dck", "b.dck"], "seed": 這一批的種子, "game": 局號, "timeout": 秒,
  *    "agents": [{"seat": 0, "stops": "own:MAIN1,…"}], "records": [{"obs", "answer", "status"}, …],
  *    "target": 第幾筆紀錄, "tasks": [{"candidate": "c1", "deal": 0, "seed": 這次發牌的種子, "answer": {…}}]}
+ * ai（選填）：跟錄這一局時一樣的 Forge AI 設定 {"dir": 設定檔資料夾, "profiles": {"1": 設定檔}, "search": {"1": "max"}}
+ * （見 ReplayRecorder 的 --ai-dir、--ai、--search）。漏了的話對手會打得不一樣，重打就對不上紀錄。
  * 沒有 target 時只照紀錄打完整局（檢查這一局能不能重打）。
  *
  * 每次都從開局重打，不複製盤面：GameCopier 會漏掉一部分狀態，用同一個種子重打才準。
@@ -154,6 +157,9 @@ public class BranchRunner {
         }
         KnownCards.Report r = bridge.report();
         if (preview) {
+            out.put("used", bridge.used());
+            out.put("path", bridge.path());
+            if (bridge.mismatch() != null) out.put("mismatch", bridge.mismatch());
             if (!timedOut && bridge.snapshot() != null && ("resolved".equals(status) || "needs_choice".equals(status)))
                 out.put("observation", bridge.snapshot());
         } else if (r != null) {
@@ -189,8 +195,17 @@ public class BranchRunner {
         return new AgentSeats(bridge, seats, stops);
     }
 
+    /** 目前載入的 AI 設定檔資料夾；null 是 Forge 自己的 res/ai。 */
+    private static String aiDir;
+
+    private static Map<Integer, String> seatMap(JsonObject o, String key) {
+        Map<Integer, String> out = new TreeMap<>();
+        if (o.has(key)) o.getAsJsonObject(key).entrySet().forEach(e -> out.put(Integer.parseInt(e.getKey()), e.getValue().getAsString()));
+        return out;
+    }
+
     /** 跟 ReplayRecorder.main 的每一局同樣的順序開局（先設亂數再建玩家），少一步就會打得不一樣。 */
-    static Match setUp(JsonObject job, AgentSeats agents, ReplayBridge bridge, Game[] game, List<Player> seats) {
+    static Match setUp(JsonObject job, AgentSeats agents, ReplayBridge bridge, Game[] game, List<Player> seats) throws Exception {
         List<Deck> decks = new ArrayList<>();
         JsonArray files = job.getAsJsonArray("decks");
         for (JsonElement d : files) {
@@ -201,11 +216,19 @@ public class BranchRunner {
         int g = job.get("game").getAsInt();
         long seed = job.get("seed").getAsLong();
         forge.util.MyRandom.setRandom(new ReplayRecorder.GameRandom(ReplayRecorder.gameSeed(seed, g)));
+        JsonObject ai = job.has("ai") ? job.getAsJsonObject("ai") : new JsonObject();
+        if (ai.has("dir") && !ai.get("dir").getAsString().equals(aiDir)) {
+            aiDir = ai.get("dir").getAsString();
+            ReplayRecorder.loadProfiles(aiDir);
+        }
+        Map<Integer, String> profiles = seatMap(ai, "profiles");
         List<RegisteredPlayer> players = new ArrayList<>();
         agents.newGame();
         for (int i = 0; i < decks.size(); i++) {
             RegisteredPlayer rp = new RegisteredPlayer(decks.get(i));
-            rp.setPlayer(agents.lobbyPlayer(i, decks.get(i).getName()));
+            forge.LobbyPlayer lp = agents.lobbyPlayer(i, decks.get(i).getName());
+            if (profiles.containsKey(i)) ((forge.ai.LobbyPlayerAi) lp).setAiProfile(profiles.get(i));
+            rp.setPlayer(lp);
             players.add(rp);
         }
         GameRules rules = new GameRules(GameType.Constructed);
@@ -213,6 +236,7 @@ public class BranchRunner {
         rules.setGamesPerMatch(1);
         Match match = new Match(rules, players, "Replay");
         game[0] = match.createGame();
+        ReplayRecorder.searchFirst(game[0], seatMap(ai, "search"));
         // Forge AI 每次思考預設最多 5 秒，電腦忙的時候會提早收手、選得不一樣，同樣的輸入就會有不同的結果。
         // 放寬到跟這一局的上限一樣：想太久的局會變成 timeout，不會默默打成另一局。
         game[0].AI_TIMEOUT = job.get("timeout").getAsInt();

@@ -8,7 +8,7 @@ import pytest
 
 from deckanvil.forge import ForgeEnv
 from deckanvil.viewer import forgeai
-from deckanvil.viewer.forgeai import LEVELS, ForgeAi, java_args, profile_dir, read_props, run_meta
+from deckanvil.viewer.forgeai import LEVELS, ForgeAi, java_args, profile_dir, read_props, replay_job, run_meta
 from deckanvil.viewer.runs import is_forge_pilot
 
 from featuremark import feature
@@ -84,6 +84,21 @@ def test_command_and_run_json_only_mention_what_was_chosen(env: ForgeEnv, tmp_pa
     assert args == ["--ai-dir", str(profile_dir(env, cache).resolve()), "--ai", "0=Default@Hardest", "--search", "0=max",
                     "--ai", "1=Reckless@Hard", "--search", "1=on"]
     assert run_meta(seats) == {"forge_levels": {"0": "Hardest", "1": "Hard"}, "forge_styles": {"0": "Default", "1": "Reckless"}}
+
+
+@feature("pilot.tactics")
+def test_replaying_a_game_uses_the_same_ai(env: ForgeEnv, tmp_path: Path):
+    """推演重打時的 AI 設定跟錄的時候一樣；再試一次用的那份只有試算時間不同。"""
+    cache = tmp_path / "cache"
+    assert replay_job(env, cache, None) is None
+    assert replay_job(env, cache, {1: ForgeAi(style="Reckless")}) == {
+        "profiles": {"1": "Reckless"}, "search": {}, "retry_profiles": {"1": "Reckless"}}
+    out = profile_dir(env, cache)
+    assert replay_job(env, cache, {1: ForgeAi("Hardest")}) == {
+        "dir": str(out.resolve()), "profiles": {"1": "Default@Hardest"}, "search": {"1": "max"},
+        "retry_profiles": {"1": "Default@Hardest+"}}
+    a, b = (read_props((out / f"Default@Hardest{x}.ai").read_text(encoding="utf-8")) for x in ("", "+"))
+    assert {k: (a[k], b[k]) for k in a if a[k] != b[k]} == {"FLAT_MC_TURN_BUDGET_MS": ("6000", "60000")}
 
 
 @pytest.mark.parametrize("ai, label", [

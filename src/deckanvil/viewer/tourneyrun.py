@@ -606,6 +606,8 @@ class TourneyRunner:
 
         make = self.make_backend or pilot_settings.make_backend
         backends = {s: make(p, unload=False) for s, p in enumerate(mj.pilots) if p}  # Ollama 等名額都還了才卸載
+        for b in backends.values():
+            b.sheets_dir = self.out_dir.parent  # 店家賽的結果資料夾在 results/ 底下
         mj.pilot_config = {str(s): b.config() for s, b in sorted(backends.items())}
 
         def on_decision(ev) -> None:

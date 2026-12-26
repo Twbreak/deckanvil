@@ -512,8 +512,12 @@
               <span id="pf-effort-hint" class="hint"></span>
             </label>
             <div class="field">
-              <label><input type="checkbox" id="pf-tactics"> MCP 戰術推演</label>
-              <span class="hint">錄製對局時，允許模型在出牌前比較不同打法。每次決策最多兩輪，會增加時間與模型用量。模型可依公開資訊假設對手反擊、移除或使用戰鬥詭計，未指定時假設對手讓過。</span>
+              <label><input type="checkbox" id="pf-cheatsheet"> 賽前筆記</label>
+              <span class="hint">開局前先給模型一份這副牌的小抄：主軸、哪些牌會互相帶動、哪些事不要做。要先用 <code>deckanvil cheatsheet</code> 幫這副牌產生過才有作用，沒有筆記的牌組照常打；換過牌要重新產生。</span>
+            </div>
+            <div class="field">
+              <label><input type="checkbox" id="pf-tactics"> 沙盤推演</label>
+              <span class="hint">出牌前，讓模型透過 MCP 在另一個 Forge 裡試走幾種打法，看過結果再決定。每次決策最多兩輪，會增加時間與模型用量。看不到對手的暗牌，沒有特別假設時當作對手不回應。</span>
             </div>
             <div class="field pf-stops">
               <label for="pf-stops">停點：拿到優先權時，什麼時候要問 LLM</label>

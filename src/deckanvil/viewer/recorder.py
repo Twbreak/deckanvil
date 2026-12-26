@@ -340,7 +340,7 @@ def record_games(env: ForgeEnv, mine: Path, opponent: Path, *, games: int, db: C
                                        on_outcome=on_outcome, on_game=on_pilot_game, decisions=shared_decisions))
             if any(b.tactics for b in bridges[-1].backends.values()):
                 files = [str((env.deck_dir("Constructed") / f).resolve()) for f in (file_a, file_b)]
-                bridges[-1].preview = (env, classes, files, seed)
+                bridges[-1].preview = (env, classes, files, seed, forgeai.replay_job(env, cache_dir, forge_ai))
     bridge = bridges[0] if bridges else None
     ai_args = forgeai.java_args(env, cache_dir, forge_ai)
     cmds = [recorder_command(env, classes, (file_a, file_b), games_dir, n, seed, timeout,

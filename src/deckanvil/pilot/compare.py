@@ -115,6 +115,7 @@ def measure(rows):
         if budget:  # 第 23 版起：推演和格式修正分開計次，沒有執行的請求記在 plan_errors
             stats["budget_simulations"] += budget["simulations"]
             stats["format_fixes"] += budget["format_fixes"]
+            stats["continuations"] += budget.get("continuations", 0)
             for problem in response.get("plan_errors", []):
                 stats["tool_errors"] += 1
                 stats["plan_errors_" + problem.get("code", "TOOL_FAILURE")] += 1

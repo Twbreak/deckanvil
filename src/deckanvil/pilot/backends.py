@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .apikeys import scrub
@@ -94,10 +95,19 @@ def parse_answer(raw: str, kind: str, *, model: bool = False) -> tuple[dict[str,
 QUESTION_TOKENS = 4800
 OUTPUT_TOKENS = 4096
 MIN_INSTRUCTION_TOKENS = 500  # context 再小也留這麼多
+MIN_SHEET_TOKENS = 200  # 打牌指示用剩的不到這麼多時，不放賽前筆記
+
+PASS_STEP = {"kind": "priority", "action": "pass", "pay": [], "modes": [], "x": 0, "targets": []}  # 推演時自動讓過的一步
 
 
 class Backend:
     tactics = False
+    # 賽前筆記（小抄）：開局時從 sheets_dir 找這副牌的，放進系統提示。True 是一定要有，找不到會提醒；
+    # None 是有就用；False 不用。只有 settings.make_backend 建的駕駛預設會用
+    cheatsheet: bool | None = False
+    sheets_dir = Path("results")
+    sheet: dict[str, str] | None = None  # 這一局實際放進系統提示的筆記：text、source（資料夾名稱）、length
+    sheet_problem: str | None = None  # 要讓使用者知道的：找不到、放不下
     risk = True
     calibration = None
     mcp = None
@@ -148,7 +158,31 @@ class Backend:
                             - QUESTION_TOKENS - output)
         self.sent_instructions = text if self.room is None else fit_text(text, self.room)
         self.trimmed = ({"from": len(text), "to": len(self.sent_instructions)} if self.sent_instructions != text else None)
-        return system_prompt(self.sent_instructions), deck
+        self._find_sheet(hello)
+        return system_prompt(self.sent_instructions, self.sheet["text"] if self.sheet else ""), deck
+
+    def _find_sheet(self, hello: dict) -> None:
+        """找這副牌的賽前筆記，照打牌指示用剩的長度決定寫法。"""
+        self.sheet = self.sheet_problem = None
+        if self.cheatsheet is False:
+            return
+        from ..cheatsheet import find_sheet, fit
+
+        found = find_sheet(self.sheets_dir, hello.get("deck", []), self.model)
+        if found is None:
+            if self.cheatsheet:
+                self.sheet_problem = "找不到這副牌的賽前筆記，這次沒有用；先用 deckanvil cheatsheet 產生（牌表換過牌也要重新產生）"
+            return
+        path, notes = found
+        left = None if self.room is None else self.room - estimate_tokens(self.sent_instructions or "")
+        if left is not None and left < MIN_SHEET_TOKENS:
+            self.sheet_problem = f"{self.model} 的 context 放不下賽前筆記，這次沒有用"
+            return
+        text, length = fit(notes, left)
+        if text:
+            self.sheet = {"text": text, "source": path.parent.name, "length": length}
+        if length == "cut":
+            self.sheet_problem = f"{self.model} 的 context 放不下全部的賽前筆記，只放了前面幾條"
 
     def _render(self, req: dict) -> str:
         return render_request(req, self.notes or "", self.known, self.hidden_name) + self._suffix
@@ -190,10 +224,10 @@ class Backend:
     def decide_with_tools(self, req: dict, rpc) -> Decision:
         """各模型共用結構化工具請求。只有最後一次回答能修改筆記或送入實戰。
 
-        兩種額度分開算（見 prompt.MAX_SIMULATIONS、MAX_FORMAT_FIXES）：真的送去 Forge 推演的次數，
-        和請求格式不對、沒有執行就退回的次數。任一種用完，就只問實戰答案。每一次沒有回答實戰都會用掉
-        其中一種額度，所以一題最多問模型 MAX_SIMULATIONS + MAX_FORMAT_FIXES 次（兩種都是 2 時是 4 次）。"""
-        from .prompt import (FOLLOWUP_RULES, MAX_FORMAT_FIXES, MAX_SIMULATIONS, TACTICAL_FINAL, TACTICAL_PROBLEMS,
+        三種額度分開算（見 prompt.MAX_SIMULATIONS、MAX_FORMAT_FIXES、MAX_CONTINUATIONS）：送新路線去 Forge 推演的次數、
+        請求格式不對沒有執行就退回的次數、只接續原有路線（resume／repair）的次數。推演次數用完但還有路線可以接續時，
+        只能接續；格式修正用完，或沒有能做的，就只問實戰答案。每一次沒有回答實戰都會用掉其中一種額度，所以一定會結束。"""
+        from .prompt import (FOLLOWUP_RULES, MAX_CONTINUATIONS, MAX_FORMAT_FIXES, MAX_SIMULATIONS, TACTICAL_FINAL, TACTICAL_PROBLEMS,
                              TACTICAL_RESULT, TACTICAL_RULES, budget_line, continuation, followup_schema,
                              preview_options, response_context, tactical_schema)
         from .errors import error, with_ids
@@ -207,21 +241,25 @@ class Backend:
         history = []   # 推演路線的結果（步驟照模型的寫法），line_id 從 1 起，resume／repair 用這個編號
         pending = {}   # 路線編號 → 那條路線停下來等補選的題目
         problems = []  # 沒有執行的請求（格式錯誤、工具失敗），不佔路線編號
-        sims = fixes = 0
+        sims = fixes = conts = 0
         context = response_context(req, self.opponent_cards, risk=self.risk, factors=self.calibration)
         self.mcp = rpc
         try:
             while True:
-                final = sims >= MAX_SIMULATIONS or fixes >= MAX_FORMAT_FIXES
+                open_lines = conts < MAX_CONTINUATIONS and any(continuation(r)[0] for r in history)
+                final = fixes >= MAX_FORMAT_FIXES or sims >= MAX_SIMULATIONS and not open_lines
                 if final:
                     self._schema = answer_schema("priority")
                     self._suffix = ("\n" + TACTICAL_FINAL + "\n"
                                     + (advice(req, self.opponent_cards, self.calibration) if self.risk else ''))
                 else:
-                    self._schema = followup_schema(tactical_schema(req), history, pending if self.question_schema else None)
+                    self._schema = tactical_schema(req)
+                    if open_lines:
+                        self._schema = followup_schema(self._schema, history, pending if self.question_schema else None,
+                                                       new_lines=sims < MAX_SIMULATIONS)
                     self._suffix = (TACTICAL_RULES + context + preview_options(req)
-                                    + budget_line(MAX_SIMULATIONS - sims, MAX_FORMAT_FIXES - fixes))
-                    if any(continuation(r)[0] for r in history):
+                                    + budget_line(MAX_SIMULATIONS - sims, MAX_FORMAT_FIXES - fixes, MAX_CONTINUATIONS - conts))
+                    if open_lines:
                         self._suffix += FOLLOWUP_RULES
                 if problems:
                     self._suffix += "\n" + TACTICAL_PROBLEMS + "\n" + json.dumps(problems, ensure_ascii=False)
@@ -245,7 +283,7 @@ class Backend:
                     d.usage, d.cost, d.seconds = usage, cost, time.perf_counter() - start
                     if d.response is not None:
                         d.response["tactical_prompt"] = self._suffix
-                        d.response["budget"] = {"simulations": sims, "format_fixes": fixes}
+                        d.response["budget"] = {"simulations": sims, "format_fixes": fixes, "continuations": conts}
                         if problems:
                             d.response["plan_errors"] = problems
                     return d
@@ -255,12 +293,18 @@ class Backend:
                     problems.append(error("INVALID_PLAN_FORMAT", "intent",
                                           message="compare 要提供 simulate 路線，play 則填 []。請重新選擇。"))
                     continue
+                extending = False
                 try:
                     if not isinstance(lines, list):
                         raise PlanError("simulate 要是陣列")
                     if len(lines) > 4:
                         raise PlanError("最多四條路線")
                     flat = [isinstance(move, dict) for move in lines]
+                    extending = all(flat) and all("resume" in m or "repair" in m for m in lines)
+                    if extending and conts >= MAX_CONTINUATIONS:
+                        raise PlanError("補選或修正付款的次數已用完")
+                    if not extending and sims >= MAX_SIMULATIONS:
+                        raise PlanError("推演次數已用完，只能用 resume 或 repair 接續原有的路線")
                     if all(flat):
                         lines = [expand_move(move, history) for move in lines]
                     elif any(flat):
@@ -290,12 +334,22 @@ class Backend:
                             fixes += 1
                             problems.append(info)
                         else:  # 工具自己失敗（逾時、無法重播）也算一次推演，避免一直重送
-                            sims += 1
+                            sims, conts = (sims, conts + 1) if extending else (sims + 1, conts)
                             problems.append({"message": result["content"][0]["text"]})
                         continue
-                    sims += 1
+                    sims, conts = (sims, conts + 1) if extending else (sims + 1, conts)
                     for plan, choice, row in zip(plans, asked, result["structuredContent"]["results"], strict=True):
                         obs = row.pop("decision", None)
+                        used, path, wrong = row.pop("used", None), row.pop("path", None), row.pop("mismatch", None)
+                        if wrong:  # 停在對不上的那一步：路線只留走過的，接續時從這裡開始
+                            row["stopped"] = (f"第 {wrong['step']} 步你寫的是 {wrong['planned']}，但現在要決定的是 {wrong['asked']}。"
+                                              "這一步和後面的步驟都沒有執行，請接著補選")
+                            plan = plan[:used]
+                        elif isinstance(row.get("error"), dict) and used and len(plan) > 1:
+                            row["error"] = {**row["error"], "step": used}
+                        if path and row.get("status") == "needs_choice":
+                            # 自動讓過的也寫進路線：接續時從頭重走，少了這些會停在更早的時機
+                            plan = [PASS_STEP if i < 0 else plan[i] for i in path]
                         if obs:
                             row["kind"] = obs["kind"]
                             row["view"] = render_request(obs, "", self.known, self.hidden_name)
@@ -317,7 +371,7 @@ class Backend:
                     fixes += 1
                     problems.append(exc.info)
                 except (KeyError, TypeError, ValueError, OSError):
-                    sims += 1
+                    sims, conts = (sims, conts + 1) if extending else (sims + 1, conts)
                     problems.append({"message": "推演失敗，請檢查步驟或直接決定"})
         finally:
             self.mcp = None
@@ -337,7 +391,9 @@ class Backend:
         return {"backend": self.name, "model": self.model, "effort": getattr(self, "effort", None),
                 "instructions": (getattr(self, "instructions", "") or "") if sent is None else sent, "stops": self.stops,
                 "prompt_version": VERSION, **({"instructions_trimmed": self.trimmed} if self.trimmed else {}), **({"hide_opponent": True} if self.hide_opponent else {}),
-                **({"tactics": True} if self.tactics else {})}
+                **({"tactics": True} if self.tactics else {}),
+                **({"cheatsheet_text": self.sheet["text"], "cheatsheet_source": self.sheet["source"],
+                    "cheatsheet_length": self.sheet["length"]} if self.sheet else {})}
 
     def sent_system(self) -> str | None:
         """這一局送給模型的系統提示全文；不呼叫模型的後端是 None。Claude 分兩段送，這裡接成一段，

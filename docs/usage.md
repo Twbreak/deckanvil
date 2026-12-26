@@ -511,7 +511,7 @@ deckanvil combo-check jobs/combo-try.json
 deckanvil cheatsheet decks/my-deck.txt --pilot profile:abc12345
 ```
 
-流程、結果格式、限制見 [docs/cheatsheet.md](cheatsheet.md)。小抄還沒有接進對局的 prompt。
+流程、結果格式、限制見 [docs/cheatsheet.md](cheatsheet.md)。產生以後 LLM 駕駛打這副牌時會自動帶上；不想用就在「設定 → LLM 駕駛」取消勾選「賽前筆記」，或加 `--no-cheatsheet`。
 
 ## 評測駕駛（eval）
 

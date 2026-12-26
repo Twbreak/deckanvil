@@ -428,6 +428,8 @@ class PilotBridge:
                                 f"共 {cut['to']:,} 個字")
                         if note not in self.notices:
                             self.notices.append(note)
+                    if backend.sheet_problem and backend.sheet_problem not in self.notices:
+                        self.notices.append(backend.sheet_problem)
                     start = {"type": "start", "game": self._game, "seat": seat, "hello": msg, "pilot": backend.config()}
                     if backend.keep_prompts and (system := backend.sent_system()):
                         start["system"] = system
@@ -483,10 +485,12 @@ class PilotBridge:
             # 引擎退回答案再問（req 有 error）時只要改正答案，不重開推演：重問有自己的次數上限（Java 的 MAX_ATTEMPTS）
             if self.preview and backend.tactics and req["kind"] == "priority" and not req.get("error"):
                 from .tactics import Preview, connect
-                env, classes, decks, seed = self.preview
+                env, classes, decks, seed, ai = self.preview
                 agents = [{"seat": s, "stops": ",".join(b.stops or [])} for s, b in self.backends.items()]
                 job = dict(game=self._game, seed=seed, decks=decks, agents=agents,
                            records=[*self.history, {"obs": req}], target=len(self.history))
+                if ai:  # 對手的難度和風格要跟實戰一樣，不然重打會分歧
+                    job["ai"] = ai
                 with connect(Preview(env, classes, job, getattr(backend, "hidden_name", None))) as rpc:
                     d = backend.decide_with_tools(req, rpc)
                 d = backend.check_format(req, d)

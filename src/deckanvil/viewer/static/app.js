@@ -4904,6 +4904,7 @@ function fillPilotForm() {
     $("#pf-effort-hint").textContent = isCloud(p) ? "想得越多越慢、越貴，通常也打得越好。"
       : p.backend === "openai" ? "會思考的模型（例如 gpt-oss）才有差別；不會思考的模型自動略過這個設定。" : "思考會慢一些，通常打得比較好。";
   }
+  $("#pf-cheatsheet").checked = p.cheatsheet !== false;
   $("#pf-tactics").checked = !!p.tactics;
   showStops(p.stops || "minimal");
   // 模型清單可能在使用者打字的時候才回來：正在打的那一格不動，不然打到一半的字會被換掉
@@ -5006,6 +5007,9 @@ function readPilotForm() {
     instructions: $("#pf-instructions").value,
     stops: stopLevels()[Number($("#pf-stops").value)]?.id || "minimal",
   });
+  // 賽前筆記預設開：關掉才寫 false；設定檔裡自己寫的 true 留著
+  if (!$("#pf-cheatsheet").checked) p.cheatsheet = false;
+  else if (p.cheatsheet === false) delete p.cheatsheet;
   if ($("#pf-tactics").checked) p.tactics = true;
   else delete p.tactics;
   if (p._autoName) p.name = uniqueName(autoName(p), p);

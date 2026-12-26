@@ -11,6 +11,7 @@ import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.zone.Zone;
 import forge.game.zone.ZoneType;
+import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.util.MyRandom;
 
@@ -60,6 +61,20 @@ public final class ReplayBridge extends Bridge {
     private JsonArray plan;
     private int step, viewerSeat;
     private JsonObject snapshot;
+    /** 路線裡宣告過攻擊或阻擋：步驟用完後繼續讓過，到戰鬥傷害結算才停。 */
+    private boolean fought;
+    /** 正在回答的是對手的選擇，交給 Forge AI。 */
+    private boolean opponentAsked;
+    private Map<String, Object> mismatch;
+
+    /** 實際走過的每一步：路線裡的第幾個（從 0 起），-1 是自動讓過。接續時照這個重走，才會停在同一個地方。 */
+    private final List<Integer> path = new ArrayList<>();
+
+    public List<Integer> path() { return path; }
+    /** 用掉幾個步驟。路線不合法時，就是不合法的那一步是第幾步。 */
+    public int used() { return step; }
+    /** 停下來是因為下一步跟引擎現在問的不是同一種決策：{step, planned, asked}；不是就 null。 */
+    public Map<String, Object> mismatch() { return mismatch; }
 
     public void preview(JsonArray steps) { plan = steps; }
     public boolean previewing() { return chosen && plan != null; }
@@ -105,6 +120,7 @@ public final class ReplayBridge extends Bridge {
         if (!responsePending() || actions.size() != 2)
             throw fail("response_unavailable", "無法在這個時機施放假設牌");
         JsonObject action = actions.get(1).getAsJsonObject();
+        path.add(step);
         JsonObject spec = plan.get(step++).getAsJsonObject();
         if (action.has("forge_decides_details") || !spec.get("action").equals(action.get("name")))
             throw fail("unsupported", "假設回應不能委派");
@@ -115,21 +131,56 @@ public final class ReplayBridge extends Bridge {
         return out;
     }
 
+    private String planned() {
+        return step < plan.size() ? plan.get(step).getAsJsonObject().get("kind").getAsString() : null;
+    }
+
+    private boolean passPlanned() {
+        return "priority".equals(planned()) && "pass".equals(plan.get(step).getAsJsonObject().get("action").getAsString());
+    }
+
+    /** 堆疊是空的，而路線在等後面的攻擊、阻擋或戰鬥傷害：這次優先權替模型讓過。已經過了那個時機就不讓，免得一路走到別的回合。 */
+    private boolean passThrough(JsonObject state) {
+        if (state.get("phase").isJsonNull() || state.get("active").isJsonNull()) return false;
+        PhaseType phase = PhaseType.valueOf(state.get("phase").getAsString());
+        boolean myTurn = "you".equals(state.get("active").getAsString());
+        if (step == plan.size()) {
+            return fought && !phase.isBefore(PhaseType.COMBAT_DECLARE_ATTACKERS) && phase.isBefore(PhaseType.COMBAT_DAMAGE);
+        }
+        if ("attack".equals(planned())) return myTurn && phase.isBefore(PhaseType.COMBAT_DECLARE_ATTACKERS);
+        return "block".equals(planned()) && (myTurn || phase.isBefore(PhaseType.COMBAT_DECLARE_BLOCKERS));
+    }
+
     private JsonObject simulate(JsonObject req) {
         boolean priority = "priority".equals(req.get("kind").getAsString());
         boolean mine = req.get("seat").getAsInt() == viewerSeat;
-        if (!mine && !priority) throw fail("opponent_choice", "需要對手選擇");
         JsonObject out = new JsonObject();
-        if (!mine) {
+        opponentAsked = !mine && !priority;
+        if (opponentAsked) {
+            out.addProperty("delegate", true); // 阻擋、犧牲等對手的選擇由 Forge AI 決定
+        } else if (!mine) {
             out = response(req);
         } else if (priority && step > 0 && !req.getAsJsonObject("state").getAsJsonArray("stack").isEmpty()) {
+            path.add(passPlanned() ? step++ : -1); // 模型寫的「讓過」就是讓堆疊結算
+            out.addProperty("action", "pass");
+        } else if (priority && passThrough(req.getAsJsonObject("state"))) {
+            path.add(-1);
             out.addProperty("action", "pass");
         } else {
             snapshot = req.deepCopy();
+            String asked = req.get("kind").getAsString();
+            while (!priority && passPlanned()) step++; // 多寫的「讓過」：這個時機引擎沒有問
             if (step == plan.size()) throw fail(priority ? "resolved" : "needs_choice", "");
-            JsonObject answer = plan.get(step++).getAsJsonObject();
-            if (!req.get("kind").getAsString().equals(answer.get("kind").getAsString()) || answer.has("delegate"))
-                throw fail("illegal", "推演步驟與當前決策不符");
+            String planned = planned();
+            JsonObject answer = plan.get(step).getAsJsonObject();
+            if (answer.has("delegate")) throw fail("illegal", "推演步驟與當前決策不符");
+            if (!asked.equals(planned)) {
+                // 停在這裡讓模型看到現在要決定什麼、接著選，不把前面走過的作廢
+                mismatch = Map.of("step", step + 1, "planned", planned, "asked", asked);
+                throw fail("needs_choice", "");
+            }
+            path.add(step++);
+            fought |= "attack".equals(planned) || "block".equals(planned);
             if (priority) {
                 for (JsonElement a : req.getAsJsonArray("actions")) {
                     JsonObject action = a.getAsJsonObject();
@@ -263,6 +314,7 @@ public final class ReplayBridge extends Bridge {
         String status = msg.get("status").getAsString();
         String error = msg.has("error") && !msg.get("error").isJsonNull() ? msg.get("error").getAsString() : null;
         if (previewing()) {
+            if (opponentAsked && status.equals("delegated")) return;
             if (!status.equals("ok")) throw fail("illegal", error == null ? status : error);
             return;
         }

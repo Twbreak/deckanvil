@@ -340,6 +340,8 @@ def test_tactics_round_limit_does_not_play_hypothetical_action(server):
 
 
 def test_tactics_sanitizes_replay_and_reuses_deal(monkeypatch):
+    from deckanvil.pilot import prompt
+
     from types import SimpleNamespace
     from deckanvil import branch
     from deckanvil.pilot import tactics
@@ -358,10 +360,10 @@ def test_tactics_sanitizes_replay_and_reuses_deal(monkeypatch):
     monkeypatch.setattr(branch, "_command", lambda *args: ["java"])
     monkeypatch.setattr(tactics.subprocess, "run", run)
     preview = tactics.Preview(SimpleNamespace(forge_dir="."), None, {}, "opponent-private")
-    for _ in range(2):
+    for _ in range(prompt.MAX_SIMULATIONS + prompt.MAX_CONTINUATIONS):
         output = preview.run([[{"kind": "priority", "action": "pass"}]])
         assert "secret" not in str(output) and "opponent-private" not in str(output)
-    assert seeds[0] == seeds[1]
+    assert len(set(seeds)) == 1
     with pytest.raises(ValueError):
         preview.run([[{"kind": "priority", "action": "pass"}]])
 
@@ -723,6 +725,70 @@ def test_first_divergence_is_rechecked_once_and_never_accepted_on_mismatch(monke
     assert output["results"] == [{"status": "diverged", "isolated_retry": True}]
 
 
+@feature("pilot.tactics")
+def test_recheck_gives_a_searching_opponent_more_time(monkeypatch):
+    """對手選了會試算的難度：第一次用跟實戰一樣的設定檔，分歧後換成放寬試算時間的那份再試一次。"""
+    from types import SimpleNamespace
+    from deckanvil import branch
+    from deckanvil.pilot import tactics
+
+    used = []
+
+    def run(cmd, **kwargs):
+        job = json.loads(kwargs["input"])
+        used.append((job["ai"]["dir"], job["ai"]["profiles"], job["ai"]["search"]))
+        row = dict(type="playout", candidate="0", status="diverged" if len(used) == 1 else "ok", winner=0, life=[3, 0])
+        return SimpleNamespace(stdout="DECKANVIL " + json.dumps(row))
+
+    monkeypatch.setattr(branch, "_command", lambda *args: ["java"])
+    monkeypatch.setattr(tactics.subprocess, "run", run)
+    ai = {"dir": "d", "profiles": {"1": "Default@Hardest"}, "search": {"1": "max"}, "retry_profiles": {"1": "Default@Hardest+"}}
+    out = tactics.Preview(SimpleNamespace(forge_dir="."), None, {"ai": ai}).run([[dict(kind="priority", action="pass")]])
+    assert used == [("d", {"1": "Default@Hardest"}, {"1": "max"}), ("d", {"1": "Default@Hardest+"}, {"1": "max"})]
+    assert out["results"][0]["status"] == "game_over"
+
+
+@feature("pilot.tactics")
+def test_preview_plays_the_opponent_at_the_same_level(tmp_path, monkeypatch):
+    """推演的工作要帶上對手的難度，不然另一個 Forge 用預設 AI 重打，後面每一題都分歧。"""
+    import socket
+    from deckanvil.pilot import tactics
+    from deckanvil.pilot.backends import Backend, Decision
+    from deckanvil.pilot.bridge import PilotBridge
+
+    jobs = []
+    real = tactics.Preview
+
+    def spy(env, classes, job, hidden):
+        jobs.append(job)
+        return real(env, classes, job, hidden)
+
+    class Planner(Backend):
+        name, model, tactics = "rec", "rec-1", True
+
+        def start_game(self, hello):
+            pass
+
+        def decide_with_tools(self, req, rpc):
+            return Decision({"action": "pass"})
+
+    monkeypatch.setattr(tactics, "Preview", spy)
+    ai = {"profiles": {"1": "Reckless"}, "search": {}, "retry_profiles": {"1": "Reckless"}}
+    bridge = PilotBridge({0: Planner()}, tmp_path, accept_timeout=5)
+    bridge.preview = (None, None, [], 1, ai)
+    bridge.start()
+    with socket.create_connection(("127.0.0.1", bridge.port)) as sock:
+        f = sock.makefile("rw", encoding="utf-8", newline="\n")
+        for msg in (dict(SAMPLE_HELLO, seat=0), dict(SAMPLE_REQUEST, id=1, seat=0)):
+            f.write(json.dumps(msg) + "\n")
+            f.flush()
+        assert f.readline()
+        f.write(json.dumps({"type": "bye"}) + "\n")
+        f.flush()
+    bridge.join(5)
+    assert bridge.error is None and [j["ai"] for j in jobs] == [ai]
+
+
 def _scripted(be, s, replies):
     """每問一次模型，就換成下一個回答。"""
     replies = iter(replies)
@@ -751,12 +817,13 @@ def test_format_fixes_do_not_use_up_simulations(server):
         return {"isError": False, "structuredContent": {"results": [{"status": "resolved"}]}}
 
     d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
-    assert len(calls) == 2 and len(s.requests) == 4  # 一題最多問 MAX_SIMULATIONS + MAX_FORMAT_FIXES 次
+    assert len(calls) == 2 and len(s.requests) == 4
     from deckanvil.pilot import prompt
     assert (f"每題最多推演 {prompt.MAX_SIMULATIONS} 次" in prompt.TACTICAL_RULES
-            and f"最多退回 {prompt.MAX_FORMAT_FIXES} 次" in prompt.TACTICAL_RULES)
+            and f"最多退回 {prompt.MAX_FORMAT_FIXES} 次" in prompt.TACTICAL_RULES
+            and f"另外算，最多 {prompt.MAX_CONTINUATIONS} 次" in prompt.TACTICAL_RULES)
     assert d.answer["action"] == "a1" and not d.error
-    assert d.response["budget"] == {"simulations": 2, "format_fixes": 1}
+    assert d.response["budget"] == {"simulations": 2, "format_fixes": 1, "continuations": 0}
     assert d.response["plan_errors"][0]["code"] == "INVALID_PLAN_FORMAT"
     second = s.requests[1]["messages"][-1]["content"]
     assert "本題推演還剩 2 次，格式修正還剩 1 次" in second and "扁平格式和進階格式不可混用" in second
@@ -765,6 +832,78 @@ def test_format_fixes_do_not_use_up_simulations(server):
     final = s.requests[3]["response_format"]["json_schema"]["schema"]
     assert final["required"] == ["reason", "notes", "action", "pay", "modes", "x", "targets"]
     assert '"line_id": 2' in d.prompt
+
+
+@feature("pilot.tactics")
+def test_line_stops_at_the_unexpected_choice_and_can_go_on(server):
+    """下一步跟引擎問的不同：路線留下走過的部分，寫明第幾步、現在要決定什麼；接著補選不佔推演次數。"""
+    s = server()
+    be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
+    be.start_game(SAMPLE_HELLO)
+    first = [dict(kind="priority", action="a1", pay=[]), dict(kind="trigger_choices", modes=[], targets=[["92"]], x=0, pay=[])]
+    compare = dict(ANSWER, intent="compare")
+    _scripted(be, s, [dict(compare, simulate=[first]), dict(compare, simulate=[first]),  # 新路線的 2 次用完
+                      dict(compare, simulate=[dict(resume=1, cards=[16])]),
+                      dict(compare, simulate=[first]),  # 沒有推演次數了，只能接續
+                      dict(ANSWER, intent="play", simulate=[])])
+    ask = dict(SAMPLE_REQUEST, kind="sacrifice", min=1, max=1, prompt="支付費用", candidates=[dict(id=16, name="Goblin")])
+    sent = []
+
+    def rpc(method, params):
+        line, = params["arguments"]["lines"]
+        sent.append([x["kind"] for x in line])
+        row = (dict(status="resolved", used=2) if line[-1]["kind"] == "sacrifice" else
+               dict(status="needs_choice", used=1, mismatch=dict(step=2, planned="trigger_choices", asked="sacrifice"), decision=ask))
+        return {"isError": False, "structuredContent": {"results": [row]}}
+
+    d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert sent == [["priority", "trigger_choices"]] * 2 + [["priority", "sacrifice"]]
+    second, third = (s.requests[i]["messages"][-1]["content"] for i in (1, 2))
+    assert "第 2 步你寫的是 trigger_choices，但現在要決定的是 sacrifice" in second and "resume=1, cards" in second
+    assert '"targets": [["92"]]' not in second.split("以下為假設推演")[1]  # 沒走到的步驟不留在路線裡
+    assert "本題推演還剩 0 次" in third and "補選或修正付款還剩 4 次" in third
+    simulate = s.requests[2]["response_format"]["json_schema"]["schema"]["properties"]["simulate"]
+    assert {k for x in simulate["items"]["anyOf"] for k in x["properties"]} == {"resume", "cards"}  # 只剩接續
+    assert d.answer["action"] == "a1" and not d.error
+    assert d.response["budget"] == {"simulations": 2, "format_fixes": 1, "continuations": 1}
+
+
+@feature("pilot.tactics")
+def test_going_on_after_combat_repeats_the_automatic_passes(server):
+    """攻擊後自動讓過才走到的選擇：接續時要連自動讓過的一起重走，不然會停在宣告攻擊。"""
+    s = server()
+    be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
+    be.start_game(SAMPLE_HELLO)
+    done = dict(kind="priority", action="pass", pay=[])
+    attack = dict(kind="attack", attacks=[dict(attacker=9, defender="p1")])
+    compare = dict(ANSWER, intent="compare")
+    _scripted(be, s, [dict(compare, simulate=[[done, attack]]), dict(compare, simulate=[dict(resume=1, cards=[16])]),
+                      dict(ANSWER, intent="play", simulate=[])])
+    ask = dict(SAMPLE_REQUEST, kind="sacrifice", min=1, max=1, prompt="選一個", candidates=[dict(id=16, name="Goblin")])
+    sent = []
+
+    def rpc(method, params):
+        line, = params["arguments"]["lines"]
+        sent.append([x.get("action") or x["kind"] for x in line])
+        row = (dict(status="needs_choice", used=2, path=[0, -1, 1, -1, -1], decision=ask) if len(sent) == 1 else
+               dict(status="resolved", used=6, path=[0, 1, 2, 3, 4, 5]))
+        return {"isError": False, "structuredContent": {"results": [row]}}
+
+    be.decide_with_tools(SAMPLE_REQUEST, rpc)
+    assert sent == [["pass", "attack"], ["pass", "pass", "attack", "pass", "pass", "sacrifice"]]
+
+
+@feature("pilot.tactics")
+def test_illegal_step_is_numbered(server):
+    s = server()
+    be = OpenAICompatBackend("m1", base_url=s.base_url, keep_prompts=True)
+    be.start_game(SAMPLE_HELLO)
+    line = [dict(kind="priority", action="a1", pay=[]), dict(kind="attack", attacks=[dict(attacker=9, defender="p1")])]
+    _scripted(be, s, [dict(ANSWER, intent="compare", simulate=[line]), dict(ANSWER, intent="play", simulate=[])])
+    error = {"code": "INVALID_ASSIGNMENT", "field": "attacks", "retryable": True}
+    be.decide_with_tools(SAMPLE_REQUEST, lambda *a: {"isError": False, "structuredContent": {
+        "results": [dict(status="illegal", used=2, error=error)]}})
+    assert '"step": 2' in s.requests[1]["messages"][-1]["content"]
 
 
 @feature("pilot.tactics")
@@ -782,7 +921,7 @@ def test_tool_format_errors_count_as_fixes_and_end_the_loop(server):
 
     d = be.decide_with_tools(SAMPLE_REQUEST, rpc)
     assert len(calls) == 2 and len(s.requests) == 3
-    assert d.response["budget"] == {"simulations": 0, "format_fixes": 2}
+    assert d.response["budget"] == {"simulations": 0, "format_fixes": 2, "continuations": 0}
     assert d.answer == {"action": "pass"} and d.error  # 最後一次仍送推演，不執行假設動作
 
 
@@ -810,7 +949,7 @@ def test_engine_retry_does_not_reopen_simulation(tmp_path):
 
     backend = Recorder()
     bridge = PilotBridge({0: backend}, tmp_path, accept_timeout=5)
-    bridge.preview = (None, None, [], 1)
+    bridge.preview = (None, None, [], 1, None)
     bridge.start()
     with socket.create_connection(("127.0.0.1", bridge.port)) as sock:
         f = sock.makefile("rw", encoding="utf-8", newline="\n")

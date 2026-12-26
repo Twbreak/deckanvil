@@ -182,6 +182,41 @@ def test_add_save_and_delete_pilot(page: Page, site: Site):
     assert "測試駕駛" not in names and len(names) == 2
 
 
+@feature("settings.pilot.helpers")
+def test_notes_are_on_and_rehearsal_is_off_by_default(page: Page, site: Site):
+    path = site.root / "data" / "pilot-settings.json"
+    open_sub(page, "pilot")
+    page.click("#pilot-new")
+    page.click('.pilot-type[data-backend="ollama"]')
+    page.fill("#pf-name", "開關駕駛")
+    form, notes, rehearsal = page.locator("#pilot-form"), page.get_by_label("賽前筆記"), page.get_by_label("沙盤推演")
+    expect(notes).to_be_checked()
+    expect(rehearsal).not_to_be_checked()
+    expect(form).to_contain_text("這副牌的小抄")
+    expect(form).to_contain_text("試走幾種打法")
+
+    def save() -> dict:
+        form.get_by_role("button", name="儲存").click()
+        expect(page.locator("#pf-msg")).to_contain_text("已儲存")
+        expect(page.locator("#pf-dirty")).to_be_hidden()
+        return next(p for p in json.loads(path.read_text(encoding="utf-8"))["profiles"] if p["name"] == "開關駕駛")
+
+    saved = save()
+    assert "cheatsheet" not in saved and "tactics" not in saved
+    notes.uncheck()
+    rehearsal.check()
+    expect(page.locator("#pf-dirty")).to_be_visible()
+    saved = save()
+    assert saved["cheatsheet"] is False and saved["tactics"] is True
+    page.reload()
+    open_sub(page, "pilot")
+    page.locator("#pilot-list li", has_text="開關駕駛").click()
+    expect(notes).not_to_be_checked()
+    expect(rehearsal).to_be_checked()
+    notes.check()
+    assert "cheatsheet" not in save()
+
+
 @feature("settings.pilot.openai")
 def test_openai_compatible_pilot(page: Page, site: Site):
     path = site.root / "data" / "pilot-settings.json"

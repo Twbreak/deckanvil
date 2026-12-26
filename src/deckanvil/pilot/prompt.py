@@ -184,10 +184,11 @@ OPTIONAL_FIELDS = ("modes", "x", "pay")
 TACTICAL_RULES = """
 reason 用一句話分析哪個結算差異會改變你的選擇。intent 選 compare（填 simulate 比較不同路線）或 play（simulate 留空陣列，直接行動）。
 若只是安全上地、唯一合理行動或結果一眼可知，直接填 []。若有兩種合理打法且不確定哪種較好，例如解生物或打臉、現在施放或留費，宜先用工具並排驗證，再根據結果決定。是否推演完全由你判斷。
-可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步。每題最多推演 2 次；請求格式不對會退回並說明原因，不算推演次數，但最多退回 2 次。
-一般比較用扁平陣列，每項是獨立的首步，工具會自行結算，不用加 pass。只有想測連續步驟或特定對手反應才用進階格式：每條路線一個內層陣列，第一步 kind=priority，後續依序填 kind 和該題欄位。兩種格式不可混用。
-推演和實戰一樣，每一步都要自己填 pay，免費填 []。不能省略付款讓引擎代付。推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應。未知手牌和牌庫重新假設，不能當作實戰資訊。
-收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示尚待你補選。下一次可以只補缺少的選擇，不要重跑已成功路線。simulate 的 resume 填路線的 line_id 和該題欄位，例如 [{"resume":2,"arrange":[{"id":31,"to":"top"}]}] 表示路線 2 占卜留頂。illegal、not_played 會附 error：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用。只有一步而且 field 是 pay 的路線，可用 [{"repair":1,"pay":["37:R","5:R"]}] 重新指定路線 1 全部來源。請用本題結果裡的 line_id。其他未完成狀態不能當作成功。
+可選的 MCP 工具 forge_simulate：出牌前可填 simulate 比較 1～4 條路線，每條最多 12 步。每題最多推演 2 次，接著補選或修正付款另外算，最多 4 次；請求格式不對會退回並說明原因，不算推演次數，但最多退回 2 次。
+一般比較用扁平陣列，每項是獨立的首步，工具會自行結算，不用加 pass。只有想測連續步驟或特定對手反應才用進階格式：每條路線一個內層陣列，第一步 kind=priority，後續依序填 kind 和該題欄位。兩種格式不可混用。中間會問什麼不用全部猜中：下一步跟引擎問的不同時，路線停在那裡回 needs_choice，stopped 寫明第幾步、現在要決定什麼，你再接著補選。
+想看戰鬥結果就寫 attack，例如 [[{"kind":"priority","action":"pass","pay":[]},{"kind":"attack","attacks":[{"attacker":45,"defender":"p1"}]}]]。攻擊前後沒寫到的時機自動讓過，一直打到戰鬥傷害結算。
+推演和實戰一樣，每一步都要自己填 pay，免費填 []。不能省略付款讓引擎代付。推演時外層的 action、notes 不會生效。預設雙方讓過堆疊上的回應，對手的阻擋、犧牲等選擇由 Forge AI 代選，實戰不一定一樣。未知手牌和牌庫重新假設，不能當作實戰資訊。
+收到結果後，在 reason 比較成功路線的生命、場面與剩餘資源，說明哪個差異影響選擇。resolved 表示到達下一個空堆疊優先權。needs_choice 表示尚待你補選。下一次可以只補缺少的選擇，不要重跑已成功路線。simulate 的 resume 填路線的 line_id 和該題欄位，例如 [{"resume":2,"arrange":[{"id":31,"to":"top"}]}] 表示路線 2 占卜留頂。illegal、not_played 會附 error：code 是錯誤種類，field 是要改的欄位，missing 是還欠的費用，step 是路線的第幾步。只有一步而且 field 是 pay 的路線，可用 [{"repair":1,"pay":["37:R","5:R"]}] 重新指定路線 1 全部來源。請用本題結果裡的 line_id。其他未完成狀態不能當作成功。
 不需推演或已決定時，simulate 填 []，依原題的合法動作回答。推演後的動作編號只適用於該步。
 """
 
@@ -220,14 +221,15 @@ Lightning Bolt 不能反擊咒語，不可指向 s1。若只比較自己的打�
 TACTICAL_FINAL = "推演或格式修正的次數已用完。現在只回答原本的實戰決策。"
 TACTICAL_PROBLEMS = "以下推演請求沒有執行，請依 code、field、message 修正："
 TACTICAL_RESULT = "以下為假設推演，請比較各條路線，不要將假設當成已發生的事。"
-# 每題的兩種額度（見 Backend.decide_with_tools）：真的送去 Forge 推演的次數，和格式不對、沒有執行就退回的次數。
+# 每題的額度（見 Backend.decide_with_tools）：送新路線去 Forge 推演的次數、格式不對沒有執行就退回的次數、接續路線的次數。
 # 改了要一起改 TACTICAL_RULES 的文字（測試會檢查）
 MAX_SIMULATIONS = 2
 MAX_FORMAT_FIXES = 2
+MAX_CONTINUATIONS = 4  # 只有 resume／repair 的請求：接著走已經推演過的路線，不佔 MAX_SIMULATIONS
 
 
-def budget_line(simulations: int, fixes: int) -> str:
-    return f"\n本題推演還剩 {simulations} 次，格式修正還剩 {fixes} 次。"
+def budget_line(simulations: int, fixes: int, continuations: int = MAX_CONTINUATIONS) -> str:
+    return f"\n本題推演還剩 {simulations} 次，格式修正還剩 {fixes} 次，補選或修正付款還剩 {continuations} 次。"
 
 
 def _step_schema(fields: dict[str, Any]) -> dict[str, Any]:
@@ -309,8 +311,10 @@ def continuation(row: dict) -> tuple[str, tuple]:
 FOLLOWUP_RULES = "\n補選或修正付款：直接 play 或選 compare。若要補完，simulate 每項第一個欄位使用 resume 或 repair，數值為要延續的 line_id。新的打法則用巢狀陣列。禁止把未結算的結果當作成功。"
 
 
-def followup_schema(base: dict, history: list, pending: dict[int, dict] | None = None) -> dict:
-    """有路線待補選或付款錯誤時的 schema。pending 是路線編號 → 待補選的那一題，給了就依那一題的候選收緊。"""
+def followup_schema(base: dict, history: list, pending: dict[int, dict] | None = None, new_lines: bool = True) -> dict:
+    """有路線待補選或付款錯誤時的 schema。pending 是路線編號 → 待補選的那一題，給了就依那一題的候選收緊。
+
+    new_lines 是 False 時推演次數已用完，只能接續原有的路線。"""
     variants = []
     for number, row in enumerate(history, 1):
         key, _ = continuation(row)
@@ -321,8 +325,8 @@ def followup_schema(base: dict, history: list, pending: dict[int, dict] | None =
         return base
     _, nested = base["properties"]["simulate"]["anyOf"]
     choices = {"anyOf": variants}
-    return _step_schema({**base["properties"], "simulate": {"anyOf": [
-        {"type": "array", "items": choices}, nested]}})
+    more = {"type": "array", "items": choices}
+    return _step_schema({**base["properties"], "simulate": {"anyOf": [more, nested]} if new_lines else more})
 
 
 def tactical_schema(req: dict) -> dict:
@@ -462,12 +466,14 @@ def fit_text(text: str, tokens: int) -> str:
     return f"{body}\n{note(len(text) - len(body))}".strip()
 
 
-def system_prompt(instructions: str = "") -> str:
-    """固定的系統提示，加上使用者在設定頁填的附加打牌指示。"""
-    extra = (instructions or "").strip()
-    if not extra:
-        return SYSTEM_PROMPT
-    return SYSTEM_PROMPT + "\n\n使用者給你的附加打牌指示（跟上面的回答格式衝突時，以回答格式為準）：\n" + extra
+def system_prompt(instructions: str = "", notes: str = "") -> str:
+    """固定的系統提示，加上使用者在設定頁填的附加打牌指示、這副牌的賽前筆記（小抄，見 cheatsheet.py）。"""
+    text = SYSTEM_PROMPT
+    if extra := (instructions or "").strip():
+        text += "\n\n使用者給你的附加打牌指示（跟上面的回答格式衝突時，以回答格式為準）：\n" + extra
+    if notes := (notes or "").strip():
+        text += "\n\n你的賽前筆記（只是參考，不是固定打法；能不能做、划不划算，以每一題的盤面和合法動作為準）：\n" + notes
+    return text
 
 
 def _players(hello: dict) -> tuple[dict, dict | None]:

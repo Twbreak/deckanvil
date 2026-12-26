@@ -21,9 +21,9 @@
 
 **已修正的旅法師案例**。Forge 2.0.16 的 `ComputerUtilCost.canPayCost(sa, me, false)` 會把用完忠誠度的固定費用視為策略選擇。對手沒有生物時一律拒絕，有生物時有一半機率拒絕。現在不經過這個判斷。`tests/test_forge_integration.py` 用 Gideon, Ally of Zendikar 驗證兩種盤面，確認進場就能用 4 點忠誠度換徽記。
 
-### MCP 戰術推演
+### 沙盤推演（MCP 戰術推演）
 
-在駕駛設定勾選「MCP 戰術推演」，或在 `deckanvil pilot` 加上 `--tactics`。設定檔對應 `"tactics": true`，預設關閉。適用於經錄製器進行的 Claude、Ollama 和 OpenAI 相容模型對局。店家賽的多局換備牌模式尚未接入。
+在駕駛設定勾選「沙盤推演」，或在 `deckanvil pilot` 加上 `--tactics`。設定檔對應 `"tactics": true`，預設關閉。適用於經錄製器進行的 Claude、Ollama 和 OpenAI 相容模型對局。店家賽的多局換備牌模式尚未接入。
 
 模型在拿到優先權時可直接回答，或先用 `simulate` 列出要比較的路線。每條路線從該題的實戰狀態開始。以下省略無關的空欄位，假定 a1 是 Sparkmage Apprentice。
 
@@ -36,9 +36,9 @@
 
 駕駛程式把結構化輸出轉成 MCP `tools/call`，呼叫 `forge_simulate`。工具接收 `lines`，只在這次決策的本機 HTTP 工作階段內可用。每次最多四條路線，每條最多十二步。推演次數和格式修正次數分開算（見下方「決策協議」），任一種用完就只接受實戰答案。若模型仍送出推演要求，駕駛會讓過並保留原筆記。每輪會另外啟動 JVM，模型用量、耗時和費用合併計入該決策。訓練檔的 `response.tactical_prompt` 可查模型最後看到的假設盤面。
 
-- 錄製器在另一個 JVM 用原種子重播歷史，逐題比對觀測與結果。到達分岔點才重發不可見手牌與牌庫，保留已知牌。同一題各條路線和第二輪使用同一個假設種子。推演中的抽牌不能當成實戰資訊。
+- 錄製器在另一個 JVM 用原種子重播歷史，逐題比對觀測與結果。對手的難度和風格跟實戰一樣。「普通」以上的 Forge AI 試算有時間限制，同一局重播不保證選得一樣；分歧時放寬試算時間再試一次，還是對不上就回 `diverged`，那一題只能直接決定。到達分岔點才重發不可見手牌與牌庫，保留已知牌。同一題各條路線和第二輪使用同一個假設種子。推演中的抽牌不能當成實戰資訊。
 - 推演沿用原本的模式、目標、支付與選牌驗證。未指定假設回應時雙方讓過堆疊上的回應。到達己方下一個空堆疊優先權時回傳 `resolved`、盤面及可選動作。可以把下一個 priority 接在原路線後繼續推演。讓過空堆疊時可能進入下一個步驟。
-- `needs_choice` 表示還需要己方決定，將指定 kind 的答案接在原路線後重送。對手須選擇時會停在 `opponent_choice`。非法動作、無法重播、超時和已知仍需 AI 代選的特殊選擇各自回報狀態，不會當成已結算。未接管的特殊卡牌機制仍可能走 Forge 內部處理。
+- `needs_choice` 表示還需要己方決定，將指定 kind 的答案接在原路線後重送。下一步的種類跟引擎問的不同時也停在那裡（prompt 第 31 版起；以前整條路線作廢），`stopped` 寫明第幾步、現在要決定什麼，`line` 只留走過的步驟。寫了 `attack`、`block` 的路線，中間沒寫到的優先權自動讓過，並打到戰鬥傷害結算。停在 `needs_choice` 時，`line` 會補上自動讓過的步驟，接續時才會停在同一個時機。對手的阻擋、犧牲等選擇由 Forge AI 代選。非法動作、無法重播、超時和已知仍需 AI 代選的特殊選擇各自回報狀態，不會當成已結算。未接管的特殊卡牌機制仍可能走 Forge 內部處理。
 - 模型最後必須用原題的動作 ID 作答。只有實戰回答會送進原對局，推演中提議的筆記會撤回。離線分支評測仍使用原本的 AI 續打流程。
 - 路線格式錯誤（`tactics.PlanError`）在下一次提示寫出錯誤物件和具體原因，例如未知路線編號、扁平和進階格式混用、步驟缺 `kind`、不支援的 `kind`、超過四條，以及 `forge_simulate` 本身的步驟檢查。這些訊息只用固定文字或模型自己填的值。重播、連線或引擎的錯誤只回「推演失敗」或「無法完成推演」，不把內部訊息放進提示。
 
@@ -61,7 +61,7 @@
 | MCP 工具錯誤 | `isError` 時 `structuredContent.error` 是 `INVALID_PLAN_FORMAT`，`message` 是可以原文給模型的說明 |
 | 外部策略伺服器 | 請求最外層的 `error_info`（見 [policy-server.md](policy-server.md)） |
 
-**三種次數**。實戰重問由 Java 管（`MAX_ATTEMPTS`，評測 5 次、平常 2 次），重問時只要求改正答案，不重開推演。推演裡分兩種：真的送去 Forge 的推演最多 2 次（`prompt.MAX_SIMULATIONS`，工具自己失敗也算一次，避免一直重送），請求格式不對、沒有執行就退回的最多 2 次（`MAX_FORMAT_FIXES`，包括 intent 和 simulate 對不上、`PlanError`、工具回 `INVALID_PLAN_FORMAT`）。提示寫出兩種各剩幾次。任一種用完就只問實戰答案，所以一題最多問模型 4 次（第 22 版是 3 次）。沒有執行的請求列在「以下推演請求沒有執行」，不佔路線編號；路線結果帶 `line_id`，`resume`／`repair` 用它。`response.budget` 記下兩種各用了幾次，`response.plan_errors` 記下沒有執行的請求。
+**四種次數**。實戰重問由 Java 管（`MAX_ATTEMPTS`，評測 5 次、平常 2 次），重問時只要求改正答案，不重開推演。推演裡分三種：送新路線去 Forge 的推演最多 2 次（`prompt.MAX_SIMULATIONS`，工具自己失敗也算一次，避免一直重送），請求格式不對、沒有執行就退回的最多 2 次（`MAX_FORMAT_FIXES`，包括 intent 和 simulate 對不上、`PlanError`、工具回 `INVALID_PLAN_FORMAT`），只接續原有路線（`resume`／`repair`）的最多 4 次（`MAX_CONTINUATIONS`，第 31 版起，以前算在推演次數裡）。提示寫出三種各剩幾次。格式修正用完，或推演用完又沒有路線可以接續，就只問實戰答案。沒有執行的請求列在「以下推演請求沒有執行」，不佔路線編號；路線結果帶 `line_id`，`resume`／`repair` 用它。`response.budget` 記下三種各用了幾次，`response.plan_errors` 記下沒有執行的請求。
 
 **每題最小 schema**。答案格式只有 `reason`、`notes` 和這種決策的欄位（`prompt.answer_schema(kind)`），例如調度只有 `keep`。推演進階格式的每一步依 `kind` 分開，`kind` 是單值 enum，只帶那種決策的欄位。三個後端都用同一份；Claude 再拿掉 API 不支援的長度限制。
 
@@ -490,6 +490,12 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 ### 8.3 打牌指示放得下多少
 
 放得下的 token 數 ＝ context − 說明和牌表 − 4,800（量過的最長一題）− 4,096（思考和答案；有設 `max_tokens` 就用它），至少 500。context：Ollama 用設定的 Context 長度，OpenAI 相容伺服器用它回報的 `max_model_len`、沒有就用設定的，Claude 用 20 萬。token 數是估的（中日文一個字 0.75、英數 3.2 個字元一個）。放不下時從後面整行略過，在結尾註明，結果的警告寫出原本和送出的字數，訓練檔的 `start.pilot` 記 `instructions_trimmed`。
+
+### 8.4 賽前筆記
+
+開局時在 `results/cheatsheet-*/cheatsheet.json` 找這副牌的小抄（見 [cheatsheet.md](cheatsheet.md)），接在打牌指示後面放進系統提示。牌名完全一樣才算同一副牌，不看張數和基本地；同一個模型寫的優先，再來是最新的。長度用打牌指示剩下的（8.3 節），剩不到 200 token 就不放。訓練檔的 `start.pilot` 記 `cheatsheet_text`、`cheatsheet_source`、`cheatsheet_length`。
+
+駕駛設定的 `cheatsheet`：不寫是有筆記就用，`false` 不用，`true` 找不到時會提醒。比較兩種設定的評測請明寫 `true` 或 `false`，不要靠 `results/` 裡剛好有沒有。
 
 ## 9. 呼叫次數、費用與速度估計
 

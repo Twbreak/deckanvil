@@ -337,7 +337,7 @@ def find_leaks(run_dir: Path) -> list[dict]:
 
 
 def rebuild_system(start: dict) -> str:
-    """重組系統提示：固定的說明、額外指示、雙方牌表。Claude 後端是同樣的兩段分開送（後一段當快取前綴）。
+    """重組系統提示：固定的說明、額外指示、賽前筆記、雙方牌表。Claude 後端是同樣的兩段分開送（後一段當快取前綴）。
     紀錄的 prompt 格式版本跟現在不同時發出 PromptVersionWarning。"""
     _check_version(start)
-    return system_prompt(start["pilot"].get("instructions") or "") + "\n\n" + deck_block(start["hello"], _hides_opponent(start))
+    return system_prompt(start["pilot"].get("instructions") or "", start["pilot"].get("cheatsheet_text") or "") + "\n\n" + deck_block(start["hello"], _hides_opponent(start))

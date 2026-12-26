@@ -64,6 +64,8 @@ Forge 路徑參數跟其他指令一樣（`--forge-dir`、`--user-dir`），另�
 
 `"keep_prompts": true`：把送給模型的系統提示和每個決策的 prompt 原文存進訓練檔（`start.system`、`decision.prompt`），不寫進 `decisions.jsonl`。平常不用開，用 `rebuild_prompt` 就能重組；要在 `prompt.py` 改版以後還拿得到原文（例如 DPO、RL）時才開。格式見 [agent-pilot.md](agent-pilot.md) 10.1 節。
 
+`"cheatsheet"`：賽前筆記（見 [agent-pilot.md](agent-pilot.md) 8.4 節）。不寫是目前資料夾的 `results/` 裡有這副牌的就用，`false` 不用，`true` 找不到時提醒。
+
 `"hide_opponent": true`：讓模型看不到對手的牌組名稱、身分（Forge AI 還是另一個 LLM）和玩家名稱，細節見 [agent-pilot.md](agent-pilot.md) 10.1 節。這會改變模型看到的東西，所以打到一半不能改。想先看模型會看到什麼、不花錢，就用 `{"backend": "forge", "keep_prompts": true, "hide_opponent": true}` 跑一局，再看訓練檔裡的 `prompt`。
 
 ## 輸出

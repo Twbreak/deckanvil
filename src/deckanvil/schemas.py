@@ -22,7 +22,7 @@ COMBO_JOB = "deckanvil-combo-job/1"    # 組合技試打的任務檔（輸入）
 COMBO = "deckanvil-combo/1"            # combo.json：每個組合技試打通過或失敗、原因、每一步的盤面
 CHEATSHEET = "deckanvil-cheatsheet/2"  # cheatsheet.json：駕駛模型開局前自己整理的牌與牌怎麼互相帶動，串聯經過 Forge 驗證
 DECIDE = "deckanvil-decide/1"          # 不是檔案：送給外部策略伺服器的 HTTP 請求（pilot/http_policy.py）
-PROMPT = "deckanvil-prompt/29"          # 不是檔案：pilot/prompt.py 組出的文字和答案格式，改一個字就要升版
+PROMPT = "deckanvil-prompt/31"          # 不是檔案：pilot/prompt.py 組出的文字和答案格式，改一個字就要升版
 
 ALL = (REPLAY, PILOT, DECISIONS, RUN, SUMMARY, TOURNAMENT, ROLLOUT, JOB, BENCH, EVAL, COMPARE, BRANCH_JOB, BRANCH,
        PLAYOUT, COMBO_JOB, COMBO, CHEATSHEET, DECIDE, PROMPT)

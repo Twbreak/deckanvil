@@ -964,6 +964,74 @@ def test_live_tactics(tmp_path, forge_card_names, spell, land):
     assert all(r["obs"]["state"]["you"]["life"] == 20 for r in rows)
 
 
+def test_preview_plays_out_combat_and_stops_at_surprises(tmp_path, forge_card_names):
+    """路線寫到攻擊就打到戰鬥傷害結算，中間沒寫的時機自動讓過；下一步猜錯時停在那裡，不整條作廢。"""
+    from deckanvil.pilot.backends import Decision, PassBackend
+    from deckanvil.pilot.manapay import with_pay
+    from deckanvil.pilot.settings import stop_points
+
+    mine, opp = tmp_path / "haste.txt", tmp_path / "plains.txt"
+    mine.write_text("Deck\n30 Mountain\n30 Raging Goblin\n")
+    opp.write_text("Deck\n60 Plains\n")
+
+    class Planner(PassBackend):
+        tactics = True
+        rows = None
+
+        def decide(self, req):
+            if req["kind"] == "priority" and self.rows is None:
+                for a in req["actions"]:
+                    if a.get("kind") == "land":
+                        return Decision({"action": a["id"]})
+                    if a.get("name") == "Raging Goblin":
+                        cast = with_pay(req, {"kind": "priority", "action": a["id"]})
+                        attack = {"kind": "attack", "attacks": [{"attacker": a["card"], "defender": "p1"}]}
+                        done = {"kind": "priority", "action": "pass", "pay": []}
+                        out = self.mcp("tools/call", {"name": "forge_simulate", "arguments": {"lines": [
+                            [cast, attack], [cast, done, attack, done], [cast, {"kind": "sacrifice", "cards": []}, attack]]}})
+                        self.rows = out["structuredContent"]["results"]
+            return super().decide(req)
+
+    planner = Planner()
+    planner.stops = stop_points("full")
+    _record(tmp_path, "game", decks=(mine, opp), games=1, agents={0: planner})
+    fought, padded, surprised = planner.rows
+    for row in (fought, padded):
+        state = row["decision"]["state"]
+        assert row["status"] == "resolved" and state["phase"] == "COMBAT_DAMAGE" and state["opponent"]["life"] == 19, row
+    assert surprised["status"] == "needs_choice" and surprised["used"] == 1
+    assert surprised["mismatch"] == {"step": 2, "planned": "sacrifice", "asked": "priority"}
+    assert surprised["decision"]["state"]["battlefield"]["you"][-1]["name"] == "Raging Goblin"
+
+
+def test_preview_follows_a_searching_opponent(tmp_path):
+    """對手選「最難」時，推演重打的對手也要一樣出手：每個回合推演一次「讓過」，都不能分歧。"""
+    from deckanvil.pilot.backends import Decision, PassBackend
+    from deckanvil.viewer.forgeai import ForgeAi
+
+    class Planner(PassBackend):
+        tactics = True
+
+        def __init__(self):
+            super().__init__()
+            self.turns, self.status = set(), []
+
+        def decide(self, req):
+            turn = (req.get("state") or {}).get("turn")
+            if req["kind"] == "priority" and turn not in self.turns and len(self.turns) < 5:
+                self.turns.add(turn)
+                out = self.mcp("tools/call", {"name": "forge_simulate", "arguments": {
+                    "lines": [[{"kind": "priority", "action": "pass", "pay": []}]]}})
+                self.status.append(out["structuredContent"]["results"][0]["status"])
+                if land := next((a for a in req["actions"] if a.get("kind") == "land"), None):
+                    return Decision({"action": land["id"]})
+            return super().decide(req)
+
+    planner = Planner()
+    _record(tmp_path, "game", games=1, agents={0: planner}, forge_ai={1: ForgeAi("Hardest")})
+    assert len(planner.status) >= 3 and set(planner.status) <= {"resolved", "needs_choice", "game_over"}, planner.status
+
+
 @pytest.mark.parametrize("land,spell", [("Island", "Counterspell"), ("Mountain", "Lightning Bolt"),
                                         ("Forest", "Giant Growth"), ("Memnite", "Shock")])
 def test_response_preview(tmp_path, forge_card_names, land, spell):

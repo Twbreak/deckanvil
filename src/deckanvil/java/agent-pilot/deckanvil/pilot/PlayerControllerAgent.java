@@ -150,6 +150,7 @@ public class PlayerControllerAgent extends PlayerControllerAi {
 
     // 尚未接到駕駛的選擇不能拿 Forge AI 的答案冒充模型的推演。
     private void requireLiveChoice() {
+        if (bridge instanceof ReplayBridge r && r.opponent(getPlayer())) return; // 推演裡對手的選擇本來就由 Forge AI 決定
         if (previewing()) ((ReplayBridge) bridge).unsupported();
         if (STUDY && active() && !listing) throw new IllegalStateException("評測不允許委派未支援的選擇");
     }
