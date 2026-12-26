@@ -257,6 +257,7 @@ def test_paste_replace_and_delete_an_api_key(page: Page, site: Site, vault, chat
     box.fill(key)
     page.click("#key-save")
     expect(msg).to_contain_text("連上 ChatGPT 了")
+    expect(msg).to_contain_text("還沒有真的問過模型，請按下面的「試問一題」確認")
     expect(state).to_contain_text("只能更換或刪除")
     expect(box).to_be_hidden()
     expect(page.locator("#pf-warn")).to_be_hidden()
@@ -277,7 +278,7 @@ def test_paste_replace_and_delete_an_api_key(page: Page, site: Site, vault, chat
     expect(state).to_contain_text("✓ 已存在")
     assert key not in page.content() and not page.evaluate("k => JSON.stringify({...localStorage, ...sessionStorage}).includes(k)", key)
     page.click("#key-test")
-    expect(msg).to_contain_text("這組金鑰可以用")
+    expect(msg).to_contain_text("這組金鑰可以用。還沒有真的問過模型，請按下面的「試問一題」確認")
 
     page.click("#key-replace")
     box.fill("sk-another-wrong-key")

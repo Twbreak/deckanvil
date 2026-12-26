@@ -525,6 +525,28 @@ def test_llm_matches_wait_for_slots_while_forge_matches_play(project: Path):
     assert saved(runner)["finished"]
 
 
+@feature("pilot.absent")
+def test_llm_that_ran_out_is_reported(project: Path):
+    from deckanvil.pilot.backends import Backend, Decision
+    from deckanvil.pilot.slots import LlmSlots
+
+    class Spent(Backend):
+        def decide(self, req):
+            self.paused = "今天的免費次數用完了"
+            return Decision({"delegate": True, "reason": self.paused}, error=self.paused)
+
+    runner = make_runner(project, counts=(2, 2, 2), me="decks/green.txt", rounds=3, cut=0, events=1,
+                         pilots=[VLLM, None, None, None, None, None], slots=LlmSlots(lambda key: 2),
+                         make_backend=lambda *a, **kw: Spent())
+    run_job(runner)
+    assert runner.job.status == "done", runner.job.message
+    who = f"{saved(runner)['entrants'][0]['name']}的 LLM"
+    assert len(runner.job.absent) == 1 and runner.job.absent[0].startswith(f"{who} 現在沒有在打")
+    [note] = [w for w in saved(runner)["warnings"] if "LLM" in w]  # 結果頁也看得到
+    assert note.startswith(f"{who} 有 ") and "今天的免費次數用完了" in note and note in runner.job.warning
+    assert any("回合起" in line and "由 Forge AI 代打" in line for line in runner.job.output)
+
+
 @feature("tournament.llm")
 def test_start_with_llm_pilots(client: TestClient, project: Path, monkeypatch):
     from deckanvil.pilot import settings as pilot_settings

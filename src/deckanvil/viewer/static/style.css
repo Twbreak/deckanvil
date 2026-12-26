@@ -141,6 +141,7 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .rg-notice { max-width: 1240px; margin: 10px auto 0; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 13px; }
 .rg-notice.warn { border-color: var(--warn); color: var(--warn); }
 .rg-notice[hidden] { display: none; }
+.job .rg-notice { margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; }
 .rg-flat { margin-top: 14px; }
 .rc-check { display: none; }
 .selecting .rc { user-select: none; }

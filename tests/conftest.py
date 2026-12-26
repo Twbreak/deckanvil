@@ -38,5 +38,5 @@ def vault(monkeypatch) -> FakeVault:
     monkeypatch.setattr(apikeys, "ANTHROPIC_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(platforms, "BASE_URLS", dict.fromkeys(platforms.BASE_URLS, "http://127.0.0.1:9/v1"))
     monkeypatch.setattr(platforms, "_found", {})
-    monkeypatch.setattr(platforms, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(platforms, "_sleep", lambda seconds, stop: False)
     return fake

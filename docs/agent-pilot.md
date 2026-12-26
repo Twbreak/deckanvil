@@ -455,9 +455,12 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 - `effort` → `reasoning_effort`：ChatGPT 的 `max` 當成 `xhigh`；Gemini 的 `xhigh`、`max` 當成 `high`。模型回 400 而且指明是這個欄位時，先降成 `high`，再不行就不送。
 - ChatGPT 送 `max_completion_tokens` 25,000（包含思考）和 `store: false`。Gemini 的相容端點沒有寫輸出上限怎麼設，所以不送。
 - 排列類的 schema 用依題型的版本，跟 Claude 一樣：OpenAI 每份新的 schema 第一次都要多等。
-- 429 和 5xx 照平台說的時間再試最多兩次（最多等 30 秒）；額度用完、到了花費上限、平台說不要再試時直接回報，那一題交給 Forge AI。
+- 429 和 5xx 照平台說的時間再試最多兩次。每分鐘的限制要等得到，所以一次最多等 75 秒；等待和重試都算在駕駛的逾時（預設 180 秒）裡，等完剩不到 10 秒就不等。按停止時 `close()` 會中斷等待，也不再送。
+- Gemini 的官方文件沒有寫 429 的內容。[公開的實例](https://github.com/yetone/magpie/issues/9632)：外面包一層陣列，標頭沒有 `Retry-After`，時間在 `details` 的 `RetryInfo.retryDelay` 和訊息的「Please retry in 12h41m46.3s」，超過哪種額度在 `QuotaFailure.violations[].quotaId`。標頭、`retryDelay`、訊息都讀，照最久的等。
+- 再等也沒用的不等也不重試：額度用完、到了花費上限、`quotaId` 有 `PerDay`、訊息寫 `limit: 0`（這個模型沒有額度）、平台要求等超過 75 秒。這一局後面的題目不再送請求，直接交給 Forge AI（`Backend.paused`），下一局的第一題再試一次。
+- LLM 沒有在打時（`paused`，或任何後端連續 3 題問不到），`DecisionEvent.absent` 帶著原因，對打和店家賽的進度會寫出來。
 - 費用是估計：價格寫在 `backends.PRICES`，思考的 token 算輸出。文件沒寫 Gemini 的 `completion_tokens` 有沒有包含思考，所以取它和「總數減輸入」比較大的那個。
-- **還沒有用真的金鑰測過**：請求格式照官方文件寫，用假平台測試。Gemini 金鑰無效時回什麼狀態碼、`completion_tokens` 怎麼算，要等真的測過才知道。
+- **還沒有用真的金鑰測過**：請求格式照官方文件寫，用假平台測試。Gemini 金鑰無效時回什麼狀態碼、429 是不是都長上面那樣、`completion_tokens` 怎麼算，要等真的測過才知道。
 
 ## 8. 無效回應怎麼處理
 

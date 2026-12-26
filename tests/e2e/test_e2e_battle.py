@@ -613,6 +613,45 @@ def test_llm_battle_runs_games_in_parallel(page: Page, site: Site, forge: FakeFo
     assert slot_usage(page, site) == {"claude": 0}  # 打完名額還回去
 
 
+@feature("pilot.absent", "battle.start")
+def test_progress_says_when_the_llm_is_not_playing(page: Page, site: Site, forge: FakeForge, fake_pilots, monkeypatch):
+    from deckanvil.pilot.bridge import DecisionEvent
+
+    llm_settings(site, 1)
+    steps = [threading.Event() for _ in range(3)]
+    why = "Gemini 今天的免費次數用完了"
+
+    def say(on_decision, game, absent=None):
+        on_decision(DecisionEvent(game, 0, "priority", 4, None, "交給 Forge AI" if absent else "讓過", "", 1.0, 0.0,
+                                  absent, "delegated" if absent else "ok", absent))
+
+    def record(*a, on_decision, **kw):
+        say(on_decision, 0)
+        for (game, absent), step in zip([(0, why), (1, None), (1, why)], steps):
+            step.wait(15)
+            say(on_decision, game, absent)
+        time.sleep(0.1)
+        return forge(*a, **kw)
+
+    monkeypatch.setattr(viewer_server.recorder, "record_games", record)
+    open_battle(page)
+    page.select_option("#battle-mine-pilot", "claude-sonnet")
+    page.click('.bt-chips button[data-games="3"]')
+    page.click("#battle-start")
+    notice = page.locator("#battle-absent")
+    expect(page.locator("#battle-decision-list li")).to_have_count(1)
+    expect(notice).to_be_hidden()
+    steps[0].set()
+    expect(notice).to_contain_text(f"我方 LLM 現在沒有在打，決定都由 Forge AI 代打。原因：{why}")
+    steps[1].set()
+    expect(notice).to_be_hidden()  # 又問得到了
+    steps[2].set()
+    expect(page.locator("#battle-msg")).to_contain_text("完成：")
+    expect(notice).to_be_hidden()  # 改寫在完成訊息裡
+    expect(page.locator("#battle-msg")).to_contain_text(f"⚠ 我方 LLM 有 2 局中途不能用，有些決定由 Forge AI 代打，那幾局不能算它的成績。原因：{why}")
+    expect(page.locator("#battle-output")).to_contain_text(f"第 1 局第 4 回合起，我方 LLM 沒有在打，由 Forge AI 代打：{why}")
+
+
 @feature("battle.llm_parallel")
 def test_llm_slots_full_or_short(page: Page, site: Site, forge: FakeForge, fake_pilots, errors):
     llm_settings(site, 3)

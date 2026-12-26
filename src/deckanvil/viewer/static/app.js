@@ -3462,6 +3462,14 @@ function renderDecisions(list, pilots = ["", ""]) {
   if (atBottom) ol.scrollTop = ol.scrollHeight;
 }
 
+// LLM 中途不能用（例如額度用完）、都由 Forge AI 代打時，進度下面一直寫著；打完改寫在完成訊息的 ⚠ 後面
+function showAbsent(box, job) {
+  const lines = job.status === "running" ? job.absent || [] : [];
+  box.hidden = !lines.length;
+  const text = lines.map((l) => "⚠ " + l).join("\n");
+  if (box.textContent !== text) box.textContent = text;
+}
+
 function renderBattleOutput() {
   const showAll = $("#battle-show-all").checked;
   const shown = showAll ? battleOutput : battleOutput.filter((line) => !LogText.isForgeNoise(line));
@@ -3582,10 +3590,12 @@ async function followBattle(job) {
       battleOutput = job.output;
       renderBattleOutput();
       if (job.llm) renderDecisions(job.decisions, job.pilots);
+      showAbsent($("#battle-absent"), job);
       await new Promise((r) => setTimeout(r, job.llm ? 2000 : 1000));
       job = await api(`/api/jobs/${job.id}`);
     }
     if (job.llm) renderDecisions(job.decisions, job.pilots);
+    showAbsent($("#battle-absent"), job);
     $("#battle-bar").style.width = "100%";
     const [w, l, d] = job.wins;
     // 按了停止：伺服器的訊息是「已停止，保留 N 局」，不能寫成「完成」；一局都還沒打完就沒有結果可以看
@@ -4109,6 +4119,7 @@ function renderTnJob(job) {
   }
   // 只列每場比賽的結果；Forge 自己的輸出在 tournament.log
   $("#tn-output").textContent = job.output.filter((l) => l.startsWith("[deckanvil]")).slice(-12).map((l) => l.slice(12)).join("\n");
+  showAbsent($("#tn-absent"), job);
   $("#tn-decision").hidden = !(job.status === "running" && job.decision);
   $("#tn-decision").textContent = job.decision || "";
   $("#tn-view").hidden = !job.events_done;
@@ -5152,14 +5163,15 @@ async function keyAction(waiting, done, path, opts) {
   renderPilot();
 }
 
+const ASK_NEXT = "還沒有真的問過模型，請按下面的「試問一題」確認。"; // 測試連線只問模型清單，額度用完也會成功
 $("#key-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const key = $("#key-input").value.trim();
   $("#key-input").value = ""; // 不管成不成功都不留在畫面上
   if (!key) return keyMessage("還沒有貼上 API key。", "err");
-  keyAction("連線測試中…", (name) => `✓ 連上 ${name} 了，金鑰已經存好。`, "", { method: "PUT", body: { key } });
+  keyAction("連線測試中…", (name) => `✓ 連上 ${name} 了，金鑰已經存好。${ASK_NEXT}`, "", { method: "PUT", body: { key } });
 });
-$("#key-test").addEventListener("click", () => keyAction("連線測試中…", (name) => `✓ 連上 ${name} 了，這組金鑰可以用。`, "/test", { method: "POST", body: {} }));
+$("#key-test").addEventListener("click", () => keyAction("連線測試中…", (name) => `✓ 連上 ${name} 了，這組金鑰可以用。${ASK_NEXT}`, "/test", { method: "POST", body: {} }));
 $("#key-replace").addEventListener("click", () => {
   keyReplacing = true;
   keyMessage("");

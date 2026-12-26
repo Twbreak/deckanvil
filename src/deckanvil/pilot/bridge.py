@@ -104,6 +104,44 @@ class DecisionEvent:
     cost: float
     error: str | None = None
     status: str | None = None  # outcome 回來後才有：ok／retry／fallback／delegated
+    absent: str | None = None  # 模型現在沒有在打、決定都由 Forge AI 代打的原因（見 ABSENT_AFTER）
+
+
+ABSENT_AFTER = 3  # 連續幾題問不到模型，就當作它沒有在打；額度用完（Backend.paused）不用等到這麼多題
+
+
+class AbsentPilots:
+    """LLM 中途不能用、由 Forge AI 代打的狀況，給對打和店家賽的進度用。好幾個 bridge 的執行緒會一起呼叫。"""
+
+    def __init__(self) -> None:
+        self._now: dict[str, str] = {}
+        self._games: dict[str, dict[str, None]] = {}  # 誰 → 有代打的局
+        self._reasons: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def add(self, who: str, game: str, ev: DecisionEvent) -> bool:
+        """記一個決策。回傳是不是這一局第一次由 Forge AI 代打。"""
+        with self._lock:
+            if not ev.absent:
+                if not ev.error:
+                    self._now.pop(who, None)
+                return False
+            self._now[who] = self._reasons[who] = ev.absent
+            games = self._games.setdefault(who, {})
+            new = game not in games
+            games[game] = None
+            return new
+
+    def now(self) -> list[str]:
+        """現在的狀況，一個駕駛一句。"""
+        with self._lock:
+            return [f"{who} LLM 現在沒有在打，決定都由 Forge AI 代打。原因：{why}" for who, why in self._now.items()]
+
+    def summary(self) -> list[str]:
+        """打完的說明，一個駕駛一句。"""
+        with self._lock:
+            return [f"{who} LLM 有 {len(games)} 局中途不能用，有些決定由 Forge AI 代打，那幾局不能算它的成績。"
+                    f"原因：{self._reasons[who]}" for who, games in self._games.items()]
 
 
 @dataclass
@@ -298,6 +336,7 @@ class PilotBridge:
         """decisions：共用的 decisions.jsonl 寫入端（平行好幾個 bridge 時），由呼叫端關閉；沒給就自己開一個。"""
         self.preview = None
         self.notices: list[str] = []  # 要讓使用者知道的事（例如打牌指示放不下），跟著結果的警告一起顯示
+        self._missed: dict[int, int] = {}  # 座位 → 連續幾題問不到模型
         self.history = []
         self.backends = backends
         self.out_dir = out_dir
@@ -464,12 +503,14 @@ class PilotBridge:
         st = self._stats[seat]
         if not d.answer.get("delegate"):
             st.decisions += 1
+        self._missed[seat] = self._missed.get(seat, 0) + 1 if d.answer.get("delegate") and d.error else 0
+        absent = backend.paused or (d.error if self._missed[seat] >= ABSENT_AFTER else None)
         st.cost += d.cost
         st.seconds += d.seconds
         st.reasked += bool(d.reasked)
         state = req.get("state", {})
         ev = DecisionEvent(self._game, seat, req["kind"], state.get("turn"), state.get("phase"),
-                           describe_choice(req, d), d.reason, round(d.seconds, 1), round(d.cost, 5), d.error)
+                           describe_choice(req, d), d.reason, round(d.seconds, 1), round(d.cost, 5), d.error, absent=absent)
         rec = {
             "schema": schemas.DECISIONS,
             "game": self._game, "seat": seat, "id": req["id"], "attempt": req.get("attempt", 1),

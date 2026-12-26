@@ -45,6 +45,7 @@ from ..pilot import capacity as pilot_capacity
 from ..pilot import platforms as pilot_platforms
 from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
+from ..pilot.bridge import AbsentPilots
 from ..pilot.slots import LlmSlots
 from .tokens import TokenDB, token_info
 from . import appupdate, appwindow, caches, forgeai, forgebench, forgesetup, prefetch, recorder, sysinfo, tourneyapi
@@ -327,6 +328,7 @@ class Job:
     warning: str | None = None  # 完成了但有狀況，例如 LLM 連線中斷、提早結束
     analysis: str | None = None  # 打完自動跑的對局分析："ready"，或失敗原因
     processes: int = 1  # 同時跑幾個 Forge
+    absent: list[str] = field(default_factory=list)  # LLM 現在沒有在打、由 Forge AI 代打（bridge.AbsentPilots）
     note: str | None = None  # 開始時的狀況，例如 LLM 名額不夠、這次同時跑比較少局
     human: bool = False  # 我方是真人在網頁上打（畫面走 /api/jobs/{id}/play）
     friend: bool = False  # 對手也是真人（畫面走 /api/jobs/{id}/play?seat=1，由房主的網頁轉給他）
@@ -1524,10 +1526,15 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 job.message = starting
             add_output(line)
 
+        absent = AbsentPilots()
+
         def on_decision(ev) -> None:
+            side = "我方" if ev.seat == 0 else "對手"
             with decision_lock:
                 job.decisions = (job.decisions + [ev])[-MAX_DECISIONS:]
-            side = "我方" if ev.seat == 0 else "對手"
+                if absent.add(side, str(ev.game), ev):
+                    add_output(f"[deckanvil] 第 {ev.game + 1} 局第 {ev.turn or 0} 回合起，{side} LLM 沒有在打，由 Forge AI 代打：{ev.absent}")
+                job.absent = absent.now()
             job.message = f"第 {ev.game + 1} 局，第 {ev.turn or 0} 回合：{side} LLM 剛決定「{ev.choice}」（{ev.seconds:.0f} 秒）"
 
         released = []
@@ -1580,7 +1587,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 job.status = "done"
                 job.message = (f"已停止，保留 {len(run.games)} 局" if cancel.is_set()
                                else f"完成 {len(run.games)} 局")
-                job.warning = run.warning
+                job.warning = "；".join([*([run.warning] if run.warning else []), *absent.summary()]) or None
             except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
                 free_slots()
                 job.status = "error"

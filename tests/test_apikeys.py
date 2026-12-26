@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -15,11 +16,13 @@ from fastapi.testclient import TestClient
 from deckanvil import compare, report
 from deckanvil.forge import ForgeEnv
 from deckanvil.pilot import apikeys, backends, capacity, openai_compat, platforms, settings
+from deckanvil.pilot.bridge import AbsentPilots, DecisionEvent, PilotBridge
 from deckanvil.pilot.sample import SAMPLE_HELLO, SAMPLE_REQUEST
 from deckanvil.scryfall import CardDB
 from deckanvil.viewer.server import LOCAL_HOSTS, create_app
 from fakeplatform import KEYS, OFFICIAL_URLS, FakePlatform, use
 from featuremark import feature
+from test_pilot_records import play
 
 CLOUD = ("claude", "chatgpt", "gemini")
 ANSWER = json.dumps({"reason": "直接燒臉", "notes": "n", "action": "a1", "pay": [], "modes": [], "x": 0, "targets": [["p1"]]},
@@ -347,12 +350,13 @@ def test_no_key_says_where_to_paste_it():
 @feature("pilot.platforms")
 def test_temporary_errors_are_retried_but_quota_is_not(fake, monkeypatch):
     waits = []
-    monkeypatch.setattr(platforms, "_sleep", waits.append)
+    monkeypatch.setattr(platforms, "_sleep", lambda seconds, stop: waits.append(seconds))
     server = fake("chatgpt")
     apikeys.save("chatgpt", KEYS["chatgpt"])
     busy = {"error": {"message": "slow down", "code": "rate_limit_exceeded"}}
     server.errors = [(429, {"Retry-After": "3"}, busy), (503, {"retry-after-ms": "1500"}, busy)]
-    assert ask("chatgpt")[1].error is None and waits == [3, 1.5]
+    assert ask("chatgpt")[1].error is None
+    assert 3 < waits[0] < 5 and 1.5 < waits[1] < 3.5  # 平台說的時間，再多一點點
 
     for status, headers, code, says in ((429, {}, "project_spend_limit_exceeded", "用量上限"), (402, {}, "x", "額度用完"),
                                         (429, {"Retry-After": "3600"}, "rate_limit_exceeded", "太頻繁"),
@@ -362,6 +366,138 @@ def test_temporary_errors_are_retried_but_quota_is_not(fake, monkeypatch):
         d = ask("chatgpt")[1]
         assert says in d.error and KEYS["chatgpt"] not in d.error and d.answer["delegate"], code
         assert len(server.requests) == 1  # 沒有再試
+
+
+def gemini_429(*quota: str, retry: str | None = None, message: str = "You exceeded your current quota.") -> tuple:
+    """Gemini 相容端點的 429：外面包陣列、標頭沒有 Retry-After（照 github.com/yetone/magpie/issues/9632 貼的實例）。"""
+    details = [{"@type": "type.googleapis.com/google.rpc.Help", "links": [{"description": "x", "url": "https://ai.google.dev"}]},
+               {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                   {"quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests", "quotaId": q}
+                   for q in quota]}]
+    if retry:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry})
+    return 429, {}, [{"error": {"code": 429, "message": message, "status": "RESOURCE_EXHAUSTED", "details": details}}]
+
+
+PER_MINUTE = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+PER_DAY = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+
+
+@feature("pilot.platforms")
+@pytest.mark.parametrize("error, low", [
+    (gemini_429(PER_MINUTE, retry="31s"), 31), (gemini_429(retry="58.018s"), 58.018), (gemini_429(retry="900ms"), 0.9),
+    (gemini_429(message="Quota exceeded.\nPlease retry in 31.01891896s."), 31.01891896),
+    (gemini_429(message="Please retry in 1m2.5s."), 62.5),
+    (gemini_429(PER_MINUTE), 60),  # 沒說要等多久，但看得出是每分鐘的限制
+    (gemini_429(PER_MINUTE, retry="0s"), 60),
+    ((429, {"Retry-After": "2"}, gemini_429(retry="40s")[2]), 40)])  # 兩邊都有時照久的
+def test_gemini_minute_limit_waits_as_long_as_it_says(fake, monkeypatch, error, low):
+    waits = []
+    monkeypatch.setattr(platforms, "_sleep", lambda seconds, stop: waits.append(seconds))
+    server = fake("gemini")
+    apikeys.save("gemini", KEYS["gemini"])
+    server.errors = [error]
+    backend, d = ask("gemini")
+    assert d.error is None and backend.paused is None and len(server.requests) == 2
+    assert len(waits) == 1 and low < waits[0] < low + 2
+
+
+@feature("pilot.platforms")
+@pytest.mark.parametrize("error, says", [
+    (gemini_429(PER_DAY, retry="34s"), "今天的免費次數用完了"),  # 就算說 34 秒，等了也沒用
+    (gemini_429(PER_MINUTE, PER_DAY, retry="45706s", message="Quota exceeded for metric: x, limit: 20\nPlease retry in 12h41m46.3s."),
+     "今天的免費次數用完了"),
+    (gemini_429(PER_DAY.removesuffix("-FreeTier")), "今天的用量用完了"),
+    (gemini_429(PER_MINUTE, PER_DAY, message="Quota exceeded for metric: x, limit: 0\nPlease retry in 59s."), "這個模型的額度是 0"),
+    (gemini_429(retry="15070s"), "要等約 5 小時"), (gemini_429(message="Please retry in 12h41m46.3s."), "要等約 13 小時"),
+    ((402, {}, {"error": {"message": "depleted"}}), "額度用完")])
+def test_used_up_quota_is_asked_once_per_game(fake, monkeypatch, error, says):
+    monkeypatch.setattr(platforms, "_sleep", lambda *a: pytest.fail("不該等"))
+    server = fake("gemini")
+    apikeys.save("gemini", KEYS["gemini"])
+    server.errors = [error]
+    backend, first = ask("gemini")
+    assert says in first.error and first.answer["delegate"] and backend.paused
+    for _ in range(3):  # 這一局後面的題目不再送請求，但每一題都寫出原因
+        again = backend.ask(json.loads(json.dumps(SAMPLE_REQUEST)))
+        assert again.answer["delegate"] and says in again.error
+    assert len(server.requests) == 1
+    backend.start_game(dict(SAMPLE_HELLO))  # 下一局再試一次：額度可能回來了
+    assert backend.ask(json.loads(json.dumps(SAMPLE_REQUEST))).error is None and len(server.requests) == 2
+
+
+@feature("pilot.platforms")
+def test_waiting_stays_within_the_pilot_timeout(fake, monkeypatch):
+    waits = []
+    monkeypatch.setattr(platforms, "_sleep", lambda seconds, stop: waits.append(seconds))
+    server = fake("gemini")
+    apikeys.save("gemini", KEYS["gemini"])
+    server.errors = [gemini_429(PER_MINUTE, retry="55s")]
+    backend, d = ask("gemini", timeout=60)  # 等完只剩 5 秒，模型來不及回答
+    assert "要等 55 秒，超過這個駕駛的逾時（60 秒）" in d.error and not waits and len(server.requests) == 1
+    assert backend.paused is None  # 只有這一題，下一題照樣問
+    assert backend.ask(json.loads(json.dumps(SAMPLE_REQUEST))).error is None
+
+
+@feature("pilot.platforms")
+def test_stop_ends_the_wait(fake, monkeypatch):
+    waiting = threading.Event()
+
+    def real_sleep(seconds, stop):
+        waiting.set()
+        return stop.wait(seconds)
+
+    monkeypatch.setattr(platforms, "_sleep", real_sleep)
+    server = fake("gemini")
+    apikeys.save("gemini", KEYS["gemini"])
+    server.errors = [gemini_429(PER_MINUTE, retry="50s")]
+    backend = settings.make_backend(profile("gemini"))
+    backend.start_game(dict(SAMPLE_HELLO))
+    answers = []
+    t = threading.Thread(target=lambda: answers.append(backend.ask(json.loads(json.dumps(SAMPLE_REQUEST)))), daemon=True)
+    t.start()
+    assert waiting.wait(5)
+    backend.close()  # 按停止時 bridge 會呼叫
+    t.join(5)
+    assert not t.is_alive() and answers[0].answer["delegate"] and len(server.requests) == 1  # 沒有再送
+
+
+@feature("pilot.absent")
+def test_absent_pilot_is_reported(tmp_path):
+    """額度用完馬上說；其他原因連續三題問不到才說，問到了就收回。"""
+    class Flaky(backends.Backend):
+        name, model = "flaky", "m"
+        script = []
+
+        def decide(self, req):
+            what = self.script.pop(0)
+            self.paused = "額度用完" if what == "spent" else None
+            if what == "ok":
+                return backends.Decision({"action": "a1", "targets": [["p1"]]})
+            return backends.Decision({"delegate": True, "reason": what}, error=what)
+
+    seen = []
+    be = Flaky()
+    be.script = ["壞", "壞", "ok", "壞", "壞", "壞", "ok", "spent"]
+    bridge = PilotBridge({0: be}, tmp_path, accept_timeout=5, on_decision=lambda ev: seen.append(ev.absent))
+    play(bridge, [[SAMPLE_REQUEST] * 7, [SAMPLE_REQUEST]])
+    assert seen == [None] * 5 + ["壞", None, "額度用完"]
+
+
+@feature("pilot.absent")
+def test_absent_summary():
+    def ev(game, absent=None, error=None):
+        return DecisionEvent(game, 0, "priority", 1, None, "x", "", 0, 0, error or absent, absent=absent)
+
+    a = AbsentPilots()
+    assert not a.add("我方", "0", ev(0)) and a.now() == a.summary() == []
+    assert a.add("我方", "1", ev(1, "額度用完")) and not a.add("我方", "1", ev(1, "額度用完"))
+    assert a.now() == ["我方 LLM 現在沒有在打，決定都由 Forge AI 代打。原因：額度用完"]
+    a.add("我方", "2", ev(2, error="一題逾時"))  # 還不知道好了沒
+    assert a.now()
+    a.add("我方", "2", ev(2))
+    assert a.now() == [] and a.add("我方", "3", ev(3, "額度用完"))
+    assert "有 2 局中途不能用" in a.summary()[0] and "額度用完" in a.summary()[0]
 
 
 @feature("pilot.platforms")

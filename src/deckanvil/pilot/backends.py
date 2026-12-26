@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -116,6 +117,7 @@ class Backend:
     hidden_name: str | None = None  # 這一局要藏起來的對手名稱
     run: str | None = None  # 這批對局的結果 id（跟網頁結果列表一樣），由 bridge 設定
     opponent_cards: list[str] = []  # 對手到這一題為止秀過的牌，由 bridge 在每個決策之前更新
+    paused: str | None = None  # 這一局不再問模型的原因（例如平台的額度用完），之後的決策都交給 Forge AI
 
     def start_game(self, hello: dict) -> None:
         pass
@@ -770,13 +772,31 @@ class PlatformBackend(OpenAICompatBackend):
         self.reasoning = platforms.PLATFORMS[platform]["efforts"].get(effort, effort)
         self.system = ""
         self._key = platforms.saved_key(platform)
+        self._stop = threading.Event()
+
+    def start_game(self, hello: dict) -> None:
+        self.paused = None  # 每一局的第一題再試一次：可能已經過了重新計算的時間，或加了額度
+        super().start_game(hello)
+
+    def close(self) -> None:
+        self._stop.set()  # 還在等平台的那一題不等了
+
+    def decide(self, req: dict) -> Decision:
+        if self.paused:
+            return Decision({"delegate": True, "reason": self.paused}, error=self.paused)
+        return super().decide(req)
 
     def config(self) -> dict[str, Any]:
         return dict(Backend.config(self), reasoning_effort=self.reasoning)
 
     def _send(self, text: str, schema: dict) -> dict:
         body = self.platforms.request_body(self.name, self.model, self.system, text, self.reasoning, schema)
-        resp, self.reasoning = self.platforms.open_chat(self.name, self._key, body, self.timeout)
+        try:
+            resp, self.reasoning = self.platforms.open_chat(self.name, self._key, body, self.timeout, self._stop)
+        except self.platforms.PlatformError as e:
+            if e.spent:
+                self.paused = str(e)
+            raise
         with resp:
             return json.loads(resp.read().decode("utf-8"))
 
