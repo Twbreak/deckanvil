@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Browser, Page, Playwright, expect
 
-from conftest import PageErrors, Site, launch_browser, open_page, open_tab, serve_site
+from conftest import PageErrors, Site, block_storage, launch_browser, open_page, open_tab, serve_site
 from deckanvil.viewer import server as viewer_server
 from featuremark import feature
 from test_e2e_battle import FakeForge, open_battle
@@ -216,6 +216,14 @@ def test_two_players_from_code_to_result(page: Page, friend: Page, table: FakeFr
     expect(friend.locator("#room-open")).to_be_visible()
     page.click("#play-back")
     expect(page.locator("#room-open")).to_be_visible()
+
+
+@feature("room.open", "room.join")
+def test_room_works_when_the_browser_blocks_storage(page: Page, friend: Page, table: FakeFriendTable):
+    """任一邊的瀏覽器擋住網站資料時照樣能開局，只是重新整理後不能接回。"""
+    for pg in (page, friend):
+        block_storage(pg)
+    both_at_the_table(page, friend, table)
 
 
 @feature("room.reconnect")

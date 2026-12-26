@@ -32,13 +32,24 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// 這個瀏覽器的設定。存不進去時（擋住網站資料、空間滿了）先記在這一頁，照樣生效，並在設定頁說明
+const unsaved = new Map();
 function store(key, value) {
-  try {
-    if (value === undefined) return localStorage.getItem(key);
-    localStorage.setItem(key, value);
-  } catch {
-    return null;
+  if (value === undefined) {
+    if (unsaved.has(key)) return unsaved.get(key);
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
   }
+  try {
+    localStorage.setItem(key, value);
+    unsaved.delete(key);
+  } catch {
+    unsaved.set(key, String(value));
+  }
+  $("#store-warn").hidden = !unsaved.size;
 }
 
 async function copyText(text, button) {
@@ -1930,7 +1941,7 @@ function middleStrip(st) {
 
 // 翻譯好了、換了語言時重畫詳細資料（不會把墳墓場清單換成別的牌）
 function refreshDetail() {
-  if (shownDetail?.card) showDetail(shownDetail.card, shownDetail.box);
+  if (shownDetail?.card) showDetail(shownDetail.card, shownDetail.box, true);
   else if (shownDetail?.pile) showPile(...shownDetail.pile);
 }
 
@@ -1967,7 +1978,23 @@ function translateNote(zh) {
   return null;
 }
 
-function showDetail(arg, box = $("#detail")) {
+// 詳細資料的卡圖框：同一張圖已經在畫面上就沿用，只換牌名，不然翻譯時每重畫一次就閃一下。
+// 找不到卡圖的，重畫（refresh）時也沿用；使用者再點一次牌才重試
+function detailFrame(box, refresh, extra, name, face, label) {
+  const src = imageUrl(name, "normal", face);
+  const old = [...box.querySelectorAll(".detail-frames .card-frame")].find((f) => f.dataset.src === src);
+  if (!old || (old.classList.contains("failed") && !refresh)) {
+    const frame = newFrame(extra);
+    frame.dataset.src = src;
+    loadIntoFrame(frame, name, face, label);
+    return frame;
+  }
+  old.classList.toggle("face-up", extra === "face-up");
+  old.querySelector(".frame-name").textContent = label;
+  return old;
+}
+
+function showDetail(arg, box = $("#detail"), refresh = false) {
   shownDetail = { card: arg, box };
   const { card, zone } = arg;
   const info = cardInfo[card.name];
@@ -2016,9 +2043,7 @@ function showDetail(arg, box = $("#detail")) {
     const faces = info.dfc ? ["front", "back"] : ["front"];
     const up = faceOf(info, card.name);
     const frames = faces.map((face, i) => {
-      const frame = newFrame(info.dfc && face === up ? "face-up" : "");
-      loadIntoFrame(frame, info.name, face, frameLabel(info, i));
-      return frame;
+      return detailFrame(d, refresh, info.dfc && face === up ? "face-up" : "", info.name, face, frameLabel(info, i));
     });
     body.push(
       el("div", { class: `detail-frames n${faces.length}` }, frames),

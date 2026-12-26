@@ -359,6 +359,17 @@ def open_page(browser: Browser, site: Site, errors: PageErrors):
     assert not errors.unexpected(), "網頁上出現 JS 錯誤：\n" + "\n".join(errors.unexpected())
 
 
+def block_storage(page: Page) -> None:
+    """瀏覽器設定擋住網站資料：連讀 window.localStorage 都會丟錯（跟真的 Edge、Chrome 一樣）。會重新整理。"""
+    page.add_init_script("""for (const k of ["localStorage", "sessionStorage"])
+      Object.defineProperty(window, k, { configurable: true, get() {
+        throw new DOMException(`Failed to read the '${k}' property from 'Window': Access is denied for this document.`, "SecurityError");
+      } });""")
+    page.reload()
+    wait_js(page, "typeof showTab === 'function'")
+    page.evaluate("document.querySelector('#welcome').close()")  # 記不得看過了，每次都會跳出來
+
+
 def wait_js(page: Page, expression: str, timeout: float = 30) -> None:
     """等網頁裡的運算式成立。Playwright 的 wait_for_function 在網頁裡用 eval，會被網頁的 CSP 擋下。"""
     end = time.monotonic() + timeout
