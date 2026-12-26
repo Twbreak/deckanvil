@@ -13,7 +13,7 @@
    同時 1、2、4、8… 題各持續送 LEVEL_SECONDS 秒，比每秒輸出的 token。出錯、持續排隊、一題太慢就停；
    沒有明顯變快的級數連續兩級才停。
 3. 這台電腦的記憶體：每局一個 Forge（viewer.sysinfo.memory_cap）。
-4. 上限 MAX_LLM_PARALLEL。Claude 不實測（會花錢），先建議最多 CLAUDE_SUGGEST 局。
+4. 上限 MAX_LLM_PARALLEL。付費平台（Claude、ChatGPT、Gemini）不實測（會花錢），先建議最多 CLOUD_SUGGEST 局。
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from typing import Any
 
 from . import openai_compat
 from .sample import SAMPLE_HELLO, SAMPLE_REQUEST
+from .platforms import CLOUD, label
 from .settings import MAX_LLM_PARALLEL
 
 LEVELS = (1, 2, 4, 8, 16)  # 實測時同時送幾題（再加上上限本身）
@@ -51,7 +52,7 @@ HISTORY_MIN = 30  # 至少這麼多個決策才用實際的紀錄
 HISTORY_MARGIN = 1.25  # 實際紀錄的 P90 多留兩成五
 KV_SAFETY = 0.9  # KV 快取只算九成，留一點給波動
 CHARS_PER_TOKEN = 2.5  # 讀不到 /tokenize 時，估 token 數用的每 token 字數
-CLAUDE_SUGGEST = 4
+CLOUD_SUGGEST = 4
 
 
 # ---------------------------------------------------------------- 讀伺服器
@@ -125,7 +126,7 @@ def read_metrics(base_url: str, timeout: float = 3) -> dict | None:
 
 @dataclass
 class ServerInfo:
-    kind: str  # vllm／llama-server／ollama／claude／unknown
+    kind: str  # vllm／llama-server／ollama／unknown，或付費平台（claude／chatgpt／gemini）
     kv_tokens: int | None = None
     max_model_len: int | None = None
     slots: int | None = None  # llama-server 的 total_slots
@@ -140,8 +141,8 @@ class ServerInfo:
 def read_server(profile: dict, timeout: float = 3) -> ServerInfo:
     """讀伺服器的設定和目前狀態。讀不到的欄位是 None，不丟例外。"""
     backend = profile["backend"]
-    if backend == "claude":
-        return ServerInfo("claude")
+    if backend in CLOUD:
+        return ServerInfo(backend)
     if backend == "ollama":
         return ServerInfo("ollama")
     base = profile["base_url"]
@@ -462,9 +463,9 @@ def recommend(profile: dict, info: ServerInfo, *, memory: tuple[int | None, str]
     warnings: list[str] = []
     probed_ok = probed is not None and probed[0] > 0
     kv_hint: int | None = None
-    if info.kind == "claude":
-        caps.append(CLAUDE_SUGGEST)
-        reasons.append(f"Claude API 的上限看你的用量等級（每分鐘請求數、token 數），先建議最多 {CLAUDE_SUGGEST} 局；"
+    if info.kind in CLOUD:
+        caps.append(CLOUD_SUGGEST)
+        reasons.append(f"{label(info.kind)} API 的上限看你的用量等級（每分鐘請求數、token 數），先建議最多 {CLOUD_SUGGEST} 局；"
                        "同時跑越多費用不變，只是比較快")
     if info.kind == "vllm":
         if info.kv_tokens:
@@ -547,7 +548,7 @@ def run_job(job: CapacityJob, profile: dict, *, memory: tuple[int | None, str], 
         info = info or read_server(profile)
         job.info = asdict(info)
         probed = None
-        if job.probe and info.kind != "claude":
+        if job.probe and info.kind not in CLOUD:
             caps = [MAX_LLM_PARALLEL] + [c for c in (memory[0], info.slots) if c]
             cap = min(caps)
             vllm = info.kind == "vllm"

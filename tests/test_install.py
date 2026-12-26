@@ -12,6 +12,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 import zipfile
@@ -80,6 +81,9 @@ def test_viewer_starts_in_an_empty_folder(program: Path, tmp_path: Path):
             assert len(json.loads(get("/api/decks"))) == 2
             # 會執行 java 和 javac（程式裡各最多等 30 秒）；剛開機的 GitHub 機器第一次啟動 Java 可能超過 5 秒
             assert json.loads(get("/api/forge/setup", timeout=70))["installed"] is False
+            # 裝好、打包好之後找得到系統的密碼庫（API key 存在那裡）。只查有沒有 DeckAnvil 存的，不會寫入
+            if sys.platform in ("win32", "darwin"):
+                assert json.loads(get("/api/pilot/models", timeout=70))["keys"]["problem"] is None
             # 命令列也能用
             check = subprocess.run([str(program), "forge-check", "--quick"], cwd=here, env=env, capture_output=True)
             # 看報告檔，不看輸出：打包好的執行檔不理會 PYTHONIOENCODING，英文 Windows 上導向檔案的中文會變成「?」

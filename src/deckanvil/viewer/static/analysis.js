@@ -725,7 +725,7 @@ function games(deck) {
 }
 
 // ------------------------------------------------------------------ AI 分析報告
-// 基本數據分析是程式自動算的；AI 報告要手動按，用「設定 → LLM 駕駛」裡的本機模型或 Claude API 寫。
+// 基本數據分析是程式自動算的；AI 報告要手動按，用「設定 → LLM 駕駛」裡的本機模型或付費平台的 API 寫。
 
 // AI 報告每副牌的視角各一份（analysis/ai-report--<slug>.md），API 都帶 ?deck=<slug>。
 // owner：目前畫面上那一份 AI 報告區塊。切視角、重新分析會重建畫面，舊區塊的輪詢回來時
@@ -822,16 +822,16 @@ function aiReport(data, deck) {
     const usable = st.profiles;
     sel.replaceChildren(...usable.map((p) =>
       el("option", { value: p.id, text: p.name + (p.name.includes(p.model) ? "" : `（${p.model}）`)
-        + (p.backend === "claude" ? "・Claude API 會計費" : "") })));
+        + (CLOUD.includes(p.backend) ? `・${BACKEND_LABELS[p.backend]} 會計費` : "") })));
     if (!usable.length) {
-      sel.append(el("option", { value: "", text: "（沒有可用的 LLM，請到「設定 → LLM 駕駛」新增本機模型或 Claude API）" }));
+      sel.append(el("option", { value: "", text: "（沒有可用的 LLM，請到「設定 → LLM 駕駛」新增本機模型，或 Claude、ChatGPT、Gemini 的 API）" }));
       startBtn.disabled = true;
     }
     const draft = AiRep.draft;
     if (draft && usable.some((p) => p.id === draft.profile)) sel.value = draft.profile;
     else if (usable.some((p) => p.id === st.profile)) sel.value = st.profile;
     else {
-      const local = usable.find((p) => p.backend !== "claude"); // 沒選過就先用本機模型（免費）
+      const local = usable.find((p) => !CLOUD.includes(p.backend)); // 沒選過就先用本機模型（免費）
       if (local) sel.value = local.id;
     }
     prompt.value = draft ? draft.prompt : st.prompt || st.default_prompt;

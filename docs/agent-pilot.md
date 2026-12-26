@@ -391,12 +391,12 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot ollama --model gemma4:26b
 uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LLM，所有決策退回 Forge AI，用來測整條流程
 ```
 
-`human`（在終端機自己選，除錯用）還沒做，`--pilot` 目前只接受上面三種。
+`human`（在終端機自己選，除錯用）還沒做，`--pilot` 接受 `claude`、`chatgpt`、`gemini`、`ollama`、`openai`、`forge`。
 
 ### 7.1 `claude`：Claude API
 
 - 套件：`uv add anthropic`（官方 Python SDK）。
-- 認證：`ant auth login`（Claude Console 帳號，跟 claude.ai 不同），或設定 `ANTHROPIC_API_KEY`。
+- 認證：照順序用第一個找到的——「設定 → LLM 駕駛」存的 API key（見 7.5）、環境變數 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`ant auth login`（Claude Console 帳號，跟 claude.ai 不同）。用存的金鑰時固定送到 `https://api.anthropic.com`，不看 `ANTHROPIC_BASE_URL`；其他三種跟官方 SDK 的行為一樣。
 - 預設模型 `claude-sonnet-5-5`、effort `medium`（2026-12-10 跟使用者確認），可以用 `--model`、`--effort` 換成 `claude-opus-5-5` 或 `claude-haiku-5-5`。
 - 思考：Sonnet 5.5 和 Opus 5.5 都用 `output_config.effort`（`low`／`medium`／`high`）控制深度與費用，程式一律明確設定。
 - 輸出格式：用結構化輸出（`output_config.format` 的 JSON schema），固定欄位 `action`、`targets`、`reason`、`notes`。schema 每次都一樣，不會讓快取失效；合不合法由 Java 驗證。
@@ -439,12 +439,25 @@ uv run deckanvil pilot decks/a.txt decks/b.txt --pilot forge      # 不呼叫 LL
 - **伺服器的模型資訊**：開工時把 `/v1/models` 對這個模型的說明記成 `server_model`（`run.json` 的 `pilot_config`、訓練檔的 `start.pilot`）。vLLM 有 `root`（實際載入的模型）、`max_model_len`，LoRA 另有 `parent`；llama-server 有 `meta`，另外從 `/props` 記下 `slots`（同時處理幾個請求）。伺服器只給名稱時（例如 LM Studio）就沒有這個欄位。
 - **context 長度在伺服器那邊設定**：LM Studio 載入模型時的 Context Length、llama-server 的 `-c`。至少 16384，不然長一點的盤面會被截斷。設定頁的「Context 長度」只用來決定 AI 報告能送多少資料。
 - **不接 Ollama**：連到 Ollama 時直接請使用者改用 `ollama` 後端。Ollama 的 `/v1` 不能指定 context 長度，用預設的 4096 載入模型，而且它啟動 llama-server 時加了 `--context-shift`，超過的部分會從前面默默丟掉（2026-12-11 實測：約 1.5 萬 token 的 prompt 只剩 2,051 token，模型答不出開頭的內容，也沒有任何錯誤）。
-- 不送 API key：本機伺服器預設不需要。如果從網頁設定「讀哪個環境變數當金鑰」，別的網站可以透過 viewer 把金鑰送到任意網址，所以先不做。
+- 永遠不送 API key：位址是使用者自己填的，送金鑰就可能把它送到任意網址。官方的 ChatGPT、Gemini 用 7.5 的後端。
 - 拿 Ollama 下載的模型檔（`T:\Ollama\model\blobs\…`）給 llama-server 用時要注意：Ollama 的 GGUF 裡 chat template 可能只寫一個名稱（例如 `mistral-v7-tekken`），llama-server 預設開 Jinja，會把這串文字原樣當成 prompt（`prompt_tokens` 只有 8）。要加 `--no-jinja --chat-template <名稱>`。從 Hugging Face 或 LM Studio 下載的 GGUF 沒有這個問題。
+
 
 ### 7.4 `http`：外部策略伺服器
 
 不用這裡的 prompt：每個決策都轉給訓練專案自己的 HTTP 伺服器（`pilot/http_policy.py`），由它決定給模型看什麼、怎麼解析。用在任務檔的 `policies` 和評測的駕駛設定檔，格式和範例見 [policy-server.md](policy-server.md)。
+
+### 7.5 `chatgpt`、`gemini`：官方 API（2026-12-26 加上）
+
+- 用兩個平台的 Chat Completions，跟 `openai` 後端共用解析答案的部分，但連線分開寫（`pilot/platforms.py`）：網址寫死、會送金鑰、不跟著重新導向走。只用標準函式庫。
+- 金鑰從網頁「設定 → LLM 駕駛」貼上，存在系統的密碼庫（`pilot/apikeys.py`），界線見 [security.md](security.md) 的「API key」。命令列讀同一組，沒有環境變數的選項。
+- 預設模型 `gpt-6.2-sol`、`gemini-helium`。設定頁先列推薦清單，測試連線後換成帳號能用的一般文字模型。
+- `effort` → `reasoning_effort`：ChatGPT 的 `max` 當成 `xhigh`；Gemini 的 `xhigh`、`max` 當成 `high`。模型回 400 而且指明是這個欄位時，先降成 `high`，再不行就不送。
+- ChatGPT 送 `max_completion_tokens` 25,000（包含思考）和 `store: false`。Gemini 的相容端點沒有寫輸出上限怎麼設，所以不送。
+- 排列類的 schema 用依題型的版本，跟 Claude 一樣：OpenAI 每份新的 schema 第一次都要多等。
+- 429 和 5xx 照平台說的時間再試最多兩次（最多等 30 秒）；額度用完、到了花費上限、平台說不要再試時直接回報，那一題交給 Forge AI。
+- 費用是估計：價格寫在 `backends.PRICES`，思考的 token 算輸出。文件沒寫 Gemini 的 `completion_tokens` 有沒有包含思考，所以取它和「總數減輸入」比較大的那個。
+- **還沒有用真的金鑰測過**：請求格式照官方文件寫，用假平台測試。Gemini 金鑰無效時回什麼狀態碼、`completion_tokens` 怎麼算，要等真的測過才知道。
 
 ## 8. 無效回應怎麼處理
 
@@ -629,7 +642,7 @@ CLI 每次執行寫一個資料夾 `results/pilot-YYYYMMDD-HHMMSS/`（可以用 
 `deckanvil viewer` 的網頁可以直接讓 LLM 駕駛：
 
 - **對打頁**：我方、對手各有一個「駕駛」選單，選 Forge AI 或任何一組 LLM 設定；兩邊都選 LLM 就是 LLM 對 LLM。有 LLM 時一次最多 10 × 同時局數（第 16 節，最多 100 局），進度區即時列出每個決策（選擇、理由、秒數、費用、有沒有被引擎拒絕），可以隨時按「停止」，已經打完的局會保留。
-- **設定 → LLM 駕駛**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／OpenAI 相容伺服器／Claude API）、伺服器位址（OpenAI 相容）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 不經過網頁。
+- **設定 → LLM 駕駛**：可以存多組設定（`data/pilot-settings.json`，不進 git），每組有後端（Ollama／OpenAI 相容伺服器／Claude、ChatGPT、Gemini API）、伺服器位址（OpenAI 相容）、模型（Ollama 自動列出本機已安裝的模型）、思考強度、Ollama 位址、context 長度、每次決策逾時、附加打牌指示（加進系統提示）。「測試」用固定盤面（對手剩 3 點生命、手上有 Lightning Strike）問一次，顯示回答、理由、耗時、費用和完整 prompt。頁面上方顯示 Ollama 連線狀態和有沒有偵測到 Claude 憑證；API key 可以從網頁貼上，但只會進系統的密碼庫，不會再傳回網頁（界線見 [security.md](security.md)）。
 - **錄製**：LLM 對局一樣用 `ReplayRecorder` 錄完整回放。`--bridge`／`--agent N` 讓指定座位改用 `AgentSeats` 建立的 LLM 控制器。決策寫在結果資料夾的 `decisions.jsonl`，`log_index` 對應回放的 `steps[].i`，`/api/replay` 會把那一局的決策放在 `decisions` 欄位；每局另有訓練檔（第 10.1 節）。
 - **CLI**：`deckanvil pilot` 也經過同一個錄製器（2026-12-11 起），只駕駛一個座位（`--seat 0` 或 `--seat 1`），LLM 對 LLM 目前要從網頁開。
 

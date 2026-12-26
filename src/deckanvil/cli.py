@@ -710,7 +710,7 @@ def cmd_pilot(args: argparse.Namespace) -> int:
     except RuntimeError as e:
         print(f"錯誤：{e}", file=sys.stderr)
         return 1
-    backend.tactics = args.tactics and args.pilot in ("openai", "ollama", "claude")
+    backend.tactics = args.tactics and args.pilot != "forge"
     backend.stops = stop_points(args.stops)
     run_pilot(env, args.deck, args.opponent, backend, games=args.games, seed=args.seed,
               seat=args.seat, timeout=args.timeout, out_dir=args.out, javac=args.javac)
@@ -813,10 +813,10 @@ def build_parser() -> argparse.ArgumentParser:
     pl = sub.add_parser("pilot", help="（進階）讓 LLM 駕駛一方，對 Forge AI 打，錄下完整回放和訓練檔（見 docs/agent-pilot.md）")
     pl.add_argument("deck", type=Path, help="LLM 駕駛的牌組")
     pl.add_argument("opponent", type=Path, help="Forge AI 駕駛的對手牌組")
-    pl.add_argument("--pilot", choices=["claude", "ollama", "openai", "forge"], default="claude",
-                    help="決策後端：claude（Claude API）、ollama（本機模型）、openai（OpenAI 相容伺服器，例如 LM Studio、"
+    pl.add_argument("--pilot", choices=["claude", "chatgpt", "gemini", "ollama", "openai", "forge"], default="claude",
+                    help="決策後端：claude（Claude API）、chatgpt、gemini（官方 API，要先在網頁的設定頁貼 API key）、ollama（本機模型）、openai（OpenAI 相容伺服器，例如 LM Studio、"
                          "llama-server）或 forge（全部交給 Forge AI，測流程用）")
-    pl.add_argument("--model", help="模型名稱（claude 預設 claude-sonnet-5-5，ollama 預設 gemma4:26b，openai 一定要指定）")
+    pl.add_argument("--model", help="模型名稱（claude 預設 claude-sonnet-5-5，chatgpt 預設 gpt-6.2-sol，gemini 預設 gemini-helium，ollama 預設 gemma4:26b，openai 一定要指定）")
     pl.add_argument("--ollama-host", default="http://127.0.0.1:11434", help="Ollama 位址（預設本機 11434）")
     pl.add_argument("--base-url", default="http://127.0.0.1:1234/v1",
                     help="OpenAI 相容伺服器的位址，要包含 /v1（預設 LM Studio 的 http://127.0.0.1:1234/v1；"
