@@ -1,7 +1,8 @@
 """LLM 駕駛設定：存在 data/pilot-settings.json 的多組設定（profile），以及模型清單、憑證狀態、測試。
 
-網頁的「設定」分頁讀寫這裡。API key 不經過這裡：Claude 用 `ant auth login` 或環境變數
-ANTHROPIC_API_KEY，這裡只回報有沒有偵測到；OpenAI 相容伺服器不送 API key（見 openai_compat）。
+網頁的「設定」分頁讀寫這裡。Claude、ChatGPT、Gemini 的 API key 可以從網頁貼上，但只會進系統的密碼庫（apikeys.py），
+不寫進這裡的設定檔，也不會再傳回網頁：這裡只回報有沒有存。Claude 還可以用環境變數 ANTHROPIC_API_KEY 或
+`ant auth login`。OpenAI 相容伺服器（自己填位址）不送 API key（見 openai_compat）。
 """
 
 from __future__ import annotations
@@ -19,12 +20,12 @@ from pathlib import Path
 
 from ..programs import which
 from ..fileio import write_atomic
-from . import openai_compat
-from .backends import PRICES, Backend, ClaudeBackend, OllamaBackend, OpenAICompatBackend
+from . import apikeys, openai_compat, platforms
+from .backends import PRICES, Backend, ClaudeBackend, OllamaBackend, OpenAICompatBackend, PlatformBackend
 from .bridge import describe_choice
 from .sample import SAMPLE_HELLO, SAMPLE_REQUEST, SAMPLE_EXPECTED
 
-BACKENDS = ("ollama", "openai", "claude")
+BACKENDS = ("ollama", "openai", *platforms.CLOUD)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CLAUDE_MODELS = [
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5（預設，速度與品質平衡）"},
@@ -33,7 +34,7 @@ CLAUDE_MODELS = [
 ]
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 DEFAULT_BASE_URL = openai_compat.DEFAULT_BASE_URL
-DEFAULT_TIMEOUT = {"ollama": 300, "openai": 300, "claude": 120}
+DEFAULT_TIMEOUT = {"ollama": 300, "openai": 300, "claude": 120, "chatgpt": 180, "gemini": 180}
 
 # 停點：拿到優先權時要不要問 LLM。格式見 tools/agent-pilot 的 StopPoints.java：
 # own:階段／opp:階段（堆疊是空的、自己／對手回合的這個步驟）、stack:opp／stack:own（回應對手／自己的咒語）、all。
@@ -140,17 +141,17 @@ _file_lock = threading.Lock()  # 存駕駛和記下偵測結果都是「讀整�
 
 
 def server_key(profile: dict) -> str:
-    """駕駛用的是哪台伺服器：OpenAI 相容伺服器是位址、Ollama 是位址、Claude 全部算同一個。"""
-    if profile["backend"] == "claude":
-        return "claude"
+    """駕駛用的是哪台伺服器：OpenAI 相容伺服器是位址、Ollama 是位址、付費平台每個平台算一個。"""
+    if profile["backend"] in platforms.CLOUD:
+        return profile["backend"]
     if profile["backend"] == "openai":
         return profile["base_url"]
     return profile["ollama_host"]
 
 
 def server_label(key: str, backend: str) -> str:
-    if backend == "claude" or key == "claude":
-        return "Claude API"
+    if key in platforms.CLOUD:
+        return f"{platforms.label(key)} API"
     return f"{'Ollama' if backend == 'ollama' else 'OpenAI 相容伺服器'} {key}"
 
 
@@ -350,6 +351,10 @@ def _make_backend(profile: dict, keep_prompts: bool) -> Backend:
     if profile["backend"] == "claude":
         return ClaudeBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                              timeout=float(profile["timeout"]), keep_prompts=keep_prompts)
+    if profile["backend"] in platforms.CLOUD:
+        return PlatformBackend(profile["backend"], model=profile["model"], effort=profile["effort"],
+                               instructions=profile["instructions"], timeout=float(profile["timeout"]),
+                               keep_prompts=keep_prompts)
     if profile["backend"] == "openai":
         return OpenAICompatBackend(model=profile["model"], effort=profile["effort"], instructions=profile["instructions"],
                                    base_url=profile["base_url"], timeout=float(profile["timeout"]),
@@ -386,53 +391,132 @@ def ollama_models(host: str = DEFAULT_OLLAMA_HOST) -> dict:
     return {"ok": True, "models": models}
 
 
+def key_status() -> dict:
+    """每個平台有沒有存金鑰、密碼庫能不能用。只有「有／沒有」，不含金鑰內容。"""
+    saved, problem = {}, None
+    for platform in platforms.CLOUD:
+        try:
+            saved[platform] = apikeys.load(platform) is not None
+        except apikeys.VaultError as e:
+            saved[platform], problem = False, str(e)
+    return {"vault": apikeys.VAULT_NAME, "problem": problem, "saved": saved}
+
+
+def _ant_signed_in(ant: str) -> bool:
+    """`ant auth login` 登入過沒有。沒登入時 `ant auth status` 的文字也有好幾行 (active)（網址、組織…），
+    要看 JSON 的 credential；舊版沒有 JSON 時只看文字裡 Credentials 那一段。"""
+    def run(*args: str) -> str:
+        try:
+            return subprocess.run([ant, "auth", "status", *args], capture_output=True, text=True, timeout=10,
+                                  encoding="utf-8", errors="replace").stdout or ""
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    try:
+        return bool(json.loads(run("--format", "json")).get("credential"))
+    except (ValueError, AttributeError):
+        block = re.search(r"^Credentials[ \t]*\n(.*?)(?:\n[ \t]*\n|\Z)", run().replace("\r\n", "\n"), re.M | re.S)
+        return bool(block and "(active)" in block.group(1))
+
+
 def claude_credentials() -> dict:
-    """偵測 Claude API 憑證：環境變數，或 ant auth login 的設定檔。不回傳任何金鑰內容。"""
+    """設定頁沒有存金鑰時，Claude 會用哪個憑證：環境變數，或 ant auth login。不回傳任何金鑰內容。"""
     if os.environ.get("ANTHROPIC_API_KEY"):
         return {"ok": True, "source": "環境變數 ANTHROPIC_API_KEY"}
     if os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         return {"ok": True, "source": "環境變數 ANTHROPIC_AUTH_TOKEN"}
-    ant = which("ant")
-    if ant:
-        try:
-            out = subprocess.run([ant, "auth", "status"], capture_output=True, text=True, timeout=10,
-                                 encoding="utf-8", errors="replace").stdout
-        except (OSError, subprocess.TimeoutExpired):
-            out = ""
-        if "(active)" in out:
-            return {"ok": True, "source": "ant auth login"}
-        return {"ok": False, "source": None,
-                "hint": "ant 已安裝但沒有登入：在終端機執行 ant auth login，或設定環境變數 ANTHROPIC_API_KEY 後重新啟動 viewer"}
-    return {"ok": False, "source": None,
-            "hint": "沒有偵測到憑證：安裝 ant 後執行 ant auth login，或設定環境變數 ANTHROPIC_API_KEY 後重新啟動 viewer"}
+    if (ant := which("ant")) and _ant_signed_in(ant):
+        return {"ok": True, "source": "ant auth login"}
+    return {"ok": False, "source": None, "hint": "還沒有憑證：在上面貼上 API key；或設定環境變數 ANTHROPIC_API_KEY、"
+                                                  "執行 ant auth login，再重新啟動 DeckAnvil"}
+
+
+def _platform_info(platform: str, saved: bool) -> dict:
+    """設定頁要的平台資料：說明、連結、模型、價格、有沒有憑證。不會連到平台。"""
+    p = platforms.PLATFORMS[platform]
+    if saved:  # 順序跟 apikeys.claude_client 一樣：存的金鑰最優先
+        credentials = {"ok": True, "source": f"這裡存的 API key（{apikeys.VAULT_NAME}）"}
+    elif platform == "claude":
+        credentials = claude_credentials()
+    else:
+        credentials = {"ok": False, "source": None, "hint": f"還沒有憑證：在上面貼上 {p['label']} 的 API key"}
+    models = CLAUDE_MODELS if platform == "claude" else platforms.models(platform)
+    return {"label": p["label"], "key_url": p["key_url"], "limits_url": p["limits_url"], "billing": p["billing"],
+            "models": models, "credentials": credentials}
 
 
 def model_catalog(host: str = DEFAULT_OLLAMA_HOST, base_url: str = DEFAULT_BASE_URL) -> dict:
+    keys = key_status()
     return {
         "ollama": ollama_models(host),
         "openai": {**openai_compat.list_models(base_url), "base_url": base_url},
-        "claude": {"models": CLAUDE_MODELS, "credentials": claude_credentials(),
-                   "prices": {k: {"input": v[0], "output": v[1]} for k, v in PRICES.items()}},
+        **{p: _platform_info(p, keys["saved"][p]) for p in platforms.CLOUD},
+        "keys": keys,
+        "prices": {k: {"input": v[0], "output": v[1]} for k, v in PRICES.items()},
         "efforts": list(EFFORTS),
         "stop_levels": [{**x, "point_labels": [STOP_POINT_LABELS.get(p, p) for p in x["points"]]} for x in STOP_LEVELS],
     }
+
+
+# ---------------------------------------------------------------- 平台的 API key
+
+
+def _platform(platform: str) -> str:
+    if platform not in platforms.CLOUD:
+        raise SettingsError(f"不認得的平台：{platform}（可用 {'、'.join(platforms.CLOUD)}）")
+    return platform
+
+
+def save_key(platform: str, key: object) -> dict:
+    """先用貼上的金鑰連平台看看，能用才存進密碼庫。連不上或不能用時，原本存的不動。"""
+    _platform(platform)
+    try:
+        key = apikeys.check_format(key)
+        if (owner := apikeys.owner(key)) not in (None, platform):
+            raise apikeys.KeyFormatError(f"這看起來是 {platforms.label(owner)} 的金鑰，沒有送出去。"
+                                         f"這裡要貼 {platforms.label(platform)} 的")
+        platforms.check_key(platform, key)
+        apikeys.save(platform, key)
+    except (apikeys.KeyFormatError, apikeys.VaultError, platforms.PlatformError) as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True}
+
+
+def test_key(platform: str) -> dict:
+    """用存著的金鑰連平台看看（只問模型清單，不計費）。"""
+    _platform(platform)
+    try:
+        platforms.check_key(platform, platforms.saved_key(platform))
+    except platforms.PlatformError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True}
+
+
+def delete_key(platform: str) -> dict:
+    _platform(platform)
+    try:
+        apikeys.delete(platform)
+    except apikeys.VaultError as e:
+        return {"ok": False, "error": str(e)}
+    platforms.forget_models(platform)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- 測試
 
 
 def test_profile(profile: dict) -> dict:
-    """用固定的範例盤面問一次，回報回答、理由、耗時、費用。會真的呼叫模型（Claude 會計費）。"""
+    """用固定的範例盤面問一次，回報回答、理由、耗時、費用。會真的呼叫模型（付費平台會計費）。"""
     profile = normalize(profile)
     try:
         backend = make_backend(profile, keep_prompts=True)
     except Exception as e:  # noqa: BLE001 — 回報給網頁
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": apikeys.scrub(e)}
     try:
         backend.start_game(dict(SAMPLE_HELLO))
         d = backend.ask(json.loads(json.dumps(SAMPLE_REQUEST)))
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": False, "error": apikeys.scrub(f"{type(e).__name__}: {e}")}
     finally:
         backend.close()
     action = d.answer.get("action")

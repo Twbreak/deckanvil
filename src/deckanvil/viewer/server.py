@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -17,11 +18,12 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
@@ -40,8 +42,10 @@ from ..export import export_markdown
 from ..fileio import write_atomic
 from .. import report as ai_report
 from ..pilot import capacity as pilot_capacity
+from ..pilot import platforms as pilot_platforms
 from ..pilot import settings as pilot_settings
 from ..pilot.backends import unload_ollama
+from ..pilot.bridge import AbsentPilots
 from ..pilot.slots import LlmSlots
 from .tokens import TokenDB, token_info
 from . import appupdate, appwindow, caches, forgeai, forgebench, forgesetup, prefetch, recorder, sysinfo, tourneyapi
@@ -299,6 +303,10 @@ class PilotProfiles(BaseModel):
     servers: dict | None = None  # {伺服器 key: {"parallel": N}}：同時跑幾局（見 pilot.slots）
 
 
+class Confirm(BaseModel):
+    """空的 JSON 內容：別的網站送不出 application/json（要先過預檢），只能用自己的網頁觸發。"""
+
+
 class CapacityRequest(BaseModel):
     profile: dict  # 要偵測的駕駛（可以是還沒儲存的）
     probe: bool = True  # 實際送測試題
@@ -327,6 +335,7 @@ class Job:
     warning: str | None = None  # 完成了但有狀況，例如 LLM 連線中斷、提早結束
     analysis: str | None = None  # 打完自動跑的對局分析："ready"，或失敗原因
     processes: int = 1  # 同時跑幾個 Forge
+    absent: list[str] = field(default_factory=list)  # LLM 現在沒有在打、由 Forge AI 代打（bridge.AbsentPilots）
     note: str | None = None  # 開始時的狀況，例如 LLM 名額不夠、這次同時跑比較少局
     human: bool = False  # 我方是真人在網頁上打（畫面走 /api/jobs/{id}/play）
     friend: bool = False  # 對手也是真人（畫面走 /api/jobs/{id}/play?seat=1，由房主的網頁轉給他）
@@ -1113,7 +1122,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
             if any(j.status == "running" for j in capacity_jobs.values()):
                 raise HTTPException(409, "已經在偵測了，等它跑完")
         info = pilot_capacity.read_server(profile)
-        probe = body.probe and profile["backend"] != "claude"
+        probe = body.probe and profile["backend"] not in pilot_platforms.CLOUD
         if probe and info.busy and not body.force:
             return {"status": "busy", "busy": info.busy, "key": key}
         job = pilot_capacity.CapacityJob(uuid.uuid4().hex[:8], key, probe=probe)
@@ -1152,6 +1161,47 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     def pilot_models(host: str = pilot_settings.DEFAULT_OLLAMA_HOST,
                      base_url: str = pilot_settings.DEFAULT_BASE_URL) -> dict:
         return pilot_settings.model_catalog(host, base_url)
+
+    def from_this_computer(request: Request) -> None:
+        """金鑰的 API 只給這台電腦用。viewer 用 --host 開放給其他電腦時，別人也連得到網頁，但不能存、刪、測金鑰。
+        連線位址和 Host 標頭都要是本機：只看位址的話，經過這台電腦上的轉送程式進來的也會過。"""
+        try:
+            ip = ipaddress.ip_address(request.client.host if request.client else "")
+            local = (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+        except ValueError:
+            local = False
+        host = request.headers.get("host", "")
+        name = host[:host.find("]") + 1] if host.startswith("[") else host.partition(":")[0]
+        if not local or name not in LOCAL_HOSTS:
+            raise HTTPException(403, "API key 只能在執行 DeckAnvil 的那台電腦上設定，而且要用 127.0.0.1 或 localhost 開網頁")
+
+    def key_result(action: Callable[[], dict]) -> dict:
+        try:
+            return action()
+        except pilot_settings.SettingsError as e:
+            raise HTTPException(404, str(e)) from None
+
+    @app.put("/api/pilot/keys/{platform}", dependencies=[Depends(from_this_computer)])
+    async def save_pilot_key(platform: str, request: Request) -> dict:
+        """先連平台測試，能用才存進系統的密碼庫。回應只有 ok 和原因，不會有金鑰。
+
+        內容自己解：交給 pydantic 的話，格式不對時的 422 會把收到的內容（金鑰）原樣放進回應。"""
+        if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+            raise HTTPException(415, "要用 JSON 送")
+        try:
+            data = json.loads(await request.body())
+        except ValueError:
+            data = None
+        key = data.get("key") if isinstance(data, dict) else None
+        return await run_in_threadpool(key_result, lambda: pilot_settings.save_key(platform, key))
+
+    @app.post("/api/pilot/keys/{platform}/test", dependencies=[Depends(from_this_computer)])
+    def test_pilot_key(platform: str, body: Confirm) -> dict:
+        return key_result(lambda: pilot_settings.test_key(platform))
+
+    @app.delete("/api/pilot/keys/{platform}", dependencies=[Depends(from_this_computer)])
+    def delete_pilot_key(platform: str) -> dict:
+        return key_result(lambda: pilot_settings.delete_key(platform))
 
     @app.post("/api/pilot/test")
     def pilot_test(profile: dict) -> dict:
@@ -1484,10 +1534,15 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 job.message = starting
             add_output(line)
 
+        absent = AbsentPilots()
+
         def on_decision(ev) -> None:
+            side = "我方" if ev.seat == 0 else "對手"
             with decision_lock:
                 job.decisions = (job.decisions + [ev])[-MAX_DECISIONS:]
-            side = "我方" if ev.seat == 0 else "對手"
+                if absent.add(side, str(ev.game), ev):
+                    add_output(f"[deckanvil] 第 {ev.game + 1} 局第 {ev.turn or 0} 回合起，{side} LLM 沒有在打，由 Forge AI 代打：{ev.absent}")
+                job.absent = absent.now()
             job.message = f"第 {ev.game + 1} 局，第 {ev.turn or 0} 回合：{side} LLM 剛決定「{ev.choice}」（{ev.seconds:.0f} 秒）"
 
         released = []
@@ -1540,7 +1595,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
                 job.status = "done"
                 job.message = (f"已停止，保留 {len(run.games)} 局" if cancel.is_set()
                                else f"完成 {len(run.games)} 局")
-                job.warning = run.warning
+                job.warning = "；".join([*([run.warning] if run.warning else []), *absent.summary()]) or None
             except Exception as e:  # noqa: BLE001 — 錯誤要回報給網頁
                 free_slots()
                 job.status = "error"
@@ -1715,7 +1770,7 @@ def serve(root: Path, env: ForgeEnv, host: str = "127.0.0.1", port: int = 8765, 
     if host in ("0.0.0.0", "::", ""):
         # 給其他電腦連線時列不出所有可能的名稱，不檢查 Host
         allowed = None
-        print("注意：viewer 開放給其他電腦連線，沒有 Host 檢查。網頁可以開 LLM 對局（Claude 會計費）、"
+        print("注意：viewer 開放給其他電腦連線，沒有 Host 檢查。網頁可以開 LLM 對局（付費平台會計費）、"
               "修改牌組，只在信任的網路使用。")
     else:
         allowed = list(dict.fromkeys([*LOCAL_HOSTS, f"[{host}]" if ":" in host else host]))

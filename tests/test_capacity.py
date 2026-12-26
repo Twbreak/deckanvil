@@ -389,7 +389,7 @@ def test_recommend_other_servers():
     assert out["recommended"] == 3 and out["warnings"]
     claude = settings.normalize({"name": "C", "backend": "claude", "model": "claude-haiku-5-5"})
     out = capacity.recommend(claude, capacity.ServerInfo("claude"), memory=(8, "x"))
-    assert out["recommended"] == capacity.CLAUDE_SUGGEST
+    assert out["recommended"] == capacity.CLOUD_SUGGEST
     # 實測連一題都不成功
     info = capacity.ServerInfo("vllm", kv_tokens=200_000)
     out = capacity.recommend(p, info, memory=(8, "x"), probed=(0, "同時 1 題時有 1 題出錯", []))

@@ -36,6 +36,7 @@ from ..fileio import write_atomic
 from ..deck import parse_deck
 from ..forge import (ForgeEnv, Matchup, _ENCODING_ARGS, _install_deck, forge_card_index, prepare_card_loading,
                      unsupported_cards, write_summary)
+from ..pilot.bridge import AbsentPilots
 from ..scryfall import CardDB
 from ..themes import group_themes
 from ..tournament import Pairing, Result, Tournament, event_rows, expected_matches, stage_label, summarize
@@ -138,6 +139,7 @@ class TourneyJob:
     output: list[str] = field(default_factory=list)
     llm: bool = False  # 有 LLM 駕駛參賽
     decision: str | None = None  # 最新一個 LLM 決策（第幾屆哪一輪、誰、決定了什麼）
+    absent: list[str] = field(default_factory=list)  # LLM 現在沒有在打、由 Forge AI 代打（bridge.AbsentPilots）
     waiting: str | None = None  # 有 LLM 的比賽在等名額時，誰在用（「對打用了 4 個」）
 
 
@@ -473,6 +475,7 @@ class TourneyRunner:
         self.dck: list[Path] = []
         self.games: dict[str, list[dict]] = {}  # 比賽資料夾 → 打完的局
         self.warnings: list[str] = []
+        self.absent = AbsentPilots()
         self.missing: set[str] = set()
         self.last_save = 0.0
         self.error: str | None = None
@@ -521,7 +524,7 @@ class TourneyRunner:
                        for t in self.events],
             "summary": summarize(self.entrants, self.decks, self.events),
             "matches_done": self.job.done, "matches_total": self.job.total, "games": self.job.games,
-            "warnings": self.warnings + ([f"Forge 找不到 {'、'.join(sorted(self.missing))}，"
+            "warnings": self.absent.summary() + self.warnings + ([f"Forge 找不到 {'、'.join(sorted(self.missing))}，"
                                           "有這些牌的牌組是少了牌在打，結果不能信"] if self.missing else []),
         }
 
@@ -608,6 +611,11 @@ class TourneyRunner:
         def on_decision(ev) -> None:
             self.job.decision = (f"{mj.where}第 {ev.game + 1} 局第 {ev.turn or 0} 回合：{mj.who[ev.seat]}（LLM）"
                                  f"剛決定「{ev.choice}」（{ev.seconds:.0f} 秒）")
+            who = f"{mj.who[ev.seat]}的"
+            if self.absent.add(who, f"{mj.folder}/{ev.game}", ev):
+                self.add_output(f"[deckanvil] {mj.where}第 {ev.game + 1} 局第 {ev.turn or 0} 回合起，{who} LLM 沒有在打，"
+                                f"由 Forge AI 代打：{ev.absent}")
+            self.job.absent = self.absent.now()
 
         bridge = PilotBridge(backends, mj.out_dir, on_decision=on_decision)
         bridge.start()

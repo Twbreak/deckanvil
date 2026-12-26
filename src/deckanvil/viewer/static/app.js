@@ -3396,7 +3396,7 @@ function updatePilotNote() {
     (par > 1 ? `同時跑 ${par} 局，一次最多 ${llmMax} 局（每個同時名額 ${MAX_LLM_GAMES} 局）` : `一次最多 ${llmMax} 局`) +
     "，可以隨時按「停止」。" +
     (par === 1 ? "要同時跑好幾局，到「設定 → LLM 駕駛」調「同時跑幾局」。" : "") +
-    (claude ? "Claude API 按用量計費，Sonnet 5.5 每一方一局約 $1。" : "") +
+    (claude ? "Claude API 按用量計費，Sonnet 5.5 每一方一局約 $1。" : "") + paidNote(profs) +
     (seats === 2 ? "兩邊都是 LLM，每局要問的決策多一倍、兩邊輪流問，時間加倍（已經算進預估）。" : "") +
     (stopNote(profs) ? stopNote(profs) + "。" : "") + levelNote;
 }
@@ -3443,6 +3443,14 @@ function renderDecisions(list, pilots = ["", ""]) {
     }),
   );
   if (atBottom) ol.scrollTop = ol.scrollHeight;
+}
+
+// LLM 中途不能用（例如額度用完）、都由 Forge AI 代打時，進度下面一直寫著；打完改寫在完成訊息的 ⚠ 後面
+function showAbsent(box, job) {
+  const lines = job.status === "running" ? job.absent || [] : [];
+  box.hidden = !lines.length;
+  const text = lines.map((l) => "⚠ " + l).join("\n");
+  if (box.textContent !== text) box.textContent = text;
 }
 
 function renderBattleOutput() {
@@ -3565,10 +3573,12 @@ async function followBattle(job) {
       battleOutput = job.output;
       renderBattleOutput();
       if (job.llm) renderDecisions(job.decisions, job.pilots);
+      showAbsent($("#battle-absent"), job);
       await new Promise((r) => setTimeout(r, job.llm ? 2000 : 1000));
       job = await api(`/api/jobs/${job.id}`);
     }
     if (job.llm) renderDecisions(job.decisions, job.pilots);
+    showAbsent($("#battle-absent"), job);
     $("#battle-bar").style.width = "100%";
     const [w, l, d] = job.wins;
     // 按了停止：伺服器的訊息是「已停止，保留 N 局」，不能寫成「完成」；一局都還沒打完就沒有結果可以看
@@ -3988,6 +3998,7 @@ function tnLlmEstimate(n, rounds, cut, per, events) {
     `同時最多 ${k} 場 → 約 ${hours(30 * flo)}～${hours(60 * fhi)} 小時` +
     (stopNote(pilots) ? "；" + stopNote(pilots) : "") +
     (pilots.some((p) => p.backend === "claude") ? "；Claude API 按用量計費，Sonnet 5.5 每個 LLM 參賽者一場約 $2～3（精簡停點）" : "") +
+    (paidNote(pilots) ? "；" + paidNote(pilots).replace(/。$/, "") : "") +
     (slots === servers.length ? "。要同時打好幾場，到「設定 → LLM 駕駛」調「同時跑幾局」" : "");
 }
 
@@ -4087,6 +4098,7 @@ function renderTnJob(job) {
   }
   // 只列每場比賽的結果；Forge 自己的輸出在 tournament.log
   $("#tn-output").textContent = job.output.filter((l) => l.startsWith("[deckanvil]")).slice(-12).map((l) => l.slice(12)).join("\n");
+  showAbsent($("#tn-absent"), job);
   $("#tn-decision").hidden = !(job.status === "running" && job.decision);
   $("#tn-decision").textContent = job.decision || "";
   $("#tn-view").hidden = !job.events_done;
@@ -4661,9 +4673,18 @@ let pilotServerSaved = {}; // 伺服器 key → {parallel, checked, used, holder
 let pilotServerEdit = {}; // 伺服器 key → 畫面上改了、還沒存的同時局數
 const MAX_LLM_PARALLEL = 16; // 跟 settings.MAX_LLM_PARALLEL 一樣
 
-const BACKEND_LABELS = { ollama: "本機模型（Ollama）", openai: "OpenAI 相容伺服器", claude: "Claude API" };
-const BACKEND_SHORT = { ollama: "Ollama", openai: "OpenAI 相容", claude: "Claude API" };
-const DEFAULT_TIMEOUT = { ollama: 300, openai: 300, claude: 120 };
+const CLOUD = ["claude", "chatgpt", "gemini"]; // 付費平台，用 API key；跟 platforms.CLOUD 一樣
+const CLOUD_LABELS = { claude: "Claude API", chatgpt: "ChatGPT API", gemini: "Gemini API" };
+const BACKEND_LABELS = { ollama: "本機模型（Ollama）", openai: "OpenAI 相容伺服器", ...CLOUD_LABELS };
+const BACKEND_SHORT = { ollama: "Ollama", openai: "OpenAI 相容", ...CLOUD_LABELS };
+const DEFAULT_TIMEOUT = { ollama: 300, openai: 300, claude: 120, chatgpt: 180, gemini: 180 };
+const isCloud = (p) => CLOUD.includes(p?.backend);
+
+// Claude 以外的付費平台：還沒有實際對局的費用可以估，只提醒會計費
+function paidNote(profs) {
+  const names = CLOUD.filter((b) => b !== "claude" && profs.some((p) => p.backend === b)).map((b) => CLOUD_LABELS[b]);
+  return names.length ? `${names.join("、")} 按用量計費，一局會問很多次，建議先在平台設用量上限。` : "";
+}
 const DEFAULT_HOST = "http://127.0.0.1:11434";
 const DEFAULT_BASE_URL = "http://127.0.0.1:1234/v1";
 // 伺服器讀不到時的備用（正常會用 /api/pilot/models 回傳的 stop_levels，含說明和停點清單）
@@ -4744,18 +4765,21 @@ async function loadCatalog() {
     catalog = await api(`/api/pilot/models?host=${encodeURIComponent(host)}&base_url=${encodeURIComponent(baseUrl)}`);
   } catch (e) {
     catalog = { ollama: { ok: false, error: e.message, models: [] }, openai: { ok: false, error: e.message, models: [], base_url: baseUrl },
-      claude: { models: [], credentials: { ok: false, hint: e.message } }, efforts: [] };
+      ...Object.fromEntries(CLOUD.map((b) => [b, { models: [], credentials: { ok: false, hint: e.message } }])), efforts: [] };
   }
   if (seq !== catalogSeq) return;
   pilotCatalog = catalog;
   pilotCatalog.openai ||= { ok: false, error: "這個 viewer 是更新前啟動的，重新啟動 viewer 後才能用 OpenAI 相容伺服器", models: [], base_url: baseUrl };
+  for (const b of CLOUD) pilotCatalog[b] ||= { models: [], credentials: { ok: false, hint: "這個 DeckAnvil 是更新前啟動的，重新啟動後才能用" } };
   const o = pilotCatalog.ollama;
   const oa = pilotCatalog.openai;
-  const c = pilotCatalog.claude.credentials;
   const set = (key, ok, text) => Object.assign(document.querySelector(`[data-status="${key}"]`), { className: `type-status${ok ? " ok" : ""}`, textContent: text });
   set("ollama", o.ok && o.models.length, !o.ok ? "✗ 連不到 Ollama，要先安裝並打開它" : o.models.length ? `✓ 找到 ${o.models.length} 個模型` : "✗ Ollama 裡還沒有模型");
   set("openai", oa.ok && oa.models.length, oa.ollama ? `✗ ${oa.base_url} 是 Ollama` : !oa.ok ? `✗ 連不到 ${oa.base_url}` : oa.models.length ? `✓ ${oa.base_url} 有 ${oa.models.length} 個模型` : "✗ 伺服器上還沒有模型");
-  set("claude", c.ok, c.ok ? `✓ 已偵測到憑證（${c.source}）` : "✗ 還沒有 API 憑證");
+  for (const b of CLOUD) {
+    const c = pilotCatalog[b].credentials;
+    set(b, c.ok, c.ok ? `✓ 已偵測到憑證（${c.source}）` : "✗ 還沒有 API 憑證");
+  }
 }
 
 function renderPilot() {
@@ -4767,6 +4791,7 @@ function renderPilot() {
   $("#pilot-picker-cancel").hidden = !pilotEdit.length;
   $("#pilot-new").hidden = picking;
   $("#pilot-form").hidden = picking || !p;
+  fillKeyPanel(picking ? null : p);
   if (!picking && p) fillPilotForm();
 }
 
@@ -4804,7 +4829,7 @@ function ollamaModel(id) {
 }
 
 function autoName(p) {
-  if (p.backend === "claude") return (pilotCatalog?.claude.models.find((m) => m.id === p.model)?.label || p.model).replace(/（.*$/, "");
+  if (isCloud(p)) return (pilotCatalog?.[p.backend].models.find((m) => m.id === p.model)?.label || p.model || CLOUD_LABELS[p.backend]).replace(/（.*$/, "");
   if (p.backend === "openai") return p.model ? `${p.model}（OpenAI 相容）` : "OpenAI 相容伺服器";
   return p.model ? `本機 ${p.model}` : "本機模型";
 }
@@ -4817,8 +4842,8 @@ function uniqueName(name, self) {
 
 function modelOptions(p) {
   const opts = [];
-  if (p.backend === "claude") {
-    for (const m of pilotCatalog?.claude.models || []) opts.push(el("option", { value: m.id, text: m.label }));
+  if (isCloud(p)) {
+    for (const m of pilotCatalog?.[p.backend].models || []) opts.push(el("option", { value: m.id, text: m.label }));
   } else if (p.backend === "openai") {
     for (const m of pilotCatalog?.openai?.models || []) opts.push(el("option", { value: m.id, text: m.id }));
   } else {
@@ -4833,6 +4858,7 @@ function modelOptions(p) {
 // OpenAI 相容伺服器看不出模型會不會思考，一律給 low／medium／high（模型不會思考時伺服器端會略過）
 function effortOptions(p) {
   if (p.backend === "claude") return [["low", "low（最快、最便宜）"], ["medium", "medium（建議）"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max（最慢、最貴）"]];
+  if (isCloud(p)) return [["low", "low（最快、最便宜）"], ["medium", "medium（建議）"], ...(p.backend === "chatgpt" ? [["high", "high"], ["xhigh", "xhigh（最慢、最貴）"]] : [["high", "high（最慢、最貴）"]])];
   if (p.backend === "openai") return [["low", "low（最快）"], ["medium", "medium（建議）"], ["high", "high（最慢）"]];
   const m = ollamaModel(p.model);
   if (!m?.thinking) return null;
@@ -4848,11 +4874,12 @@ function fillPilotForm() {
   $("#pf-test-result").hidden = !pilotTested;
   $("#pf-kind").textContent = BACKEND_LABELS[p.backend];
   for (const b of Object.keys(BACKEND_LABELS)) form.classList.toggle(`is-${b}`, p.backend === b);
+  form.classList.toggle("is-cloud", isCloud(p));
 
   // 這個後端現在能不能用
   const o = pilotCatalog?.ollama;
   const oa = pilotCatalog?.openai;
-  const c = pilotCatalog?.claude.credentials;
+  const c = isCloud(p) ? pilotCatalog?.[p.backend].credentials : null;
   let warn = null;
   if (p.backend === "ollama" && o && !o.ok)
     warn = [`連不到 Ollama（${p.ollama_host}）。先安裝並打開 Ollama，再重新整理這頁；如果 Ollama 在別台電腦，到「進階設定」改位址。`];
@@ -4861,7 +4888,7 @@ function fillPilotForm() {
   else if (p.backend === "openai" && oa && !oa.ok)
     warn = [oa.ollama ? oa.error : `連不到 ${p.base_url}：先打開 LM Studio 的伺服器（Developer → Start Server）或 llama-server，再重新整理這頁；位址要包含 /v1。`];
   else if (p.backend === "openai" && oa && !oa.models.length) warn = ["伺服器上還沒有模型：先在 LM Studio 下載並載入模型（或用 llama-server 的 -m 指定），再重新整理這頁。"];
-  else if (p.backend === "claude" && c && !c.ok) warn = [c.hint || "沒有偵測到 Claude API 憑證。"];
+  else if (c && !c.ok) warn = [c.hint || `沒有偵測到 ${BACKEND_LABELS[p.backend]} 的憑證。`];
   $("#pf-warn").hidden = !warn;
   if (warn) $("#pf-warn").replaceChildren(...warn);
 
@@ -4874,7 +4901,7 @@ function fillPilotForm() {
     if (!efforts.some(([v]) => v === p.effort)) efforts.push([p.effort, p.effort]);
     $("#pf-effort").replaceChildren(...efforts.map(([v, t]) => el("option", { value: v, text: t })));
     $("#pf-effort").value = p.effort;
-    $("#pf-effort-hint").textContent = p.backend === "claude" ? "想得越多越慢、越貴，通常也打得越好。"
+    $("#pf-effort-hint").textContent = isCloud(p) ? "想得越多越慢、越貴，通常也打得越好。"
       : p.backend === "openai" ? "會思考的模型（例如 gpt-oss）才有差別；不會思考的模型自動略過這個設定。" : "思考會慢一些，通常打得比較好。";
   }
   $("#pf-tactics").checked = !!p.tactics;
@@ -4897,10 +4924,10 @@ function fillPilotForm() {
   updateDirty();
 }
 
-// 跟 settings.server_key 一樣：OpenAI 相容伺服器和 Ollama 是位址（去掉結尾的 /），Claude 全部算同一個
+// 跟 settings.server_key 一樣：OpenAI 相容伺服器和 Ollama 是位址（去掉結尾的 /），付費平台每個平台算一個
 function serverKeyOf(p) {
   const strip = (u) => (u || "").trim().replace(/\/+$/, "");
-  if (p.backend === "claude") return "claude";
+  if (isCloud(p)) return p.backend;
   if (p.backend === "openai") return strip(p.base_url) || DEFAULT_BASE_URL;
   return strip(p.ollama_host) || DEFAULT_HOST;
 }
@@ -4915,10 +4942,10 @@ function fillParallel(p) {
   sel.dataset.key = key;
   const s = pilotServerSaved[key];
   $("#pf-parallel-hint").textContent =
-    (p.backend === "claude" ? "所有 Claude 駕駛共用" : `這台伺服器（${key}）的所有駕駛共用`) +
+    (isCloud(p) ? `所有 ${CLOUD_LABELS[p.backend].replace(" API", "")} 駕駛共用` : `這台伺服器（${key}）的所有駕駛共用`) +
     "；對打和店家賽加起來最多同時這麼多局用到它，有 LLM 的對打一次最多「同時局數 × 10」局。" +
     "每局同時只有一個請求在等 LLM，所以這也是伺服器同時要處理幾個請求，跟停點無關（停點只影響一局打多久）。" +
-    (p.backend === "claude" ? "上限看你的 API 用量等級；同時跑越多費用不變，只是比較快。" : "") +
+    (isCloud(p) ? "上限看你的 API 用量等級；同時跑越多費用不變，只是比較快。" : "") +
     (p.backend === "ollama" ? "Ollama 預設同時處理的請求數有限，要同時跑好幾局時要調 OLLAMA_NUM_PARALLEL。" : "") +
     (s?.used ? `目前用了 ${s.used} 個（${holdersText(s.holders)}）。` : "");
   const box = $("#pf-parallel-check");
@@ -4945,6 +4972,11 @@ function updateModelHint() {
     text = p.model ? "伺服器上的模型。context 長度要在伺服器那邊設成 16384 以上，不然長一點的盤面會被截斷。" : "選一個伺服器上的模型。";
   } else if (p.backend === "claude") {
     text = "Sonnet 是速度和品質的平衡點；Opus 打得最好但約貴一倍；Haiku 最便宜。";
+  } else if (isCloud(p)) {
+    const price = pilotCatalog?.prices?.[p.model.replace(/-\d{4}-\d{2}-\d{2}$/, "")];
+    text = price ? `每百萬 token 約 $${price.input}（輸入）、$${price.output}（輸出，包含思考）；實際金額以平台的帳單為準。`
+      : p.model ? "DeckAnvil 沒有這個模型的價格，不會算費用，請看平台的帳單。" : "";
+    if (!pilotCatalog?.[p.backend].credentials.ok) text += "測試連線之後，會列出你的帳號能用的模型。";
   }
   hint.textContent = text;
 }
@@ -5018,7 +5050,8 @@ for (const id of ["#pf-host", "#pf-base-url"]) {
 async function addPilot(backend) {
   await pilotLoading; // 設定和模型清單還沒讀回來就按了：先等，不然新增的會被蓋掉，模型也是空的
   if ($("#pilot-picker").hidden) return; // 等的時候按了取消，或連按了兩下
-  const first = { ollama: pilotCatalog?.ollama.models[0]?.id, openai: pilotCatalog?.openai?.models[0]?.id, claude: "claude-sonnet-5-5" };
+  const first = { ollama: pilotCatalog?.ollama.models[0]?.id, openai: pilotCatalog?.openai?.models[0]?.id, claude: "claude-sonnet-5-5",
+    chatgpt: pilotCatalog?.chatgpt.models[0]?.id, gemini: pilotCatalog?.gemini.models[0]?.id };
   const p = {
     id: Math.random().toString(36).slice(2, 10),
     backend,
@@ -5041,6 +5074,99 @@ async function addPilot(backend) {
   renderPilot();
   $("#pf-msg").textContent = "確認設定後按「儲存」。";
 }
+
+// ---------- 付費平台的 API key。金鑰只往伺服器送，網頁問得到的只有「有沒有存」
+
+let keyPlatform = null; // 面板現在顯示哪個平台
+let keyReplacing = false; // 已經有金鑰，按了「更換」
+let keyBusy = false;
+
+function keyMessage(text, kind = "") {
+  $("#key-msg").textContent = text;
+  $("#key-msg").className = `small ${kind}`;
+}
+
+function fillKeyPanel(p) {
+  const platform = isCloud(p) ? p.backend : null;
+  if (platform !== keyPlatform) {
+    // 換了平台：貼到一半的金鑰一定要清掉，不然會送到別的平台
+    $("#key-input").value = "";
+    keyReplacing = false;
+    keyMessage("");
+    keyPlatform = platform;
+  }
+  const info = platform && pilotCatalog?.[platform];
+  const keys = pilotCatalog?.keys;
+  $("#key-panel").hidden = !info || !keys;
+  if (!info || !keys) return;
+  const saved = keys.saved[platform];
+  const state = $("#key-state");
+  $("#key-title").textContent = `${info.label} 的 API key`;
+  state.classList.toggle("ok", !!info.credentials.ok);
+  state.textContent = saved ? `✓ 已存在 ${keys.vault}。這裡不會再顯示內容，只能更換或刪除。`
+    : keys.problem ? keys.problem + "。"
+    : info.credentials.ok ? `✓ 現在用的是：${info.credentials.source}。也可以在這裡貼上另一組，會優先使用。` : "還沒有貼上 API key。";
+  $("#key-form").hidden = !!keys.problem || (saved && !keyReplacing);
+  $("#key-label").textContent = saved ? "貼上新的 API key（測試成功才會換掉原本的）" : "貼上 API key";
+  $("#key-cancel").hidden = !saved;
+  $("#key-actions").hidden = !saved || keyReplacing;
+  for (const id of ["#key-save", "#key-cancel", "#key-test", "#key-replace", "#key-delete", "#key-input"]) $(id).disabled = keyBusy;
+  const link = (href, text) => el("a", { href, target: "_blank", rel: "noopener noreferrer", text });
+  $("#key-notes").replaceChildren(
+    el("li", {}, info.billing, "一局會問很多次，建議先", link(info.limits_url, "在平台設用量上限"), "。"),
+    el("li", {}, "還沒有金鑰的話，", link(info.key_url, "到平台建立一組"), "。"),
+    el("li", {}, `金鑰存在這台電腦的 ${keys.vault}，不會寫進設定檔、對局紀錄或匯出檔，而且只會送到 ${info.label} 的官方網址。`),
+    ...(platform === "claude" ? [el("li", {}, "有好幾種憑證時，照這個順序用第一個找到的：這裡存的 API key → 環境變數 ANTHROPIC_API_KEY → ANTHROPIC_AUTH_TOKEN → ant auth login。")] : []),
+  );
+}
+
+async function keyAction(waiting, done, path, opts) {
+  const platform = keyPlatform;
+  if (!platform || keyBusy) return;
+  keyBusy = true;
+  keyMessage(waiting, "muted");
+  fillKeyPanel(currentPilot());
+  let text, kind;
+  try {
+    const r = await api(`/api/pilot/keys/${platform}${path}`, opts);
+    [text, kind] = r.ok ? [done(pilotCatalog[platform].label), "ok"] : [r.error, "err"];
+    if (r.ok) keyReplacing = false;
+    if (r.ok) await loadCatalog();
+  } catch (e) {
+    [text, kind] = ["失敗：" + e.message, "err"];
+  } finally {
+    keyBusy = false;
+  }
+  if (platform === keyPlatform) keyMessage(text, kind);
+  readPilotForm(); // 等的時候改了表單：先收下來，重畫才不會蓋掉
+  renderPilot();
+}
+
+const ASK_NEXT = "還沒有真的問過模型，請按下面的「試問一題」確認。"; // 測試連線只問模型清單，額度用完也會成功
+$("#key-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const key = $("#key-input").value.trim();
+  $("#key-input").value = ""; // 不管成不成功都不留在畫面上
+  if (!key) return keyMessage("還沒有貼上 API key。", "err");
+  keyAction("連線測試中…", (name) => `✓ 連上 ${name} 了，金鑰已經存好。${ASK_NEXT}`, "", { method: "PUT", body: { key } });
+});
+$("#key-test").addEventListener("click", () => keyAction("連線測試中…", (name) => `✓ 連上 ${name} 了，這組金鑰可以用。${ASK_NEXT}`, "/test", { method: "POST", body: {} }));
+$("#key-replace").addEventListener("click", () => {
+  keyReplacing = true;
+  keyMessage("");
+  fillKeyPanel(currentPilot());
+  $("#key-input").focus();
+});
+$("#key-cancel").addEventListener("click", () => {
+  keyReplacing = false;
+  $("#key-input").value = "";
+  keyMessage("");
+  fillKeyPanel(currentPilot());
+});
+$("#key-delete").addEventListener("click", () => {
+  if (!confirm(`刪除存在這台電腦的 ${pilotCatalog[keyPlatform].label} 金鑰？平台上的那一組不會被停用，不用了要到平台刪除。`)) return;
+  keyAction("刪除中…", () => "已經從這台電腦刪除。", "", { method: "DELETE" });
+});
 
 document.querySelectorAll(".pilot-type").forEach((b) => b.addEventListener("click", () => addPilot(b.dataset.backend)));
 $("#pilot-new").addEventListener("click", () => {
@@ -5125,11 +5251,11 @@ let capRecommended = 0;
 function capReset(p) {
   capKey = serverKeyOf(p);
   capRecommended = 0;
-  $("#cap-server").textContent = p.backend === "claude" ? "Claude API" : capKey;
+  $("#cap-server").textContent = isCloud(p) ? BACKEND_LABELS[p.backend] : capKey;
   $("#cap-intro").hidden = false;
-  const claude = p.backend === "claude";
-  $("#cap-probe-row").hidden = claude;
-  $("#cap-probe").checked = !claude;
+  const paid = isCloud(p); // 實測會花錢，不提供
+  $("#cap-probe-row").hidden = paid;
+  $("#cap-probe").checked = !paid;
   for (const id of ["#cap-busy", "#cap-progress", "#cap-levels", "#cap-result", "#cap-force", "#cap-apply"]) $(id).hidden = true;
   $("#cap-start").hidden = false;
   $("#cap-levels tbody").replaceChildren();
@@ -5244,7 +5370,7 @@ $("#pf-test").addEventListener("click", async (e) => {
   pilotTested = JSON.stringify(stripPilot(p));
   btn.disabled = true;
   box.hidden = false;
-  box.replaceChildren(el("span", { class: "muted", text: p.backend === "claude" ? "試問中…" : "試問中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" }));
+  box.replaceChildren(el("span", { class: "muted", text: isCloud(p) ? "試問中…" : "試問中…第一次要把模型載入顯示卡，可能要 30 秒到 1 分鐘。" }));
   try {
     const r = await api("/api/pilot/test", { method: "POST", body: stripPilot(p) });
     if (r.error && !r.choice) {

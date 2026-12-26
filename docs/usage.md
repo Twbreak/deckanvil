@@ -425,15 +425,25 @@ deckanvil analyze results/forge-20261210-211013
 
 基本數據分析是程式算的；把統計「詮釋」成輸贏原因、每張牌的評價和換牌建議，交給 LLM：
 
-- **網頁**：分析畫面最下方的「AI 分析報告」選一組 LLM（跟「設定 → LLM 駕駛」共用，可以用本機 Ollama 模型、OpenAI 相容伺服器或 Claude API），按「產生 AI 報告」。報告是目前這個視角的：只送這副牌的統計、它和對手的牌表、它的關鍵局，存成該結果的 `analysis/ai-report--<牌組>.md`，寫作過程會即時顯示。換到另一方的視角可以再產生一份。舊版留下的 `analysis/ai-report.md` 會顯示在第一副牌的視角。
+- **網頁**：分析畫面最下方的「AI 分析報告」選一組 LLM（跟「設定 → LLM 駕駛」共用，可以用本機 Ollama 模型、OpenAI 相容伺服器，或 Claude、ChatGPT、Gemini 的 API），按「產生 AI 報告」。報告是目前這個視角的：只送這副牌的統計、它和對手的牌表、它的關鍵局，存成該結果的 `analysis/ai-report--<牌組>.md`，寫作過程會即時顯示。換到另一方的視角可以再產生一份。舊版留下的 `analysis/ai-report.md` 會顯示在第一副牌的視角。
 - **預設 prompt**：已經內建一份（結論、勝率與信心、怎麼贏怎麼輸、每張牌評價、換牌建議、怎麼驗證、限制，以及解讀陷阱）。展開「Prompt」可以修改，改過的版本會存在 `data/report-settings.json`，按「還原預設 prompt」回到內建版本。統計報告、雙方牌表與卡牌內容、關鍵局紀錄會自動接在 prompt 後面。
-- **本機模型的長度限制**：Context 至少用 16K。放不下時關鍵局只送開頭和結尾，頁面會說明截斷了哪些；想讓模型看更多就到「設定 → LLM 駕駛」調大 Context 長度（需要更多顯示卡記憶體）。Claude API 不會截斷，但會計費。
+- **本機模型的長度限制**：Context 至少用 16K。放不下時關鍵局只送開頭和結尾，頁面會說明截斷了哪些；想讓模型看更多就到「設定 → LLM 駕駛」調大 Context 長度（需要更多顯示卡記憶體）。付費平台的 API 不會截斷，但會計費。
 
 #### 用 Claude Code 寫
 
 專案附了一個 Claude Code skill（`.claude/skills/deck-analysis/`）。在 Claude Code 裡說「分析最新的對局結果」或輸入 `/deck-analysis`，Claude 會跑 `deckanvil analyze`、讀統計和關鍵局，寫出 `analysis/claude-report.md`，內容包括輸贏原因、每張牌的評價、換牌建議和驗證用的 `forge-sim` 指令。不需要 API key。寫好的報告也會出現在網頁分析畫面的最下方。
 
 ## LLM 駕駛（原型）
+
+### 用 Claude、ChatGPT、Gemini 的 API key
+
+1. 到平台建立一組 API key，先設好用量上限。API 用量另外計費，ChatGPT 訂閱不包含；一局會問很多次。
+2. 打開「設定 → LLM 駕駛」，按「新增駕駛」選平台，貼上金鑰，按「測試連線並儲存」。
+3. 選模型、按「儲存」，到「對打」頁的「駕駛」選單就選得到。
+
+金鑰存在這台電腦的系統密碼庫（Windows 認證管理員、macOS 鑰匙圈），不會寫進專案資料夾，存好後網頁也不再顯示。只有在執行 DeckAnvil 的那台電腦上才能設定。細節見 [security.md](security.md)。
+
+### 從命令列開對局
 
 讓 LLM 駕駛其中一方，對手由 Forge AI 操作。調度、主要動作（含目標）、攻擊、阻擋問 LLM，其他決策交給 Forge AI。設計與實測紀錄見 [docs/agent-pilot.md](agent-pilot.md)。
 
@@ -442,8 +452,11 @@ deckanvil analyze results/forge-20261210-211013
 deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot ollama
 # OpenAI 相容伺服器（LM Studio、llama.cpp 的 llama-server、vLLM…；context 長度在伺服器設成 16384 以上）
 deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot openai --base-url http://127.0.0.1:1234/v1 --model <伺服器上的模型名稱>
-# Claude API（先 ant auth login 或設定 ANTHROPIC_API_KEY；預設 claude-sonnet-5-5、effort medium）
+# Claude API（先在網頁「設定 → LLM 駕駛」貼 API key，或 ant auth login、設定 ANTHROPIC_API_KEY；預設 claude-sonnet-5-5、effort medium）
 deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot claude
+# ChatGPT、Gemini 的官方 API（先在網頁「設定 → LLM 駕駛」貼 API key）
+deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot chatgpt
+deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot gemini
 # 不呼叫 LLM，只測流程；加 --keep-prompts 可以看 LLM 會收到的 prompt
 deckanvil pilot decks/example-mono-red.txt decks/example-azorius-control.txt --pilot forge --keep-prompts
 ```

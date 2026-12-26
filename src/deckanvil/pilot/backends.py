@@ -1,13 +1,17 @@
 """決策後端：forge（全部交給 Forge AI，測流程用）、claude（Claude API）、ollama（本機模型）、
-openai（OpenAI 相容伺服器：LM Studio、llama-server…）。外部策略伺服器在 http_policy.py。"""
+openai（OpenAI 相容伺服器：LM Studio、llama-server…）、chatgpt 和 gemini（官方 API，見 platforms.py）。
+外部策略伺服器在 http_policy.py。"""
 
 from __future__ import annotations
 
 import json
+import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from .apikeys import scrub
 from .prompt import (ANSWER_FIELDS, OPTIONAL_FIELDS, TRUNCATED, VERSION, answer_fields, answer_problem, answer_schema,
                      deck_block, estimate_tokens, fit_text, format_retry, opponent_name, render_request, system_prompt)
 from .protocol import ARRANGE, arrange_problem, model_field, to_engine
@@ -17,6 +21,19 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),  # 快取讀取價格是估計值
+    # OpenAI、Gemini：2026-12-26 查的官方價格。算出來的費用是估計，實際以平台的帳單為準
+    "gpt-6.3-astra": (8.00, 40.00, 0.40),
+    "gpt-6.2-sol": (2.00, 10.00, 0.10),
+    "gpt-6.1-terra": (1.00, 5.00, 0.05),
+    "gpt-6-luna": (0.10, 0.50, 0.01),
+    "gemini-helium": (1.50, 7.50, 0.075),
+    "gemini-4-carbon": (4.00, 20.00, 0.20),
+    "gemini-4-neon": (3.00, 15.00, 0.15),
+    "gemini-4-hydrogen": (1.50, 7.50, 0.075),
+    "gemini-3.8-flash": (1.50, 7.50, 0.15),  # 2027 年起的價格；2026-12-31 以前是一半
+    "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
+    "gemini-3.1-flash-lite": (0.25, 1.50, 0.025),
+    "gemini-3.1-pro-preview": (2.00, 12.00, 0.20),
 }
 
 
@@ -100,6 +117,7 @@ class Backend:
     hidden_name: str | None = None  # 這一局要藏起來的對手名稱
     run: str | None = None  # 這批對局的結果 id（跟網頁結果列表一樣），由 bridge 設定
     opponent_cards: list[str] = []  # 對手到這一題為止秀過的牌，由 bridge 在每個決策之前更新
+    paused: str | None = None  # 這一局不再問模型的原因（例如平台的額度用完），之後的決策都交給 Forge AI
 
     def start_game(self, hello: dict) -> None:
         pass
@@ -398,7 +416,7 @@ def claude_schema(schema: Any) -> Any:
 
 
 def price(model: str, usage: dict[str, int]) -> float:
-    p = PRICES.get(model)
+    p = PRICES.get(model) or PRICES.get(re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model))  # 帶日期的是同一個模型的固定版本
     if not p:
         return 0.0
     inp, out, cache_read = p
@@ -421,8 +439,10 @@ class ClaudeBackend(Backend):
                  fallbacks: bool = True, timeout: float = 120.0, keep_prompts: bool = False):
         import anthropic
 
+        from .apikeys import claude_client
+
         self.anthropic = anthropic
-        self.client = anthropic.Anthropic(timeout=timeout, max_retries=2)
+        self.client = claude_client(timeout)
         self.model = model
         self.effort = effort
         self.instructions = instructions
@@ -461,11 +481,11 @@ class ClaudeBackend(Backend):
         try:
             resp = self._call(text, self._schema_for(req))
         except a.RateLimitError as e:
-            return self._fail(f"速率限制：{e.message}", t0, text)
+            return self._fail(scrub(f"速率限制：{e.message}"), t0, text)
         except a.APIStatusError as e:
-            return self._fail(f"API 錯誤 {e.status_code}：{e.message}", t0, text)
+            return self._fail(scrub(f"API 錯誤 {e.status_code}：{e.message}"), t0, text)
         except a.APIConnectionError as e:
-            return self._fail(f"連線錯誤：{e}", t0, text)
+            return self._fail(scrub(f"連線錯誤：{e}"), t0, text)
         secs = time.perf_counter() - t0
         u = resp.usage
         usage = {k: int(getattr(u, k, 0) or 0) for k in
@@ -627,6 +647,7 @@ class OpenAICompatBackend(Backend):
     """
 
     name = "openai"
+    label = "OpenAI 相容伺服器"
 
     def __init__(self, model: str, effort: str = "medium", instructions: str = "",
                  base_url: str = "http://127.0.0.1:1234/v1", timeout: float = 300.0, keep_prompts: bool = False,
@@ -672,46 +693,125 @@ class OpenAICompatBackend(Backend):
         # 系統提示放前面且每次一樣，伺服器可以重用這段前綴的 KV 快取（llama-server、LM Studio 預設都會）
         self.system = "\n\n".join(self._system_parts(hello))
 
-    def decide(self, req: dict) -> Decision:
-        text = self._render(req)
+    def _send(self, text: str, schema: dict) -> dict:
+        """問一次，回傳 Chat Completions 的回應 JSON。"""
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": text}],
-            "response_format": self.oc.response_format(self._schema_for(req)),
+            "response_format": self.oc.response_format(schema),
             **self.sampling,
         }
         if self.reasoning:
             body["reasoning_effort"] = self.reasoning
+        resp, dropped = self.oc.chat(self.base_url, body, self.timeout)
+        if dropped:
+            self.reasoning = None
+        return resp
+
+    def _usage(self, u: dict) -> tuple[dict[str, int], float]:
+        """（用了幾個 token, 費用）。"""
+        return {"input_tokens": int(u.get("prompt_tokens") or 0), "output_tokens": int(u.get("completion_tokens") or 0)}, 0.0
+
+    def _refusal(self, choice: dict) -> str | None:
+        """模型拒絕回答的原因（不是格式問題，不用再問一次）。"""
+        return None
+
+    def _limit(self) -> str:
+        limit = self.sampling.get("max_tokens")
+        return f"max_tokens {limit} 或伺服器的 context 長度不夠" if limit else "伺服器的 context 長度不夠"
+
+    def decide(self, req: dict) -> Decision:
+        text = self._render(req)
         t0 = time.perf_counter()
         prompt = text if self.keep_prompts else None
         try:
-            resp, dropped = self.oc.chat(self.base_url, body, self.timeout)
+            resp = self._send(text, self._schema_for(req))
         except (self.oc.CompatError, TimeoutError, OSError, ValueError) as e:
-            msg = f"OpenAI 相容伺服器：{e}" if not isinstance(e, TimeoutError) else f"超過 {self.timeout:.0f} 秒沒有回應"
+            msg = f"{self.label}：{e}" if not isinstance(e, TimeoutError) else f"超過 {self.timeout:.0f} 秒沒有回應"
             return Decision({"delegate": True, "reason": msg}, error=msg, seconds=time.perf_counter() - t0, prompt=prompt)
-        if dropped:
-            self.reasoning = None
         secs = time.perf_counter() - t0
-        u = resp.get("usage") or {}
-        usage = {"input_tokens": int(u.get("prompt_tokens") or 0), "output_tokens": int(u.get("completion_tokens") or 0)}
+        usage, cost = self._usage(resp.get("usage") or {})
         choice = (resp.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         raw = message.get("content") or ""
         # 思考內容：vLLM 放在 reasoning，llama-server、LM Studio 放在 reasoning_content
         response = _response(content=raw, reasoning=message.get("reasoning") or message.get("reasoning_content"),
                              finish_reason=choice.get("finish_reason"))
+        if refused := self._refusal(choice):
+            return Decision({"delegate": True, "reason": refused}, error=refused, usage=usage, cost=cost, seconds=secs,
+                            prompt=prompt, response=response)
         answer, data, problem = parse_answer(raw, req["kind"], model=True)
         if answer is None:
             if choice.get("finish_reason") == "length":
-                limit = self.sampling.get("max_tokens")
-                why = f"max_tokens {limit} 或伺服器的 context 長度不夠" if limit else "伺服器的 context 長度不夠"
-                problem = f"{TRUNCATED}（{why}），{problem}"
-            return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, seconds=secs,
+                problem = f"{TRUNCATED}（{self._limit()}），{problem}"
+            return Decision({"delegate": True, "reason": problem}, error=problem, usage=usage, cost=cost, seconds=secs,
                             prompt=prompt, response=response, malformed=problem)
         if data.get("notes"):
             self.notes = str(data["notes"])[:600]
-        return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage,
+        return Decision(answer, reason=str(data.get("reason", "")), notes=data.get("notes"), usage=usage, cost=cost,
                         seconds=secs, prompt=prompt, response=response)
+
+
+class PlatformBackend(OpenAICompatBackend):
+    """ChatGPT 和 Gemini 的官方 API。金鑰從系統的密碼庫讀，網址寫死在 platforms.BASE_URLS，都不寫進設定和紀錄。"""
+
+    context = 200_000
+    question_schema = False  # OpenAI 每份新的 schema 第一次都要多等；理由跟 ClaudeBackend 一樣
+
+    def __init__(self, platform: str, model: str | None = None, effort: str = "medium", instructions: str = "",
+                 timeout: float = 180.0, keep_prompts: bool = False):
+        from . import openai_compat, platforms
+
+        self.oc, self.platforms = openai_compat, platforms
+        self.name, self.label = platform, platforms.label(platform)
+        self.model = model or platforms.PLATFORMS[platform]["models"][0]["id"]
+        self.effort = effort
+        self.instructions = instructions
+        self.timeout = timeout
+        self.keep_prompts = keep_prompts
+        self.reasoning = platforms.PLATFORMS[platform]["efforts"].get(effort, effort)
+        self.system = ""
+        self._key = platforms.saved_key(platform)
+        self._stop = threading.Event()
+
+    def start_game(self, hello: dict) -> None:
+        self.paused = None  # 每一局的第一題再試一次：可能已經過了重新計算的時間，或加了額度
+        super().start_game(hello)
+
+    def close(self) -> None:
+        self._stop.set()  # 還在等平台的那一題不等了
+
+    def decide(self, req: dict) -> Decision:
+        if self.paused:
+            return Decision({"delegate": True, "reason": self.paused}, error=self.paused)
+        return super().decide(req)
+
+    def config(self) -> dict[str, Any]:
+        return dict(Backend.config(self), reasoning_effort=self.reasoning)
+
+    def _send(self, text: str, schema: dict) -> dict:
+        body = self.platforms.request_body(self.name, self.model, self.system, text, self.reasoning, schema)
+        try:
+            resp, self.reasoning = self.platforms.open_chat(self.name, self._key, body, self.timeout, self._stop)
+        except self.platforms.PlatformError as e:
+            if e.spent:
+                self.paused = str(e)
+            raise
+        with resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _usage(self, u: dict) -> tuple[dict[str, int], float]:
+        usage = self.platforms.usage_of(u)
+        return usage, price(self.model, usage)
+
+    def _refusal(self, choice: dict) -> str | None:
+        said = (choice.get("message") or {}).get("refusal")
+        if said or choice.get("finish_reason") == "content_filter":
+            return f"{self.label} 拒絕回答" + (f"：{str(said)[:200]}" if said else "（內容過濾）")
+        return None
+
+    def _limit(self) -> str:
+        return "到了輸出長度上限"
 
 
 def make_backend(name: str, model: str | None, effort: str, keep_prompts: bool = False,
@@ -727,4 +827,6 @@ def make_backend(name: str, model: str | None, effort: str, keep_prompts: bool =
         if not model:
             raise RuntimeError("OpenAI 相容伺服器要用 --model 指定模型（伺服器上的模型名稱）")
         return OpenAICompatBackend(model=model, effort=effort, base_url=base_url, keep_prompts=keep_prompts)
-    raise ValueError(f"不認得的後端：{name}（目前有 forge、claude、ollama、openai）")
+    if name in ("chatgpt", "gemini"):
+        return PlatformBackend(name, model=model, effort=effort, keep_prompts=keep_prompts)
+    raise ValueError(f"不認得的後端：{name}（目前有 forge、claude、chatgpt、gemini、ollama、openai）")

@@ -1,4 +1,4 @@
-"""AI 分析報告：把對局分析的統計和關鍵局交給 LLM（本機 Ollama、OpenAI 相容伺服器或 Claude API），寫成牌組分析與換牌建議。
+"""AI 分析報告：把對局分析的統計和關鍵局交給 LLM（本機 Ollama、OpenAI 相容伺服器，或 Claude、ChatGPT、Gemini 的 API），寫成牌組分析與換牌建議。
 
 基本數據分析（analyze.py）由程式算，這裡只負責「詮釋」。用哪一組 LLM、用什麼 prompt 存在
 data/report-settings.json；prompt 沒改過就用 DEFAULT_PROMPT。
@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .deck import Deck, parse_deck
 from .fileio import write_atomic
+from .pilot.platforms import CLOUD
 
 DEFAULT_PROMPT = """你是 Magic: The Gathering 的牌組分析師。使用者用 Forge 的 AI（或 LLM）讓自己的牌組和對手對打了很多局，程式已經算好統計，接在後面給你。請根據這些資料寫一份牌組分析報告和換牌建議。
 
@@ -213,8 +214,8 @@ def build_input(results: Path, budget_chars: int, cards_cache: Path | None = Non
 
 
 def budget_for(profile: dict) -> int:
-    if profile["backend"] == "claude":
-        return 300_000  # 約 12 萬 token，Claude 的 context 綽綽有餘
+    if profile["backend"] in CLOUD:
+        return 300_000  # 約 12 萬 token，這幾個平台的 context 綽綽有餘
     return int((num_ctx(profile) - OUTPUT_TOKENS - 1500) * CHARS_PER_TOKEN)
 
 
@@ -307,28 +308,11 @@ def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[st
             "max_tokens": max_tokens, "reasoning_effort": oc.reasoning_effort(profile.get("effort") or "medium")}
     if schema is not None:
         body["response_format"] = oc.response_format(schema)
-    text, thinking, usage, truncated = [], 0, {}, False
     timeout = max(float(profile.get("timeout") or 300), 300)
     try:
         # 逾時是「多久沒收到任何資料」，不是整份報告的時間
         resp, _ = oc.open_chat(base, body, timeout)
-        with resp:
-            for event in oc.stream_events(resp):
-                if event.get("usage"):
-                    u = event["usage"]
-                    usage = {"input_tokens": u.get("prompt_tokens", 0), "output_tokens": u.get("completion_tokens", 0)}
-                for choice in event.get("choices") or []:
-                    delta = choice.get("delta") or {}
-                    # 思考內容：llama-server／LM Studio 放 reasoning_content，有些伺服器叫 reasoning
-                    think = delta.get("reasoning_content") or delta.get("reasoning")
-                    if think:
-                        thinking += len(think)
-                        on_progress("".join(text), f"思考中…（{thinking} 字）")
-                    if delta.get("content"):
-                        text.append(delta["content"])
-                        on_progress("".join(text), "撰寫中…")
-                    if choice.get("finish_reason") == "length":
-                        truncated = True
+        text, u, truncated = _read_stream(resp, on_progress)
     except oc.CompatError as e:
         raise ReportError(f"OpenAI 相容伺服器：{e}") from e
     except TimeoutError as e:
@@ -336,7 +320,55 @@ def _run_openai(profile: dict, system: str, user: str, on_progress: Callable[[st
                           "可以在「設定 → LLM 駕駛」調長逾時或換小一點的模型") from e
     except OSError as e:
         raise ReportError(f"連不到 {base}：{e}") from e
-    return {"text": "".join(text), "usage": usage, "cost": 0.0, "truncated": truncated}
+    usage = {"input_tokens": u.get("prompt_tokens", 0), "output_tokens": u.get("completion_tokens", 0)} if u else {}
+    return {"text": text, "usage": usage, "cost": 0.0, "truncated": truncated}
+
+
+def _run_platform(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None], *,
+                  schema: dict | None = None) -> dict:
+    """ChatGPT、Gemini 的官方 API（金鑰從系統的密碼庫讀，見 pilot/platforms.py）。"""
+    from .pilot import platforms
+    from .pilot.backends import price
+
+    platform, name = profile["backend"], platforms.label(profile["backend"])
+    body = platforms.request_body(platform, profile["model"], system, user, profile.get("effort") or "medium", schema)
+    body.update(stream=True, stream_options={"include_usage": True})
+    timeout = max(float(profile.get("timeout") or 180), 600)  # 思考時不會送資料過來，要等久一點
+    try:
+        resp, _ = platforms.open_chat(platform, platforms.saved_key(platform), body, timeout)
+        text, u, truncated = _read_stream(resp, on_progress)
+    except platforms.openai_compat.CompatError as e:  # 訊息開頭已經有平台的名稱；串流中途的錯誤還沒遮過金鑰
+        raise ReportError(platforms.scrub(e)) from None
+    except TimeoutError:
+        raise ReportError(f"{name} 超過 {timeout:.0f} 秒沒有回應") from None
+    except OSError as e:
+        raise ReportError(f"{name} 的連線中斷：{platforms.scrub(e)}") from None
+    usage = platforms.usage_of(u)
+    return {"text": text, "usage": usage, "cost": price(profile["model"], usage), "truncated": truncated}
+
+
+def _read_stream(resp, on_progress: Callable[[str, str], None]) -> tuple[str, dict, bool]:
+    """讀完 Chat Completions 的串流，邊讀邊回報進度。回傳（全文, 伺服器給的 usage, 有沒有被截斷）。"""
+    from .pilot import openai_compat as oc
+
+    text, thinking, usage, truncated = [], 0, {}, False
+    with resp:
+        for event in oc.stream_events(resp):
+            if event.get("usage"):
+                usage = event["usage"]
+            for choice in event.get("choices") or []:
+                delta = choice.get("delta") or {}
+                # 思考內容：llama-server／LM Studio 放 reasoning_content，有些伺服器叫 reasoning
+                think = delta.get("reasoning_content") or delta.get("reasoning")
+                if think:
+                    thinking += len(think)
+                    on_progress("".join(text), f"思考中…（{thinking} 字）")
+                if delta.get("content"):
+                    text.append(delta["content"])
+                    on_progress("".join(text), "撰寫中…")
+                if choice.get("finish_reason") == "length":
+                    truncated = True
+    return "".join(text), usage, truncated
 
 
 def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[str, str], None], *,
@@ -344,9 +376,10 @@ def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[st
     """schema：回答要符合的 JSON schema（嚴格模式的寫法）。"""
     import anthropic
 
+    from .pilot.apikeys import claude_client, scrub
     from .pilot.backends import claude_schema, price
 
-    client = anthropic.Anthropic(timeout=max(float(profile.get("timeout") or 120), 600), max_retries=2)
+    client = claude_client(max(float(profile.get("timeout") or 120), 600))
     text = []
     output: dict = {"effort": profile.get("effort") or "medium"}
     if schema is not None:
@@ -360,7 +393,7 @@ def _run_claude(profile: dict, system: str, user: str, on_progress: Callable[[st
                 on_progress("".join(text), "撰寫中…")
             final = s.get_final_message()
     except anthropic.APIError as e:
-        raise ReportError(f"Claude API：{e}") from e
+        raise ReportError(scrub(f"Claude API：{e}")) from None
     u = final.usage
     usage = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
              "cache_read_input_tokens": getattr(u, "cache_read_input_tokens", 0) or 0,
@@ -375,12 +408,13 @@ def generate(results: Path, profile: dict, prompt: str | None = None, *, cards_c
     """產生 AI 分析報告，寫到 report_path(results, deck)。回傳 {path, text, seconds, usage, cost, notes}。
 
     deck：哪副牌的視角（slug）。legacy：這副牌是第一副牌，寫好後刪掉舊版的 ai-report.md，不然讀到的會是舊的。"""
-    runners = {"ollama": _run_ollama, "openai": _run_openai, "claude": _run_claude}
+    runners = {"ollama": _run_ollama, "openai": _run_openai, "claude": _run_claude,
+               "chatgpt": _run_platform, "gemini": _run_platform}
     if profile["backend"] not in runners:
-        raise ReportError(f"不支援的後端：{profile['backend']}（只能用本機模型、OpenAI 相容伺服器或 Claude API）")
+        raise ReportError(f"不支援的後端：{profile['backend']}（只能用本機模型、OpenAI 相容伺服器，或 Claude、ChatGPT、Gemini 的 API）")
     system = (prompt or "").strip() or DEFAULT_PROMPT
     user, notes = build_input(results, budget_for(profile), cards_cache, deck)
-    on_progress("", "送出資料，等模型回應…" + ("" if profile["backend"] == "claude" else "（第一次要把模型載入顯示卡）"))
+    on_progress("", "送出資料，等模型回應…" + ("" if profile["backend"] in CLOUD else "（第一次要把模型載入顯示卡）"))
     t0 = time.perf_counter()
     out = runners[profile["backend"]](profile, system, user, on_progress)
     seconds = time.perf_counter() - t0

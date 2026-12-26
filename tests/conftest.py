@@ -3,6 +3,8 @@ import platform
 import pytest
 
 from deckanvil import home, scryfall
+from deckanvil.pilot import apikeys, platforms
+from fakeplatform import FakeVault
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -26,3 +28,15 @@ def default_home(tmp_path_factory, monkeypatch):
     """命令列在專案資料夾以外執行時會用 ~/DeckAnvil：測試換成臨時資料夾，不碰使用者真正的資料。"""
     monkeypatch.delenv(home.ENV_VAR, raising=False)
     monkeypatch.setattr(home, "DEFAULT_HOME", tmp_path_factory.mktemp("home") / "DeckAnvil")
+
+
+@pytest.fixture(autouse=True)
+def vault(monkeypatch) -> FakeVault:
+    """假的系統密碼庫，不碰使用者真正的金鑰。平台的網址也換成連不到的位址：測試就算漏了換，也不會把東西送出去。"""
+    fake = FakeVault()
+    monkeypatch.setattr(apikeys, "_vault", lambda: fake)
+    monkeypatch.setattr(apikeys, "ANTHROPIC_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(platforms, "BASE_URLS", dict.fromkeys(platforms.BASE_URLS, "http://127.0.0.1:9/v1"))
+    monkeypatch.setattr(platforms, "_found", {})
+    monkeypatch.setattr(platforms, "_sleep", lambda seconds, stop: False)
+    return fake

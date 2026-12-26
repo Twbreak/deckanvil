@@ -201,6 +201,7 @@
       <div id="battle-status" class="job idle">
         <div class="progress"><div id="battle-bar"></div></div>
         <p id="battle-msg" class="muted">還沒開始對打。按「開始對打」後，這裡會顯示進度、每局結果和 Forge 的輸出。</p>
+        <p id="battle-absent" class="rg-notice warn" role="status" hidden></p>
         <div class="log-tools">
           <span class="muted small">進度 log</span>
           <span id="battle-hidden" class="muted small"></span>
@@ -346,6 +347,7 @@
         <div id="tn-status" class="job idle">
           <div class="progress"><div id="tn-bar"></div></div>
           <p id="tn-msg" class="muted"></p>
+          <p id="tn-absent" class="rg-notice warn" role="status" hidden></p>
           <p id="tn-decision" class="small muted" hidden></p>
           <pre id="tn-output" class="output"></pre>
           <div class="row-buttons"><button id="tn-view" hidden>看結果</button></div>
@@ -450,12 +452,45 @@
               </button>
               <button type="button" class="pilot-type" data-backend="claude">
                 <b>Claude API</b>
-                <span>按用量計費（Sonnet 5.5 一局約 $1）。需要 Anthropic 的 API 憑證。</span>
+                <span>按用量計費（Sonnet 5.5 一局約 $1）。需要 Anthropic 的 API key。</span>
                 <span class="type-status" data-status="claude">檢查中…</span>
+              </button>
+              <button type="button" class="pilot-type" data-backend="chatgpt">
+                <b>ChatGPT API</b>
+                <span>按用量計費，ChatGPT 訂閱不包含。需要 OpenAI 的 API key。</span>
+                <span class="type-status" data-status="chatgpt">檢查中…</span>
+              </button>
+              <button type="button" class="pilot-type" data-backend="gemini">
+                <b>Gemini API</b>
+                <span>按用量計費，有些模型有免費額度。需要 Google AI Studio 的 API key。</span>
+                <span class="type-status" data-status="gemini">檢查中…</span>
               </button>
             </div>
             <button type="button" id="pilot-picker-cancel" class="link small" hidden>取消</button>
           </div>
+
+          <!-- 付費平台的 API key。放在駕駛的表單外面：同一個平台的駕駛共用，也不會跟著駕駛設定一起送出 -->
+          <section id="key-panel" class="key-panel" aria-labelledby="key-title" hidden>
+            <h4 id="key-title"></h4>
+            <p id="key-state" class="key-state"></p>
+            <form id="key-form" autocomplete="off">
+              <label class="field"><span id="key-label"></span>
+                <!-- 用遮住的文字欄，不用密碼欄：瀏覽器會問要不要記住密碼，金鑰就多存了一份 -->
+                <input id="key-input" class="secret" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+              </label>
+              <div class="row-buttons">
+                <button type="submit" id="key-save" class="primary">測試連線並儲存</button>
+                <button type="button" id="key-cancel">取消</button>
+              </div>
+            </form>
+            <div id="key-actions" class="row-buttons">
+              <button type="button" id="key-test">測試連線</button>
+              <button type="button" id="key-replace">更換</button>
+              <button type="button" id="key-delete" class="danger">刪除金鑰</button>
+            </div>
+            <p id="key-msg" class="small" role="status"></p>
+            <ul id="key-notes" class="key-notes"></ul>
+          </section>
 
           <!-- 編輯一個駕駛 -->
           <form id="pilot-form" class="pilot-form" autocomplete="off" hidden>
@@ -518,7 +553,7 @@
             </details>
             <div class="row-buttons">
               <button type="submit" class="primary">儲存</button>
-              <button type="button" id="pf-test" title="用一個固定盤面問一次，看回答和速度。Claude 會計費（約 $0.01）">試問一題</button>
+              <button type="button" id="pf-test" title="用一個固定盤面問一次，看回答和速度。付費平台會計費（Claude 約 $0.01）">試問一題</button>
               <button type="button" id="pf-delete" class="danger">刪除</button>
               <span id="pf-msg" class="muted small"></span>
             </div>
@@ -610,7 +645,7 @@
         <ul>
           <li><b>Scryfall</b>：要查的卡名（牌組、回放裡的牌）和要下載的卡圖。</li>
           <li><b>GitHub</b>：按「安裝 Forge」、在「設定 → 更新」檢查或下載新版，或用 <code>forge-update</code> 時。不帶個人資訊。</li>
-          <li><b>LLM</b>：用 LLM 駕駛代打時，對局狀態和牌表會送到你設定的伺服器；產生 AI 報告時，對局統計、雙方牌表和關鍵局也會送過去。選 Claude 時送到 Anthropic 的 API。只用 Forge AI 對打、不產生 AI 報告時不會送出。</li>
+          <li><b>LLM</b>：用 LLM 駕駛代打時，對局狀態和牌表會送到你設定的伺服器；產生 AI 報告時，對局統計、雙方牌表和關鍵局也會送過去。選 Claude、ChatGPT、Gemini 時，分別送到 Anthropic、OpenAI、Google 的官方 API；你貼的 API key 存在這台電腦的系統密碼庫，只會送到它自己的平台。只用 Forge AI 對打、不產生 AI 報告時不會送出。</li>
           <li><b>機器翻譯</b>：用瀏覽器內建的翻譯，在這台電腦上處理。</li>
           <li>牌組、回放、對局結果和設定都存在這台電腦的專案資料夾裡。</li>
         </ul>

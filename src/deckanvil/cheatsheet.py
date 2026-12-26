@@ -128,9 +128,10 @@ def profile_ask(profile: dict) -> Ask:
 
     runners = {"ollama": lambda s, u, f: report._run_ollama(profile, s, u, quiet, max_tokens=room(s, u), schema=f),
                "openai": lambda s, u, f: report._run_openai(profile, s, u, quiet, max_tokens=room(s, u), schema=f),
-               "claude": lambda s, u, f: report._run_claude(profile, s, u, quiet, schema=f)}
+               "claude": lambda s, u, f: report._run_claude(profile, s, u, quiet, schema=f),
+               **{p: lambda s, u, f: report._run_platform(profile, s, u, quiet, schema=f) for p in ("chatgpt", "gemini")}}
     if profile.get("backend") not in runners:
-        raise JobError("寫小抄的駕駛要是本機模型（Ollama）、OpenAI 相容伺服器或 Claude API")
+        raise JobError("寫小抄的駕駛要是本機模型（Ollama）、OpenAI 相容伺服器，或 Claude、ChatGPT、Gemini 的 API")
 
     def ask(system: str, user: str, schema: dict) -> dict:
         try:

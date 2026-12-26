@@ -141,6 +141,7 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .rg-notice { max-width: 1240px; margin: 10px auto 0; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 13px; }
 .rg-notice.warn { border-color: var(--warn); color: var(--warn); }
 .rg-notice[hidden] { display: none; }
+.job .rg-notice { margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; }
 .rg-flat { margin-top: 14px; }
 .rc-check { display: none; }
 .selecting .rc { user-select: none; }
@@ -737,7 +738,17 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 .pf-advanced-grid { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--border); }
 .pilot-form:not(.is-ollama) .ollama-only,
 .pilot-form:not(.is-openai) .openai-only,
-.pilot-form.is-claude .local-only { display: none; }
+.pilot-form.is-cloud .local-only { display: none; }
+.key-panel { max-width: 560px; border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 18px; font-size: 13px; }
+.key-panel[hidden], .key-panel [hidden] { display: none; }
+.key-panel h4 { margin: 0 0 4px; font-size: 14px; }
+.key-panel p { margin: 6px 0; overflow-wrap: anywhere; }
+.key-panel .field > input { width: 100%; }
+.key-panel .row-buttons { margin-top: 8px; }
+.key-state { color: var(--warn); }
+.key-state.ok { color: var(--ok); }
+.key-notes { margin: 10px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
+input.secret { -webkit-text-security: disc; font-family: ui-monospace, Consolas, monospace; }
 .pf-stops input[type="range"] { width: 100%; accent-color: var(--accent); margin: 4px 0 0; }
 .stops-scale { display: flex; justify-content: space-between; font-size: 12px; }
 .stops-scale button { border: 0; background: none; padding: 0 2px; color: var(--muted); }

@@ -37,7 +37,7 @@ _T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2
 # keep_prompts 只影響存檔，不影響怎麼打，不列
 _FIELDS = ("backend", "model", "effort", "stops", "instructions", "hide_opponent", "timeout", "prompt_version")
 _BACKEND_FIELDS = {"openai": ("base_url", *SAMPLING), "ollama": ("ollama_host", "num_ctx"),
-                   "forge": (), "pass": (), "claude": (), "http": ("url",)}
+                   "forge": (), "pass": (), "claude": (), "chatgpt": (), "gemini": (), "http": ("url",)}
 # 外部策略伺服器沒有這些欄位（由伺服器自己決定），有一邊是它時不列
 _PROMPT_FIELDS = ("effort", "instructions", "hide_opponent", "prompt_version")
 

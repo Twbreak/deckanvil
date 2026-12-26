@@ -17,6 +17,8 @@ import urllib.request
 
 import pytest
 from conftest import CARDS, PNG, Held, Site, open_tab, saved
+from deckanvil.pilot import apikeys
+from fakeplatform import KEYS, FakePlatform, use
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -210,6 +212,123 @@ def test_openai_compatible_pilot(page: Page, site: Site):
     saved = next(p for p in json.loads(path.read_text(encoding="utf-8"))["profiles"] if p["backend"] == "openai")
     assert saved["base_url"] == "http://127.0.0.1:8080/v1" and saved["model"] == "local-model"
     assert saved["name"] == "local-model（OpenAI 相容）"
+
+
+@pytest.fixture
+def chatgpt(monkeypatch):
+    """假的 ChatGPT 官方 API。"""
+    server = FakePlatform(KEYS["chatgpt"], models=["gpt-6.2-sol", "gpt-6-luna", "gpt-7-new"])
+    use(monkeypatch, "chatgpt", server)
+    yield server
+    server.close()
+
+
+def add_cloud_pilot(page: Page, backend: str) -> None:
+    page.click("#pilot-new")
+    page.click(f'.pilot-type[data-backend="{backend}"]')
+    expect(page.locator("#key-panel")).to_be_visible()
+
+
+@feature("settings.pilot.key", "settings.pilot")
+def test_paste_replace_and_delete_an_api_key(page: Page, site: Site, vault, chatgpt):
+    key = KEYS["chatgpt"]
+    open_sub(page, "pilot")
+    page.click("#pilot-new")
+    expect(page.locator('#pilot-picker [data-status="chatgpt"]')).to_contain_text("還沒有 API 憑證")
+    expect(page.locator('.pilot-type[data-backend="chatgpt"]')).to_contain_text("ChatGPT 訂閱不包含")
+    page.click('.pilot-type[data-backend="chatgpt"]')
+    panel, state, msg, box = (page.locator(x) for x in ("#key-panel", "#key-state", "#key-msg", "#key-input"))
+    expect(panel).to_contain_text("API 用量另外計費，ChatGPT 訂閱不包含")
+    expect(panel).to_contain_text("一局會問很多次")
+    expect(panel.get_by_role("link", name="在平台設用量上限")).to_have_attribute(
+        "href", "https://platform.openai.com/settings/organization/limits")
+    expect(page.locator("#pf-warn")).to_contain_text("還沒有憑證")
+    expect(page.locator("#pf-base-url")).to_be_hidden()  # 官方平台不能改位址
+    expect(page.locator("#pf-model")).to_have_value("gpt-6.2-sol")
+    expect(page.locator("#pf-model-hint")).to_contain_text("$2")
+    assert box.evaluate("e => getComputedStyle(e).webkitTextSecurity") == "disc"  # 貼的時候旁邊的人看不到
+
+    box.fill(key[:-4] + "ZZZZ")
+    page.click("#key-save")
+    expect(msg).to_contain_text("不接受這組 API key")
+    expect(box).to_have_value("")
+    assert not vault.items
+
+    box.fill(key)
+    page.click("#key-save")
+    expect(msg).to_contain_text("連上 ChatGPT 了")
+    expect(msg).to_contain_text("還沒有真的問過模型，請按下面的「試問一題」確認")
+    expect(state).to_contain_text("只能更換或刪除")
+    expect(box).to_be_hidden()
+    expect(page.locator("#pf-warn")).to_be_hidden()
+    assert list(vault.items.values()) == [key]
+    assert page.locator("#pf-model option").evaluate_all("os => os.map(o => o.value)") == ["gpt-6.2-sol", "gpt-6-luna", "gpt-7-new"]
+    page.select_option("#pf-model", "gpt-7-new")
+    expect(page.locator("#pf-model-hint")).to_contain_text("沒有這個模型的價格")
+    page.select_option("#pf-model", "gpt-6-luna")
+    page.locator("#pilot-form").get_by_role("button", name="儲存").click()
+    expect(page.locator("#pf-msg")).to_contain_text("已儲存")
+    file = (site.root / "data" / "pilot-settings.json").read_text(encoding="utf-8")
+    saved = next(p for p in json.loads(file)["profiles"] if p["backend"] == "chatgpt")
+    assert saved["model"] == "gpt-6-luna" and key not in file
+
+    page.reload()  # 重新整理之後：還在，但網頁上沒有金鑰
+    open_sub(page, "pilot")
+    page.locator("#pilot-list button", has_text="GPT-6 Luna").click()
+    expect(state).to_contain_text("✓ 已存在")
+    assert key not in page.content() and not page.evaluate("k => JSON.stringify({...localStorage, ...sessionStorage}).includes(k)", key)
+    page.click("#key-test")
+    expect(msg).to_contain_text("這組金鑰可以用。還沒有真的問過模型，請按下面的「試問一題」確認")
+
+    page.click("#key-replace")
+    box.fill("sk-another-wrong-key")
+    page.click("#key-save")
+    expect(msg).to_contain_text("不接受")
+    assert list(vault.items.values()) == [key]  # 沒換成功，原本的還在
+    page.click("#key-cancel")
+    expect(box).to_be_hidden()
+
+    page.once("dialog", lambda d: d.accept())
+    page.click("#key-delete")
+    expect(msg).to_contain_text("已經從這台電腦刪除")
+    expect(state).to_contain_text("還沒有貼上 API key")
+    assert not vault.items
+
+
+@feature("settings.pilot.key", "security.keys")
+def test_half_pasted_key_does_not_follow_to_another_platform(page: Page, vault):
+    open_sub(page, "pilot")
+    add_cloud_pilot(page, "chatgpt")
+    page.fill("#key-input", KEYS["chatgpt"])
+    add_cloud_pilot(page, "gemini")
+    expect(page.locator("#key-title")).to_have_text("Gemini 的 API key")
+    expect(page.locator("#key-input")).to_have_value("")
+    page.fill("#key-input", KEYS["claude"])  # 貼錯平台
+    page.click("#key-save")
+    expect(page.locator("#key-msg")).to_contain_text("看起來是 Claude 的金鑰，沒有送出去")
+    page.locator("#pilot-list button", has_text="gemma4").click()
+    expect(page.locator("#key-panel")).to_be_hidden()  # 本機模型不用金鑰
+
+
+@feature("settings.pilot.key")
+def test_claude_key_panel_shows_the_order_and_what_is_used_now(page: Page):
+    open_sub(page, "pilot")
+    page.locator("#pilot-list button", has_text="Claude Sonnet").click()
+    panel = page.locator("#key-panel")
+    expect(panel).to_contain_text("現在用的是：測試用憑證")
+    expect(panel).to_contain_text("這裡存的 API key → 環境變數 ANTHROPIC_API_KEY → ANTHROPIC_AUTH_TOKEN → ant auth login")
+
+
+@feature("settings.pilot.key")
+def test_unusable_vault_is_explained(page: Page, monkeypatch):
+    def missing():
+        raise apikeys.VaultError("系統的密碼庫不能用，所以沒辦法儲存 API key")
+
+    monkeypatch.setattr(apikeys, "_vault", missing)
+    open_sub(page, "pilot")
+    add_cloud_pilot(page, "gemini")
+    expect(page.locator("#key-state")).to_contain_text("系統的密碼庫不能用")
+    expect(page.locator("#key-input")).to_be_hidden()
 
 
 @feature("settings.pilot", "settings.pilot.openai")
@@ -563,7 +682,7 @@ def test_detect_capacity(page: Page, site: Site, monkeypatch, errors):
     page.click("#pf-detect")
     expect(page.locator("#cap-probe-row")).to_be_hidden()
     page.click("#cap-start")
-    expect(result).to_contain_text(f"建議同時跑 {capacity.CLAUDE_SUGGEST} 局")
+    expect(result).to_contain_text(f"建議同時跑 {capacity.CLOUD_SUGGEST} 局")
     expect(page.locator("#cap-levels")).to_be_hidden()
     page.click("#cap-cancel")
 

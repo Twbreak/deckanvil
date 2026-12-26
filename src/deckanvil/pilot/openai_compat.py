@@ -1,7 +1,7 @@
 """OpenAI 相容的 Chat Completions 端點：LM Studio、llama.cpp 的 llama-server、vLLM 等本機伺服器都支援。
 
-只用標準函式庫，不需要 openai SDK。不送 API key：本機伺服器預設不用；如果要從網頁設定讀環境變數的金鑰，
-別的網站就可能透過 viewer 把金鑰送到任意網址，所以先不做。
+只用標準函式庫，不需要 openai SDK。這裡永遠不送 API key：位址是使用者自己填的（也可能來自網頁），送金鑰就可能把它
+送到任意網址。要用金鑰的 ChatGPT、Gemini 走 platforms.py，那邊的網址寫死在程式裡。
 
 Ollama 雖然也有 /v1，但那裡沒辦法設定 context 長度（預設 4096 token），一次決策的 prompt 會被默默截斷
 （2026-12-11 實測：約 1.5 萬 token 的 prompt 只剩 2,051 token，也沒有任何錯誤），所以連到 Ollama 時

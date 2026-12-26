@@ -14,6 +14,7 @@ dependencies = [
     # 下限配合訓練專案的 vLLM（0.35.0 鎖 fastapi<0.137），兩邊要裝在同一個環境。
     # 0.133.0、0.136.3 跑過完整測試；不要隨手調高，見 docs/training-interface.md 第 7 節第 6 項。
     "fastapi>=0.133.0",
+    "keyring>=25",
     "send2trash>=2.2.0",
     "uvicorn>=0.56.0",
 ]
