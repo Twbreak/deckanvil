@@ -24,6 +24,7 @@ URL = "http://127.0.0.1:8765/"
 @pytest.fixture
 def opened(monkeypatch) -> dict[str, list]:
     out = {"window": [], "tab": []}
+    monkeypatch.setattr(appwindow.sys, "platform", "linux")  # macOS 的開法另外測
     monkeypatch.setattr(appwindow.subprocess, "Popen", lambda cmd, **kw: out["window"].append(cmd))
     monkeypatch.setattr(appwindow.webbrowser, "open", lambda url: out["tab"].append(url))
     return out
@@ -59,6 +60,26 @@ def test_windows_uses_the_default_browser_when_it_can(monkeypatch, tmp_path: Pat
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     found = appwindow.browsers()
     assert len(found) == 2 and found[0].name == first
+
+
+@feature("app.window")
+def test_mac_opens_the_browser_like_the_dock_does(opened, monkeypatch):
+    """直接執行 Chrome 的話，macOS 不讓它讀自己的設定檔，一啟動就當掉。"""
+    chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    ran = []
+    monkeypatch.setattr(appwindow.sys, "platform", "darwin")
+    monkeypatch.setattr(appwindow, "browsers", lambda: [chrome])
+    monkeypatch.setattr(appwindow.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    appwindow.open_window(URL)
+    assert ran == [["/usr/bin/open", "-n", "-a", str(Path("/Applications/Google Chrome.app")), "--args", f"--app={URL}"]]
+    assert not opened["window"] and not opened["tab"]
+
+    def broken(cmd, **kw):
+        raise appwindow.subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(appwindow.subprocess, "run", broken)
+    appwindow.open_window(URL)
+    assert opened["tab"] == [URL]
 
 
 def serve_answer(body: bytes):

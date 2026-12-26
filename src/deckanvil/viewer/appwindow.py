@@ -65,11 +65,18 @@ def open_window(url: str) -> None:
     """開獨立視窗。瀏覽器已經開著時會共用它；沒有 Edge 和 Chrome、或開不起來，就用預設瀏覽器開分頁。"""
     for exe in browsers():
         try:
+            if sys.platform == "darwin":
+                # 直接執行的話，macOS 把瀏覽器算成終端機（或 Claude 之類的程式）開的，不讓它讀自己的設定檔，一啟動就當掉。
+                # 交給 open 開就跟點 Dock 一樣。-n：已經開著時也要把網址交過去，不然 --args 會被忽略
+                app = exe.parents[2]
+                subprocess.run(command(["/usr/bin/open", "-n", "-a", str(app), "--args", f"--app={url}"]), check=True,
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+                return
             # 另外一個工作階段：在終端機按 Ctrl+C 結束 DeckAnvil 時，不要連瀏覽器一起關掉
             subprocess.Popen(command([str(exe), f"--app={url}"]), cwd=exe.parent, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             return
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             continue
     webbrowser.open(url)
 
