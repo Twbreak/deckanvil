@@ -23,7 +23,7 @@ UNLOAD_BLOCKED = """() => {
 @feature("app.tabs")
 def test_top_tabs(page: Page):
     expect(page.locator("#tab-replay")).to_have_class(re.compile(r"\bactive\b"))
-    for name in ("battle", "tournament", "decks", "settings", "replay"):
+    for name in ("battle", "room", "tournament", "decks", "settings", "replay"):
         open_tab(page, name)
         expect(page.locator(f"#tab-{name}")).to_have_class(re.compile(r"\bactive\b"))
         expect(page.locator(f'.tabs button[data-tab="{name}"]')).to_have_attribute("aria-selected", "true")
@@ -119,11 +119,13 @@ def test_art_credit_next_to_every_cover(page: Page, site: Site):
 
     open_tab(page, "battle")
     for side, artist in (("red", RED_ART), ("blue", BLUE_ART)):
-        deck = page.locator(".bt-deck", has_text=f"{side}.txt")
+        deck = page.locator("#tab-battle .bt-deck", has_text=f"{side}.txt")
         expect(deck.locator(".art-credit")).to_have_text(f"插畫：{artist}{WOTC}")
     page.click("#bt-mine-deck")
     expect(page.locator("#dp-list .dk", has_text="red.txt").locator(".art-credit")).to_have_text(f"插畫：{RED_ART}{WOTC}")
     page.keyboard.press("Escape")
+    open_tab(page, "room")
+    expect(page.locator("#rm-deck .art-credit")).to_have_text(re.compile(f"^插畫：({RED_ART}|{BLUE_ART}){WOTC}$"))
 
     open_tab(page, "decks")
     red = page.locator("#deck-groups .dk", has_text="red.txt")

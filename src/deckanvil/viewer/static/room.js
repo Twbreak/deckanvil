@@ -43,10 +43,13 @@ const Room = (() => {
     $("#rm-wait").hidden = !now;
     $("#rm-mine").textContent = now ? show(now.code) : "";
     $("#room-copy").hidden = !now?.host;
+    $("#rm-deck").disabled = !!now; // 房間用的是開的時候那副，要換先取消
   }
 
-  function saved(storage, key, value) {
+  // where：localStorage 或 sessionStorage。瀏覽器擋住網站資料時，連讀 window.localStorage 都會丟錯，所以在 try 裡才讀
+  function saved(where, key, value) {
     try {
+      const storage = window[where];
       if (value === null) storage.removeItem(key);
       else if (value !== undefined) storage.setItem(key, JSON.stringify(value));
       else return JSON.parse(storage.getItem(key));
@@ -101,15 +104,21 @@ const Room = (() => {
   // ---------------------------------------------------------------- 房主
 
   async function myDeck() {
-    if (!battleReady()) await waitBattleReady();
-    const path = $("#battle-mine").value;
-    if (!path) throw new Error("先在上面選我方的牌組");
-    store("deckanvil.mine", path);
+    if (!$("#room-deck").value) await deckListing.catch(() => {});
+    const path = $("#room-deck").value;
+    if (!path) throw new Error("先在上面選你的牌組");
+    store(BT_SIDES.room.key, path);
     return path;
   }
 
+  // 「對打」頁正在自己打：牌桌只有一張
+  function atTable() {
+    if (Play.active()) status("「對打」頁還有一局在打，打完或中止之後再來", true);
+    return Play.active();
+  }
+
   async function open() {
-    if (now || Play.active()) return;
+    if (now || atTable()) return;
     status("開房間中…");
     try {
       const deck = await myDeck();
@@ -158,7 +167,7 @@ const Room = (() => {
         }
         if (!me.job) {
           me.job = job.id;
-          saved(localStorage, HOST_KEY, { job: job.id, code: me.code, user: userId });
+          saved("localStorage", HOST_KEY, { job: job.id, code: me.code, user: userId });
           status("");
           Play.start(job, { ...Play.local(job.id), leave: () => ended(me) });
         }
@@ -178,7 +187,7 @@ const Room = (() => {
 
   // 房主回到對打設定：房間再留一下，讓朋友看得到最後的結果
   async function ended(me) {
-    saved(localStorage, HOST_KEY, null);
+    saved("localStorage", HOST_KEY, null);
     status("");
     if (now === me) now = null; // 可以馬上再開新的房間；舊的還會回答 serve
     draw();
@@ -188,7 +197,7 @@ const Room = (() => {
 
   // 重新整理之後，伺服器上還有跟朋友打的那一局：接回牌桌，也把房間接回來
   function resume(job) {
-    const old = saved(localStorage, HOST_KEY);
+    const old = saved("localStorage", HOST_KEY);
     if (now || old?.job !== job.id) return Play.start(job);
     const me = { code: old.code, host: true, job: old.job, user: old.user };
     Play.start(job, { ...Play.local(job.id), leave: () => ended(me) });
@@ -198,7 +207,7 @@ const Room = (() => {
   // ---------------------------------------------------------------- 朋友
 
   async function join(code, deck) {
-    if (now || Play.active()) return;
+    if (now || atTable()) return;
     code = clean(code);
     if (code.length !== LENGTH || [...code].some((c) => !LETTERS.includes(c))) return status(`代碼是 ${LENGTH} 個英文字母和數字，請再看一次`, true);
     status("連線中…");
@@ -206,7 +215,7 @@ const Room = (() => {
       if (!deck) {
         const path = await myDeck();
         const { text } = await api(`/api/decks/${path.split("/").map(encodeURIComponent).join("/")}`);
-        deck = { name: $("#bt-mine-deck .bt-name")?.textContent || path, text };
+        deck = { name: decks.find((d) => d.path === path)?.name || path, text };
       }
       if (now) return;
       const me = { code, host: false, deck, joined: false };
@@ -233,14 +242,14 @@ const Room = (() => {
       if (now !== me) return;
       if (me.joined) return Play.peer("接不回去：" + e.message);
       close(me);
-      saved(sessionStorage, GUEST_KEY, null);
+      saved("sessionStorage", GUEST_KEY, null);
       return status("加入不了：" + e.message, true);
     }
     if (now !== me) return;
     me.peer = peerId;
     if (me.joined) return Play.peer("已連線", true);
     me.joined = true;
-    saved(sessionStorage, GUEST_KEY, { code: me.code, deck: me.deck });
+    saved("sessionStorage", GUEST_KEY, { code: me.code, deck: me.deck });
     status("");
     Play.start({ id: "room" }, link(me));
     Play.peer("已連線", true);
@@ -268,7 +277,7 @@ const Room = (() => {
       return ask(me, me.peer, { t: "act", m });
     },
     leave() {
-      saved(sessionStorage, GUEST_KEY, null);
+      saved("sessionStorage", GUEST_KEY, null);
       if (me.peer) ask(me, me.peer, { t: "bye" }).catch(() => {}).finally(() => close(me));
       else close(me);
     },
@@ -277,7 +286,7 @@ const Room = (() => {
   // 朋友重新整理之後，用同一組代碼接回去。有的話回傳 true
   async function rejoin() {
     if (now) return true;
-    const old = saved(sessionStorage, GUEST_KEY);
+    const old = saved("sessionStorage", GUEST_KEY);
     if (!old) return false;
     await join(old.code, old.deck);
     return true;
@@ -288,10 +297,10 @@ const Room = (() => {
   $("#room-code").addEventListener("keydown", (e) => e.key === "Enter" && join(e.target.value));
   $("#room-copy").addEventListener("click", (e) => now && copyText(show(now.code), e.currentTarget));
   $("#room-close").addEventListener("click", () => {
-    saved(sessionStorage, GUEST_KEY, null);
+    saved("sessionStorage", GUEST_KEY, null);
     close();
     status("");
   });
 
-  return { resume, rejoin };
+  return { resume, rejoin, active: () => !!now };
 })();

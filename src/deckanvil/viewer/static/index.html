@@ -12,6 +12,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="replay" aria-selected="true" title="所有對局結果：點進去可以回放每一局，或看整批的分析">結果</button>
     <button role="tab" data-tab="battle" aria-selected="false">對打</button>
+    <button role="tab" data-tab="room" aria-selected="false" title="用房間代碼跟另一台電腦上的朋友打一局">跟朋友打</button>
     <button role="tab" data-tab="tournament" aria-selected="false" title="模擬店家賽：瑞士輪加決賽圈，可以連打好幾屆看名次分布">店家賽</button>
     <button role="tab" data-tab="decks" aria-selected="false">牌組</button>
     <button role="tab" data-tab="settings" aria-selected="false">設定</button>
@@ -195,23 +196,6 @@
         <button id="battle-cancel" hidden title="結束 Forge；已經打完的局會保留">停止</button>
         <span id="bt-estimate" class="muted small"></span>
       </div>
-      <!-- 跟朋友打（room.js）：用上面我方的牌組，對手從代碼連進來 -->
-      <section id="room" class="rm" aria-labelledby="rm-title">
-        <h3 id="rm-title">跟朋友打</h3>
-        <p class="muted small">用上面「我方」的牌組，跟另一台電腦上的朋友打一局。一個人開房間、把代碼傳給對方，對方在自己的 DeckAnvil 輸入代碼就進來。對局在房主的電腦上跑（只有房主要裝 Forge），打完房主可以看回放。兩邊直接連線，會知道對方的 IP 位址；牌局的內容房主的電腦都有，適合跟認識的人打。</p>
-        <div id="rm-start" class="rm-row">
-          <button type="button" id="room-open">開房間</button>
-          <span class="muted small">或</span>
-          <input id="room-code" type="text" maxlength="16" placeholder="朋友給的代碼" aria-label="房間代碼" autocomplete="off" spellcheck="false">
-          <button type="button" id="room-join">加入房間</button>
-        </div>
-        <div id="rm-wait" class="rm-row" hidden>
-          <span id="rm-mine" class="rm-code" title="房間代碼"></span>
-          <button type="button" id="room-copy" class="small-btn">複製代碼</button>
-          <button type="button" id="room-close" class="small-btn">取消</button>
-        </div>
-        <p id="room-status" class="small" role="status"></p>
-      </section>
       <div id="battle-status" class="job idle">
         <div class="progress"><div id="battle-bar"></div></div>
         <p id="battle-msg" class="muted">還沒開始對打。按「開始對打」後，這裡會顯示進度、每局結果和 Forge 的輸出。</p>
@@ -233,7 +217,7 @@
       </div>
     </div>
 
-    <!-- 自己打：駕駛選「我自己」按開始之後，整頁換成牌桌（#tab-battle.playing） -->
+    <!-- 自己打：駕駛選「我自己」按開始之後，整頁換成牌桌（#tab-battle.playing）；跟朋友打時搬到 #tab-room -->
     <div id="play" class="play">
       <div class="table-wrap">
         <div id="play-opp" class="board player side-opp" data-fxbox></div>
@@ -276,6 +260,40 @@
       <div id="play-fx" aria-hidden="true">
         <svg id="play-wires"></svg>
       </div>
+    </div>
+  </section>
+
+  <!-- 跟朋友打（room.js）：先選牌組，再開房間或用代碼加入；開局後整頁換成牌桌（#play 搬過來） -->
+  <section id="tab-room" class="tab">
+    <div class="panel narrow rm">
+      <h2>跟朋友打</h2>
+      <p class="muted small">跟另一台電腦上的朋友打一局。一個人開房間、把代碼傳給對方，對方在自己的 DeckAnvil 輸入代碼就進來。對局在房主的電腦上跑，打完房主可以看回放。兩邊直接連線，會知道對方的 IP 位址；牌局的內容房主的電腦都有，適合跟認識的人打。</p>
+      <h3>1. 選你的牌組</h3>
+      <input type="hidden" id="room-deck">
+      <button type="button" id="rm-deck" class="bt-deck" aria-haspopup="dialog"></button>
+      <h3>2. 開房間或加入</h3>
+      <div id="rm-start" class="rm-ways">
+        <div class="rm-way">
+          <b>我來開房間</b>
+          <p class="muted small">拿到代碼後傳給朋友。這台電腦要裝 Forge。</p>
+          <button type="button" id="room-open" class="primary">開房間</button>
+          <div class="forge-setup" data-forge-setup hidden></div>
+        </div>
+        <div class="rm-way">
+          <b>加入朋友的房間</b>
+          <p class="muted small">輸入朋友給的代碼。這台電腦不用裝 Forge。</p>
+          <div class="rm-row">
+            <input id="room-code" type="text" maxlength="16" placeholder="朋友給的代碼" aria-label="房間代碼" autocomplete="off" spellcheck="false">
+            <button type="button" id="room-join" class="primary">加入房間</button>
+          </div>
+        </div>
+      </div>
+      <div id="rm-wait" class="rm-row" hidden>
+        <span id="rm-mine" class="rm-code" title="房間代碼"></span>
+        <button type="button" id="room-copy" class="small-btn">複製代碼</button>
+        <button type="button" id="room-close" class="small-btn">取消</button>
+      </div>
+      <p id="room-status" class="small" role="status"></p>
     </div>
   </section>
 
@@ -341,6 +359,7 @@
 
   <!-- 設定：顯示／卡片語言／LLM 駕駛／對打／快取／聲明 -->
   <section id="tab-settings" class="tab">
+    <p id="store-warn" class="banner" role="status" hidden>這個瀏覽器存不了設定：改的設定現在有效，但關掉或重新整理之後要再設一次。通常是瀏覽器擋住了網站資料，請在瀏覽器的 Cookie 和網站資料設定裡允許 <code>127.0.0.1</code>；也可能是空間滿了，到「快取」清掉機翻結果。</p>
     <div class="panel settings-page">
       <nav class="subtabs" role="tablist" aria-label="設定分頁">
         <button role="tab" data-sub="display" aria-selected="true">顯示</button>

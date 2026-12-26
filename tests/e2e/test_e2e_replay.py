@@ -389,3 +389,56 @@ def test_card_images(page: Page):
     expect(page.locator("#detail .detail-frames img")).to_have_count(1)
     expect(page.locator("#detail .detail-frames .loaded")).to_have_count(1)
     assert any("version=normal" in u for u in asked) and any("version=art_crop" in u for u in asked)
+
+
+# 假的瀏覽器翻譯：要先下載模型（分 20 次回報進度），之後每一句過一下才翻好
+FAKE_TRANSLATOR = """
+self.Translator = {
+  availability: async () => "downloadable",
+  create({ monitor } = {}) {
+    const m = new EventTarget();
+    if (monitor) monitor(m);
+    return new Promise((resolve) => {
+      let i = 0;
+      const timer = setInterval(() => {
+        m.dispatchEvent(Object.assign(new Event("downloadprogress"), { loaded: ++i / 20 }));
+        if (i < 20) return;
+        clearInterval(timer);
+        resolve({ translate: async (s) => { await new Promise((r) => setTimeout(r, 20)); return "譯" + s; } });
+      }, 30);
+    });
+  },
+};
+"""
+
+
+@feature("replay.images")
+@pytest.mark.parametrize("missing", [False, True], ids=["found", "missing"])
+def test_translating_does_not_reload_images(page: Page, errors, missing: bool):
+    """下載翻譯模型、翻譯的時候會一直重畫詳細資料：卡圖（或「找不到卡圖」）要留在原地，不能重新載入而閃爍。"""
+    page.add_init_script(FAKE_TRANSLATOR)
+    asked = fake_card_images(page)
+    if missing:
+        errors.allow("api/card-image")
+        page.route("**/api/card-image**", lambda route: (asked.append(route.request.url), route.fulfill(status=404)))
+    page.reload()
+    open_game(page)
+    turn_on_images(page)
+    go(page, 5)
+    board_card(page, "me", "").first.click()
+    frame = page.locator("#detail .detail-frames .card-frame")
+    expect(frame).to_have_class(re.compile("failed" if missing else "loaded"))
+    before = len(asked)
+    page.evaluate("""() => {
+      const settled = () => document.querySelector("#detail .card-frame")?.matches(".loaded, .failed");
+      window.blinks = 0;
+      new MutationObserver(() => { if (!settled()) window.blinks++; })
+        .observe(document.querySelector("#detail"), { childList: true, subtree: true, attributes: true });
+    }""")
+    page.locator("#detail .tr-toggle").click()
+    expect(page.locator("#detail .lang-tag.mt")).to_be_visible()
+    expect(page.locator("#detail h3")).to_contain_text("譯")
+    expect(page.locator("#detail")).not_to_contain_text("翻譯中…")
+    assert page.evaluate("window.blinks") == 0
+    assert len(asked) == before
+    expect(frame.locator(".frame-name")).to_contain_text("譯")  # 沿用的框，牌名照樣換成中文

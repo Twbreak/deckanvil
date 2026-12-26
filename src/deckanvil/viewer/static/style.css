@@ -61,7 +61,8 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 .top { display: flex; align-items: center; gap: 24px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
 .tabs { display: flex; gap: 4px; }
 .app-quit { margin-left: auto; padding: 4px 12px; }
-.tabs button { border: 0; background: none; padding: 6px 12px; border-radius: var(--radius); }
+.tabs button { border: 0; background: none; padding: 6px 12px; border-radius: var(--radius); white-space: nowrap; }
+@media (max-width: 480px) { .tabs { flex-wrap: wrap; } .tabs button { padding: 6px 8px; } }
 .tabs button[aria-selected="true"] { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
 
 .tab { display: none; }
@@ -73,7 +74,7 @@ code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 #tab-replay:not(.browsing) > .run-gallery { display: none; }
 #tab-replay.view-analysis:not(.browsing) { grid-template-columns: 220px minmax(0, 1fr); }
 #tab-replay.view-analysis .replay-only, #tab-replay:not(.view-analysis) .analysis-only { display: none !important; }
-#tab-battle, #tab-decks, #tab-settings { padding: 16px; gap: 16px; align-content: start; }
+#tab-battle, #tab-room, #tab-decks, #tab-settings { padding: 16px; gap: 16px; align-content: start; }
 /* 對打、牌組、設定的內容置中，寬螢幕上不要擠在左邊 */
 #tab-decks.active { grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 1320px; margin: 0 auto; }
 
@@ -404,8 +405,20 @@ button.danger.solid { background: var(--err); border-color: var(--err); color: #
 .bt-adv { flex-basis: 100%; }
 .bt-go { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
 .bt-go .primary { padding: 8px 26px; font-size: 15px; font-weight: 600; }
-.rm { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
-.rm h3 { margin: 0 0 4px; font-size: 15px; }
+.rm h3 { margin: 18px 0 8px; font-size: 15px; }
+.rm .bt-deck { width: 100%; min-height: 0; flex-direction: row; }
+.rm .bt-deck.empty { min-height: 120px; }
+.rm .bt-deck:disabled { opacity: 0.75; cursor: default; box-shadow: none; border-color: var(--border); }
+.rm .bt-deck:disabled .bt-change { display: none; }
+.rm .bt-change { top: auto; bottom: 8px; }
+.rm .bt-cover { width: 45%; flex: none; }
+.rm .bt-info { align-self: center; flex: 1; min-width: 0; }
+.rm-ways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.rm-ways[hidden] { display: none; }
+.rm-way { padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.rm-way p { margin: 4px 0 10px; }
+.rm-way .rm-row { margin: 0; }
+@media (max-width: 700px) { .rm-ways { grid-template-columns: 1fr; } }
 .rm-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0; }
 .rm-row[hidden] { display: none; }
 .rm-row input { width: 11em; text-transform: uppercase; }
@@ -931,10 +944,10 @@ input.secret { -webkit-text-security: disc; font-family: ui-monospace, Consolas,
 .tn-pie-value .pct { font-size: 13px; font-weight: 700; fill: var(--text); }
 
 /* ---------------------------------------------------------------- 自己打（play.js） */
-#tab-battle:not(.playing) .play, #tab-battle.playing > .bt { display: none; }
-body:has(#tab-battle.playing.active) { display: flex; flex-direction: column; height: 100dvh; }
-body:has(#tab-battle.playing.active) > main { flex: 1; min-height: 0; }
-#tab-battle.playing { padding: 0; height: 100%; align-content: stretch; }
+.tab:not(.playing) > .play, .tab.playing > .panel { display: none; }
+body:has(.tab.playing.active) { display: flex; flex-direction: column; height: 100dvh; }
+body:has(.tab.playing.active) > main { flex: 1; min-height: 0; }
+#tab-battle.playing, #tab-room.playing { padding: 0; height: 100%; align-content: stretch; }
 .play { display: grid; grid-template-columns: minmax(0, 1fr) 320px; min-height: 0; }
 .play .table-wrap { height: auto; min-height: 0; }
 .play .side { height: auto; }

@@ -16,10 +16,10 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Browser, Page, Playwright, expect
 
-from conftest import PageErrors, Site, launch_browser, open_page, open_tab, serve_site
+from conftest import PageErrors, Site, block_storage, launch_browser, open_page, open_tab, serve_site
 from deckanvil.viewer import server as viewer_server
 from featuremark import feature
-from test_e2e_battle import FakeForge, open_battle
+from test_e2e_battle import FakeForge, chosen, open_battle
 from test_e2e_play import ME, OPP, PRIORITY, state
 
 WAIT = 30_000  # 第一次找到對方要幾秒
@@ -82,10 +82,12 @@ class FakeFriendTable(FakeForge):
         self.got = [queue.Queue(), queue.Queue()]
         self.conns: list[socket.socket] = []
         self.opponent_text = ""
+        self.decks: list[str] = []  # 每一局房主用的牌組
 
     def __call__(self, env, mine, opponent, *, human=None, friend=None, cancel=None, out_dir, **kw):
         assert human and friend
         self.opponent_text = opponent.read_text(encoding="utf-8")
+        self.decks.append(Path(mine).name)
         self.over.clear()
         self.conns = []
         for seat, (session, flag) in enumerate(((human, "--link"), (friend, "--friend"))):
@@ -164,8 +166,19 @@ def friend(browser: Browser, table, relay: FakeRelay, tmp_path: Path, monkeypatc
         yield pg
 
 
+def open_page_room(page: Page) -> None:
+    open_tab(page, "room")
+    expect(page.locator("#rm-deck .bt-name")).to_be_visible()
+
+
+def pick(page: Page, button: str, deck: str) -> None:
+    page.click(button)
+    page.locator("#deck-picker .dk", has_text=deck).click()
+    expect(page.locator("#deck-picker")).to_be_hidden()
+
+
 def open_room(page: Page) -> str:
-    open_battle(page)
+    open_page_room(page)
     page.click("#room-open")
     expect(page.locator("#room-status")).to_contain_text("把代碼傳給朋友")
     code = page.inner_text("#rm-mine")
@@ -174,7 +187,7 @@ def open_room(page: Page) -> str:
 
 
 def join(page: Page, code: str) -> None:
-    open_battle(page)
+    open_page_room(page)
     page.fill("#room-code", code)
     page.click("#room-join")
 
@@ -183,7 +196,8 @@ def both_at_the_table(page: Page, friend: Page, table: FakeFriendTable) -> str:
     code = open_room(page)
     join(friend, code.lower().replace("-", " "))  # 小寫、少了橫線也可以
     for pg in (page, friend):
-        expect(pg.locator("#tab-battle")).to_have_class(re.compile("playing"), timeout=WAIT)
+        expect(pg.locator("#tab-room")).to_have_class(re.compile("playing"), timeout=WAIT)
+        expect(pg.locator("#tab-room > .rm")).to_be_hidden()
     assert table.ready.wait(10)
     table.show(0, "Lightning Strike")
     table.show(1, "Opt", active="opponent")
@@ -191,6 +205,46 @@ def both_at_the_table(page: Page, friend: Page, table: FakeFriendTable) -> str:
     expect(page.locator("#play-mine")).to_contain_text("Lightning Strike")
     expect(friend.locator("#play-mine")).to_contain_text("Opt")
     return code
+
+
+@feature("room.deck")
+def test_deck_is_chosen_first_and_kept_apart_from_battle(page: Page, friend: Page, table: FakeFriendTable):
+    open_battle(page)
+    mine, opp = chosen(page)
+    open_page_room(page)
+    assert page.input_value("#room-deck") == mine  # 還沒選過：先用對打頁的我方
+    pick(page, "#rm-deck", Path(opp).name)
+    page.reload()
+    open_battle(page)
+    assert chosen(page) == (mine, opp)
+    code = open_room(page)
+    assert page.input_value("#room-deck") == opp
+    expect(page.locator("#rm-deck")).to_be_disabled()  # 房間用的就是這副，要換先取消
+    page.click("#room-close")
+    expect(page.locator("#rm-deck")).to_be_enabled()
+    code = open_room(page)
+    open_page_room(friend)
+    pick(friend, "#rm-deck", "blue.txt")
+    join(friend, code)
+    expect(page.locator("#tab-room")).to_have_class(re.compile("playing"), timeout=WAIT)
+    assert table.ready.wait(10)
+    assert table.decks == [Path(opp).name]
+    assert "Island" in table.opponent_text
+
+
+@feature("room.deck")
+def test_only_one_table_at_a_time(page: Page, friend: Page, table: FakeFriendTable):
+    """牌桌只有一張：跟朋友打的時候對打頁不能開始，牌桌也還在自己那一頁。"""
+    both_at_the_table(page, friend, table)
+    for pg in (page, friend):
+        open_battle(pg)
+        expect(pg.locator("#tab-battle > .bt")).to_be_visible()
+        pg.click("#battle-start")
+        expect(pg.locator("#battle-msg")).to_contain_text("打完再開始")
+        expect(pg.locator("#battle-start")).to_be_enabled()
+        open_tab(pg, "room")
+        expect(pg.locator("#play-mine")).to_be_visible()
+    assert len(table.decks) == 1
 
 
 @feature("room.open", "room.join", "room.table", "room.finish")
@@ -218,15 +272,25 @@ def test_two_players_from_code_to_result(page: Page, friend: Page, table: FakeFr
     expect(page.locator("#room-open")).to_be_visible()
 
 
+@feature("room.open", "room.join")
+def test_room_works_when_the_browser_blocks_storage(page: Page, friend: Page, table: FakeFriendTable):
+    """任一邊的瀏覽器擋住網站資料時照樣能開局，只是重新整理後不能接回。"""
+    for pg in (page, friend):
+        block_storage(pg)
+    both_at_the_table(page, friend, table)
+
+
 @feature("room.reconnect")
 def test_either_side_can_reload_and_continue(page: Page, friend: Page, table: FakeFriendTable):
     both_at_the_table(page, friend, table)
     friend.reload()
-    open_tab(friend, "battle")
+    open_tab(friend, "room")
     expect(friend.locator("#play-mine")).to_contain_text("Opt", timeout=WAIT)
     page.reload()
     expect(friend.locator("#play-peer")).to_contain_text("斷線", timeout=WAIT)
-    open_tab(page, "battle")
+    open_battle(page)
+    expect(page.locator("#battle-msg")).to_contain_text("你正在跟朋友打")
+    open_tab(page, "room")
     expect(page.locator("#play-mine")).to_contain_text("Lightning Strike")
     expect(friend.locator("#play-peer")).to_have_text("已連線", timeout=WAIT)
     table.show(1, "Tolarian Scholar")
@@ -249,7 +313,7 @@ def test_friend_leaves_and_host_quits(page: Page, friend: Page, table: FakeFrien
 
 @feature("room.problems")
 def test_bad_code_and_bad_deck_are_explained(page: Page, friend: Page, table: FakeFriendTable, errors: PageErrors):
-    open_battle(friend)
+    open_page_room(friend)
     friend.fill("#room-code", "ABC")
     friend.click("#room-join")
     expect(friend.locator("#room-status")).to_contain_text("10 個英文字母和數字")

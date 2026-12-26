@@ -17,7 +17,7 @@ import pytest
 
 from deckanvil.viewer.forgeai import ForgeAi
 
-from conftest import LOG_RUN, REPLAY_RUN, Held, Site, add_forge_styles, open_tab, wait_js
+from conftest import LOG_RUN, REPLAY_RUN, Held, Site, add_forge_styles, block_storage, open_tab, wait_js
 from deckanvil import forgeupdate
 from deckanvil.forgeupdate import Extracted, Release
 from deckanvil.home import saved_forge_dir
@@ -212,6 +212,28 @@ def test_bulk_mode_raises_the_limit(page: Page):
     page.click('#tab-settings .subtabs button[data-sub="battle"]')
     expect(page.locator("#opt-bulk")).to_be_checked()
     expect(page.locator("#opt-parallel")).to_have_value("4")
+
+
+@feature("battle.bulk", "settings.bulk", "settings.unsaved")
+@pytest.mark.parametrize("blocked", [False, True], ids=["full", "blocked"])
+def test_bulk_mode_works_when_the_browser_cannot_save(page: Page, blocked: bool):
+    """瀏覽器存不了設定（空間滿了、擋住網站資料）：勾了要照樣生效，並說明重新整理後要再設一次。"""
+    expect(page.locator("#store-warn")).to_be_hidden()
+    if blocked:
+        block_storage(page)
+    else:
+        page.add_init_script("Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };")
+        page.reload()
+    open_tab(page, "settings")
+    page.click('#tab-settings .subtabs button[data-sub="battle"]')
+    page.locator("#opt-bulk").click()
+    expect(page.locator("#opt-bulk")).to_be_checked()
+    expect(page.locator("#store-warn")).to_contain_text("存不了")
+    page.select_option("#opt-parallel", "4")
+    open_battle(page)
+    expect(page.locator("#battle-games")).to_have_attribute("max", "1000")
+    page.click('.bt-chips button[data-games="500"]')
+    expect(page.locator("#bt-estimate")).to_contain_text("同時跑 4 個 Forge")
 
 
 @feature("battle.pilots")
@@ -668,6 +690,9 @@ def test_install_forge_from_the_page(page: Page, site: Site, monkeypatch):
     page.reload()  # 安裝在背景繼續，重新整理後接著顯示
     open_tab(page, "tournament")
     expect(forge_panel(page, "tournament")).to_contain_text("40%")
+    open_tab(page, "room")
+    expect(forge_panel(page, "room")).to_contain_text("40%")
+    open_tab(page, "tournament")
     install.gate.set()
     expect(forge_panel(page, "tournament")).to_contain_text("Forge 2.0.16 裝好了")
     expect(forge_panel(page, "tournament")).to_contain_text("佔 170 MB，略過了 305 MB")

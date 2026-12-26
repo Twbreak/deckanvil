@@ -4,7 +4,7 @@
 "use strict";
 
 const Play = (() => {
-  const tab = $("#tab-battle");
+  let tab = $("#tab-battle"); // 牌桌在哪一頁：自己打在「對打」，跟朋友打在「跟朋友打」
   let job = null; // 正在打的工作 id；在朋友的房間裡打時是 "room"
   let io = null; // 畫面從哪裡拿、動作送去哪裡：{view, act}；朋友的房間是 room.js 給的，另外有 guest、leave
   let v = null; // 畫面上的樣子：play.PlaySession.view，加上現在播到的盤面 state；busy＝還在播
@@ -950,6 +950,8 @@ const Play = (() => {
     met.clear();
     told = { turn: null, keys: new Set() };
     lastNote = "";
+    tab = $(j.friend || io.guest ? "#tab-room" : "#tab-battle");
+    if ($("#play").parentElement !== tab) tab.append($("#play"));
     tab.classList.add("playing");
     $("#play-log").replaceChildren();
     logAtEnd = true;
@@ -1016,7 +1018,7 @@ const Play = (() => {
     const box = $("#play-ask");
     box.hidden = false;
     box.replaceChildren(el("h3", { text }), el("p", { class: "muted small", text: about }), el("div", { class: "row-buttons" }, buttons,
-      el("button", { type: "button", id: "play-back", text: "回到對打設定", onclick: leave })));
+      el("button", { type: "button", id: "play-back", text: tab.id === "tab-room" ? "回到跟朋友打" : "回到對打設定", onclick: leave })));
   }
   const fail = (text) => ending("這一局中斷了", text);
 
@@ -1061,9 +1063,11 @@ const Play = (() => {
     hidePreview();
     tab.classList.remove("playing");
     if (shownDetail?.box === $("#play-detail")) shownDetail = null;
-    $("#battle-status").classList.add("idle");
-    $("#battle-msg").textContent = "";
-    $("#battle-start").disabled = false;
+    if (tab.id === "tab-battle") {
+      $("#battle-status").classList.add("idle");
+      $("#battle-msg").textContent = "";
+      $("#battle-start").disabled = false;
+    }
     link?.leave?.();
   }
 
