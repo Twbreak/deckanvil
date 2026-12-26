@@ -88,6 +88,7 @@ tests/          uv run pytest（e2e/ 是瀏覽器測試）
 docs/features.md  功能清單（每個功能怎樣算正常、怎麼驗證）
 tools/human-play/    自己打的實測機器人（stress.py）
 tools/vendor_trystero.py  更新瀏覽器直連用的 Trystero（static/vendor/，不要手改）
+tools/make_icon.py        改了 static/icon.svg 之後，重新產生 icon.ico（exe 的圖示）
 docs/usage.md    使用說明
 docs/replay-schema.md  回放 JSON 格式
 docs/formats.md  所有輸出檔的格式與版本紀錄

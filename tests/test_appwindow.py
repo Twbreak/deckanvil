@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -48,18 +50,29 @@ def test_opens_a_window_or_falls_back_to_a_tab(opened, monkeypatch, tmp_path: Pa
 
 
 @feature("app.window")
-@pytest.mark.parametrize(("default", "first"), [("chrome", "chrome.exe"), ("edge", "msedge.exe"), (None, "msedge.exe")])
-def test_windows_uses_the_default_browser_when_it_can(monkeypatch, tmp_path: Path, default, first):
+@pytest.mark.parametrize(("prog", "first"), [("ChromeHTML", "chrome.exe"), ("MSEdgeHTM", "msedge.exe"),
+                                             ("FirefoxURL-308046B0AF4A39CB", "chrome.exe"), (None, "chrome.exe")])
+def test_windows_prefers_chrome_unless_edge_is_the_default(monkeypatch, tmp_path: Path, prog, first):
+    class Key:
+        __enter__ = __exit__ = lambda self, *a: None
+
+    def value(key, name):
+        if prog is None:
+            raise OSError("沒有設定")
+        return prog, 1
+
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(HKEY_CURRENT_USER=0, OpenKey=lambda *a: Key(), QueryValueEx=value))
     for p in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"):
         (tmp_path / p).parent.mkdir(parents=True)
         (tmp_path / p).write_bytes(b"")
     monkeypatch.setattr(appwindow, "WINDOWS", True)
-    monkeypatch.setattr(appwindow, "_windows_default", lambda: default)
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     found = appwindow.browsers()
     assert len(found) == 2 and found[0].name == first
+    (tmp_path / "Google/Chrome/Application/chrome.exe").unlink()
+    assert [p.name for p in appwindow.browsers()] == ["msedge.exe"]  # 沒有 Chrome 就用 Edge
 
 
 @feature("app.window")

@@ -917,7 +917,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--no-browser", action="store_true", help="不要自動開瀏覽器")
     v.add_argument("--app", action="store_true",
-                   help="像一般程式一樣用：開獨立視窗（要有 Edge 或 Chrome），視窗關掉後自動結束。雙擊 DeckAnvil.exe 就是這樣")
+                   help="像一般程式一樣用：開獨立視窗（要有 Chrome 或 Edge），視窗關掉後自動結束。雙擊 DeckAnvil.exe 就是這樣")
     v.add_argument("--xmx", default="3g", help="對打時 Java 記憶體上限（預設 3g）")
     forge_args(v)
     v.set_defaults(func=cmd_viewer)

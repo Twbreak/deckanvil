@@ -11,7 +11,7 @@ const Room = (() => {
   const APP = "github.com/Twbreak/deckanvil";
   const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 沒有容易看錯的 I、L、O、0、1
   const LENGTH = 10;
-  const HOST_KEY = "deckanvil.room"; // 房主重新整理後接回：{job, code, user}
+  const HOST_KEY = "deckanvil.room"; // 房主重新整理後接回：{job, code, user}，跟其他設定一起存
   const GUEST_KEY = "deckanvil.roomGuest"; // 朋友重新整理後接回：{code, deck}，關掉分頁就沒了
   const MAX_TEXT = 50_000;
 
@@ -46,14 +46,26 @@ const Room = (() => {
     $("#rm-deck").disabled = !!now; // 房間用的是開的時候那副，要換先取消
   }
 
-  // where：localStorage 或 sessionStorage。瀏覽器擋住網站資料時，連讀 window.localStorage 都會丟錯，所以在 try 裡才讀
-  function saved(where, key, value) {
+  function hosting(value) {
+    if (value !== undefined) return store(HOST_KEY, value && JSON.stringify(value));
     try {
-      const storage = window[where];
-      if (value === null) storage.removeItem(key);
-      else if (value !== undefined) storage.setItem(key, JSON.stringify(value));
-      else return JSON.parse(storage.getItem(key));
-    } catch { /* 瀏覽器不給存：只是不能接回 */ }
+      return JSON.parse(store(HOST_KEY));
+    } catch {
+      return null;
+    }
+  }
+
+  // 朋友這邊只屬於這個分頁。瀏覽器擋住網站資料時，連讀 window.sessionStorage 都會丟錯，
+  // 就改記在分頁的名字（window.name）：重新整理還在，關掉分頁就沒了
+  function visiting(value) {
+    const text = value === undefined ? undefined : value === null ? "" : JSON.stringify(value);
+    try {
+      if (text === undefined) return JSON.parse(sessionStorage.getItem(GUEST_KEY) || "null");
+      sessionStorage.setItem(GUEST_KEY, text);
+    } catch {
+      if (text !== undefined) window.name = text && GUEST_KEY + text;
+      else if (window.name.startsWith(GUEST_KEY)) return JSON.parse(window.name.slice(GUEST_KEY.length));
+    }
     return null;
   }
 
@@ -167,7 +179,7 @@ const Room = (() => {
         }
         if (!me.job) {
           me.job = job.id;
-          saved("localStorage", HOST_KEY, { job: job.id, code: me.code, user: userId });
+          hosting({ job: job.id, code: me.code, user: userId });
           status("");
           Play.start(job, { ...Play.local(job.id), leave: () => ended(me) });
         }
@@ -187,7 +199,7 @@ const Room = (() => {
 
   // 房主回到對打設定：房間再留一下，讓朋友看得到最後的結果
   async function ended(me) {
-    saved("localStorage", HOST_KEY, null);
+    hosting(null);
     status("");
     if (now === me) now = null; // 可以馬上再開新的房間；舊的還會回答 serve
     draw();
@@ -197,7 +209,7 @@ const Room = (() => {
 
   // 重新整理之後，伺服器上還有跟朋友打的那一局：接回牌桌，也把房間接回來
   function resume(job) {
-    const old = saved("localStorage", HOST_KEY);
+    const old = hosting();
     if (now || old?.job !== job.id) return Play.start(job);
     const me = { code: old.code, host: true, job: old.job, user: old.user };
     Play.start(job, { ...Play.local(job.id), leave: () => ended(me) });
@@ -242,14 +254,14 @@ const Room = (() => {
       if (now !== me) return;
       if (me.joined) return Play.peer("接不回去：" + e.message);
       close(me);
-      saved("sessionStorage", GUEST_KEY, null);
+      visiting(null);
       return status("加入不了：" + e.message, true);
     }
     if (now !== me) return;
     me.peer = peerId;
     if (me.joined) return Play.peer("已連線", true);
     me.joined = true;
-    saved("sessionStorage", GUEST_KEY, { code: me.code, deck: me.deck });
+    visiting({ code: me.code, deck: me.deck });
     status("");
     Play.start({ id: "room" }, link(me));
     Play.peer("已連線", true);
@@ -277,7 +289,7 @@ const Room = (() => {
       return ask(me, me.peer, { t: "act", m });
     },
     leave() {
-      saved("sessionStorage", GUEST_KEY, null);
+      visiting(null);
       if (me.peer) ask(me, me.peer, { t: "bye" }).catch(() => {}).finally(() => close(me));
       else close(me);
     },
@@ -286,7 +298,7 @@ const Room = (() => {
   // 朋友重新整理之後，用同一組代碼接回去。有的話回傳 true
   async function rejoin() {
     if (now) return true;
-    const old = saved("sessionStorage", GUEST_KEY);
+    const old = visiting();
     if (!old) return false;
     await join(old.code, old.deck);
     return true;
@@ -297,7 +309,7 @@ const Room = (() => {
   $("#room-code").addEventListener("keydown", (e) => e.key === "Enter" && join(e.target.value));
   $("#room-copy").addEventListener("click", (e) => now && copyText(show(now.code), e.currentTarget));
   $("#room-close").addEventListener("click", () => {
-    saved("sessionStorage", GUEST_KEY, null);
+    visiting(null);
     close();
     status("");
   });

@@ -225,7 +225,7 @@ def test_battle_without_seed_gets_a_recorded_seed(client: TestClient, project: P
 
 def test_pages_are_always_revalidated(client: TestClient):
     # 更新 viewer 後，瀏覽器不能沿用舊的 app.js／logtext.js
-    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert client.get("/").headers["cache-control"] == "no-store"  # 裡面有設定（prefs.py），每次都要拿新的
     static = client.get("/static/app.js")
     assert static.status_code == 200
     assert static.headers["cache-control"] == "no-cache"

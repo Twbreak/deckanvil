@@ -171,7 +171,7 @@ def test_browser_is_never_taken_from_the_current_folder(tmp_path: Path, monkeypa
     (tmp_path / "msedge.exe").write_bytes(b"")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(appwindow, "WINDOWS", True)
-    monkeypatch.setattr(appwindow, "_windows_default", lambda: None)
+    monkeypatch.setattr(appwindow, "_edge_is_default", lambda: False)
     for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
         monkeypatch.setenv(k, ".")
     assert appwindow.browsers() == []

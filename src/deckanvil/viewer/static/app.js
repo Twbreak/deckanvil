@@ -32,25 +32,8 @@ async function api(path, opts = {}) {
   return data;
 }
 
-// 這個瀏覽器的設定。存不進去時（擋住網站資料、空間滿了）先記在這一頁，照樣生效，並在設定頁說明
-const unsaved = new Map();
-function store(key, value) {
-  if (value === undefined) {
-    if (unsaved.has(key)) return unsaved.get(key);
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  }
-  try {
-    localStorage.setItem(key, value);
-    unsaved.delete(key);
-  } catch {
-    unsaved.set(key, String(value));
-  }
-  $("#store-warn").hidden = !unsaved.size;
-}
+// 網頁的設定（prefs.js）：store(名稱) 讀，store(名稱, 值) 存，值是 null 就刪掉
+const store = (key, value) => (value === undefined ? Prefs.get(key) : Prefs.set(key, value));
 
 async function copyText(text, button) {
   try {
@@ -3097,7 +3080,7 @@ $("#bt-swap").addEventListener("click", async () => {
   updatePilotNote();
 });
 
-// ---------- 設定 → 對打：大量對局（進階）。存在這個瀏覽器；伺服器照送來的 bulk／parallel 檢查上限
+// ---------- 設定 → 對打：大量對局（進階）。伺服器照送來的 bulk／parallel 檢查上限
 
 const MAX_PARALLEL = 8; // 跟 sysinfo.MAX_PARALLEL 一樣
 const MIN_GAMES_PER_PROCESS = 10; // 跟 recorder.MIN_GAMES_PER_PROCESS 一樣
@@ -3123,7 +3106,7 @@ function renderBulkSettings() {
   renderBenchLast();
 }
 
-// 上次實測的結果只記在這個瀏覽器（localStorage）
+// 上次實測的結果
 function renderBenchLast() {
   let last = null;
   try {
@@ -3652,7 +3635,7 @@ const tnWho = (d, e) => (e.pilot ? `LLM：${e.pilot.name}`
 
 const tnClampCount = (n) => Math.max(1, Math.min(TN_MAX, Math.floor(Number(n)) || 1));
 
-// 設定：牌組池（可能出現的牌組）和參賽者（每人一副牌、一種難度和風格，第一個是「我」），記在這個瀏覽器
+// 設定：牌組池（可能出現的牌組）和參賽者（每人一副牌、一種難度和風格，第一個是「我」）
 const tnNewPlayer = (deck, level = AI_FAST) => ({ deck, ai: AI_STYLE, level, pilot: null });
 function loadTnSetup() {
   const read = (key) => {
@@ -3678,11 +3661,7 @@ function loadTnSetup() {
     if (old) {
       store("deckanvil.tourney.pool", JSON.stringify(pool));
       store("deckanvil.tourney.lineup", JSON.stringify(lineup));
-      try {
-        for (const k of ["deckanvil.tourney.entries", "deckanvil.tourney.me"]) localStorage.removeItem(k);
-      } catch {
-        // 存不了就算了，下次再搬一次
-      }
+      for (const k of ["deckanvil.tourney.entries", "deckanvil.tourney.me"]) store(k, null);
     }
   }
   pool = [...new Set(pool.filter((x) => typeof x === "string"))];

@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 
 import pytest
-from conftest import CARDS, PNG, Held, Site, open_tab
+from conftest import CARDS, PNG, Held, Site, open_tab, saved
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -81,7 +81,7 @@ def test_official_chinese_card_names(page: Page):
     page.check('input[name="card-lang"][value="en"]')
     open_tab(page, "replay")
     expect(page.locator("#board .side-me .row-lands")).to_contain_text("Mountain")
-    assert page.evaluate("localStorage.getItem('deckanvil.cardLang')") == "en"
+    assert saved(page, "cardLang") == ["en"]
 
 
 @feature("settings.glossary")
@@ -374,7 +374,7 @@ def test_detect_hardware_sets_parallel(page: Page):
     expect(result).to_contain_text("已設定成同時跑")
     n = re.search(r"同時跑 (\d+) 個", result.inner_text()).group(1)
     expect(page.locator("#opt-parallel")).to_have_value(n)
-    assert page.evaluate("localStorage.getItem('deckanvil.parallel')") == n
+    assert saved(page, "parallel") == [n]
 
 
 def fake_bench(monkeypatch, speeds: dict[int, float], gate: threading.Event | None = None) -> None:
@@ -428,9 +428,9 @@ def test_benchmark_sets_parallel_to_the_measured_best(page: Page, monkeypatch):
     expect(page.locator("#sys-bench-stop")).to_be_hidden()
     expect(page.locator("#sys-detect")).to_be_enabled()
     expect(page.locator("#opt-parallel")).to_have_value("4")
-    assert page.evaluate("localStorage.getItem('deckanvil.parallel')") == "4"
+    assert saved(page, "parallel") == ["4"]
     expect(page.locator("#sys-bench-last")).to_contain_text("同時 4 個 Forge 最划算")
-    page.reload()  # 上次實測的結果記在瀏覽器裡
+    page.reload()  # 上次實測的結果會記住
     open_sub(page, "battle")
     expect(page.locator("#sys-bench-last")).to_contain_text("上次實測")
     expect(page.locator("#sys-bench-last")).to_contain_text("同時 4 個 Forge 最划算")

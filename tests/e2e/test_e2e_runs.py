@@ -42,6 +42,7 @@ def test_cards_show_each_pairing(page: Page):
 
 @feature("runs.empty")
 def test_empty_results_points_to_battle(page: Page, site: Site):
+    page.wait_for_load_state("networkidle")  # 伺服器還在讀結果時，Windows 刪不掉
     shutil.rmtree(site.root / "results")
     page.reload()
     expect(page.locator("#rg-list")).to_contain_text("results/ 裡還沒有對局結果。")

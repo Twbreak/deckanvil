@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -50,6 +50,7 @@ from .play import PlayError, PlaySession
 from .runimport import ImportProblem, import_zip
 from .covers import CoverOverrides, DeckCovers, cover_key, describe_cover
 from .deckgroups import DeckGroups, GroupProblem
+from .prefs import Prefs, PrefsProblem
 from .runs import FORGE_AI, list_runs, load_replay, read_run, replay_gzip, valid_run_id
 from .runs import _safe as safe_run_dir
 
@@ -157,6 +158,12 @@ class SaveDeck(BaseModel):
     filename: str | None = None
     overwrite: bool = False
     path: str | None = None  # 編輯現有的牌組：直接存回這個檔案（decks/xxx.txt），不看 filename／overwrite
+
+
+class PrefsBody(BaseModel):
+    values: dict[str, str | None] = Field(max_length=5000)  # 內容由 prefs.py 檢查
+    page: str = Field("", max_length=64)
+    n: int = 0
 
 
 class DeckGroupsBody(BaseModel):
@@ -470,6 +477,7 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
 
     covers = DeckCovers(db, CoverOverrides(root / "data" / "deck-covers.json"))
     groups = DeckGroups(root / "data" / "deck-groups.json")
+    prefs = Prefs(root / "data" / "viewer-settings.json")
 
     def deck_files() -> set[str]:
         d = root / DECK_DIR
@@ -1653,8 +1661,19 @@ def create_app(root: Path = Path("."), env: ForgeEnv | None = None, db: CardDB |
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/")
-    def home() -> FileResponse:
-        return FileResponse(STATIC / "index.html")
+    def home() -> HTMLResponse:
+        return HTMLResponse(prefs.into((STATIC / "index.html").read_text(encoding="utf-8")),
+                            headers={"Cache-Control": "no-store"})  # 裡面有設定，按「上一頁」也要拿新的
+
+    @app.put("/api/viewer-settings")
+    async def save_viewer_settings(body: PrefsBody) -> dict:  # 不丟到別的執行緒：改完馬上重新整理時，要比首頁先處理
+        try:
+            prefs.update(body.values, body.page, body.n)
+        except PrefsProblem as e:
+            raise HTTPException(400, str(e)) from None
+        except OSError as e:
+            raise HTTPException(500, f"設定存不進 {prefs.path}：{e.strerror or e}") from None
+        return {"ok": True}
 
     return app
 

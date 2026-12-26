@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import TINY, Held, Site, fake_card_images, open_tab, turn_on_images
+from conftest import TINY, Held, Site, fake_card_images, open_tab, saved, set_saved, turn_on_images
 from fake_tourney import FakePool, install
 from featuremark import feature
 from playwright.sync_api import Page, expect
@@ -179,18 +179,15 @@ def test_lineup_rows_follow_the_count_and_old_settings_move_over(page: Page):
     expect(rows).to_have_count(6)
 
     # 舊版的設定（每副牌組設人數、我用哪一副）搬過來：我用的那副排第一
-    page.evaluate("""() => {
-      localStorage.removeItem('deckanvil.tourney.pool');
-      localStorage.removeItem('deckanvil.tourney.lineup');
-      localStorage.setItem('deckanvil.tourney.entries', JSON.stringify([{deck: 'decks/red.txt', count: 3}, {deck: 'decks/blue.txt', count: 2}]));
-      localStorage.setItem('deckanvil.tourney.me', 'decks/blue.txt');
-    }""")
+    entries = [{"deck": "decks/red.txt", "count": 3}, {"deck": "decks/blue.txt", "count": 2}]
+    set_saved(page, **{"tourney.pool": None, "tourney.lineup": None, "tourney.entries": json.dumps(entries),
+                       "tourney.me": "decks/blue.txt"})
     page.reload()
     open_tournament(page)
     expect(page.locator("#tn-pool tr[data-deck]")).to_have_count(2)
     expect(rows).to_have_count(5)
     assert lineup_values(page) == ["decks/blue.txt", "decks/red.txt", "decks/red.txt", "decks/red.txt", "decks/blue.txt"]
-    assert page.evaluate("localStorage.getItem('deckanvil.tourney.entries')") is None
+    assert saved(page, "tourney.entries") == [None]
 
 
 @feature("tournament.random")
@@ -322,10 +319,7 @@ def test_old_setup_with_one_search_switch_is_converted(page: Page, site: Site):
     make_ai(site, "Default", "Reckless", "Hard", "Hardest")
     old = [{"deck": "decks/red.txt", "ai": x, "pilot": None} for x in ("Reckless", "Hard", "Hardest", "Default", "Default")]
     for switch, levels in (("1", ["Hardest", "Hard", "Hardest", "Hardest", "Hardest"]), ("0", ["Fast"] * 5)):
-        page.evaluate("""([lineup, on]) => {
-            localStorage.setItem('deckanvil.tourney.pool', '["decks/red.txt"]');
-            localStorage.setItem('deckanvil.tourney.lineup', JSON.stringify(lineup));
-            localStorage.setItem('deckanvil.tourney.search', on); }""", [old, switch])
+        set_saved(page, **{"tourney.pool": '["decks/red.txt"]', "tourney.lineup": json.dumps(old), "tourney.search": switch})
         page.reload()
         open_tournament(page)
         expect(page.locator("#tn-lineup tr")).to_have_count(5)

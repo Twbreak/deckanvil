@@ -17,15 +17,17 @@ import pytest
 
 from deckanvil.viewer.forgeai import ForgeAi
 
-from conftest import LOG_RUN, REPLAY_RUN, Held, Site, add_forge_styles, block_storage, open_tab, wait_js
+from conftest import (LOG_RUN, REPLAY_RUN, Held, PageErrors, Site, add_forge_styles, block_storage, open_page, open_tab, saved,
+                      set_saved, wait_js)
 from deckanvil import forgeupdate
 from deckanvil.forgeupdate import Extracted, Release
 from deckanvil.home import saved_forge_dir
 from deckanvil.viewer import forgesetup
+from deckanvil.viewer import prefs as viewer_prefs
 from deckanvil.viewer import server as viewer_server
 from deckanvil.viewer.recorder import RecordedGame, RecordRun
 from featuremark import feature
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Browser, Page, expect
 
 
 class FakeForge:
@@ -176,7 +178,7 @@ def test_swap_decks_and_pilots(page: Page):
     assert chosen(page) == (opp, mine)
     expect(page.locator("#battle-mine-pilot")).to_have_value("claude-sonnet")
     expect(page.locator("#battle-opp-pilot")).to_have_value("forge")
-    assert page.evaluate("[localStorage.getItem('deckanvil.mine'), localStorage.getItem('deckanvil.minePilot')]") == \
+    assert saved(page, "mine", "minePilot") == \
         [opp, "claude-sonnet"]
 
 
@@ -214,26 +216,53 @@ def test_bulk_mode_raises_the_limit(page: Page):
     expect(page.locator("#opt-parallel")).to_have_value("4")
 
 
-@feature("battle.bulk", "settings.bulk", "settings.unsaved")
-@pytest.mark.parametrize("blocked", [False, True], ids=["full", "blocked"])
-def test_bulk_mode_works_when_the_browser_cannot_save(page: Page, blocked: bool):
-    """瀏覽器存不了設定（空間滿了、擋住網站資料）：勾了要照樣生效，並說明重新整理後要再設一次。"""
-    expect(page.locator("#store-warn")).to_be_hidden()
-    if blocked:
-        block_storage(page)
-    else:
-        page.add_init_script("Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };")
-        page.reload()
+@feature("battle.bulk", "settings.bulk", "settings.saved")
+def test_settings_are_kept_when_the_browser_blocks_storage(page: Page, site: Site, browser: Browser, errors: PageErrors):
+    """瀏覽器擋住網站資料：不用另外設定，改的照樣記住；換一個瀏覽器打開也一樣。"""
+    block_storage(page)
     open_tab(page, "settings")
     page.click('#tab-settings .subtabs button[data-sub="battle"]')
     page.locator("#opt-bulk").click()
-    expect(page.locator("#opt-bulk")).to_be_checked()
-    expect(page.locator("#store-warn")).to_contain_text("存不了")
     page.select_option("#opt-parallel", "4")
-    open_battle(page)
-    expect(page.locator("#battle-games")).to_have_attribute("max", "1000")
-    page.click('.bt-chips button[data-games="500"]')
-    expect(page.locator("#bt-estimate")).to_contain_text("同時跑 4 個 Forge")
+    page.reload()
+    with open_page(browser, site, errors) as other:
+        for pg in (page, other):
+            open_tab(pg, "settings")
+            pg.click('#tab-settings .subtabs button[data-sub="battle"]')
+            expect(pg.locator("#opt-bulk")).to_be_checked()
+            expect(pg.locator("#opt-parallel")).to_have_value("4")
+            expect(pg.locator("#store-warn")).to_be_hidden()
+
+
+@feature("settings.saved")
+def test_a_change_right_before_reloading_is_kept(page: Page):
+    for i in range(15):
+        page.evaluate("i => { store('deckanvil.parallel', `x${i}`); }", i)
+        page.evaluate("i => { store('deckanvil.parallel', String(i)); }", i)  # 前一次還在送
+        page.reload()
+        assert saved(page, "parallel") == [str(i)]
+
+
+@feature("settings.unsaved")
+def test_settings_still_work_when_the_folder_cannot_be_written(page: Page, site: Site, errors: PageErrors, monkeypatch):
+    def full(path, data, encoding="utf-8"):
+        raise OSError(28, "No space left on device")
+
+    errors.allow("/api/viewer-settings")
+    with monkeypatch.context() as m:
+        m.setattr(viewer_prefs, "write_atomic", full)
+        open_tab(page, "settings")
+        page.click('#tab-settings .subtabs button[data-sub="battle"]')
+        page.locator("#opt-bulk").click()
+        expect(page.locator("#store-warn")).to_contain_text("存不進 DeckAnvil 的資料夾")
+        expect(page.locator("#opt-bulk")).to_be_checked()
+        open_battle(page)
+        expect(page.locator("#battle-games")).to_have_attribute("max", "1000")
+        open_tab(page, "settings")
+    page.select_option("#opt-parallel", "4")  # 又能寫了：下次改設定時，之前沒存到的一起存
+    expect(page.locator("#store-warn")).to_be_hidden()
+    data = json.loads((site.root / "data" / "viewer-settings.json").read_text(encoding="utf-8"))
+    assert (data["deckanvil.bulk"], data["deckanvil.parallel"]) == ("1", "4")
 
 
 @feature("battle.pilots")
@@ -317,8 +346,7 @@ def test_choices_from_the_old_single_menu_are_converted(page: Page, site: Site):
     add_forge_styles(site.root, "Default", "Reckless", "Hard", "Hardest")
     for old, expected in (("Hardest", ("forge", "Hardest", "Default")), ("Hard", ("forge", "Hard", "Default")),
                           ("Reckless", ("forge", "Hardest", "Reckless"))):  # 以前一律用最強的試算量
-        page.evaluate("""v => { for (const k of ['Level', 'Style']) localStorage.removeItem('deckanvil.opp' + k);
-            localStorage.setItem('deckanvil.oppPilot', v); }""", f"forge:{old}")
+        set_saved(page, oppLevel=None, oppStyle=None, oppPilot=f"forge:{old}")
         page.reload()
         open_battle(page)
         assert ai_values(page) == {"mine": ("forge", "Fast", "Default"), "opp": expected}
@@ -329,13 +357,13 @@ REMEMBERED = {"mine": "decks/blue.txt", "minePilot": "forge", "mineLevel": "Hard
 
 
 def remembered(page: Page) -> dict[str, str]:
-    return page.evaluate("keys => Object.fromEntries(keys.map(k => [k, localStorage.getItem('deckanvil.' + k)]))", list(REMEMBERED))
+    return dict(zip(REMEMBERED, saved(page, *REMEMBERED), strict=True))
 
 
 def open_battle_late(page: Page, site: Site, late: str) -> Held:
     """上次選的都不是預設值；打開對打頁，扣住選單（forge-ai）或牌組清單（decks）的回應。"""
     add_forge_styles(site.root, "Default", "Reckless", "Cautious")
-    page.evaluate("kv => { for (const k in kv) localStorage.setItem('deckanvil.' + k, kv[k]); }", REMEMBERED)
+    set_saved(page, **REMEMBERED)
     held = Held(page, f"**/api/{late}")
     open_tab(page, "battle")
     held.wait()
@@ -743,7 +771,7 @@ def test_install_forge_needs_a_jdk(page: Page, monkeypatch):
 def test_first_visit_installs_forge_where_i_choose(page: Page, site: Site, monkeypatch):
     install = FakeInstall(monkeypatch)
     install.gate.set()
-    page.evaluate("localStorage.removeItem('deckanvil.welcomeSeen')")
+    set_saved(page, welcomeSeen=None)
     page.reload()
     welcome = page.locator("#welcome")
     expect(welcome).to_be_visible()
@@ -762,7 +790,7 @@ def test_first_visit_installs_forge_where_i_choose(page: Page, site: Site, monke
     open_tab(page, "settings")
     page.click('#tab-settings .subtabs button[data-sub="battle"]')
     expect(page.locator("#forge-where")).to_contain_text(str(target))
-    page.evaluate("localStorage.removeItem('deckanvil.welcomeSeen')")
+    set_saved(page, welcomeSeen=None)
     with page.expect_response("**/api/status"):  # 已經有 Forge：直接進主畫面
         page.reload()
     expect(welcome).to_be_hidden()
@@ -770,7 +798,7 @@ def test_first_visit_installs_forge_where_i_choose(page: Page, site: Site, monke
 
 @feature("battle.welcome")
 def test_first_visit_can_skip_the_install(page: Page):
-    page.evaluate("localStorage.removeItem('deckanvil.welcomeSeen')")
+    set_saved(page, welcomeSeen=None)
     page.reload()
     welcome = page.locator("#welcome")
     welcome.get_by_role("button", name="先不安裝").click()

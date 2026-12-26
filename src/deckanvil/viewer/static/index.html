@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DeckAnvil</title>
+<link rel="icon" href="/static/icon.ico" sizes="32x32">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml" sizes="any">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -359,7 +361,7 @@
 
   <!-- 設定：顯示／卡片語言／LLM 駕駛／對打／快取／聲明 -->
   <section id="tab-settings" class="tab">
-    <p id="store-warn" class="banner" role="status" hidden>這個瀏覽器存不了設定：改的設定現在有效，但關掉或重新整理之後要再設一次。通常是瀏覽器擋住了網站資料，請在瀏覽器的 Cookie 和網站資料設定裡允許 <code>127.0.0.1</code>；也可能是空間滿了，到「快取」清掉機翻結果。</p>
+    <p id="store-warn" class="banner" role="status" hidden>設定存不進 DeckAnvil 的資料夾：改的設定現在有效，但關掉或重新整理之後要再設一次。可能是磁碟滿了，或 <code>data</code> 資料夾不能寫入。</p>
     <div class="panel settings-page">
       <nav class="subtabs" role="tablist" aria-label="設定分頁">
         <button role="tab" data-sub="display" aria-selected="true">顯示</button>
@@ -743,7 +745,7 @@ Sideboard
   </ul>
   <label class="opt-row small"><input type="checkbox" id="sysc-bench">
     <span>實際開 Forge 測一次：用內建的兩副測試牌組，同時 1、2、3、4、6、8 個 Forge 各打一小段，到每秒打完的局數不再明顯增加為止，設成最划算的那個數量。約 3～5 分鐘，這段時間 CPU 會很忙，也不能開對打和店家賽。</span></label>
-  <p class="muted small">讀到的配置只用來算建議值並顯示在這一頁，不會存檔，也不會傳到網路上。實測的結果（時間和幾個最快）只記在這個瀏覽器裡。</p>
+  <p class="muted small">讀到的配置只用來算建議值並顯示在這一頁，不會存檔，也不會傳到網路上。實測的結果（時間和幾個最快）只存在 DeckAnvil 的資料夾裡。</p>
   <div class="rgc-actions">
     <button type="button" id="sysc-cancel">取消</button>
     <button type="button" id="sysc-ok" class="primary">同意並讀取</button>
@@ -804,7 +806,9 @@ Sideboard
   </div>
 </dialog>
 
+<script type="application/json" id="saved-settings">null</script>
 <script src="/static/migrate.js"></script>
+<script src="/static/prefs.js"></script>
 <script src="/static/logtext.js"></script>
 <script src="/static/glossary.js"></script>
 <script src="/static/translate.js"></script>

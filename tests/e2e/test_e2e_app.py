@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from conftest import MULTI_RUN, PNG, REPLAY_RUN, Site, fake_card_images, open_tab, turn_on_images, wait_js
+from conftest import MULTI_RUN, PNG, REPLAY_RUN, Site, fake_card_images, open_tab, saved, turn_on_images, wait_js
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -49,17 +49,19 @@ def test_dark_mode_follows_the_system(page: Page):
 
 
 @feature("app.legacy_keys")
-def test_old_settings_are_moved(page: Page):
+def test_old_settings_are_moved(page: Page, site: Site):
+    (site.root / "data" / "viewer-settings.json").unlink()  # 還沒用過新版
     page.evaluate("""() => {
         localStorage.setItem("mtgsim.images", "1");
         localStorage.setItem("mtgsim.hands", "0");
         localStorage.setItem("deckanvil.hands", "1");  // 新的已經有值：不被舊的蓋掉
+        localStorage.setItem("deckanvil.welcomeSeen", "1");
     }""")
     page.reload()
     wait_js(page, "typeof showTab === 'function'")
     keys = page.evaluate("Object.keys(localStorage).filter((k) => k.startsWith('mtgsim.'))")
     assert keys == []
-    assert page.evaluate("[localStorage.getItem('deckanvil.images'), localStorage.getItem('deckanvil.hands')]") == ["1", "1"]
+    assert saved(page, "images", "hands") == ["1", "1"]
     open_tab(page, "settings")
     expect(page.locator("#opt-images")).to_be_checked()
 

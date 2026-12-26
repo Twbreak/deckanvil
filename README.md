@@ -13,7 +13,7 @@
 
 **[⬇ 下載 DeckAnvil.exe（Windows，最新版）](https://github.com/Twbreak/deckanvil/releases/latest/download/DeckAnvil.exe)**
 
-不需要安裝 Python，下載後雙擊就會打開 DeckAnvil 的視窗（用電腦上的 Edge 或 Chrome 顯示）。所有版本見 [Releases](https://github.com/Twbreak/deckanvil/releases)。
+不需要安裝 Python，下載後雙擊就會打開 DeckAnvil 的視窗（用電腦上的 Chrome 或 Edge 顯示）。所有版本見 [Releases](https://github.com/Twbreak/deckanvil/releases)。
 
 - 執行檔沒有數位簽章，Windows SmartScreen 可能會警告：按「其他資訊」→「仍要執行」。想先確認檔案沒有被改過，見下面「確認下載的 exe」。
 - 用完按右上角的「結束」。直接關掉視窗也可以，沒有對局在跑的話，過一下會自己結束。

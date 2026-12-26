@@ -32,6 +32,7 @@ exe = EXE(
     a.datas,
     [],
     name='DeckAnvil',
+    icon='src/deckanvil/viewer/static/icon.ico',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

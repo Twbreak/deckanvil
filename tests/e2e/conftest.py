@@ -239,6 +239,8 @@ def site(tmp_path: Path, monkeypatch) -> Site:
 def serve_site(folder: Path, monkeypatch):
     """開一個假專案的 viewer。跟朋友打的測試會開兩個，當成兩台電腦。"""
     root = build_project(folder)
+    # 第一次打開的安裝步驟會蓋住整頁：測試預設當作已經看過
+    (root / "data" / "viewer-settings.json").write_text('{"deckanvil.welcomeSeen": "1"}', encoding="utf-8")
     db = CardDB(root / "data" / "cache" / "cards.json")
     db.cards = dict(CARDS)
 
@@ -340,8 +342,6 @@ def page(browser: Browser, site: Site, errors: PageErrors) -> Page:
 def open_page(browser: Browser, site: Site, errors: PageErrors):
     """一個新的瀏覽器設定檔，打開 site；結束時檢查有沒有 JS 錯誤。"""
     ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="zh-TW")
-    # 第一次打開的安裝步驟會蓋住整頁：測試預設當作已經看過（只在開新分頁時設一次，測試可以刪掉再重新整理）
-    ctx.add_init_script("if (!sessionStorage.seeded) { sessionStorage.seeded = 1; localStorage.setItem('deckanvil.welcomeSeen', '1'); }")
     pg = ctx.new_page()
     pg.set_default_timeout(TIMEOUT_MS)
     pg.on("pageerror", lambda e: errors.seen.append(f"pageerror: {e}"))
@@ -367,7 +367,17 @@ def block_storage(page: Page) -> None:
       } });""")
     page.reload()
     wait_js(page, "typeof showTab === 'function'")
-    page.evaluate("document.querySelector('#welcome').close()")  # 記不得看過了，每次都會跳出來
+
+
+def saved(page: Page, *names: str) -> list[str | None]:
+    """網頁記住的設定（名稱不含 deckanvil.）。"""
+    return page.evaluate("names => names.map((n) => store('deckanvil.' + n))", list(names))
+
+
+def set_saved(page: Page, **values: str | None) -> None:
+    """改網頁記住的設定（None 是刪掉），等存進檔案。之後要重新整理才會套用。"""
+    page.evaluate("kv => { for (const k in kv) store('deckanvil.' + k, kv[k]); }", values)
+    wait_js(page, "Prefs.saved()")
 
 
 def wait_js(page: Page, expression: str, timeout: float = 30) -> None:

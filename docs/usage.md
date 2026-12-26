@@ -260,7 +260,7 @@ $env:DECKANVIL_FORGE_DIR = "D:\code\mtg-test\forge"; uv run pytest tests/test_fo
 deckanvil viewer
 ```
 
-會自動開啟 <http://127.0.0.1:8765/>。加上 `--no-browser` 就不會自動開瀏覽器，`--port` 可以換連接埠。加上 `--app` 會用 Edge 或 Chrome 開獨立視窗，視窗關掉約一分鐘後自動結束（對打、店家賽等還在跑時等它做完，自己打到一半留 10 分鐘）；雙擊 DeckAnvil.exe 就是這樣開的。右上角的「結束」會停掉 Forge 並關掉 DeckAnvil。網頁有「結果」「對打」「店家賽」「牌組」「設定」五個分頁：
+會自動開啟 <http://127.0.0.1:8765/>。加上 `--no-browser` 就不會自動開瀏覽器，`--port` 可以換連接埠。加上 `--app` 會用 Chrome 開獨立視窗（沒有 Chrome，或 Windows 的預設瀏覽器是 Edge 時用 Edge），視窗關掉約一分鐘後自動結束（對打、店家賽等還在跑時等它做完，自己打到一半留 10 分鐘）；雙擊 DeckAnvil.exe 就是這樣開的。右上角的「結束」會停掉 Forge 並關掉 DeckAnvil。網頁有「結果」「對打」「跟朋友打」「店家賽」「牌組」「設定」六個分頁：
 
 - **牌組**：先看到牌組庫，`decks/` 裡的牌組依分組列出，用代表牌當封面。上方可以搜尋牌組名稱或檔名。
   - **分組**：按「＋ 新增分組」建立後直接打名稱。把牌組卡片拖到分組裡就換組（收合的分組拖到標題列也可以），沒有分組的放在最後的「未分組」。滑鼠移到分組標題會出現「＋ 牌組」「改名」「↑ ↓」（調整順序）和「刪除分組」；刪除分組時裡面的牌組回到未分組，牌組檔案不會刪。分組只記在 `data/deck-groups.json`，不搬動 `decks/` 裡的檔案，所以 CLI 的路徑、對打頁記住的牌組和舊結果都不受影響。在檔案總管刪掉或改名的牌組不會出現在分組裡。
@@ -363,6 +363,8 @@ deckanvil forge-record decks\example-mono-red.txt --vs decks\example-azorius-con
 | Forge 卡牌索引 | `data/cache/forge_cards_*.json`（檔名是 jar 名稱加上 Forge 指紋） | 清除舊 Forge 版本的索引 |
 | 對打錄製器 | `data/cache/forge-events/` | 清除舊版本的編譯檔（對打進行中不能清） |
 | 機翻結果 | 瀏覽器的 localStorage | 清除這個瀏覽器存的翻譯 |
+
+網頁上的其他設定（顯示選項、上次選的牌組、對打和店家賽的設定等）存在 `data/viewer-settings.json`，不靠瀏覽器：瀏覽器擋住網站資料、或換另一個瀏覽器打開，設定都還在。
 
 ## 對局分析
 

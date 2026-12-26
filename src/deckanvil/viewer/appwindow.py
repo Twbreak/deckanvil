@@ -1,5 +1,5 @@
 """像一般程式一樣使用 viewer（deckanvil viewer --app，點兩下 DeckAnvil.exe 就是這個）：
-用 Edge 或 Chrome 開沒有網址列的獨立視窗、網頁上的「結束」按鈕、關掉視窗後自動結束。
+用 Chrome 或 Edge 開沒有網址列的獨立視窗、網頁上的「結束」按鈕、關掉視窗後自動結束。
 
 終端機藏起來之後，使用者看不到伺服器還開著，所以一定要有辦法從網頁結束，忘了按也不能一直留在背景。
 """
@@ -33,8 +33,8 @@ MAX_PAGES = 200
 # ---------------------------------------------------------------- 獨立視窗
 
 
-def _windows_default() -> str | None:
-    """Windows 的預設瀏覽器是 Edge 或 Chrome 時回傳哪一個：用同一個，原本存在瀏覽器裡的設定才會在。"""
+def _edge_is_default() -> bool:
+    """Windows 的預設瀏覽器是不是 Edge：是的話就用它，不要換成使用者平常不用的 Chrome。"""
     try:
         import winreg
 
@@ -42,8 +42,8 @@ def _windows_default() -> str | None:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
             prog = str(winreg.QueryValueEx(k, "ProgId")[0])
     except (ImportError, OSError):
-        return None
-    return "chrome" if prog.startswith("ChromeHTML") else "edge" if prog.startswith("MSEdgeHTM") else None
+        return False
+    return prog.startswith("MSEdgeHTM")
 
 
 def browsers() -> list[Path]:
@@ -51,7 +51,7 @@ def browsers() -> list[Path]:
     if WINDOWS:
         folders = [Path(v) for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA") if (v := os.environ.get(k))]
         parts = {"edge": "Microsoft/Edge/Application/msedge.exe", "chrome": "Google/Chrome/Application/chrome.exe"}
-        order = ["chrome", "edge"] if _windows_default() == "chrome" else ["edge", "chrome"]
+        order = ["edge", "chrome"] if _edge_is_default() else ["chrome", "edge"]  # 跟 macOS 一樣先用 Chrome
         found = [f / parts[name] for name in order for f in folders]
     elif sys.platform == "darwin":
         found = [folder / f"{name}.app/Contents/MacOS/{name}" for name in ("Google Chrome", "Microsoft Edge")
@@ -62,7 +62,7 @@ def browsers() -> list[Path]:
 
 
 def open_window(url: str) -> None:
-    """開獨立視窗。瀏覽器已經開著時會共用它；沒有 Edge 和 Chrome、或開不起來，就用預設瀏覽器開分頁。"""
+    """開獨立視窗。瀏覽器已經開著時會共用它；沒有 Chrome 和 Edge、或開不起來，就用預設瀏覽器開分頁。"""
     for exe in browsers():
         try:
             if sys.platform == "darwin":

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from conftest import LOG_RUN, MULTI_RUN, PNG, REPLAY_RUN, Held, Site, fake_card_images, open_tab, turn_on_images
+from conftest import LOG_RUN, MULTI_RUN, PNG, REPLAY_RUN, Held, Site, fake_card_images, open_tab, saved, turn_on_images
 from featuremark import feature
 from playwright.sync_api import Page, expect
 
@@ -217,7 +217,7 @@ def test_skip_phase_steps(page: Page):
     page.uncheck("#opt-skip-phase")
     expect(label(page)).to_have_text("1 / 16")
     expect(page.locator("#log li.log-phase")).to_have_count(1)
-    assert page.evaluate("localStorage.getItem('deckanvil.skipPhase')") == "0"
+    assert saved(page, "skipPhase") == ["0"]
     page.reload()
     open_game(page)
     expect(label(page)).to_have_text("1 / 16")

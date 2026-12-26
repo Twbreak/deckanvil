@@ -272,12 +272,20 @@ def test_two_players_from_code_to_result(page: Page, friend: Page, table: FakeFr
     expect(page.locator("#room-open")).to_be_visible()
 
 
-@feature("room.open", "room.join")
+@feature("room.open", "room.join", "room.reconnect")
 def test_room_works_when_the_browser_blocks_storage(page: Page, friend: Page, table: FakeFriendTable):
-    """任一邊的瀏覽器擋住網站資料時照樣能開局，只是重新整理後不能接回。"""
+    """兩邊的瀏覽器都擋住網站資料時照樣能開局，重新整理後也接得回來。"""
     for pg in (page, friend):
         block_storage(pg)
     both_at_the_table(page, friend, table)
+    friend.reload()
+    open_tab(friend, "room")
+    expect(friend.locator("#play-mine")).to_contain_text("Opt", timeout=WAIT)
+    page.reload()
+    expect(friend.locator("#play-peer")).to_contain_text("斷線", timeout=WAIT)
+    open_tab(page, "room")
+    expect(page.locator("#play-mine")).to_contain_text("Lightning Strike")
+    expect(friend.locator("#play-peer")).to_have_text("已連線", timeout=WAIT)
 
 
 @feature("room.reconnect")
