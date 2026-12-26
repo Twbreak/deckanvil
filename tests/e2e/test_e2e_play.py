@@ -859,6 +859,21 @@ def test_play_again(page: Page, table: FakeTable):
     expect(page.locator("#tab-battle > .bt")).to_be_visible()
 
 
+@feature("room.deck")
+def test_no_room_while_playing_myself(page: Page, table: FakeTable):
+    """牌桌只有一張：自己打到一半不能開房間或加入，回到對打頁那一局還在。"""
+    sit_down(page, table)
+    open_tab(page, "room")
+    expect(page.locator("#rm-deck .bt-name")).to_be_visible()
+    page.click("#room-open")
+    expect(page.locator("#room-status")).to_contain_text("還有一局在打")
+    page.fill("#room-code", "ABCDE-FGHJK")
+    page.click("#room-join")
+    expect(page.locator("#room-status")).to_contain_text("還有一局在打")
+    open_tab(page, "battle")
+    expect(page.locator("#play-prompt")).to_contain_text("輪到你")
+
+
 @feature("play.leave")
 def test_quit_keeps_nothing(page: Page, site: Site, table: FakeTable):
     before = sorted(p.name for p in (site.root / "results").iterdir())

@@ -43,6 +43,7 @@ const Room = (() => {
     $("#rm-wait").hidden = !now;
     $("#rm-mine").textContent = now ? show(now.code) : "";
     $("#room-copy").hidden = !now?.host;
+    $("#rm-deck").disabled = !!now; // 房間用的是開的時候那副，要換先取消
   }
 
   // where：localStorage 或 sessionStorage。瀏覽器擋住網站資料時，連讀 window.localStorage 都會丟錯，所以在 try 裡才讀
@@ -103,15 +104,21 @@ const Room = (() => {
   // ---------------------------------------------------------------- 房主
 
   async function myDeck() {
-    if (!battleReady()) await waitBattleReady();
-    const path = $("#battle-mine").value;
-    if (!path) throw new Error("先在上面選我方的牌組");
-    store("deckanvil.mine", path);
+    if (!$("#room-deck").value) await deckListing.catch(() => {});
+    const path = $("#room-deck").value;
+    if (!path) throw new Error("先在上面選你的牌組");
+    store(BT_SIDES.room.key, path);
     return path;
   }
 
+  // 「對打」頁正在自己打：牌桌只有一張
+  function atTable() {
+    if (Play.active()) status("「對打」頁還有一局在打，打完或中止之後再來", true);
+    return Play.active();
+  }
+
   async function open() {
-    if (now || Play.active()) return;
+    if (now || atTable()) return;
     status("開房間中…");
     try {
       const deck = await myDeck();
@@ -200,7 +207,7 @@ const Room = (() => {
   // ---------------------------------------------------------------- 朋友
 
   async function join(code, deck) {
-    if (now || Play.active()) return;
+    if (now || atTable()) return;
     code = clean(code);
     if (code.length !== LENGTH || [...code].some((c) => !LETTERS.includes(c))) return status(`代碼是 ${LENGTH} 個英文字母和數字，請再看一次`, true);
     status("連線中…");
@@ -208,7 +215,7 @@ const Room = (() => {
       if (!deck) {
         const path = await myDeck();
         const { text } = await api(`/api/decks/${path.split("/").map(encodeURIComponent).join("/")}`);
-        deck = { name: $("#bt-mine-deck .bt-name")?.textContent || path, text };
+        deck = { name: decks.find((d) => d.path === path)?.name || path, text };
       }
       if (now) return;
       const me = { code, host: false, deck, joined: false };
@@ -295,5 +302,5 @@ const Room = (() => {
     status("");
   });
 
-  return { resume, rejoin };
+  return { resume, rejoin, active: () => !!now };
 })();

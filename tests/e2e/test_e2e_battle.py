@@ -690,6 +690,9 @@ def test_install_forge_from_the_page(page: Page, site: Site, monkeypatch):
     page.reload()  # 安裝在背景繼續，重新整理後接著顯示
     open_tab(page, "tournament")
     expect(forge_panel(page, "tournament")).to_contain_text("40%")
+    open_tab(page, "room")
+    expect(forge_panel(page, "room")).to_contain_text("40%")
+    open_tab(page, "tournament")
     install.gate.set()
     expect(forge_panel(page, "tournament")).to_contain_text("Forge 2.0.16 裝好了")
     expect(forge_panel(page, "tournament")).to_contain_text("佔 170 MB，略過了 305 MB")

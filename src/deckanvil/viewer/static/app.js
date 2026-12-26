@@ -74,15 +74,16 @@ async function copyText(text, button) {
 function showTab(name, sub) {
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
-  if (name === "battle" || name === "decks") loadDecks();
+  if (["battle", "room", "decks"].includes(name)) loadDecks();
   if (name === "battle") (battleOptions = loadPilotOptions()).finally(resumeBattle);
+  if (name === "room") resumeRoom();
   if (name === "settings") showSettings(sub || store("deckanvil.settingsTab") || "display");
   if (name === "replay") {
     leaveNestedRun();
     loadRuns();
   }
   if (name === "tournament") showTournament();
-  if (name === "battle" || name === "tournament") loadForgeSetup();
+  if (["battle", "room", "tournament"].includes(name)) loadForgeSetup();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
@@ -2143,6 +2144,10 @@ async function loadDecks() {
   const usable = decks.filter((d) => !d.problem && !d.error).map((d) => d.path);
   mine.value = exists(keepMine) ? keepMine : usable[0] || decks[0]?.path || "";
   opp.value = exists(keepOpp) ? keepOpp : usable.find((p) => p !== mine.value) || mine.value;
+  // 跟朋友打的牌組另外記；還沒選過就先用對打頁我方的
+  const friendly = $("#room-deck");
+  const keepRoom = friendly.value || store(BT_SIDES.room.key);
+  friendly.value = exists(keepRoom) ? keepRoom : mine.value;
   await loadCardInfo(decks.map((d) => d.cover)).catch(() => {});
   if (!renamingGroup) renderDeckList(); // 正在打分組名稱就先不重畫，不然打到一半的字會不見；改完名會重畫
   if (deckMode !== "library") renderDeckHead();
@@ -2919,8 +2924,9 @@ const battleHuman = () => $("#battle-mine-pilot").value === "human"; // 我方�
 // ---------- 雙方牌組：代表牌卡片，點一下開選牌視窗（這頁只是選牌組，不顯示卡圖預覽）
 
 const BT_SIDES = {
-  mine: { input: "#battle-mine", button: "#bt-mine-deck", seat: 0, key: "deckanvil.mine" },
-  opp: { input: "#battle-opp", button: "#bt-opp-deck", seat: 1, key: "deckanvil.opp" },
+  mine: { input: "#battle-mine", button: "#bt-mine-deck", seat: 0, key: "deckanvil.mine", label: LABELS[0], tab: "#tab-battle" },
+  opp: { input: "#battle-opp", button: "#bt-opp-deck", seat: 1, key: "deckanvil.opp", label: LABELS[1], tab: "#tab-battle" },
+  room: { input: "#room-deck", button: "#rm-deck", seat: 0, key: "deckanvil.roomDeck", label: "你的", tab: "#tab-room" }, // 跟朋友打（room.js）
 };
 
 function renderBattleDecks() {
@@ -2928,7 +2934,7 @@ function renderBattleDecks() {
     const d = decks.find((x) => x.path === $(s.input).value);
     const btn = $(s.button);
     btn.classList.toggle("empty", !d);
-    btn.setAttribute("aria-label", d ? `${LABELS[s.seat]}牌組：${d.name}，按一下更換` : `選擇${LABELS[s.seat]}牌組`);
+    btn.setAttribute("aria-label", d ? `${s.label}牌組：${d.name}，按一下更換` : `選擇${s.label}牌組`);
     if (!d) {
       btn.replaceChildren(el("span", { class: "bt-empty", text: decks.length ? "＋ 選擇牌組" : "還沒有牌組，先到「牌組」頁新增" }));
       continue;
@@ -2953,13 +2959,13 @@ async function openDeckPicker(side) {
   if (!decks.length) {
     // 剛打開這一頁、清單還沒讀回來就按了：先等，不要當成沒有牌組
     await deckListing.catch(() => {});
-    const tab = side === "tourney" ? "#tab-tournament" : "#tab-battle";
+    const tab = side === "tourney" ? "#tab-tournament" : BT_SIDES[side].tab;
     if (!$(tab).classList.contains("active") || $("#deck-picker").open) return; // 等的時候已經切走，或按了兩次
     if (!decks.length) return showTab("decks");
   }
   pickerSide = side;
   pickerPicked = new Set();
-  $("#dp-title").textContent = side === "tourney" ? "加入牌組池" : `選擇${LABELS[BT_SIDES[side].seat]}牌組`;
+  $("#dp-title").textContent = side === "tourney" ? "加入牌組池" : `選擇${BT_SIDES[side].label}牌組`;
   $("#dp-search").value = "";
   $("#dp-batch").hidden = side !== "tourney";
   renderPicker();
@@ -2986,7 +2992,7 @@ function renderPicker() {
   } else {
     const s = BT_SIDES[side];
     const current = $(s.input).value;
-    const other = $(BT_SIDES[side === "mine" ? "opp" : "mine"].input).value;
+    const other = side === "room" ? null : $(BT_SIDES[side === "mine" ? "opp" : "mine"].input).value;
     card = (d) =>
       deckCard(d, {
         active: d.path === current,
@@ -3059,6 +3065,7 @@ function pickDeck(side, path) {
 
 $("#bt-mine-deck").addEventListener("click", () => openDeckPicker("mine"));
 $("#bt-opp-deck").addEventListener("click", () => openDeckPicker("opp"));
+$("#rm-deck").addEventListener("click", () => openDeckPicker("room"));
 $("#dp-close").addEventListener("click", () => $("#deck-picker").close());
 $("#dp-to-decks").addEventListener("click", () => {
   $("#deck-picker").close();
@@ -3473,6 +3480,7 @@ $("#battle-copy").addEventListener("click", (e) =>
 );
 
 $("#battle-start").addEventListener("click", async () => {
+  if (Play.active()) return battleSay("你正在「跟朋友打」頁打一局，打完再開始");
   $("#battle-start").disabled = true;
   if (!battleReady()) await waitBattleReady();
   const mine = $("#battle-mine").value;
@@ -3512,7 +3520,12 @@ $("#battle-start").addEventListener("click", async () => {
   await followBattle(job);
 });
 
-// 重新整理頁面後，接回伺服器上還在跑的對打：不然 LLM 對局停不掉，再開新的也會被擋
+function battleSay(text) {
+  $("#battle-msg").classList.remove("muted");
+  $("#battle-msg").textContent = text;
+}
+
+// 重新整理頁面後，接回伺服器上還在跑的對打：不然 LLM 對局停不掉，再開新的也會被擋。跟朋友打的在 resumeRoom 接
 async function resumeBattle() {
   if (battleJob || Play.active()) return;
   let running;
@@ -3524,12 +3537,11 @@ async function resumeBattle() {
   // 讀的時候剛好按了「開始對打」：清單裡可能就是那一場，等它送完、自己接手，不要跟兩次
   await battleSending.catch(() => {});
   if (battleJob || Play.active()) return;
+  if (running.some((j) => j.friend)) return battleSay("你正在跟朋友打，到「跟朋友打」頁接回去");
   const mine = running.find((j) => j.human);
-  if (mine) return mine.friend ? Room.resume(mine) : Play.start(mine);
-  if (await Room.rejoin()) return;
+  if (mine) return Play.start(mine);
   if (!running.length) return;
-  $("#battle-msg").classList.remove("muted");
-  $("#battle-msg").textContent = "接回進行中的對打…";
+  battleSay("接回進行中的對打…");
   $("#battle-view").hidden = true;
   $("#battle-analysis").hidden = true;
   battleOutput = [];
@@ -3538,6 +3550,21 @@ async function resumeBattle() {
   } catch (e) {
     $("#battle-msg").textContent = "接不回進行中的對打：" + e.message;
   }
+}
+
+// 打開「跟朋友打」時：重新整理之前有一局就接回去。房主的在伺服器上，朋友的記在這個分頁
+async function resumeRoom() {
+  if (Room.active() || Play.active()) return;
+  let jobs;
+  try {
+    jobs = await api("/api/jobs");
+  } catch {
+    return;
+  }
+  if (Room.active() || Play.active()) return; // 讀的時候按了開房間或加入
+  const job = jobs.find((j) => j.friend && j.status === "running");
+  if (job) Room.resume(job);
+  else await Room.rejoin();
 }
 
 async function followBattle(job) {

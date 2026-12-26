@@ -415,7 +415,7 @@ class Held:
 
 
 def open_tab(page: Page, name: str) -> None:
-    """點上方的分頁（結果／對打／牌組／設定）。"""
+    """點上方的分頁（結果／對打／跟朋友打／店家賽／牌組／設定）。"""
     page.click(f'.tabs button[data-tab="{name}"]')
 
 
